@@ -1,22 +1,17 @@
 //! Floating Dual-Pane `Sheet` router, live `TaggedForm` hot-apply, `FilterList`
-//! activation, and non-Ex Action Palette dispatch.
+//! activation, non-destructive `PreviewSession`, and non-Ex Action Palette dispatch.
 
-use crate::action::{
-    Action, AppOutcome, AudioInputConfig, AudioStreamConfig, AuditionCommand, HostCommand,
-    ParamValueInput,
-};
+use crate::action::{Action, AppOutcome, AudioInputConfig, AudioStreamConfig, AuditionCommand};
 use crate::authoring::infer_best_connection;
 use crate::commands;
 use crate::modal::ConfirmAction;
 use crate::sheet::{
-    builders, catalogs, FilePromptKind, FilterItemPayload, FormControl, FormFieldId, SheetKind,
-    SheetStepOutcome,
+    builders, catalogs, ActivePreviewKind, FilterItemPayload, FormControl, FormFieldId, SheetBody,
+    SheetKind, SheetStepOutcome,
 };
 use crate::App;
 use cadence_core::config::{ThemeId, TopBarMeterMode};
-use cadence_core::graph::{
-    ClusterEndpoint, InPort, MacroSpec, NodeBody, NodeId, ParamTarget, SubgraphPreset,
-};
+use cadence_core::graph::{ClusterEndpoint, InPort, NodeBody, NodeId, SubgraphPreset};
 use cadence_core::midi_map::{MidiPadMode, MidiValueMode};
 use cadence_core::music::NAMED_SCALES;
 use cadence_core::runtime::{
@@ -29,23 +24,44 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
         return app.empty_outcome();
     };
     let kind = sheet.kind;
+    let active_tab = sheet.active_tab;
+    let prev_focused = match &sheet.body {
+        SheetBody::TaggedForm { focused, .. } => *focused,
+        _ => 0,
+    };
     match sheet.handle_key(key) {
         SheetStepOutcome::Consumed => {
             app.modals.open_sheet(sheet);
             app.empty_outcome()
         }
-        SheetStepOutcome::Close => app.empty_outcome(),
+        SheetStepOutcome::Close => app.rollback_preview_session(),
         SheetStepOutcome::SwitchTab(tab) => {
+            let mut out = app.empty_outcome();
+            if matches!(kind, SheetKind::Browser { .. }) {
+                if let Some(session) = app.preview.as_mut() {
+                    if session.is_preset_preview_active() {
+                        session.restore_baseline(&mut app.doc, &mut app.nav);
+                    }
+                }
+                if app.audition.is_active() {
+                    out.merge(app.stop_audition());
+                }
+            }
             let next = match kind {
                 SheetKind::Settings => builders::build_settings_sheet(
                     tab,
                     &app.config,
                     &app.midi,
+                    app.doc.project(),
                     app.host_io.as_ref(),
                 ),
-                SheetKind::Devices => {
-                    builders::build_devices_sheet(tab, &app.config, &app.midi, app.host_io.as_ref())
-                }
+                SheetKind::Devices => builders::build_devices_sheet(
+                    tab,
+                    &app.config,
+                    &app.midi,
+                    app.doc.project(),
+                    app.host_io.as_ref(),
+                ),
                 SheetKind::Browser { target_sampler } => catalogs::build_browser_sheet(
                     tab,
                     target_sampler,
@@ -59,22 +75,120 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                 }
             };
             app.modals.open_sheet(next);
-            app.empty_outcome()
+            out
         }
         SheetStepOutcome::HotApplyForm { field, control } => {
             app.modals.open_sheet(sheet);
             apply_sheet_form_change(app, field, control)
         }
-        SheetStepOutcome::AuditionSample(path) => {
+        SheetStepOutcome::DeleteFormRow(FormFieldId::MidiBinding(id)) => {
+            let out = app.run_or_banner(Action::UnbindMidi { id });
+            let mut rebuilt = match kind {
+                SheetKind::Settings => builders::build_settings_sheet(
+                    active_tab,
+                    &app.config,
+                    &app.midi,
+                    app.doc.project(),
+                    app.host_io.as_ref(),
+                ),
+                SheetKind::Devices => builders::build_devices_sheet(
+                    active_tab,
+                    &app.config,
+                    &app.midi,
+                    app.doc.project(),
+                    app.host_io.as_ref(),
+                ),
+                _ => sheet,
+            };
+            if let SheetBody::TaggedForm { rows, focused, .. } = &mut rebuilt.body {
+                *focused = prev_focused.min(rows.len().saturating_sub(1));
+            }
+            app.modals.open_sheet(rebuilt);
+            out
+        }
+        SheetStepOutcome::DeleteFormRow(_) => {
             app.modals.open_sheet(sheet);
-            if let Ok(sample) = app.host_io.load_sample_file(&path, None) {
+            app.empty_outcome()
+        }
+        SheetStepOutcome::PreviewItem(payload) => {
+            app.modals.open_sheet(sheet);
+            apply_browser_preview(app, payload)
+        }
+        SheetStepOutcome::StopPreview => {
+            app.modals.open_sheet(sheet);
+            stop_browser_preview(app)
+        }
+        SheetStepOutcome::ActivateItem(payload) => {
+            let mut out = app.empty_outcome();
+            if let Some(mut session) = app.preview.take() {
+                session.restore_baseline(&mut app.doc, &mut app.nav);
+                if app.audition.is_active() {
+                    out.merge(app.stop_audition());
+                }
+            }
+            out.merge(activate_sheet_payload(app, kind, payload));
+            out
+        }
+    }
+}
+
+fn stop_browser_preview(app: &mut App) -> AppOutcome {
+    if let Some(session) = app.preview.as_mut() {
+        if session.is_preset_preview_active() {
+            session.restore_baseline(&mut app.doc, &mut app.nav);
+        }
+    }
+    if app.audition.is_active() {
+        app.stop_audition()
+    } else {
+        app.empty_outcome()
+    }
+}
+
+fn apply_browser_preview(app: &mut App, payload: FilterItemPayload) -> AppOutcome {
+    match payload {
+        FilterItemPayload::SamplePath { label, path } => {
+            if let Some(session) = app.preview.as_mut() {
+                if session.is_preset_preview_active() {
+                    session.restore_baseline(&mut app.doc, &mut app.nav);
+                }
+                session.set_active(ActivePreviewKind::Sample {
+                    label: label.clone(),
+                    path: path.clone(),
+                });
+            }
+            if let Ok(sample) = app.host_io.load_sample_file(&path, Some(label)) {
                 app.start_audition(AuditionCommand::Sample(SamplePreview::full(sample)))
             } else {
                 app.empty_outcome()
             }
         }
-        SheetStepOutcome::ActivateItem(payload) => activate_sheet_payload(app, kind, payload),
+        FilterItemPayload::SubgraphPreset(preset) => {
+            if let Some(session) = app.preview.as_mut() {
+                session.restore_baseline(&mut app.doc, &mut app.nav);
+            }
+            let name = preset.name.clone();
+            let attach_to = infer_sheet_preset_attach_target(app, &preset);
+            let mut out = app.run_or_banner(Action::InsertPreset { preset, attach_to });
+            let preview_node = out.created_node;
+            if let Some(session) = app.preview.as_mut() {
+                session.set_active(ActivePreviewKind::Preset { name, preview_node });
+            }
+            if let Some(nid) = preview_node {
+                out.merge(app.start_audition(AuditionCommand::Node(nid)));
+            }
+            out
+        }
+        _ => app.empty_outcome(),
     }
+}
+
+fn parse_directory_list(raw: &str) -> Vec<String> {
+    raw.split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn apply_sheet_form_change(app: &mut App, field: FormFieldId, control: FormControl) -> AppOutcome {
@@ -86,7 +200,9 @@ fn apply_sheet_form_change(app: &mut App, field: FormFieldId, control: FormContr
         | FormFieldId::DefaultBpm
         | FormFieldId::DefaultRootMidi
         | FormFieldId::DefaultScale
-        | FormFieldId::AutoRecordTakes => apply_ui_or_defaults_field(app, field, control),
+        | FormFieldId::AutoRecordTakes
+        | FormFieldId::SampleDirs
+        | FormFieldId::PresetDirs => apply_ui_or_defaults_field(app, field, control),
         FormFieldId::OutputDevice
         | FormFieldId::SampleRate
         | FormFieldId::BufferSize
@@ -95,7 +211,7 @@ fn apply_sheet_form_change(app: &mut App, field: FormFieldId, control: FormContr
         | FormFieldId::InputMonitor
         | FormFieldId::LatencyTrim
         | FormFieldId::TriggerTestTone => apply_audio_field(app, field, control),
-        _ => apply_midi_or_macro_field(app, field, control),
+        _ => apply_midi_field(app, field, control),
     }
 }
 
@@ -133,6 +249,12 @@ fn apply_ui_or_defaults_field(
             }
         }
         (FormFieldId::AutoRecordTakes, FormControl::Toggle(v)) => app.config.auto_record_takes = v,
+        (FormFieldId::SampleDirs, FormControl::TextPath { text }) => {
+            app.config.sample_dirs = parse_directory_list(&text);
+        }
+        (FormFieldId::PresetDirs, FormControl::TextPath { text }) => {
+            app.config.preset_dirs = parse_directory_list(&text);
+        }
         _ => {}
     }
     let _ = app.host_io.save_user_config(&app.config);
@@ -240,11 +362,7 @@ fn apply_audio_field(app: &mut App, field: FormFieldId, control: FormControl) ->
     }
 }
 
-fn apply_midi_or_macro_field(
-    app: &mut App,
-    field: FormFieldId,
-    control: FormControl,
-) -> AppOutcome {
+fn apply_midi_field(app: &mut App, field: FormFieldId, control: FormControl) -> AppOutcome {
     match (field, control) {
         (FormFieldId::MidiInPort, FormControl::PopupList { options, selected }) => {
             app.config.midi_in_port = (selected > 0)
@@ -302,21 +420,6 @@ fn apply_midi_or_macro_field(
             let _ = app.host_io.save_user_config(&app.config);
             app.empty_outcome()
         }
-        (FormFieldId::MacroValue(nid), FormControl::ContinuousBar { norm, .. }) => app
-            .run_or_banner(Action::SetParam {
-                target: ParamTarget::node(nid, MacroSpec::PARAM_VALUE),
-                value: ParamValueInput::Norm(norm),
-            }),
-        (FormFieldId::CreateMacro, _) => {
-            let out = app.run_or_banner(Action::CreateNode {
-                name: "Macro".into(),
-                body: NodeBody::Macro(MacroSpec::default()),
-                group: None,
-            });
-            app.modals
-                .open_sheet(catalogs::build_macros_sheet(app.doc.project()));
-            out
-        }
         _ => app.empty_outcome(),
     }
 }
@@ -345,19 +448,42 @@ fn activate_sheet_payload(
                     path: label,
                 })
             } else {
-                let mut out = app.run_or_banner(Action::CreateNode {
-                    name: "Sampler".into(),
-                    body: NodeBody::Sampler(cadence_core::rack::SamplerModule::default()),
-                    group: None,
-                });
-                if let Some(nid) = out.created_node {
-                    out.merge(app.run_or_banner(Action::LoadSample {
-                        node: nid,
-                        path: label,
-                    }));
-                    app.nav.commit_node(nid, app.doc.project());
+                let sample_opt = app.load_sample_via_host(&label).ok();
+                match app
+                    .doc
+                    .commit("Create Sampler & Load Sample", None, |p, samples| {
+                        let mut sm = cadence_core::rack::SamplerModule {
+                            path: Some(label.clone()),
+                            ..cadence_core::rack::SamplerModule::default()
+                        };
+                        if let Some(sample) = &sample_opt {
+                            sm.sample_start = 0;
+                            sm.sample_end = sample.frames;
+                            sm.root_midi = sample.meta.root_midi;
+                            sm.loop_mode = sample.meta.loop_mode;
+                            sm.loop_start = sample.meta.loop_start;
+                            sm.loop_end = sample.meta.loop_end;
+                            sm.slices = sample.meta.slices.clone();
+                        }
+                        let nid = p.graph.insert_node("Sampler", NodeBody::Sampler(sm))?;
+                        if let Some(sample) = sample_opt {
+                            samples.insert(nid, sample);
+                        }
+                        Ok(nid)
+                    }) {
+                    Ok(nid) => {
+                        app.nav.commit_node(nid, app.doc.project());
+                        let mut out = app.empty_outcome();
+                        out.created_node = Some(nid);
+                        out.samples_changed = true;
+                        out.non_param_mutation = true;
+                        out
+                    }
+                    Err(err) => {
+                        app.status = Some(format!("{err:#}"));
+                        app.empty_outcome()
+                    }
                 }
-                out
             }
         }
         FilterItemPayload::SubgraphPreset(preset) => {
@@ -394,15 +520,11 @@ fn activate_sheet_payload(
             }
             other => app.run_or_banner(other),
         },
-        FilterItemPayload::FilePrompt(kind) => {
-            let cmd = match kind {
-                FilePromptKind::OpenProject => HostCommand::PromptOpenProject,
-                FilePromptKind::SaveProjectAs => HostCommand::PromptSaveProjectAs,
-                FilePromptKind::SaveBundleFolder => HostCommand::PromptPickFolder,
-                FilePromptKind::ExportWav { stems } => HostCommand::PromptExportWav { stems },
-                FilePromptKind::ImportExternal => HostCommand::PromptImportExternal,
-            };
-            app.outcome_with_commands(vec![cmd])
+        FilterItemPayload::FilePrompt(prompt) => {
+            app.outcome_with_commands(vec![commands::file_prompt_command(prompt)])
+        }
+        FilterItemPayload::TakeEntry(entry) => {
+            app.request_destructive(ConfirmAction::LoadTake { path: entry.path })
         }
         FilterItemPayload::Command(intent) => commands::execute_command_intent(app, intent),
         FilterItemPayload::HelpEntry { .. } => app.empty_outcome(),

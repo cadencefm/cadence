@@ -11,7 +11,7 @@ use crate::widgets::primitives::{
 use cadence_app::view::prelude::{SignalKind, ThemeId};
 use cadence_app::view::{
     AudioDiagCard, HelpDocCard, MidiMonitorCard, SamplePreviewCard, SheetPreviewView,
-    SubgraphPreviewCard, ThemePreviewCard,
+    SubgraphPreviewCard, TakeJournalCard, ThemePreviewCard,
 };
 
 /// Render the active [`SheetPreviewView`] card inside `rect`.
@@ -28,6 +28,7 @@ pub fn draw_sheet_preview(
         SheetPreviewView::MidiMonitor(card) => draw_midi_monitor_preview(dl, rect, card, theme),
         SheetPreviewView::ThemePreview(card) => draw_theme_preview(dl, rect, card, theme),
         SheetPreviewView::HelpDoc(card) => draw_help_doc_preview(dl, rect, card, theme),
+        SheetPreviewView::TakeJournal(card) => draw_take_journal_preview(dl, rect, card, theme),
     }
 }
 
@@ -485,6 +486,8 @@ fn draw_theme_preview(dl: &mut DisplayList, rect: Rect, card: &ThemePreviewCard,
         ),
         ("Default Tempo", format!("{:.1} BPM", card.default_bpm)),
         ("Default Scale", card.default_scale.clone()),
+        ("Sample Dirs", card.sample_dirs_label.clone()),
+        ("Preset Dirs", card.preset_dirs_label.clone()),
     ];
     draw_kv_rows(dl, meta_card.inset(12.0, 8.0), &specs, theme);
 }
@@ -523,7 +526,12 @@ fn draw_help_doc_preview(dl: &mut DisplayList, rect: Rect, card: &HelpDocCard, t
         theme,
     );
 
-    let desc_rect = Rect::new(inner.x, inner.y + 38.0, inner.w, (inner.h - 42.0).max(20.0));
+    let desc_rect = Rect::new(
+        inner.x,
+        inner.y + 40.0,
+        inner.w,
+        (inner.h - 44.0).clamp(24.0, 96.0),
+    );
     dl.text(
         desc_rect,
         card.summary.clone(),
@@ -532,6 +540,102 @@ fn draw_help_doc_preview(dl: &mut DisplayList, rect: Rect, card: &HelpDocCard, t
         theme.text.primary,
         TextAlign::Left,
     );
+}
+
+fn draw_take_journal_preview(
+    dl: &mut DisplayList,
+    rect: Rect,
+    card: &TakeJournalCard,
+    theme: &Theme,
+) {
+    draw_mono_text(
+        dl,
+        Rect::new(rect.x, rect.y, rect.w, 22.0),
+        &format!("TAKE JOURNAL · {}", card.title),
+        theme.font.body,
+        true,
+        theme.text.primary,
+        TextAlign::Left,
+        theme,
+    );
+
+    let meta_h = 152.0_f32.min((rect.h - 36.0).max(80.0));
+    let meta_rect = Rect::new(rect.x, rect.y + 28.0, rect.w, meta_h);
+    draw_card_frame(dl, meta_rect, CardFrameSpec::elevated(theme), theme);
+    let specs = [
+        ("Take File", card.name.clone()),
+        (
+            "Span",
+            format!(
+                "step {} -> {} ({} bars)",
+                card.start_step, card.end_step, card.bars
+            ),
+        ),
+        ("Events", format!("{} recorded", card.event_count)),
+        ("Tempo", card.bpm_label.clone()),
+        ("Size", card.size_label.clone()),
+        (
+            "Action",
+            if card.empty_state {
+                "Enable Auto-Record in g,".into()
+            } else {
+                "Enter -> Replay Take".into()
+            },
+        ),
+    ];
+    draw_kv_rows(dl, meta_rect.inset(12.0, 8.0), &specs, theme);
+
+    let log_y = meta_rect.bottom() + 10.0;
+    let log_rect = Rect::new(rect.x, log_y, rect.w, (rect.bottom() - log_y).max(0.0));
+    if log_rect.h < 32.0 {
+        return;
+    }
+    draw_card_frame(dl, log_rect, CardFrameSpec::elevated(theme), theme);
+    let inner = log_rect.inset(12.0, 8.0);
+    draw_mono_text(
+        dl,
+        Rect::new(inner.x, inner.y, inner.w, 18.0),
+        "RECORDED PERFORMANCE EVENTS",
+        theme.font.small,
+        true,
+        theme.accent.modulation,
+        TextAlign::Left,
+        theme,
+    );
+    let mut ly = inner.y + 22.0;
+    if card.event_highlights.is_empty() {
+        draw_mono_text(
+            dl,
+            Rect::new(inner.x, ly, inner.w, 22.0),
+            if card.empty_state {
+                &card.path
+            } else {
+                "Baseline project snapshot (0 live performance events)."
+            },
+            theme.font.small,
+            false,
+            theme.text.muted,
+            TextAlign::Left,
+            theme,
+        );
+    } else {
+        for line in &card.event_highlights {
+            if ly + 18.0 > inner.bottom() {
+                break;
+            }
+            draw_mono_text(
+                dl,
+                Rect::new(inner.x, ly, inner.w, 17.0),
+                line,
+                theme.font.small,
+                false,
+                theme.text.secondary,
+                TextAlign::Left,
+                theme,
+            );
+            ly += 18.0;
+        }
+    }
 }
 
 fn draw_kv_rows(dl: &mut DisplayList, rect: Rect, rows: &[(&str, String)], theme: &Theme) {

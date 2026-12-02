@@ -6,7 +6,7 @@
 //! - [`ResponsePlot`]: analytical DSP curve canvas with grid, shaded fill, overlay curve, and handles
 //! - [`ControlRow`]: unified tagged parameter/control row with bipolar tick and modulation indicator
 
-use crate::display::{build_curve_pts, centered_window_start, DisplayList, Rect, TextAlign};
+use crate::display::{build_curve_pts, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_meter_bar, draw_mono_text, draw_norm_gauge, draw_pill, draw_safe_tag, measure_pill_width,
@@ -668,7 +668,57 @@ pub struct ControlRow<'a> {
     pub kind: ControlRowKind<'a>,
 }
 
+const CHOICE_PILL_H: f32 = 22.0;
+const CHOICE_PILL_GAP: f32 = 4.0;
+
+/// Deterministically pack `options` into crisp horizontal pill rows inside `avail_w`
+/// without clipping or overflowing (used for `SegmentedChoice` with >3 options).
+fn pack_choice_pills(
+    options: &[String],
+    avail_w: f32,
+    theme: &Theme,
+) -> (Vec<(usize, f32, f32, f32)>, usize) {
+    let max_w = avail_w.max(24.0);
+    let mut style = PillStyle::subtle(theme);
+    style.pad_x = 7.0;
+    let mut placed = Vec::with_capacity(options.len());
+    let mut row = 0_usize;
+    let mut x = 0.0_f32;
+    for (idx, opt) in options.iter().enumerate() {
+        let w = measure_pill_width(opt, style, theme).clamp(28.0, max_w);
+        if x > 0.0 && x + w > max_w + 0.5 {
+            row += 1;
+            x = 0.0;
+        }
+        placed.push((idx, x, row as f32 * (CHOICE_PILL_H + CHOICE_PILL_GAP), w));
+        x += w + CHOICE_PILL_GAP;
+    }
+    (placed, row + 1)
+}
+
 impl<'a> ControlRow<'a> {
+    /// Compute the exact control-region width inside a row of width `total_w`.
+    fn control_width_for(&self, total_w: f32) -> f32 {
+        let tag_space = if self.tag.is_some() { 30.0 } else { 0.0 };
+        let label_w = (total_w * 0.26).clamp(84.0, 124.0);
+        (total_w - 8.0 - tag_space - label_w - 8.0 - 8.0).max(24.0)
+    }
+
+    /// Preferred vertical row height in logical pixels so multi-option `SegmentedChoice` rows
+    /// wrap cleanly onto 2+ pill lines without clipping or overlapping.
+    pub fn preferred_height(&self, total_w: f32, theme: &Theme) -> f32 {
+        match &self.kind {
+            ControlRowKind::Choice { options, .. } if options.len() > 3 => {
+                let ctrl_w = self.control_width_for(total_w);
+                let (_, lines) = pack_choice_pills(options, ctrl_w, theme);
+                let ctrl_h = lines as f32 * CHOICE_PILL_H
+                    + (lines.saturating_sub(1) as f32) * CHOICE_PILL_GAP;
+                (ctrl_h + 12.0).max(36.0)
+            }
+            _ => 36.0,
+        }
+    }
+
     pub fn draw(&self, dl: &mut DisplayList, rect: Rect, theme: &Theme) {
         if rect.is_empty() {
             return;
@@ -696,10 +746,11 @@ impl<'a> ControlRow<'a> {
             dl.rounded(rect, bg, theme.radii.pill);
         }
 
+        let header_h = rect.h.min(36.0);
         let mut lx = rect.x + 8.0;
         if let Some(tag) = self.tag {
-            let tag_h = (rect.h - 14.0).clamp(16.0, 20.0);
-            let tag_y = rect.y + (rect.h - tag_h) * 0.5;
+            let tag_h = (header_h - 14.0).clamp(16.0, 20.0);
+            let tag_y = rect.y + (header_h - tag_h) * 0.5;
             let tag_w = draw_safe_tag(
                 dl,
                 lx,
@@ -716,7 +767,7 @@ impl<'a> ControlRow<'a> {
         let label_w = (rect.w * 0.26).clamp(84.0, 124.0);
         draw_mono_text(
             dl,
-            Rect::new(lx, rect.y, label_w, rect.h),
+            Rect::new(lx, rect.y, label_w, header_h),
             self.label,
             theme.font.body,
             self.focused || self.selected,
@@ -764,31 +815,49 @@ impl<'a> ControlRow<'a> {
                 if options.is_empty() {
                     return;
                 }
-                let max_vis = options.len().min(3);
-                let win_start = centered_window_start(*selected, options.len(), max_vis);
-                let gap = 4.0;
-                let seg_w = ((ctrl_rect.w - gap * (max_vis.saturating_sub(1) as f32))
-                    / max_vis as f32)
-                    .max(24.0);
-                for (i, opt) in options.iter().skip(win_start).take(max_vis).enumerate() {
-                    let is_sel = win_start + i == *selected;
-                    let st = if is_sel {
-                        PillStyle::badge(theme.accent.focus, theme)
-                    } else {
-                        PillStyle::subtle(theme)
-                    };
-                    draw_pill(
-                        dl,
-                        Rect::new(
-                            ctrl_rect.x + i as f32 * (seg_w + gap),
-                            ctrl_rect.y,
-                            seg_w,
-                            ctrl_rect.h,
-                        ),
-                        opt,
-                        st,
-                        theme,
-                    );
+                if options.len() <= 3 {
+                    let gap = CHOICE_PILL_GAP;
+                    let seg_w = ((ctrl_rect.w - gap * (options.len().saturating_sub(1) as f32))
+                        / options.len() as f32)
+                        .max(24.0);
+                    for (i, opt) in options.iter().enumerate() {
+                        let is_sel = i == *selected;
+                        let st = if is_sel {
+                            PillStyle::badge(theme.accent.focus, theme)
+                        } else {
+                            PillStyle::subtle(theme)
+                        };
+                        draw_pill(
+                            dl,
+                            Rect::new(
+                                ctrl_rect.x + i as f32 * (seg_w + gap),
+                                ctrl_rect.y,
+                                seg_w,
+                                ctrl_rect.h,
+                            ),
+                            opt,
+                            st,
+                            theme,
+                        );
+                    }
+                } else {
+                    let (placed, _) = pack_choice_pills(options, ctrl_rect.w, theme);
+                    for (idx, px, py, pw) in placed {
+                        let is_sel = idx == *selected;
+                        let mut st = if is_sel {
+                            PillStyle::badge(theme.accent.focus, theme)
+                        } else {
+                            PillStyle::subtle(theme)
+                        };
+                        st.pad_x = 7.0;
+                        let pill_rect = Rect::new(
+                            ctrl_rect.x + px,
+                            ctrl_rect.y + py,
+                            pw.min((ctrl_rect.w - px).max(16.0)),
+                            CHOICE_PILL_H.min((ctrl_rect.bottom() - (ctrl_rect.y + py)).max(12.0)),
+                        );
+                        draw_pill(dl, pill_rect, &options[idx], st, theme);
+                    }
                 }
             }
             ControlRowKind::Bar {

@@ -1,8 +1,9 @@
 //! Pure in-memory [`HostIo`] implementation (`MemoryHostIo`) for hermetic tests.
 
 use super::{
-    preset_search_roots, scan_preset_dir, AssetRootKind, GraphBundleReport, HostIo,
-    SampleCatalogEntry, SubgraphPresetEntry, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE,
+    discover_takes_via_io, preset_search_roots, scan_preset_dir, AssetRootKind, GraphBundleReport,
+    HostIo, SampleCatalogEntry, SubgraphPresetEntry, TakeCatalogEntry, BUNDLE_EXTENSION,
+    BUNDLE_PROJECT_FILE,
 };
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::config::UserConfig;
@@ -92,6 +93,11 @@ impl MemoryHostIo {
             .expect("MemoryHostIo lock")
             .presets
             .push(entry);
+    }
+
+    pub fn insert_take(&self, path: impl AsRef<Path>, take: &cadence_core::take::Take) {
+        let bytes = take.to_jsonl_bytes().expect("valid Take serialization");
+        self.insert_file(path, bytes);
     }
 
     pub fn insert_external_fixture(&self, path: impl AsRef<Path>, project: Project) {
@@ -349,6 +355,30 @@ impl HostIo for MemoryHostIo {
             scan_preset_dir(self, &dir, root_kind, &mut visited_dirs, &mut out);
         }
         out
+    }
+    fn discover_takes(&self, project_path: Option<&Path>) -> Vec<TakeCatalogEntry> {
+        let mut entries = discover_takes_via_io(self, project_path);
+        let seen: BTreeSet<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let mut extra: Vec<(PathBuf, Vec<u8>)> = fs
+            .files
+            .iter()
+            .filter(|(p, _)| {
+                !seen.contains(*p)
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".take.jsonl"))
+            })
+            .map(|(p, b)| (p.clone(), b.clone()))
+            .collect();
+        extra.sort_by(|a, b| b.0.cmp(&a.0));
+        drop(fs);
+        for (path, bytes) in extra {
+            if let Ok(take) = cadence_core::take::Take::from_jsonl_bytes(&bytes, true) {
+                entries.push(TakeCatalogEntry::from_take(path, &take, bytes.len() as u64));
+            }
+        }
+        entries
     }
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         let fs = self.state.read().expect("MemoryHostIo lock");

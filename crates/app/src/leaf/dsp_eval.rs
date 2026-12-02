@@ -17,25 +17,12 @@ use cadence_core::dsp::{
 };
 use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{
-    InPort, NodeBody, NodeId, ParamTarget, Project, SignalKind, UpdatePolicy, ValueScale,
+    InPort, NodeBody, NodeId, ParamTarget, Project, SignalKind, UpdatePolicy,
 };
 use cadence_core::mixer::{DelayMode, DrivePatch};
 use cadence_core::rack::{FilterMode, LfoShape, NoiseColor};
 
 const DEFAULT_PLOT_SR: f64 = 48_000.0;
-
-#[inline]
-fn scale_is_bipolar(scale: ValueScale) -> bool {
-    match scale {
-        ValueScale::Percent { bipolar } => bipolar,
-        ValueScale::Linear { min, max, .. } => min < 0.0 && max > 0.0 && (min + max).abs() < 1e-3,
-        ValueScale::DbLinear { min_db, max_db, .. } => {
-            min_db < 0.0 && max_db > 0.0 && (min_db + max_db).abs() < 1e-3
-        }
-        ValueScale::Semitones { min, max } => min < 0 && max > 0 && min == -max,
-        _ => false,
-    }
-}
 
 /// Evaluate the live-modulated effective [`NodeBody`] for `node_id` under `eval_ctx`.
 pub fn resolve_effective_body(
@@ -389,7 +376,7 @@ pub fn build_dsp_plot_view(
                 base_norm: base,
                 effective_norm: eff,
                 default_norm: spec.default_norm,
-                bipolar: scale_is_bipolar(spec.scale),
+                bipolar: spec.scale.is_bipolar(),
                 modulated: (eff - base).abs() > 1e-3,
                 selected: i == sel_idx,
             }

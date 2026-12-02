@@ -204,6 +204,11 @@ fn execute_radial_effect(
             app.nav.focus_pane = FocusPane::Drawer;
             app.empty_outcome()
         }
+        RadialEffect::OpenMacroStrip => {
+            app.leaf.open_macro_strip();
+            app.nav.focus_pane = FocusPane::Drawer;
+            app.empty_outcome()
+        }
         RadialEffect::ToggleJamHud => {
             let cmds = app.jam.toggle();
             app.outcome_with_commands(cmds)
@@ -622,7 +627,7 @@ fn execute_radial_effect(
     }
 }
 
-fn collect_group_wrap_members(app: &App, scope: &GroupScope) -> BTreeSet<NodeId> {
+pub(crate) fn collect_group_wrap_members(app: &App, scope: &GroupScope) -> BTreeSet<NodeId> {
     let seed = app.nav.focus.as_node().unwrap_or(app.nav.center_id);
     let mut members = BTreeSet::new();
     let is_voice_scope = matches!(scope, GroupScope::Poly { .. });

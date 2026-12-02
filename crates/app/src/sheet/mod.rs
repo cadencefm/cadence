@@ -1,12 +1,16 @@
-//! Composable Dual-Pane Floating `Sheet` modal engine (`docs/spec/workspace-and-interaction.md` §6):
-//! `55%` `SheetBody::{TaggedForm, FilterList}` + `45%` live `SheetPreview`.
+//! Composable Dual-Pane Floating `Sheet` modal engine (`docs/spec/workspace-and-interaction.md` §7):
+//! `55%` `SheetBody::{TaggedForm, FilterList}` + `45%` live `SheetPreview`, Modal Filter Law,
+//! centralized `Ctrl`/`Alt` modifier guard, and non-destructive `PreviewSession`.
 
 pub mod builders;
 pub mod catalogs;
+pub mod preview;
+
+pub use preview::{ActivePreviewKind, PreviewSession};
 
 use crate::action::Action;
 use crate::commands::CommandIntent;
-use crate::host_io::AssetRootKind;
+use crate::host_io::{AssetRootKind, TakeCatalogEntry};
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::graph::{NodeId, SafeTag, SubgraphPreset, ValueScale};
 use std::path::PathBuf;
@@ -18,7 +22,7 @@ pub enum SheetKind {
     Devices,
     Browser { target_sampler: Option<NodeId> },
     FileHub,
-    Macros,
+    TakeJournal,
     CommandPalette,
     Help,
 }
@@ -44,12 +48,13 @@ pub enum FormFieldId {
     MidiEncoderMode,
     MidiPickup,
     MidiPadMode,
+    MidiBinding(u64),
     DefaultBpm,
     DefaultRootMidi,
     DefaultScale,
     AutoRecordTakes,
-    MacroValue(NodeId),
-    CreateMacro,
+    SampleDirs,
+    PresetDirs,
 }
 
 /// Interactive control widget backing one `FormRow` inside `SheetBody::TaggedForm`.
@@ -96,13 +101,19 @@ impl FormRow {
                 .cloned()
                 .unwrap_or_else(|| "-".into()),
             FormControl::ContinuousBar { norm, scale, .. } => scale.format(*norm),
-            FormControl::TextPath { text } => text.clone(),
+            FormControl::TextPath { text } => {
+                if text.is_empty() {
+                    "(none)".into()
+                } else {
+                    text.clone()
+                }
+            }
             FormControl::Trigger { action_label } => action_label.clone(),
         }
     }
 }
 
-/// Native OS file dialog action requested from the File Hub sheet.
+/// Native OS file dialog action requested from the File Hub sheet or Action Palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilePromptKind {
     OpenProject,
@@ -122,6 +133,7 @@ pub enum FilterItemPayload {
     SubgraphPreset(SubgraphPreset),
     FileAction(Action),
     FilePrompt(FilePromptKind),
+    TakeEntry(TakeCatalogEntry),
     Command(CommandIntent),
     HelpEntry {
         chord: String,
@@ -169,8 +181,10 @@ pub enum SheetStepOutcome {
         field: FormFieldId,
         control: FormControl,
     },
+    DeleteFormRow(FormFieldId),
     ActivateItem(FilterItemPayload),
-    AuditionSample(PathBuf),
+    PreviewItem(FilterItemPayload),
+    StopPreview,
 }
 
 /// Active floating Dual-Pane `Sheet` modal session.
@@ -246,13 +260,24 @@ impl SheetSession {
 
     /// Route one [`KeyEvent`] inside the open floating `Sheet`.
     pub fn handle_key(&mut self, key: KeyEvent) -> SheetStepOutcome {
-        // Inline `TextPath` edit inside `TaggedForm`.
+        // Inline `TextPath` edit inside `TaggedForm` with centralized `Ctrl`/`Alt` modifier guard.
         if let SheetBody::TaggedForm {
             rows,
             focused,
             text_edit: Some(buf),
         } = &mut self.body
         {
+            if key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('u' | 'U'))
+                {
+                    buf.clear();
+                }
+                return SheetStepOutcome::Consumed;
+            }
             match key.code {
                 KeyCode::Esc => {
                     if let SheetBody::TaggedForm { text_edit, .. } = &mut self.body {
@@ -286,11 +311,14 @@ impl SheetSession {
             }
         }
 
+        // Modal Filter Law `Esc` transitions:
+        // - Query-focused: Action Palette closes immediately if query is empty, else drops to List-Focused;
+        //   Browsers/Reference drop from Query-Focused back to List-Focused.
+        // - List-focused / TaggedForm: closes the sheet.
         if key.code == KeyCode::Esc {
             if let SheetBody::FilterList {
                 query,
                 query_focused,
-                selected,
                 ..
             } = &mut self.body
             {
@@ -301,42 +329,71 @@ impl SheetSession {
                     *query_focused = false;
                     return SheetStepOutcome::Consumed;
                 }
-                if !query.is_empty() {
-                    query.clear();
-                    *selected = 0;
-                    return SheetStepOutcome::Consumed;
-                }
             }
             return SheetStepOutcome::Close;
         }
 
-        // Category tab switching: `H / L` (`Shift+Left / Shift+Right`), or `1..9` when not typing in query.
-        if !self.tabs.is_empty() {
-            let len = self.tabs.len();
-            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-            let typing_query = matches!(
-                &self.body,
-                SheetBody::FilterList {
-                    query_focused: true,
-                    ..
+        // Category tab / scope switching: `H / L` (`Shift+Left / Shift+Right`), or `1..9` when not typing in query.
+        let typing_query = matches!(
+            &self.body,
+            SheetBody::FilterList {
+                query_focused: true,
+                ..
+            }
+        );
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        if !ctrl {
+            if self.tabs.len() > 1 {
+                let len = self.tabs.len();
+                match (key.code, shift) {
+                    (KeyCode::Char('H'), _) | (KeyCode::Left, true) if !typing_query => {
+                        return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
+                    }
+                    (KeyCode::Char('L'), _) | (KeyCode::Right, true) if !typing_query => {
+                        return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
+                    }
+                    (KeyCode::Char(d @ '1'..='9'), _) if !typing_query || alt => {
+                        let idx = (d as usize) - ('1' as usize);
+                        if idx < len {
+                            return SheetStepOutcome::SwitchTab(idx);
+                        }
+                    }
+                    _ => {}
                 }
-            );
-            match (key.code, shift) {
-                (KeyCode::Char('H'), _) | (KeyCode::Left, true) if !typing_query => {
-                    return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
-                }
-                (KeyCode::Char('L'), _) | (KeyCode::Right, true) if !typing_query => {
-                    return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
-                }
-                (KeyCode::Char(d @ '1'..='9'), _)
-                    if len > 1 && (!typing_query || key.modifiers.contains(KeyModifiers::ALT)) =>
-                {
-                    let idx = (d as usize) - ('1' as usize);
-                    if idx < len {
-                        return SheetStepOutcome::SwitchTab(idx);
+            } else if let SheetBody::FilterList {
+                scopes,
+                active_scope,
+                selected,
+                ..
+            } = &mut self.body
+            {
+                let slen = scopes.len();
+                if slen > 1 {
+                    match (key.code, shift) {
+                        (KeyCode::Char('H'), _) | (KeyCode::Left, true) if !typing_query => {
+                            *active_scope = (*active_scope + slen - 1) % slen;
+                            *selected = 0;
+                            return SheetStepOutcome::Consumed;
+                        }
+                        (KeyCode::Char('L'), _) | (KeyCode::Right, true) if !typing_query => {
+                            *active_scope = (*active_scope + 1) % slen;
+                            *selected = 0;
+                            return SheetStepOutcome::Consumed;
+                        }
+                        (KeyCode::Char(d @ '1'..='9'), _) if !typing_query || alt => {
+                            let idx = (d as usize) - ('1' as usize);
+                            if idx < slen {
+                                *active_scope = idx;
+                                *selected = 0;
+                                return SheetStepOutcome::Consumed;
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                _ => {}
             }
         }
 
@@ -350,6 +407,16 @@ impl SheetSession {
                     return SheetStepOutcome::Consumed;
                 }
                 *focused = (*focused).min(rows.len() - 1);
+
+                // Delete focused MIDI binding via `d`, `x`, or `Backspace`.
+                if matches!(rows[*focused].field, FormFieldId::MidiBinding(_))
+                    && matches!(key.code, KeyCode::Char('d' | 'x') | KeyCode::Backspace)
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                {
+                    return SheetStepOutcome::DeleteFormRow(rows[*focused].field);
+                }
 
                 // `j / k` (`Down / Up`) row walk.
                 match key.code {
@@ -379,7 +446,9 @@ impl SheetSession {
                         if let Some(tag) = SafeTag::from_char(ch) {
                             if let Some(idx) = rows.iter().position(|r| r.tag == tag) {
                                 *focused = idx;
-                                if matches!(rows[idx].control, FormControl::Trigger { .. }) {
+                                if matches!(rows[idx].control, FormControl::Trigger { .. })
+                                    && !matches!(rows[idx].field, FormFieldId::MidiBinding(_))
+                                {
                                     return SheetStepOutcome::HotApplyForm {
                                         field: rows[idx].field,
                                         control: rows[idx].control.clone(),
@@ -396,36 +465,36 @@ impl SheetSession {
         }
     }
 
+    fn preview_selected_item(&self) -> SheetStepOutcome {
+        if !matches!(self.kind, SheetKind::Browser { .. }) {
+            return SheetStepOutcome::Consumed;
+        }
+        match self.selected_filter_item().map(|i| &i.payload) {
+            Some(
+                payload @ (FilterItemPayload::SamplePath { .. }
+                | FilterItemPayload::SubgraphPreset(_)),
+            ) => SheetStepOutcome::PreviewItem(payload.clone()),
+            _ => SheetStepOutcome::Consumed,
+        }
+    }
+
     fn handle_filter_list_key(&mut self, key: KeyEvent) -> SheetStepOutcome {
-        // Centralized `Ctrl`/`Alt` modifier gate: never leak control/alt chords into the query box.
+        // Centralized `Ctrl`/`Alt` modifier gate: control/alt chords NEVER leak characters into `query`.
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 match key.code {
-                    KeyCode::Char('a' | 'A') => {
+                    KeyCode::Char('a' | 'A') if matches!(self.kind, SheetKind::Browser { .. }) => {
                         self.auto_audition = !self.auto_audition;
                         if self.auto_audition {
-                            if let Some(FilterItem {
-                                payload: FilterItemPayload::SamplePath { path, .. },
-                                ..
-                            }) = self.selected_filter_item()
-                            {
-                                return SheetStepOutcome::AuditionSample(path.clone());
-                            }
+                            return self.preview_selected_item();
                         }
-                        return SheetStepOutcome::Consumed;
+                        return SheetStepOutcome::StopPreview;
                     }
-                    KeyCode::Char(' ') => {
-                        if let Some(FilterItem {
-                            payload: FilterItemPayload::SamplePath { path, .. },
-                            ..
-                        }) = self.selected_filter_item()
-                        {
-                            return SheetStepOutcome::AuditionSample(path.clone());
-                        }
-                        return SheetStepOutcome::Consumed;
+                    KeyCode::Char(' ') if matches!(self.kind, SheetKind::Browser { .. }) => {
+                        return self.preview_selected_item();
                     }
                     KeyCode::Char('u' | 'U') => {
                         if let SheetBody::FilterList {
@@ -437,8 +506,8 @@ impl SheetSession {
                         }
                         return SheetStepOutcome::Consumed;
                     }
-                    KeyCode::Char('j' | 'n') => return self.move_filter_selection(1),
-                    KeyCode::Char('k' | 'p') => return self.move_filter_selection(-1),
+                    KeyCode::Char('j' | 'J' | 'n' | 'N') => return self.move_filter_selection(1),
+                    KeyCode::Char('k' | 'K' | 'p' | 'P') => return self.move_filter_selection(-1),
                     _ => {}
                 }
             }
@@ -456,7 +525,14 @@ impl SheetSession {
         match key.code {
             KeyCode::Down => self.move_filter_selection(1),
             KeyCode::Up => self.move_filter_selection(-1),
+            KeyCode::Left if !query_focused => self.step_tabs_or_scope(-1),
+            KeyCode::Right if !query_focused => self.step_tabs_or_scope(1),
             KeyCode::Tab => {
+                // Action Palette in Query-Focused mode uses `Tab` / `Shift+Tab` to move row selection
+                // without leaving the query box.
+                if self.kind == SheetKind::CommandPalette && query_focused {
+                    return self.move_filter_selection(1);
+                }
                 let single_scope = matches!(
                     &self.body,
                     SheetBody::FilterList { scopes, .. } if scopes.len() <= 1
@@ -464,21 +540,12 @@ impl SheetSession {
                 if single_scope && query_focused {
                     return self.move_filter_selection(1);
                 }
-                if let SheetBody::FilterList {
-                    scopes,
-                    active_scope,
-                    selected,
-                    ..
-                } = &mut self.body
-                {
-                    if !scopes.is_empty() {
-                        *active_scope = (*active_scope + 1) % scopes.len();
-                        *selected = 0;
-                    }
-                }
-                SheetStepOutcome::Consumed
+                self.cycle_scope(1)
             }
             KeyCode::BackTab => {
+                if self.kind == SheetKind::CommandPalette && query_focused {
+                    return self.move_filter_selection(-1);
+                }
                 let single_scope = matches!(
                     &self.body,
                     SheetBody::FilterList { scopes, .. } if scopes.len() <= 1
@@ -486,27 +553,17 @@ impl SheetSession {
                 if single_scope && query_focused {
                     return self.move_filter_selection(-1);
                 }
-                if let SheetBody::FilterList {
-                    scopes,
-                    active_scope,
-                    selected,
-                    ..
-                } = &mut self.body
-                {
-                    if !scopes.is_empty() {
-                        *active_scope = (*active_scope + scopes.len() - 1) % scopes.len();
-                        *selected = 0;
-                    }
-                }
-                SheetStepOutcome::Consumed
+                self.cycle_scope(-1)
             }
             KeyCode::Backspace => {
-                if let SheetBody::FilterList {
-                    query, selected, ..
-                } = &mut self.body
-                {
-                    query.pop();
-                    *selected = 0;
+                if query_focused {
+                    if let SheetBody::FilterList {
+                        query, selected, ..
+                    } = &mut self.body
+                    {
+                        query.pop();
+                        *selected = 0;
+                    }
                 }
                 SheetStepOutcome::Consumed
             }
@@ -521,14 +578,8 @@ impl SheetSession {
                     match c {
                         'j' => return self.move_filter_selection(1),
                         'k' => return self.move_filter_selection(-1),
-                        'h' if self.tabs.len() > 1 => {
-                            let len = self.tabs.len();
-                            return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
-                        }
-                        'l' if self.tabs.len() > 1 => {
-                            let len = self.tabs.len();
-                            return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
-                        }
+                        'h' => return self.step_tabs_or_scope(-1),
+                        'l' => return self.step_tabs_or_scope(1),
                         '/' => {
                             if let SheetBody::FilterList { query_focused, .. } = &mut self.body {
                                 *query_focused = true;
@@ -551,6 +602,32 @@ impl SheetSession {
         }
     }
 
+    fn step_tabs_or_scope(&mut self, delta: isize) -> SheetStepOutcome {
+        if self.tabs.len() > 1 {
+            let len = self.tabs.len() as isize;
+            let next = ((self.active_tab as isize) + delta).rem_euclid(len) as usize;
+            return SheetStepOutcome::SwitchTab(next);
+        }
+        self.cycle_scope(delta)
+    }
+
+    fn cycle_scope(&mut self, delta: isize) -> SheetStepOutcome {
+        if let SheetBody::FilterList {
+            scopes,
+            active_scope,
+            selected,
+            ..
+        } = &mut self.body
+        {
+            if scopes.len() > 1 {
+                let len = scopes.len() as isize;
+                *active_scope = ((*active_scope as isize) + delta).rem_euclid(len) as usize;
+                *selected = 0;
+            }
+        }
+        SheetStepOutcome::Consumed
+    }
+
     fn move_filter_selection(&mut self, delta: isize) -> SheetStepOutcome {
         let count = self.filtered_items().len();
         if count == 0 {
@@ -560,14 +637,8 @@ impl SheetSession {
             let cur = (*selected).min(count - 1) as isize;
             *selected = (cur + delta).rem_euclid(count as isize) as usize;
         }
-        if self.auto_audition {
-            if let Some(FilterItem {
-                payload: FilterItemPayload::SamplePath { path, .. },
-                ..
-            }) = self.selected_filter_item()
-            {
-                return SheetStepOutcome::AuditionSample(path.clone());
-            }
+        if self.auto_audition && matches!(self.kind, SheetKind::Browser { .. }) {
+            return self.preview_selected_item();
         }
         SheetStepOutcome::Consumed
     }
@@ -578,6 +649,9 @@ fn step_form_row(
     delta: i32,
     text_edit: &mut Option<String>,
 ) -> SheetStepOutcome {
+    if matches!(row.field, FormFieldId::MidiBinding(_)) {
+        return SheetStepOutcome::Consumed;
+    }
     match &mut row.control {
         FormControl::Toggle(v) => *v = delta > 0,
         FormControl::SegmentedChoice { options, selected }
@@ -603,6 +677,9 @@ fn step_form_row(
 }
 
 fn activate_form_row(row: &mut FormRow, text_edit: &mut Option<String>) -> SheetStepOutcome {
+    if matches!(row.field, FormFieldId::MidiBinding(_)) {
+        return SheetStepOutcome::Consumed;
+    }
     match &mut row.control {
         FormControl::Toggle(v) => *v = !*v,
         FormControl::SegmentedChoice { options, selected }

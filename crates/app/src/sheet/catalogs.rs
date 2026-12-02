@@ -1,15 +1,12 @@
-//! `FilterList` and Macros `SheetSession` builders (`Browser`, `Macros`, `FileHub`,
-//! non-Ex Action Palette, and derived categorized `Help`).
+//! `FilterList` `SheetSession` builders (`Browser`, `FileHub`, `TakeJournal`,
+//! non-Ex Action Palette, and categorized `Help`).
 
-use super::{
-    FilePromptKind, FilterItem, FilterItemPayload, FormControl, FormFieldId, FormRow, SheetBody,
-    SheetKind, SheetSession,
-};
+use super::{FilePromptKind, FilterItem, FilterItemPayload, SheetBody, SheetKind, SheetSession};
 use crate::action::Action;
 use crate::commands::{self, CommandCategory};
 use crate::host_io::HostIo;
 use cadence_core::config::UserConfig;
-use cadence_core::graph::{NodeBody, NodeId, Project, SafeTag, SafeTagAllocator, ValueScale};
+use cadence_core::graph::{NodeId, Project};
 use std::path::Path;
 
 fn is_native_project_path(path: &Path) -> bool {
@@ -24,7 +21,7 @@ fn is_native_project_path(path: &Path) -> bool {
             })
 }
 
-/// Build `g -> s` / `e -> b` Sample & Sub-Graph Preset Browser Sheet.
+/// Build `g -> s` / `e -> b` Sample & Sub-Graph Preset Browser Sheet (List-Focused).
 pub fn build_browser_sheet(
     active_tab: usize,
     target_sampler: Option<NodeId>,
@@ -84,53 +81,7 @@ pub fn build_browser_sheet(
     }
 }
 
-/// Build `g -> m` Macros Overview Sheet (`TaggedForm` of all project `Macro` nodes).
-pub fn build_macros_sheet(project: &Project) -> SheetSession {
-    let mut alloc = SafeTagAllocator::new();
-    alloc.reserve(SafeTag::N);
-    let mut rows = Vec::new();
-    for (&nid, node) in project.graph.nodes() {
-        if let NodeBody::Macro(mac) = &node.body {
-            let Some(tag) = alloc.allocate(&node.name) else {
-                break;
-            };
-            rows.push(FormRow {
-                tag,
-                field: FormFieldId::MacroValue(nid),
-                label: node.name.clone(),
-                control: FormControl::ContinuousBar {
-                    norm: mac.value,
-                    scale: ValueScale::Percent {
-                        bipolar: mac.bipolar,
-                    },
-                    default_norm: 0.0,
-                },
-            });
-        }
-    }
-    rows.push(FormRow {
-        tag: SafeTag::N,
-        field: FormFieldId::CreateMacro,
-        label: "New Macro".into(),
-        control: FormControl::Trigger {
-            action_label: "+ Create Macro Node".into(),
-        },
-    });
-    SheetSession {
-        kind: SheetKind::Macros,
-        title: "MACROS (gm)".into(),
-        tabs: vec!["Project Macros".into()],
-        active_tab: 0,
-        body: SheetBody::TaggedForm {
-            rows,
-            focused: 0,
-            text_edit: None,
-        },
-        auto_audition: false,
-    }
-}
-
-/// Build `g -> o` Project Open / Save / Bundle / Export Sheet.
+/// Build `g -> o` Project Open / Save / Bundle / Export / Recent Sheet (List-Focused).
 pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) -> SheetSession {
     let save_subtitle = project_path
         .map(|p| p.to_string_lossy().into_owned())
@@ -250,7 +201,56 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
     }
 }
 
-/// Build `:` / `Ctrl+Shift+p` Non-Ex Action Palette Sheet derived from `commands::COMMANDS`.
+/// Build `g -> t` Take Journal Sheet (List-Focused) discovering `.take.jsonl` recordings.
+pub fn build_take_journal_sheet(project_path: Option<&Path>, io: &dyn HostIo) -> SheetSession {
+    let all_items = io
+        .discover_takes(project_path)
+        .into_iter()
+        .map(|entry| {
+            let category = if entry.event_count > 0 {
+                "Performance"
+            } else {
+                "Snapshots"
+            };
+            let bpm = f32::from(entry.bpm_tenths as u16) / 10.0;
+            let subtitle = format!(
+                "{} · {} bars · {:.1} BPM · {} events",
+                entry.name, entry.bars, bpm, entry.event_count
+            );
+            let badge = if entry.event_count > 0 {
+                format!("{} EV", entry.event_count)
+            } else {
+                format!("{}B", entry.bars)
+            };
+            FilterItem {
+                title: entry.title.clone(),
+                subtitle,
+                badge,
+                root: None,
+                category: Some(category),
+                payload: FilterItemPayload::TakeEntry(entry),
+            }
+        })
+        .collect();
+
+    SheetSession {
+        kind: SheetKind::TakeJournal,
+        title: "TAKE JOURNAL (gt)".into(),
+        tabs: vec!["Recorded Takes".into()],
+        active_tab: 0,
+        body: SheetBody::FilterList {
+            query: String::new(),
+            query_focused: false,
+            scopes: vec!["All".into(), "Performance".into(), "Snapshots".into()],
+            active_scope: 0,
+            all_items,
+            selected: 0,
+        },
+        auto_audition: false,
+    }
+}
+
+/// Build `:` / `Ctrl+Shift+p` Non-Ex Action Palette Sheet (Query-Focused) derived from `commands::COMMANDS`.
 pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
     let mut scopes = vec!["All".to_string()];
     scopes.extend(
@@ -286,28 +286,39 @@ pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
     }
 }
 
-/// Build `?` Categorized Help & Keymap Reference Sheet derived from `commands::COMMANDS`.
+/// Build `?` Categorized Help & Keymap Reference Sheet (List-Focused) derived from `commands::COMMANDS`.
 pub fn build_help_sheet() -> SheetSession {
     let mut scopes = vec!["All".to_string()];
     scopes.extend(
         CommandCategory::ALL
             .into_iter()
-            .filter(|c| *c != CommandCategory::Session)
             .map(|c| c.label().to_string()),
     );
     let all_items = commands::help_entries()
         .into_iter()
-        .map(|entry| FilterItem {
-            title: format!("{}  —  {}", entry.chord, entry.summary),
-            subtitle: format!("{} · {}", entry.category.label(), entry.scope),
-            badge: entry.chord.into(),
-            root: None,
-            category: Some(entry.category.label()),
-            payload: FilterItemPayload::HelpEntry {
-                chord: entry.chord.into(),
-                scope: entry.scope.into(),
-                summary: entry.summary.into(),
-            },
+        .map(|entry| {
+            let badge = if entry.chord.is_empty() {
+                "Palette".to_string()
+            } else {
+                entry.chord.to_string()
+            };
+            let title = if entry.chord.is_empty() {
+                format!("{}  —  {}", entry.title, entry.summary)
+            } else {
+                format!("{}  —  {}", entry.chord, entry.summary)
+            };
+            FilterItem {
+                title,
+                subtitle: format!("{} · {}", entry.category.label(), entry.scope),
+                badge: badge.clone(),
+                root: None,
+                category: Some(entry.category.label()),
+                payload: FilterItemPayload::HelpEntry {
+                    chord: badge,
+                    scope: entry.scope.into(),
+                    summary: entry.summary.into(),
+                },
+            }
         })
         .collect();
     SheetSession {

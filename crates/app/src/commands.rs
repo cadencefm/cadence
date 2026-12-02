@@ -1,25 +1,31 @@
 //! Action-first declarative binding & command registry (`docs/spec/workspace-and-interaction.md` §1.1).
 //!
 //! Single authoritative catalog that mechanically derives:
-//! 1. Cluster key router dispatch (`lookup_cluster_binding` / `execute_command_intent`),
-//! 2. Context-sensitive `WorkspaceView.footer_hints: Vec<KeyHint>`,
-//! 3. Categorized `?` Help sheet entries, and
+//! 1. Cluster key router dispatch (`lookup_cluster_command` / `execute_command_intent`),
+//! 2. Context-sensitive `WorkspaceView.footer_hints: Vec<KeyHint>` (including per-dock hints),
+//! 3. Categorized `?` Help sheet entries across `All` + all 7 `CommandCategory` tabs, and
 //! 4. Non-Ex Action Palette entries (`:` / `Ctrl+Shift+p`) with verified shortcut badges.
 
-use crate::action::{Action, AppOutcome};
+use crate::action::{Action, AppOutcome, AuditionCommand, HostCommand};
 use crate::authoring::{infer_best_connection, plan_cord_plug};
 use crate::cluster::{ClusterSolver, FocusPane};
 use crate::keys::{CompassDir, KeyCode, KeyEvent};
+use crate::leaf::LeafMode;
+use crate::midi::MidiTarget;
 use crate::modal::{ActiveOverlay, ConfirmAction};
 use crate::radial::{global_menus, menus, topology_menus, SheetRequest};
-use crate::router::commit_cluster_endpoint;
+use crate::router::{commit_cluster_endpoint, radial_exec, step_outside_folded_group};
 use crate::score_walk::resolve_endpoint_audition_target;
-use crate::sheet::SheetBody;
+use crate::sheet::{FilePromptKind, SheetBody};
 use crate::view::KeyHint;
 use crate::App;
-use cadence_core::graph::{ClusterEndpoint, MacroSpec, NodeBody, NodeId, Project};
+use cadence_core::config::{ThemeId, TopBarMeterMode, MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
+use cadence_core::graph::{
+    BusRole, BusSpec, ClusterEndpoint, GroupScope, MacroSpec, NodeBody, NodeId, ParamTarget,
+    Project, SectionSpec, SplitSpec,
+};
 
-/// Pure-UI focus, drawer, sheet, radial, and confirmation command currency
+/// Pure-UI focus, drawer, sheet, radial, config, performance, and confirmation command currency
 /// complementing domain [`Action`] mutations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiCommand {
@@ -29,31 +35,67 @@ pub enum UiCommand {
     PopHistory,
     ToggleFocusPane,
     ToggleHubDrawer,
+    CloseDrawer,
     OpenConsoleStrip,
+    OpenMacroStrip,
     ToggleJamHud,
     OpenFlashRadial,
+    OpenFlashTwoHop,
+    JumpToMaster,
+    JumpToStartSection,
+    JumpNextSection,
+    JumpPrevSection,
     OpenSculptRadial,
     OpenWireRadial,
     OpenSpliceRadial,
     ArmAttachSector,
     OpenGroupRadial,
+    GroupToggleFold,
+    GroupWrapPoly,
+    GroupWrapVisual,
+    GroupUnwrap,
     OpenGoRadial,
     OpenCueRadial,
+    ClearCue,
     OpenTransportRadial,
     OpenSheet(SheetRequest),
     YankCord,
     PlugCord,
+    ClearHeldCord,
     YankBlueprint,
     PasteBlueprint,
     UnplugFocusedWire,
     DissolveFocusedNode,
+    DeleteFocusedNode,
+    RenameFocusedNode,
     ToggleFocusedMute,
     ToggleFocusedSolo,
+    ClearAllSolos,
+    UnmuteAllNodes,
     TogglePlay,
     ToggleVamp,
     ToggleFollow,
     ToggleAudition,
+    StopAudition,
     ToggleRecord,
+    RewindTransport,
+    NudgeBpm(i16),
+    NudgeSwing(i8),
+    AudioPanic,
+    CycleTheme,
+    ToggleKeyHints,
+    ToggleTopBarCpu,
+    CycleTopBarMeter,
+    JamOctaveDelta(i8),
+    JamVelocityDelta(i8),
+    JamToggleAccent,
+    JamCycleChord,
+    JamCycleTarget,
+    ArmMidiLearnFocused,
+    ClearMidiLearn,
+    TriggerTestTone,
+    ToggleAutoRecordTakes,
+    FilePrompt(FilePromptKind),
     RequestNewProject,
     RequestQuit,
 }
@@ -102,6 +144,19 @@ impl CommandCategory {
     }
 }
 
+/// Active Studio Dock kind driving per-dock context-sensitive footer hints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DockSurface {
+    PianoRoll,
+    EnsembleStave,
+    Curve,
+    DspPlot,
+    Waveform,
+    SplitStrip,
+    ConsoleStrip,
+    MacroStrip,
+}
+
 /// Exact active surface & sub-mode driving context-sensitive footer hints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActiveSurface {
@@ -110,7 +165,7 @@ pub enum ActiveSurface {
     SculptRadial,
     ActionRadial,
     RadialValueEntry,
-    Drawer,
+    Drawer(DockSurface),
     Jam,
     SheetTaggedForm,
     SheetFilterListFocused,
@@ -133,6 +188,12 @@ pub enum PaletteCommand {
     Redo,
     Save,
     CreateMacro,
+    CreateSection,
+    CreateGroupBus,
+    CreateReturnBus,
+    CreateSplit,
+    KeepLiveValues,
+    ReleaseLiveValues,
 }
 
 impl PaletteCommand {
@@ -147,6 +208,31 @@ impl PaletteCommand {
                 body: NodeBody::Macro(MacroSpec::default()),
                 group: None,
             }),
+            Self::CreateSection => CommandIntent::Action(Action::CreateNode {
+                name: "Section".into(),
+                body: NodeBody::Section(SectionSpec::default()),
+                group: None,
+            }),
+            Self::CreateGroupBus => CommandIntent::Action(Action::CreateNode {
+                name: "Bus".into(),
+                body: NodeBody::Bus(BusSpec::group()),
+                group: None,
+            }),
+            Self::CreateReturnBus => CommandIntent::Action(Action::CreateNode {
+                name: "Return".into(),
+                body: NodeBody::Bus(BusSpec {
+                    role: BusRole::Return,
+                    ..BusSpec::default()
+                }),
+                group: None,
+            }),
+            Self::CreateSplit => CommandIntent::Action(Action::CreateNode {
+                name: "Split".into(),
+                body: NodeBody::Split(SplitSpec::default()),
+                group: None,
+            }),
+            Self::KeepLiveValues => CommandIntent::Action(Action::KeepLiveValues),
+            Self::ReleaseLiveValues => CommandIntent::Action(Action::ReleaseLiveValues),
         }
     }
 }
@@ -167,9 +253,11 @@ pub struct CommandSpec {
     pub show_in_cluster_footer: bool,
 }
 
-/// Authoritative declarative command & binding catalog.
+/// Authoritative declarative command & binding catalog (~80+ typed actions across all 7 categories).
 pub const COMMANDS: &[CommandSpec] = &[
-    // --- Navigation ---
+    // =========================================================================
+    // 1. Navigation
+    // =========================================================================
     CommandSpec {
         id: "cluster.roam",
         title: "Roam Cluster Sectors",
@@ -242,13 +330,80 @@ pub const COMMANDS: &[CommandSpec] = &[
         chord: "f",
         short_hint: "Flash",
         scope: "Cluster",
-        summary: "Flash Jump 1-hop / 2-hop (ff) neighborhood via SafeTag",
+        summary: "Flash Jump 1-hop neighborhood via inline SafeTag pills",
         cluster_trigger: Some(ClusterTrigger::PlainChar('f')),
         palette: Some(PaletteCommand::Ui(UiCommand::OpenFlashRadial)),
         show_in_help: true,
         show_in_cluster_footer: true,
     },
-    // --- Editing ---
+    CommandSpec {
+        id: "cluster.flash_two_hop",
+        title: "Flash Jump (2-Hop Neighborhood)",
+        category: CommandCategory::Navigation,
+        chord: "ff",
+        short_hint: "Flash 2-Hop",
+        scope: "Cluster",
+        summary: "Expand inline Flash Jump to 2-hop outer neighborhood",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenFlashTwoHop)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "nav.jump_master",
+        title: "Jump to Master Bus",
+        category: CommandCategory::Navigation,
+        chord: "",
+        short_hint: "Master",
+        scope: "Cluster",
+        summary: "Center the Compass Cluster directly on the Master output bus",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JumpToMaster)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "nav.jump_start_section",
+        title: "Jump to Start Section",
+        category: CommandCategory::Navigation,
+        chord: "",
+        short_hint: "Start Sec",
+        scope: "Cluster",
+        summary: "Center the Compass Cluster on the project's start Section",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JumpToStartSection)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "nav.jump_next_section",
+        title: "Jump to Next Section",
+        category: CommandCategory::Navigation,
+        chord: "",
+        short_hint: "Next Sec",
+        scope: "Cluster",
+        summary: "Commit and focus the next Section in the project",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JumpNextSection)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "nav.jump_prev_section",
+        title: "Jump to Previous Section",
+        category: CommandCategory::Navigation,
+        chord: "",
+        short_hint: "Prev Sec",
+        scope: "Cluster",
+        summary: "Commit and focus the previous Section in the project",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JumpPrevSection)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    // =========================================================================
+    // 2. Editing
+    // =========================================================================
     CommandSpec {
         id: "cluster.sculpt",
         title: "Sculpt Focused Parameters",
@@ -302,6 +457,32 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_cluster_footer: false,
     },
     CommandSpec {
+        id: "editing.rename_node",
+        title: "Rename Focused Node / Group",
+        category: CommandCategory::Editing,
+        chord: "",
+        short_hint: "Rename",
+        scope: "Focused Node",
+        summary: "Open inline rename prompt for the focused node or folded group",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::RenameFocusedNode)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "editing.delete_node",
+        title: "Delete Focused Node (No Heal)",
+        category: CommandCategory::Editing,
+        chord: "",
+        short_hint: "Delete",
+        scope: "Focused Node",
+        summary: "Delete focused node and prune all incident wires without healing",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::DeleteFocusedNode)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
         id: "session.undo",
         title: "Undo",
         category: CommandCategory::Editing,
@@ -327,7 +508,61 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_help: true,
         show_in_cluster_footer: false,
     },
-    // --- Topology ---
+    CommandSpec {
+        id: "editing.keep_live_values",
+        title: "Commit Live Overrides to Project",
+        category: CommandCategory::Editing,
+        chord: "",
+        short_hint: "Keep Live",
+        scope: "Performance",
+        summary: "Write all active temporary live parameter overrides permanently into the graph",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::KeepLiveValues),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "editing.release_live_values",
+        title: "Release Live Overrides",
+        category: CommandCategory::Editing,
+        chord: "",
+        short_hint: "Release Live",
+        scope: "Performance",
+        summary: "Discard all temporary live parameter overrides and revert to authored values",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::ReleaseLiveValues),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "editing.clear_all_solos",
+        title: "Clear All Solos",
+        category: CommandCategory::Editing,
+        chord: "",
+        short_hint: "Unsolo All",
+        scope: "Graph",
+        summary: "Disable solo across every node in the project",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ClearAllSolos)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "editing.unmute_all",
+        title: "Unmute All Nodes",
+        category: CommandCategory::Editing,
+        chord: "",
+        short_hint: "Unmute All",
+        scope: "Graph",
+        summary: "Clear mute/bypass across every node in the project",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::UnmuteAllNodes)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    // =========================================================================
+    // 3. Topology
+    // =========================================================================
     CommandSpec {
         id: "cluster.attach",
         title: "Attach Node in Sector",
@@ -356,7 +591,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "cluster.group",
-        title: "Group Actions",
+        title: "Group Actions Radial",
         category: CommandCategory::Topology,
         chord: "z",
         short_hint: "Group",
@@ -366,6 +601,58 @@ pub const COMMANDS: &[CommandSpec] = &[
         palette: Some(PaletteCommand::Ui(UiCommand::OpenGroupRadial)),
         show_in_help: true,
         show_in_cluster_footer: true,
+    },
+    CommandSpec {
+        id: "topology.group_fold",
+        title: "Fold / Unfold Active Group",
+        category: CommandCategory::Topology,
+        chord: "zz",
+        short_hint: "Fold",
+        scope: "Cluster",
+        summary: "Toggle folded state on the focused or hub Group container",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::GroupToggleFold)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "topology.wrap_poly",
+        title: "Wrap into Poly(8) Group",
+        category: CommandCategory::Topology,
+        chord: "zp",
+        short_hint: "Wrap Poly",
+        scope: "Cluster",
+        summary: "Wrap focused voice signal chain into an 8-voice polyphonic Group",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::GroupWrapPoly)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "topology.wrap_visual",
+        title: "Wrap into Visual Group",
+        category: CommandCategory::Topology,
+        chord: "zg",
+        short_hint: "Wrap Group",
+        scope: "Cluster",
+        summary: "Wrap Hub and focused neighbor into a collapsible Visual Group",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::GroupWrapVisual)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "topology.unwrap_group",
+        title: "Unwrap Active Group",
+        category: CommandCategory::Topology,
+        chord: "zu",
+        short_hint: "Unwrap",
+        scope: "Cluster",
+        summary: "Dissolve the active Group container while keeping member nodes intact",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::GroupUnwrap)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
     },
     CommandSpec {
         id: "cluster.yank_cord",
@@ -391,6 +678,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         cluster_trigger: Some(ClusterTrigger::PlainChar('p')),
         palette: Some(PaletteCommand::Ui(UiCommand::PlugCord)),
         show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "topology.clear_cord",
+        title: "Clear Held Cord Register",
+        category: CommandCategory::Topology,
+        chord: "",
+        short_hint: "Drop Cord",
+        scope: "Global Register",
+        summary: "Release any currently yanked output cord without connecting it",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ClearHeldCord)),
+        show_in_help: false,
         show_in_cluster_footer: false,
     },
     CommandSpec {
@@ -458,7 +758,61 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_help: false,
         show_in_cluster_footer: false,
     },
-    // --- Transport ---
+    CommandSpec {
+        id: "graph.new_section",
+        title: "New Section Node",
+        category: CommandCategory::Topology,
+        chord: "",
+        short_hint: "Section",
+        scope: "Graph",
+        summary: "Create a new song arrangement Section node",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::CreateSection),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "graph.new_group_bus",
+        title: "New Group Bus Node",
+        category: CommandCategory::Topology,
+        chord: "",
+        short_hint: "Group Bus",
+        scope: "Graph",
+        summary: "Create a new stereo mix Group Bus node",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::CreateGroupBus),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "graph.new_return_bus",
+        title: "New FX Return Bus Node",
+        category: CommandCategory::Topology,
+        chord: "",
+        short_hint: "Return Bus",
+        scope: "Graph",
+        summary: "Create a new stereo FX Return Bus node",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::CreateReturnBus),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "graph.new_split",
+        title: "New Split Pad Router",
+        category: CommandCategory::Topology,
+        chord: "",
+        short_hint: "Split",
+        scope: "Graph",
+        summary: "Create a new Event Split key/velocity/choke router node",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::CreateSplit),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    // =========================================================================
+    // 4. Transport
+    // =========================================================================
     CommandSpec {
         id: "transport.play_pause",
         title: "Play / Pause Transport",
@@ -466,7 +820,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         chord: "Space",
         short_hint: "Play",
         scope: "Global",
-        summary: "Toggle Play / Pause transport across radials, docks, and list-focused sheets",
+        summary: "Stop active audition or toggle Play / Pause transport across all surfaces",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::TogglePlay)),
         show_in_help: true,
@@ -499,6 +853,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_cluster_footer: false,
     },
     CommandSpec {
+        id: "transport.clear_cue",
+        title: "Clear Pending Section Cue",
+        category: CommandCategory::Transport,
+        chord: "cx",
+        short_hint: "Clear Cue",
+        scope: "Global",
+        summary: "Cancel any pending quantized section cue",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ClearCue)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
         id: "transport.vamp",
         title: "Toggle Vamp (Loop Section)",
         category: CommandCategory::Transport,
@@ -508,7 +875,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Lock playback loop to the active Section",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::ToggleVamp)),
-        show_in_help: false,
+        show_in_help: true,
         show_in_cluster_footer: false,
     },
     CommandSpec {
@@ -521,7 +888,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Follow active Section as transport advances",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::ToggleFollow)),
-        show_in_help: false,
+        show_in_help: true,
         show_in_cluster_footer: false,
     },
     CommandSpec {
@@ -534,6 +901,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Toggle isolated audition of focused node or subgraph",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::ToggleAudition)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.stop_audition",
+        title: "Stop Active Audition",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "Stop Aud",
+        scope: "Global",
+        summary: "Silence any active isolated node, sample preview, or test-tone audition",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::StopAudition)),
         show_in_help: false,
         show_in_cluster_footer: false,
     },
@@ -547,10 +927,116 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Toggle audio & live MIDI capture arming",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::ToggleRecord)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.rewind",
+        title: "Rewind Playhead to Bar 1",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "Rewind",
+        scope: "Global",
+        summary: "Seek transport clock back to step 0 (start of score)",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::RewindTransport)),
         show_in_help: false,
         show_in_cluster_footer: false,
     },
-    // --- Surfaces ---
+    CommandSpec {
+        id: "transport.bpm_up_1",
+        title: "Increase Tempo (+1 BPM)",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "BPM +1",
+        scope: "Global",
+        summary: "Nudge project tempo up by 1 BPM",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::NudgeBpm(1))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.bpm_down_1",
+        title: "Decrease Tempo (-1 BPM)",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "BPM -1",
+        scope: "Global",
+        summary: "Nudge project tempo down by 1 BPM",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::NudgeBpm(-1))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.bpm_up_5",
+        title: "Increase Tempo (+5 BPM)",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "BPM +5",
+        scope: "Global",
+        summary: "Nudge project tempo up by 5 BPM",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::NudgeBpm(5))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.bpm_down_5",
+        title: "Decrease Tempo (-5 BPM)",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "BPM -5",
+        scope: "Global",
+        summary: "Nudge project tempo down by 5 BPM",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::NudgeBpm(-5))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.swing_up",
+        title: "Increase Global Swing (+5%)",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "Swing +",
+        scope: "Global",
+        summary: "Increase global shuffle swing by 5%",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::NudgeSwing(5))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.swing_down",
+        title: "Decrease Global Swing (-5%)",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "Swing -",
+        scope: "Global",
+        summary: "Decrease global shuffle swing by 5%",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::NudgeSwing(-5))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.panic",
+        title: "Audio Panic / All Notes Off",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "Panic",
+        scope: "Global",
+        summary: "Stop audition, release all held voices, and send All Notes Off",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::AudioPanic)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    // =========================================================================
+    // 5. Surfaces
+    // =========================================================================
     CommandSpec {
         id: "surface.go",
         title: "Go & Surfaces Radial",
@@ -558,7 +1044,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         chord: "g",
         short_hint: "Go",
         scope: "Global",
-        summary: "Go Radial: Sections, [m] Macros, [b] Console, [s] Browser, [d] Devices, [o] Files, [,] Settings",
+        summary: "Go Radial: Sections, [m] Macros, [b] Console, [s] Browser, [d] Devices, [o] Files, [,] Settings, [t] Takes",
         cluster_trigger: Some(ClusterTrigger::PlainChar('g')),
         palette: Some(PaletteCommand::Ui(UiCommand::OpenGoRadial)),
         show_in_help: true,
@@ -578,29 +1064,42 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_cluster_footer: false,
     },
     CommandSpec {
-        id: "surface.console",
-        title: "Open Console Strip",
+        id: "surface.close_drawer",
+        title: "Close Open Studio Dock",
         category: CommandCategory::Surfaces,
-        chord: "gb",
-        short_hint: "Console",
-        scope: "Global",
-        summary: "Open the docked Bus Console meter & fader bridge",
+        chord: "",
+        short_hint: "Close Dock",
+        scope: "Workspace",
+        summary: "Dismiss any open Studio Dock and return focus to the Cluster",
         cluster_trigger: None,
-        palette: Some(PaletteCommand::Ui(UiCommand::OpenConsoleStrip)),
+        palette: Some(PaletteCommand::Ui(UiCommand::CloseDrawer)),
         show_in_help: false,
         show_in_cluster_footer: false,
     },
     CommandSpec {
+        id: "surface.console",
+        title: "Open Console Strip Dock",
+        category: CommandCategory::Surfaces,
+        chord: "gb",
+        short_hint: "Console",
+        scope: "Global",
+        summary: "Open the persistent docked Bus Console meter & fader bridge",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenConsoleStrip)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
         id: "surface.macros",
-        title: "Open Macros",
+        title: "Open Macro Strip Dock",
         category: CommandCategory::Surfaces,
         chord: "gm",
         short_hint: "Macros",
         scope: "Global",
-        summary: "Open song-wide Macros overview",
+        summary: "Open the persistent multi-macro performance dock",
         cluster_trigger: None,
-        palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(SheetRequest::Macros))),
-        show_in_help: false,
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenMacroStrip)),
+        show_in_help: true,
         show_in_cluster_footer: false,
     },
     CommandSpec {
@@ -610,12 +1109,27 @@ pub const COMMANDS: &[CommandSpec] = &[
         chord: "gs",
         short_hint: "Browser",
         scope: "Global",
-        summary: "Open Sample & Sub-Graph Preset Browser Sheet",
+        summary: "Open Sample & Sub-Graph Preset Browser Sheet with live PreviewSession",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
             SheetRequest::SampleBrowser {
                 target_sampler: None,
             },
+        ))),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "surface.presets",
+        title: "Open Sub-Graph Preset Browser",
+        category: CommandCategory::Surfaces,
+        chord: "",
+        short_hint: "Presets",
+        scope: "Global",
+        summary: "Open Browser directly on the Sub-Graph Presets tab",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
+            SheetRequest::PresetBrowser,
         ))),
         show_in_help: false,
         show_in_cluster_footer: false,
@@ -627,12 +1141,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         chord: "go",
         short_hint: "Files",
         scope: "Global",
-        summary: "Open Project File Hub (Save, Bundle, Export, Recent)",
+        summary: "Open Project File Hub (Open, Save, Bundle, Export, Recent)",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
             SheetRequest::FileHub,
         ))),
-        show_in_help: false,
+        show_in_help: true,
         show_in_cluster_footer: false,
     },
     CommandSpec {
@@ -642,12 +1156,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         chord: "g,",
         short_hint: "Settings",
         scope: "Global",
-        summary: "Open App Settings Sheet (Theme, Audio, MIDI, Defaults)",
+        summary: "Open App Settings Sheet (Theme, Audio, MIDI, Directories, Defaults)",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
             SheetRequest::Settings,
         ))),
-        show_in_help: false,
+        show_in_help: true,
         show_in_cluster_footer: false,
     },
     CommandSpec {
@@ -662,19 +1176,36 @@ pub const COMMANDS: &[CommandSpec] = &[
         palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
             SheetRequest::Devices,
         ))),
-        show_in_help: false,
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "surface.take_journal",
+        title: "Open Take Journal",
+        category: CommandCategory::Surfaces,
+        chord: "gt",
+        short_hint: "Takes",
+        scope: "Global",
+        summary: "Open Take Journal Sheet to inspect and replay recorded .take.jsonl takes",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
+            SheetRequest::TakeJournal,
+        ))),
+        show_in_help: true,
         show_in_cluster_footer: false,
     },
     CommandSpec {
         id: "surface.palette",
-        title: "Action Palette",
+        title: "Open Action Palette",
         category: CommandCategory::Surfaces,
         chord: ":",
         short_hint: "Actions",
         scope: "Global",
         summary: "Open searchable Action Palette (: or Ctrl+Shift+p)",
         cluster_trigger: Some(ClusterTrigger::PlainChar(':')),
-        palette: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
+            SheetRequest::CommandPalette,
+        ))),
         show_in_help: true,
         show_in_cluster_footer: false,
     },
@@ -691,7 +1222,61 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_help: true,
         show_in_cluster_footer: true,
     },
-    // --- Performance ---
+    CommandSpec {
+        id: "surface.theme_cycle",
+        title: "Cycle Workspace Theme",
+        category: CommandCategory::Surfaces,
+        chord: "",
+        short_hint: "Theme",
+        scope: "UI",
+        summary: "Cycle theme between Cadence Dark, Midnight Neon, and Studio Light",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::CycleTheme)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "surface.toggle_key_hints",
+        title: "Toggle Footer Key Hints",
+        category: CommandCategory::Surfaces,
+        chord: "",
+        short_hint: "Hints",
+        scope: "UI",
+        summary: "Show or hide context-sensitive keyboard hints in the footer chrome bar",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ToggleKeyHints)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "surface.toggle_top_bar_cpu",
+        title: "Toggle Top Bar CPU Load",
+        category: CommandCategory::Surfaces,
+        chord: "",
+        short_hint: "CPU",
+        scope: "UI",
+        summary: "Show or hide the DSP CPU load pill in the top chrome bar",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ToggleTopBarCpu)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "surface.cycle_top_bar_meter",
+        title: "Cycle Top Bar Master Meter",
+        category: CommandCategory::Surfaces,
+        chord: "",
+        short_hint: "Meter",
+        scope: "UI",
+        summary: "Cycle top bar master stereo meter mode (Auto / Always / Off)",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::CycleTopBarMeter)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    // =========================================================================
+    // 6. Performance
+    // =========================================================================
     CommandSpec {
         id: "performance.jam",
         title: "Toggle Jam Performance HUD",
@@ -705,7 +1290,167 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_help: true,
         show_in_cluster_footer: true,
     },
-    // --- Session ---
+    CommandSpec {
+        id: "performance.jam_oct_up",
+        title: "Jam Octave Up",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Oct +",
+        scope: "Jam HUD",
+        summary: "Raise Jam keyboard octave by +1 (up to C7)",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JamOctaveDelta(1))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.jam_oct_down",
+        title: "Jam Octave Down",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Oct -",
+        scope: "Jam HUD",
+        summary: "Lower Jam keyboard octave by -1 (down to C0)",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JamOctaveDelta(-1))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.jam_vel_up",
+        title: "Jam Velocity Up (+10%)",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Vel +",
+        scope: "Jam HUD",
+        summary: "Increase Jam base note velocity by +10%",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JamVelocityDelta(10))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.jam_vel_down",
+        title: "Jam Velocity Down (-10%)",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Vel -",
+        scope: "Jam HUD",
+        summary: "Decrease Jam base note velocity by -10%",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JamVelocityDelta(-10))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.jam_accent",
+        title: "Jam Toggle Accent Latch",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Accent",
+        scope: "Jam HUD",
+        summary: "Toggle full-velocity (100%) Accent Latch on Jam notes",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JamToggleAccent)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.jam_chord",
+        title: "Jam Cycle Chord Latch",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Chord",
+        scope: "Jam HUD",
+        summary: "Cycle Jam scale-degree chord voicing (Single / Triad / 7th / 5th)",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JamCycleChord)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.jam_target",
+        title: "Jam Cycle Target Rig",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Target",
+        scope: "Jam HUD",
+        summary: "Cycle active Jam playable synth or sampler target rig",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::JamCycleTarget)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.midi_learn",
+        title: "Arm MIDI Learn on Focused Param",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "MIDI Learn",
+        scope: "MIDI",
+        summary: "Arm MIDI Learn for the last sculpted or primary parameter of the focused node",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ArmMidiLearnFocused)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.midi_learn_clear",
+        title: "Cancel MIDI Learn",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Clear Learn",
+        scope: "MIDI",
+        summary: "Disarm active MIDI Learn capture",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ClearMidiLearn)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "performance.test_tone",
+        title: "Trigger -12 dBFS Test Tone",
+        category: CommandCategory::Performance,
+        chord: "",
+        short_hint: "Test Tone",
+        scope: "Audio",
+        summary: "Play a brief -12 dBFS calibration sine burst through the audio output",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::TriggerTestTone)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    // =========================================================================
+    // 7. Session
+    // =========================================================================
+    CommandSpec {
+        id: "session.new",
+        title: "New Empty Project",
+        category: CommandCategory::Session,
+        chord: "",
+        short_hint: "New",
+        scope: "Session",
+        summary: "Start a fresh empty project (prompts Confirm guard if unsaved changes exist)",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::RequestNewProject)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "session.open",
+        title: "Open Project…",
+        category: CommandCategory::Session,
+        chord: "",
+        short_hint: "Open",
+        scope: "Session",
+        summary: "Open a .cadence, .json, or .cadpkg project via native file dialog",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::FilePrompt(
+            FilePromptKind::OpenProject,
+        ))),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
     CommandSpec {
         id: "session.save",
         title: "Save Project",
@@ -716,19 +1461,94 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Save current project atomically to disk",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Save),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "session.save_as",
+        title: "Save Project As…",
+        category: CommandCategory::Session,
+        chord: "",
+        short_hint: "Save As",
+        scope: "Session",
+        summary: "Save current project to a new path via native file dialog",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::FilePrompt(
+            FilePromptKind::SaveProjectAs,
+        ))),
         show_in_help: false,
         show_in_cluster_footer: false,
     },
     CommandSpec {
-        id: "session.new",
-        title: "New Empty Project",
+        id: "session.save_bundle",
+        title: "Save Portable Bundle…",
         category: CommandCategory::Session,
         chord: "",
-        short_hint: "New",
+        short_hint: "Bundle",
         scope: "Session",
-        summary: "Start a fresh empty project (prompts if unsaved changes exist)",
+        summary: "Export a self-contained .cadpkg folder with all referenced samples",
         cluster_trigger: None,
-        palette: Some(PaletteCommand::Ui(UiCommand::RequestNewProject)),
+        palette: Some(PaletteCommand::Ui(UiCommand::FilePrompt(
+            FilePromptKind::SaveBundleFolder,
+        ))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "session.export_wav",
+        title: "Export Master WAV…",
+        category: CommandCategory::Session,
+        chord: "",
+        short_hint: "Export WAV",
+        scope: "Session",
+        summary: "Render the full arrangement to a stereo WAV file",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::FilePrompt(
+            FilePromptKind::ExportWav { stems: false },
+        ))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "session.export_stems",
+        title: "Export Stems WAV…",
+        category: CommandCategory::Session,
+        chord: "",
+        short_hint: "Stems",
+        scope: "Session",
+        summary: "Render separate per-bus stereo WAV stems",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::FilePrompt(
+            FilePromptKind::ExportWav { stems: true },
+        ))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "session.import_external",
+        title: "Import External Song…",
+        category: CommandCategory::Session,
+        chord: "",
+        short_hint: "Import",
+        scope: "Session",
+        summary: "Import an external song format into a Cadence project",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::FilePrompt(
+            FilePromptKind::ImportExternal,
+        ))),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "session.toggle_auto_takes",
+        title: "Toggle Auto-Record Takes",
+        category: CommandCategory::Session,
+        chord: "",
+        short_hint: "Auto Takes",
+        scope: "Session",
+        summary: "Toggle automatic .take.jsonl recording whenever playback runs",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ToggleAutoRecordTakes)),
         show_in_help: false,
         show_in_cluster_footer: false,
     },
@@ -739,10 +1559,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         chord: "",
         short_hint: "Quit",
         scope: "Session",
-        summary: "Exit Cadence cleanly (prompts to confirm if unsaved changes exist)",
+        summary: "Exit Cadence cleanly (prompts Confirm guard if unsaved changes exist)",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::RequestQuit)),
-        show_in_help: false,
+        show_in_help: true,
         show_in_cluster_footer: false,
     },
 ];
@@ -828,11 +1648,6 @@ pub fn lookup_cluster_command(key: KeyEvent) -> Option<CommandIntent> {
             if let Some(pal) = spec.palette {
                 return Some(pal.to_intent());
             }
-            if spec.id == "surface.palette" {
-                return Some(CommandIntent::Ui(UiCommand::OpenSheet(
-                    SheetRequest::CommandPalette,
-                )));
-            }
         }
     }
     None
@@ -867,7 +1682,29 @@ pub fn active_surface(app: &App) -> ActiveSurface {
             } else if app.jam.is_open() {
                 ActiveSurface::Jam
             } else if app.leaf.is_open() && app.nav.focus_pane == FocusPane::Drawer {
-                ActiveSurface::Drawer
+                match app.leaf.active_mode(app.doc.project(), app.nav.center_id) {
+                    Some(LeafMode::PianoRoll(_)) => ActiveSurface::Drawer(DockSurface::PianoRoll),
+                    Some(LeafMode::EnsembleStave(_)) => {
+                        ActiveSurface::Drawer(DockSurface::EnsembleStave)
+                    }
+                    Some(LeafMode::Curve(nid)) => {
+                        if matches!(
+                            app.doc.project().graph.node(nid).map(|n| &n.body),
+                            Some(NodeBody::Curve(_))
+                        ) {
+                            ActiveSurface::Drawer(DockSurface::Curve)
+                        } else {
+                            ActiveSurface::Drawer(DockSurface::DspPlot)
+                        }
+                    }
+                    Some(LeafMode::Waveform(_)) => ActiveSurface::Drawer(DockSurface::Waveform),
+                    Some(LeafMode::SplitStrip(_)) => ActiveSurface::Drawer(DockSurface::SplitStrip),
+                    Some(LeafMode::ConsoleStrip) => {
+                        ActiveSurface::Drawer(DockSurface::ConsoleStrip)
+                    }
+                    Some(LeafMode::MacroStrip) => ActiveSurface::Drawer(DockSurface::MacroStrip),
+                    None => ActiveSurface::Cluster,
+                }
             } else {
                 ActiveSurface::Cluster
             }
@@ -976,14 +1813,18 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
                 label: "Cancel",
             },
         ],
-        ActiveSurface::Drawer => vec![
+        ActiveSurface::Drawer(DockSurface::PianoRoll) => vec![
             KeyHint {
                 keys: "hjkl",
-                label: "Cursor",
+                label: "Step/Pitch",
             },
             KeyHint {
                 keys: "Enter",
-                label: "Toggle",
+                label: "Note",
+            },
+            KeyHint {
+                keys: "x",
+                label: "Delete",
             },
             KeyHint {
                 keys: "e",
@@ -1000,6 +1841,236 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
             KeyHint {
                 keys: "Space",
                 label: "Play",
+            },
+        ],
+        ActiveSurface::Drawer(DockSurface::EnsembleStave) => vec![
+            KeyHint {
+                keys: "j/k",
+                label: "Lane",
+            },
+            KeyHint {
+                keys: "h/l",
+                label: "Step",
+            },
+            KeyHint {
+                keys: "Enter",
+                label: "Note",
+            },
+            KeyHint {
+                keys: "x",
+                label: "Delete",
+            },
+            KeyHint {
+                keys: "e",
+                label: "Sculpt",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Cluster",
+            },
+            KeyHint {
+                keys: "o",
+                label: "Close",
+            },
+        ],
+        ActiveSurface::Drawer(DockSurface::Curve) => vec![
+            KeyHint {
+                keys: "h/l",
+                label: "Point",
+            },
+            KeyHint {
+                keys: "k/j",
+                label: "Value",
+            },
+            KeyHint {
+                keys: "s",
+                label: "Shape",
+            },
+            KeyHint {
+                keys: "Enter",
+                label: "Add",
+            },
+            KeyHint {
+                keys: "x",
+                label: "Del",
+            },
+            KeyHint {
+                keys: "e",
+                label: "Sculpt",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Cluster",
+            },
+            KeyHint {
+                keys: "o",
+                label: "Close",
+            },
+        ],
+        ActiveSurface::Drawer(DockSurface::DspPlot) => vec![
+            KeyHint {
+                keys: "h/l",
+                label: "Param",
+            },
+            KeyHint {
+                keys: "k/j",
+                label: "Adjust",
+            },
+            KeyHint {
+                keys: "K/J",
+                label: "Coarse",
+            },
+            KeyHint {
+                keys: "Bksp",
+                label: "Reset",
+            },
+            KeyHint {
+                keys: "e",
+                label: "Sculpt",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Cluster",
+            },
+            KeyHint {
+                keys: "o",
+                label: "Close",
+            },
+        ],
+        ActiveSurface::Drawer(DockSurface::Waveform) => vec![
+            KeyHint {
+                keys: "h/l",
+                label: "Slice",
+            },
+            KeyHint {
+                keys: "k/j",
+                label: "Zoom",
+            },
+            KeyHint {
+                keys: "H/L",
+                label: "Pan",
+            },
+            KeyHint {
+                keys: "s/S",
+                label: "Slice",
+            },
+            KeyHint {
+                keys: "T/N/R",
+                label: "Edit",
+            },
+            KeyHint {
+                keys: "e",
+                label: "Region",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Cluster",
+            },
+            KeyHint {
+                keys: "o",
+                label: "Close",
+            },
+        ],
+        ActiveSurface::Drawer(DockSurface::SplitStrip) => vec![
+            KeyHint {
+                keys: "h/l",
+                label: "Zone",
+            },
+            KeyHint {
+                keys: "p",
+                label: "Audition",
+            },
+            KeyHint {
+                keys: "m",
+                label: "Mute",
+            },
+            KeyHint {
+                keys: "e",
+                label: "Route",
+            },
+            KeyHint {
+                keys: "Enter",
+                label: "Focus",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Cluster",
+            },
+            KeyHint {
+                keys: "o",
+                label: "Close",
+            },
+        ],
+        ActiveSurface::Drawer(DockSurface::ConsoleStrip) => vec![
+            KeyHint {
+                keys: "h/l",
+                label: "Bus",
+            },
+            KeyHint {
+                keys: "k/j",
+                label: "Fader",
+            },
+            KeyHint {
+                keys: "m",
+                label: "Mute",
+            },
+            KeyHint {
+                keys: "s",
+                label: "Solo",
+            },
+            KeyHint {
+                keys: "Enter",
+                label: "Focus",
+            },
+            KeyHint {
+                keys: "e",
+                label: "Sculpt",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Cluster",
+            },
+            KeyHint {
+                keys: "o",
+                label: "Close",
+            },
+        ],
+        ActiveSurface::Drawer(DockSurface::MacroStrip) => vec![
+            KeyHint {
+                keys: "h/l",
+                label: "Macro",
+            },
+            KeyHint {
+                keys: "k/j",
+                label: "Value",
+            },
+            KeyHint {
+                keys: "Bksp",
+                label: "Reset",
+            },
+            KeyHint {
+                keys: "n",
+                label: "New",
+            },
+            KeyHint {
+                keys: "i",
+                label: "MIDI",
+            },
+            KeyHint {
+                keys: "Enter",
+                label: "Focus",
+            },
+            KeyHint {
+                keys: "e",
+                label: "Sculpt",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Cluster",
+            },
+            KeyHint {
+                keys: "o",
+                label: "Close",
             },
         ],
         ActiveSurface::Jam => vec![
@@ -1064,6 +2135,10 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
                 label: "Row",
             },
             KeyHint {
+                keys: "h/l",
+                label: "Tabs",
+            },
+            KeyHint {
                 keys: "1..9",
                 label: "Tabs",
             },
@@ -1094,8 +2169,12 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
                 label: "Row",
             },
             KeyHint {
+                keys: "Ctrl+n/p",
+                label: "Row",
+            },
+            KeyHint {
                 keys: "Tab",
-                label: "Scope",
+                label: "Next",
             },
             KeyHint {
                 keys: "Enter",
@@ -1179,8 +2258,18 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             toggle_hub_drawer(app);
             app.empty_outcome()
         }
+        UiCommand::CloseDrawer => {
+            app.leaf.close();
+            app.nav.focus_pane = FocusPane::Cluster;
+            app.empty_outcome()
+        }
         UiCommand::OpenConsoleStrip => {
             app.leaf.open_console_strip();
+            app.nav.focus_pane = FocusPane::Drawer;
+            app.empty_outcome()
+        }
+        UiCommand::OpenMacroStrip => {
+            app.leaf.open_macro_strip();
             app.nav.focus_pane = FocusPane::Drawer;
             app.empty_outcome()
         }
@@ -1193,6 +2282,24 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                 .open_radial(menus::build_flash_radial(app.doc.project(), &solved, false));
             app.empty_outcome()
         }
+        UiCommand::OpenFlashTwoHop => {
+            app.modals
+                .open_radial(menus::build_flash_radial(app.doc.project(), &solved, true));
+            app.empty_outcome()
+        }
+        UiCommand::JumpToMaster => {
+            if let Some(master) = app.doc.project().graph.master_bus_id() {
+                app.nav.commit_node(master, app.doc.project());
+            }
+            app.empty_outcome()
+        }
+        UiCommand::JumpToStartSection => {
+            let start = app.doc.project().start_section;
+            app.nav.commit_node(start, app.doc.project());
+            app.empty_outcome()
+        }
+        UiCommand::JumpNextSection => jump_relative_section(app, 1),
+        UiCommand::JumpPrevSection => jump_relative_section(app, -1),
         UiCommand::OpenSculptRadial => {
             let anchor = focus_anchor();
             let rad = match app.nav.focus {
@@ -1263,6 +2370,51 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             ));
             app.empty_outcome()
         }
+        UiCommand::GroupToggleFold => {
+            let Some(gid) = active_group_for_focus(app) else {
+                app.status = Some("Focus a Group or group member to fold/unfold".into());
+                return app.empty_outcome();
+            };
+            let was_folded = app.doc.project().graph.group(gid).is_some_and(|g| g.folded);
+            let out = app.run_or_banner(Action::ToggleGroupFold { group: gid });
+            if !was_folded
+                && app
+                    .doc
+                    .project()
+                    .graph
+                    .node(app.nav.center_id)
+                    .and_then(|n| n.group)
+                    == Some(gid)
+            {
+                step_outside_folded_group(app, gid);
+            }
+            out
+        }
+        UiCommand::GroupWrapPoly => {
+            let scope = GroupScope::poly_default();
+            let members = radial_exec::collect_group_wrap_members(app, &scope);
+            app.run_or_banner(Action::WrapGroup {
+                name: "Poly Synth".into(),
+                scope,
+                members,
+            })
+        }
+        UiCommand::GroupWrapVisual => {
+            let scope = GroupScope::Visual;
+            let members = radial_exec::collect_group_wrap_members(app, &scope);
+            app.run_or_banner(Action::WrapGroup {
+                name: "Subgraph".into(),
+                scope,
+                members,
+            })
+        }
+        UiCommand::GroupUnwrap => {
+            let Some(gid) = active_group_for_focus(app) else {
+                app.status = Some("Focus a Group or group member to unwrap".into());
+                return app.empty_outcome();
+            };
+            app.run_or_banner(Action::UnwrapGroup { group: gid })
+        }
         UiCommand::OpenGoRadial => {
             app.modals.open_radial(global_menus::build_go_radial(
                 app.doc.project(),
@@ -1277,6 +2429,10 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             ));
             app.empty_outcome()
         }
+        UiCommand::ClearCue => app.run_or_banner(Action::CueSection {
+            section: None,
+            pass: None,
+        }),
         UiCommand::OpenTransportRadial => {
             app.modals.open_radial(global_menus::build_transport_radial(
                 crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
@@ -1310,6 +2466,10 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                 }
             }
         }
+        UiCommand::ClearHeldCord => {
+            app.authoring.cord_source = None;
+            app.empty_outcome()
+        }
         UiCommand::YankBlueprint => {
             if let Err(e) = app
                 .authoring
@@ -1341,8 +2501,78 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             }
             out
         }
+        UiCommand::DeleteFocusedNode => {
+            let ClusterEndpoint::Node(nid) = app.nav.focus else {
+                return app.empty_outcome();
+            };
+            let fallback = solved
+                .west
+                .first()
+                .or_else(|| solved.east.first())
+                .and_then(|c| c.endpoint.as_node());
+            let out = app.run_or_banner(Action::DeleteNode { node: nid });
+            if let Some(next_center) = fallback.filter(|_| nid == app.nav.center_id) {
+                app.nav.commit_node(next_center, app.doc.project());
+            }
+            out
+        }
+        UiCommand::RenameFocusedNode => {
+            let anchor = focus_anchor();
+            let rad = match app.nav.focus {
+                ClusterEndpoint::Node(nid) => {
+                    menus::build_rename_node_radial(app.doc.project(), nid, anchor)
+                }
+                ClusterEndpoint::FoldedGroup(gid) => {
+                    menus::build_rename_group_radial(app.doc.project(), gid, anchor)
+                }
+            };
+            if let Some(r) = rad {
+                app.modals.open_radial(r);
+            }
+            app.empty_outcome()
+        }
         UiCommand::ToggleFocusedMute => toggle_endpoint_flag(app, app.nav.focus, true),
         UiCommand::ToggleFocusedSolo => toggle_endpoint_flag(app, app.nav.focus, false),
+        UiCommand::ClearAllSolos => {
+            let actions: Vec<Action> = app
+                .doc
+                .project()
+                .graph
+                .nodes()
+                .iter()
+                .filter_map(|(&nid, n)| {
+                    n.solo.then_some(Action::SetNodeSolo {
+                        node: nid,
+                        solo: false,
+                    })
+                })
+                .collect();
+            if actions.is_empty() {
+                app.empty_outcome()
+            } else {
+                app.run_or_banner(Action::Transaction { actions })
+            }
+        }
+        UiCommand::UnmuteAllNodes => {
+            let actions: Vec<Action> = app
+                .doc
+                .project()
+                .graph
+                .nodes()
+                .iter()
+                .filter_map(|(&nid, n)| {
+                    n.muted.then_some(Action::SetNodeMute {
+                        node: nid,
+                        muted: false,
+                    })
+                })
+                .collect();
+            if actions.is_empty() {
+                app.empty_outcome()
+            } else {
+                app.run_or_banner(Action::Transaction { actions })
+            }
+        }
         UiCommand::TogglePlay => app.run_or_banner(Action::SetPlay {
             playing: !app.transport.playing,
         }),
@@ -1361,12 +2591,193 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             };
             app.run_or_banner(Action::AuditionNode { node: next })
         }
+        UiCommand::StopAudition => app.stop_audition(),
         UiCommand::ToggleRecord => app.run_or_banner(Action::ToggleAudioRecord { armed: None }),
+        UiCommand::RewindTransport => app.run_or_banner(Action::SeekStep { step: 0 }),
+        UiCommand::NudgeBpm(delta) => {
+            let next = (app.doc.project().meta.bpm + f64::from(delta))
+                .clamp(MIN_DEFAULT_BPM, MAX_DEFAULT_BPM);
+            app.run_or_banner(Action::SetTempo { bpm: next })
+        }
+        UiCommand::NudgeSwing(delta_pct) => {
+            let next = (app.doc.project().meta.swing + f32::from(delta_pct) * 0.01).clamp(0.0, 0.5);
+            app.run_or_banner(Action::SetSwing { swing: next })
+        }
+        UiCommand::AudioPanic => {
+            let mut cmds = app.jam.release_all();
+            if app.audition.is_active() {
+                let stop_out = app.stop_audition();
+                cmds.extend(stop_out.commands);
+            }
+            cmds.push(HostCommand::AllNotesOff);
+            app.status = Some("Audio Panic: All Notes Off".into());
+            app.outcome_with_commands(cmds)
+        }
+        UiCommand::CycleTheme => {
+            app.config.theme = match app.config.theme {
+                ThemeId::CadenceDark => ThemeId::MidnightNeon,
+                ThemeId::MidnightNeon => ThemeId::StudioLight,
+                ThemeId::StudioLight => ThemeId::CadenceDark,
+            };
+            let _ = app.host_io.save_user_config(&app.config);
+            app.status = Some(format!("Theme: {}", app.config.theme.label()));
+            app.empty_outcome()
+        }
+        UiCommand::ToggleKeyHints => {
+            app.config.show_key_hints = !app.config.show_key_hints;
+            let _ = app.host_io.save_user_config(&app.config);
+            app.empty_outcome()
+        }
+        UiCommand::ToggleTopBarCpu => {
+            app.config.show_top_bar_cpu = !app.config.show_top_bar_cpu;
+            let _ = app.host_io.save_user_config(&app.config);
+            app.empty_outcome()
+        }
+        UiCommand::CycleTopBarMeter => {
+            app.config.top_bar_meter = match app.config.top_bar_meter {
+                TopBarMeterMode::Auto => TopBarMeterMode::Always,
+                TopBarMeterMode::Always => TopBarMeterMode::Off,
+                TopBarMeterMode::Off => TopBarMeterMode::Auto,
+            };
+            let _ = app.host_io.save_user_config(&app.config);
+            app.empty_outcome()
+        }
+        UiCommand::JamOctaveDelta(delta) => {
+            app.jam.octave = (app.jam.octave + delta).clamp(0, 7);
+            app.status = Some(format!("Jam Octave: C{}", app.jam.octave));
+            app.empty_outcome()
+        }
+        UiCommand::JamVelocityDelta(delta_pct) => {
+            app.jam.base_velocity =
+                (app.jam.base_velocity + f32::from(delta_pct) * 0.01).clamp(0.1, 1.0);
+            app.status = Some(format!(
+                "Jam Velocity: {}%",
+                (app.jam.base_velocity * 100.0).round() as u32
+            ));
+            app.empty_outcome()
+        }
+        UiCommand::JamToggleAccent => {
+            app.jam.accent_latch = !app.jam.accent_latch;
+            app.status = Some(if app.jam.accent_latch {
+                "Jam Accent Latch: ON".into()
+            } else {
+                "Jam Accent Latch: OFF".into()
+            });
+            app.empty_outcome()
+        }
+        UiCommand::JamCycleChord => {
+            app.jam.cycle_chord_latch();
+            app.status = Some(format!("Jam Chord Latch: {:?}", app.jam.chord_latch));
+            app.empty_outcome()
+        }
+        UiCommand::JamCycleTarget => {
+            let target =
+                app.jam
+                    .cycle_target(app.doc.project(), app.nav.focus, app.nav.center_id, false);
+            if let Some(name) = target
+                .and_then(|nid| app.doc.project().graph.node(nid))
+                .map(|n| n.name.clone())
+            {
+                app.status = Some(format!("Jam Target: {name}"));
+            }
+            app.empty_outcome()
+        }
+        UiCommand::ArmMidiLearnFocused => {
+            let target = app
+                .nav
+                .last_sculpted_param
+                .map(|(nid, pid)| ParamTarget::node(nid, pid))
+                .or_else(|| {
+                    let nid = app.nav.focus.as_node().unwrap_or(app.nav.center_id);
+                    app.doc
+                        .project()
+                        .graph
+                        .node(nid)?
+                        .body
+                        .param_specs()
+                        .iter()
+                        .find(|s| s.is_modulatable())
+                        .map(|s| ParamTarget::node(nid, s.id))
+                });
+            if let Some(pt) = target {
+                app.run_or_banner(Action::ArmMidiLearn {
+                    target: Some(MidiTarget::param(pt)),
+                })
+            } else {
+                app.status = Some("No modulatable parameter on focused node for MIDI Learn".into());
+                app.empty_outcome()
+            }
+        }
+        UiCommand::ClearMidiLearn => app.run_or_banner(Action::ArmMidiLearn { target: None }),
+        UiCommand::TriggerTestTone => app.start_audition(AuditionCommand::TestTone),
+        UiCommand::ToggleAutoRecordTakes => {
+            app.config.auto_record_takes = !app.config.auto_record_takes;
+            let _ = app.host_io.save_user_config(&app.config);
+            app.status = Some(if app.config.auto_record_takes {
+                "Auto-Record Takes: ON".into()
+            } else {
+                "Auto-Record Takes: OFF".into()
+            });
+            app.empty_outcome()
+        }
+        UiCommand::FilePrompt(kind) => app.outcome_with_commands(vec![file_prompt_command(kind)]),
         UiCommand::RequestNewProject => {
             app.request_destructive(ConfirmAction::NewProject { title: None })
         }
         UiCommand::RequestQuit => app.request_destructive(ConfirmAction::Quit),
     }
+}
+
+/// Map a [`FilePromptKind`] to its single authoritative [`HostCommand`] prompt.
+#[inline]
+pub const fn file_prompt_command(kind: FilePromptKind) -> HostCommand {
+    match kind {
+        FilePromptKind::OpenProject => HostCommand::PromptOpenProject,
+        FilePromptKind::SaveProjectAs => HostCommand::PromptSaveProjectAs,
+        FilePromptKind::SaveBundleFolder => HostCommand::PromptPickFolder,
+        FilePromptKind::ExportWav { stems } => HostCommand::PromptExportWav { stems },
+        FilePromptKind::ImportExternal => HostCommand::PromptImportExternal,
+    }
+}
+
+fn active_group_for_focus(app: &App) -> Option<cadence_core::graph::GroupId> {
+    match app.nav.focus {
+        ClusterEndpoint::FoldedGroup(gid) => Some(gid),
+        ClusterEndpoint::Node(nid) => app
+            .doc
+            .project()
+            .graph
+            .node(nid)
+            .and_then(|n| n.group)
+            .or_else(|| {
+                app.doc
+                    .project()
+                    .graph
+                    .node(app.nav.center_id)
+                    .and_then(|n| n.group)
+            }),
+    }
+}
+
+fn jump_relative_section(app: &mut App, delta: isize) -> AppOutcome {
+    let sections: Vec<NodeId> = app
+        .doc
+        .project()
+        .graph
+        .nodes()
+        .iter()
+        .filter_map(|(&nid, n)| matches!(n.body, NodeBody::Section(_)).then_some(nid))
+        .collect();
+    if sections.is_empty() {
+        return app.empty_outcome();
+    }
+    let cur_idx = sections
+        .iter()
+        .position(|&s| s == app.nav.active_section)
+        .unwrap_or(0) as isize;
+    let next = sections[(cur_idx + delta).rem_euclid(sections.len() as isize) as usize];
+    app.nav.commit_node(next, app.doc.project());
+    app.empty_outcome()
 }
 
 fn toggle_hub_drawer(app: &mut App) {

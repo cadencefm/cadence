@@ -706,14 +706,11 @@ fn build_rich_rig() -> RichRig {
         sample_rate: 48_000,
         master_peak: [0.86, 0.82],
         master_peak_hold: [0.95, 0.91],
-        master_clipped: false,
-        master_waveform: Vec::new(),
         health: AudioHealth {
             status: AudioStreamStatus::Running,
             buffer_frames: 128,
             channels: 2,
             cpu_load: 0.14,
-            xrun_count: 0,
             ..AudioHealth::default()
         },
         input: AudioInputTelemetry {
@@ -724,14 +721,7 @@ fn build_rich_rig() -> RichRig {
             peak_hold: [0.52, 0.48],
             ..AudioInputTelemetry::default()
         },
-        input_waveform: Vec::new(),
-        bus_meters: Default::default(),
-        dynamics_meters: Default::default(),
-        node_activity: Default::default(),
-        wire_activity: Default::default(),
-        node_waveforms: Default::default(),
-        sampler_playheads: Default::default(),
-        audition_active: false,
+        ..AudioTelemetry::default()
     };
 
     telemetry.bus_meters.insert(

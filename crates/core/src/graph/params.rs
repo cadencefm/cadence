@@ -373,6 +373,20 @@ fn normalize_token(raw: &str) -> String {
 }
 
 impl ValueScale {
+    /// True when the scale is centered symmetrically around zero (bipolar pan, detune, gain cut/boost, etc.).
+    #[inline]
+    pub fn is_bipolar(&self) -> bool {
+        match *self {
+            Self::Percent { bipolar } => bipolar,
+            Self::Linear { min, max, .. } => min < 0.0 && max > 0.0 && (min + max).abs() < 1e-3,
+            Self::DbLinear { min_db, max_db, .. } => {
+                min_db < 0.0 && max_db > 0.0 && (min_db + max_db).abs() < 1e-3
+            }
+            Self::Semitones { min, max } => min < 0 && max > 0 && min == -max,
+            _ => false,
+        }
+    }
+
     /// Map a native physical value onto normalized `[0.0, 1.0]`.
     #[inline]
     pub fn normalize(&self, native: f32) -> f32 {

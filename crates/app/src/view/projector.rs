@@ -10,7 +10,7 @@ use cadence_core::config::TopBarMeterMode;
 use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{
     ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, Project,
-    ResolvedSection, TransformOp, TransposeMode, ValueScale, WirePayload,
+    ResolvedSection, TransformOp, TransposeMode, WirePayload,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,13 +97,10 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
     let jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
     // Inline `f`/`ff` Flash stamps SafeTag pills onto cluster cards in `BaseFloat`
     // with zero center RadialHalo occlusion over the Hub.
-    let (radial, radial_petal_meta) = if flash_active {
-        (None, Vec::new())
+    let radial = if flash_active {
+        None
     } else {
-        (
-            build_radial(app, project, &eval_ctx),
-            extract_radial_meta(app),
-        )
+        build_radial(app, project, &eval_ctx)
     };
     let sheet = app.modals.sheet().map(|s| build_sheet(app, s, telemetry));
     let confirm = app.modals.confirm().map(|c| ConfirmView {
@@ -126,43 +123,9 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         drawer,
         jam_hud,
         radial,
-        radial_petal_meta,
         sheet,
         confirm,
     }
-}
-
-#[inline]
-fn scale_is_bipolar(scale: ValueScale) -> bool {
-    match scale {
-        ValueScale::Percent { bipolar } => bipolar,
-        ValueScale::Linear { min, max, .. } => min < 0.0 && max > 0.0 && (min + max).abs() < 1e-3,
-        ValueScale::DbLinear { min_db, max_db, .. } => {
-            min_db < 0.0 && max_db > 0.0 && (min_db + max_db).abs() < 1e-3
-        }
-        ValueScale::Semitones { min, max } => min < 0 && max > 0 && min == -max,
-        _ => false,
-    }
-}
-
-fn extract_radial_meta(app: &App) -> Vec<RadialPetalMeta> {
-    let Some(rad) = app.modals.radial() else {
-        return Vec::new();
-    };
-    rad.petals
-        .iter()
-        .map(|p| match p.role {
-            PetalRole::Sculpt {
-                scale,
-                default_norm,
-                ..
-            } => RadialPetalMeta {
-                bipolar: scale_is_bipolar(scale),
-                default_norm: Some(default_norm),
-            },
-            PetalRole::Action(_) => RadialPetalMeta::default(),
-        })
-        .collect()
 }
 
 fn build_chrome(
@@ -523,7 +486,7 @@ fn build_cluster(
                             base_norm,
                             effective_norm: eff_norm,
                             default_norm: spec.default_norm,
-                            bipolar: scale_is_bipolar(spec.scale),
+                            bipolar: spec.scale.is_bipolar(),
                             modulated: (eff_norm - base_norm).abs() > 1e-4,
                         });
                     }
@@ -596,7 +559,7 @@ fn build_cluster(
                                 base_norm: base,
                                 effective_norm: eff,
                                 default_norm: spec.default_norm,
-                                bipolar: scale_is_bipolar(spec.scale),
+                                bipolar: spec.scale.is_bipolar(),
                                 modulated: (eff - base).abs() > 1e-4,
                             });
                         }

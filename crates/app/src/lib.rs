@@ -28,11 +28,12 @@ pub use cluster::{
     ClusterSolver, FocusPane, LayoutRect, NavState, SolvedCard, SolvedCluster, SolvedGhostSlot,
     SolvedWire,
 };
-pub use commands::{ActiveSurface, CommandCategory, CommandIntent, UiCommand};
+pub use commands::{ActiveSurface, CommandCategory, CommandIntent, DockSurface, UiCommand};
 pub use document::{CoalesceKey, Document, MAX_UNDO_HISTORY};
 pub use host_io::{
     is_subgraph_preset_file, AssetRootKind, BundleReport, CoreHostIo, GraphBundleReport, HostIo,
-    MemoryHostIo, SampleCatalogEntry, SubgraphPresetEntry, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE,
+    MemoryHostIo, SampleCatalogEntry, SubgraphPresetEntry, TakeCatalogEntry, BUNDLE_EXTENSION,
+    BUNDLE_PROJECT_FILE,
 };
 pub use jam::{JamController, CHROMATIC_JAM_KEYS};
 pub use keys::{
@@ -53,7 +54,7 @@ pub use score_walk::{
     parse_duration_in, parse_duration_on_bar_map, resolve_endpoint_audition_target, walk_score,
     walk_score_with_live, ScoreSectionSpan, ScoreTimeline,
 };
-pub use sheet::{SheetBody, SheetKind, SheetSession};
+pub use sheet::{ActivePreviewKind, PreviewSession, SheetBody, SheetKind, SheetSession};
 pub use view::{
     AudioTelemetry, BusMeterTelemetry, ConfirmView, DynamicsMeterTelemetry, KeyHint,
     LeafDrawerView, WorkspaceView,
@@ -144,6 +145,7 @@ pub struct App {
     pub(crate) authoring: AuthoringRegisters,
     pub(crate) transport: TransportState,
     pub(crate) audition: AuditionSession,
+    pub(crate) preview: Option<PreviewSession>,
     pub(crate) midi: MidiState,
     pub(crate) live_values: BTreeMap<ParamTarget, f32>,
     pub(crate) config: UserConfig,
@@ -186,6 +188,7 @@ impl App {
             authoring: AuthoringRegisters::default(),
             transport: TransportState::default(),
             audition: AuditionSession::default(),
+            preview: None,
             midi,
             live_values: BTreeMap::new(),
             config,
@@ -278,6 +281,11 @@ impl App {
     #[inline]
     pub const fn audition(&self) -> &AuditionSession {
         &self.audition
+    }
+
+    #[inline]
+    pub const fn preview_session(&self) -> Option<&PreviewSession> {
+        self.preview.as_ref()
     }
 
     #[inline]
@@ -438,7 +446,22 @@ impl App {
 
     #[inline]
     pub fn close_modal(&mut self) {
+        let _ = self.rollback_preview_session();
         self.modals.close();
+    }
+
+    /// Roll back any active `gs` Browser [`PreviewSession`] with zero trace, restoring
+    /// the exact pre-browser document/nav state and stopping active audition.
+    pub(crate) fn rollback_preview_session(&mut self) -> AppOutcome {
+        let had_audition = self.audition.is_active();
+        if let Some(session) = self.preview.take() {
+            session.rollback(&mut self.doc, &mut self.nav);
+        }
+        if had_audition {
+            self.stop_audition()
+        } else {
+            self.empty_outcome()
+        }
     }
 
     #[inline]
@@ -555,7 +578,45 @@ impl App {
             ConfirmAction::ImportExternal { path } => {
                 self.run_or_banner(Action::ImportExternal { path })
             }
+            ConfirmAction::LoadTake { path } => match self.load_and_replay_take(&path) {
+                Ok(out) => out,
+                Err(err) => {
+                    self.status = Some(format!("Take load failed: {err:#}"));
+                    self.empty_outcome()
+                }
+            },
         }
+    }
+
+    fn load_and_replay_take(&mut self, path: &Path) -> Result<AppOutcome> {
+        let take = self.host_io.load_take(path)?;
+        let states = take.replay_states()?;
+        let (_, final_state) = states
+            .last()
+            .ok_or_else(|| anyhow::anyhow!("Take produced no replay states"))?;
+        let title = take.header.title.clone();
+        let event_count = take.events.len();
+        self.replace_project_clean((*final_state.project).clone(), None, false)?;
+        self.hydrate_project_samples();
+        if let Some(sec) = final_state.active_section {
+            if self.doc.project().graph.node(sec).is_some() {
+                self.nav.commit_node(sec, self.doc.project());
+            }
+        }
+        self.restore_replay_state(
+            final_state.active_section,
+            final_state
+                .cued_section
+                .map(|cued| (cued, final_state.cued_pass)),
+            final_state.vamp,
+            take.end_step,
+            final_state.live_values.clone(),
+        );
+        self.status = Some(format!("Loaded take '{title}' ({event_count} events)"));
+        let mut out = self.empty_outcome();
+        out.samples_changed = true;
+        out.non_param_mutation = true;
+        Ok(out)
     }
 
     /// Compile the current [`Project`] (including live performance overrides) into an executable [`ScoreWindow`].
@@ -872,31 +933,48 @@ impl App {
 
     pub(crate) fn open_sheet_request(&mut self, req: SheetRequest) {
         use sheet::{builders, catalogs};
+        let _ = self.rollback_preview_session();
         let sheet = match req {
-            SheetRequest::Settings => {
-                builders::build_settings_sheet(0, &self.config, &self.midi, self.host_io.as_ref())
-            }
-            SheetRequest::Devices => {
-                builders::build_devices_sheet(0, &self.config, &self.midi, self.host_io.as_ref())
-            }
-            SheetRequest::SampleBrowser { target_sampler } => catalogs::build_browser_sheet(
+            SheetRequest::Settings => builders::build_settings_sheet(
                 0,
-                target_sampler,
-                self.doc.project_path(),
                 &self.config,
+                &self.midi,
+                self.doc.project(),
                 self.host_io.as_ref(),
             ),
-            SheetRequest::PresetBrowser => catalogs::build_browser_sheet(
-                1,
-                None,
-                self.doc.project_path(),
+            SheetRequest::Devices => builders::build_devices_sheet(
+                0,
                 &self.config,
+                &self.midi,
+                self.doc.project(),
                 self.host_io.as_ref(),
             ),
+            SheetRequest::SampleBrowser { target_sampler } => {
+                self.preview = Some(PreviewSession::capture(&self.doc, &self.nav));
+                catalogs::build_browser_sheet(
+                    0,
+                    target_sampler,
+                    self.doc.project_path(),
+                    &self.config,
+                    self.host_io.as_ref(),
+                )
+            }
+            SheetRequest::PresetBrowser => {
+                self.preview = Some(PreviewSession::capture(&self.doc, &self.nav));
+                catalogs::build_browser_sheet(
+                    1,
+                    None,
+                    self.doc.project_path(),
+                    &self.config,
+                    self.host_io.as_ref(),
+                )
+            }
             SheetRequest::FileHub => {
                 catalogs::build_file_hub_sheet(self.doc.project_path(), &self.config)
             }
-            SheetRequest::Macros => catalogs::build_macros_sheet(self.doc.project()),
+            SheetRequest::TakeJournal => {
+                catalogs::build_take_journal_sheet(self.doc.project_path(), self.host_io.as_ref())
+            }
             SheetRequest::CommandPalette => {
                 catalogs::build_command_palette_sheet(self.doc.project())
             }
@@ -959,6 +1037,7 @@ impl App {
         self.live_values.clear();
         self.transport = TransportState::default();
         self.audition = AuditionSession::default();
+        self.preview = None;
     }
 
     pub(crate) fn empty_outcome(&self) -> AppOutcome {

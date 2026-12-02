@@ -1474,3 +1474,331 @@ fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
         "Inserted preset Sampler buffer must be hydrated immediately"
     );
 }
+
+#[test]
+fn modal_filter_law_ctrl_alt_guard_and_preview_session_zero_trace_rollback() {
+    use cadence_app::view::{AudioTelemetry, SheetBodyView};
+    use cadence_app::{AuditionCommand, SubgraphPresetEntry};
+    use cadence_core::graph::{SubgraphPreset, WirePayload};
+    use cadence_core::rack::{FilterModule, VcoModule};
+
+    let io = Arc::new(MemoryHostIo::new("/virtual/preview_rig"));
+    let kick = make_mono_sample("kick_dry.wav", 48_000, vec![0.4; 256]);
+    let snare = make_mono_sample("snare_snap.wav", 48_000, vec![0.3; 256]);
+    io.insert_sample("/virtual/preview_rig/samples/kick_dry.wav", kick);
+    io.insert_sample("/virtual/preview_rig/samples/snare_snap.wav", snare);
+
+    let make_preset = |name: &str, freq: f32| {
+        let mut p = Project::new(name);
+        let vco = p
+            .graph
+            .insert_node("VCO", NodeBody::Vco(VcoModule::default()))
+            .unwrap();
+        let flt = p
+            .graph
+            .insert_node(
+                "Filter",
+                NodeBody::Filter(FilterModule {
+                    cutoff_hz: freq,
+                    ..FilterModule::default()
+                }),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (vco, OutPort::Out),
+                (flt, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        let preset = SubgraphPreset::extract(
+            &p.graph,
+            name,
+            Some("Synth".into()),
+            &[vco, flt].into_iter().collect(),
+        )
+        .unwrap();
+        SubgraphPresetEntry {
+            name: name.into(),
+            category: "Synth".into(),
+            root: cadence_app::AssetRootKind::Factory,
+            path: PathBuf::from(format!("/virtual/preview_rig/presets/{name}.json")),
+            preset,
+        }
+    };
+    io.insert_preset(make_preset("Warm Lead", 900.0));
+    io.insert_preset(make_preset("Bright Acid", 3400.0));
+
+    let mut app = App::from_project(Project::new("Clean Baseline"), io);
+    app.set_project_path(Some("/virtual/preview_rig/song.cadence".into()));
+    let baseline_project = app.project().clone();
+    let baseline_rev = app.revision();
+    let baseline_dirty = app.dirty();
+    assert!(!baseline_dirty);
+
+    // 1. Action Palette (`:`) starts Query-Focused; `Ctrl`/`Alt` chords NEVER leak into query;
+    //    `Ctrl+n`/`Ctrl+p`/`Ctrl+j`/`Ctrl+k`/`Tab` move selection while staying query-focused;
+    //    `Esc` steps back to List-Focused when query non-empty, and closes when empty.
+    press_steps(&mut app, &[":"]);
+    assert_eq!(app.sheet().map(|s| s.kind), Some(SheetKind::CommandPalette));
+    press_steps(
+        &mut app,
+        &["Ctrl+x", "Alt+q", "Ctrl+a", "Ctrl+j", "Ctrl+n", "Tab"],
+    );
+    let SheetBody::FilterList {
+        query,
+        query_focused,
+        selected,
+        ..
+    } = &app.sheet().unwrap().body
+    else {
+        panic!("expected FilterList");
+    };
+    assert!(
+        query.is_empty(),
+        "Ctrl/Alt modifier chords must NEVER leak printable chars into FilterList query (got '{query}')"
+    );
+    assert!(
+        *query_focused,
+        "Action Palette stays Query-Focused after Tab/Ctrl+n/j"
+    );
+    assert_eq!(
+        *selected, 3,
+        "Ctrl+j + Ctrl+n + Tab moved selection 3 rows down"
+    );
+
+    // Typing filters query; first `Esc` steps back to List-Focused; second `Esc` closes.
+    app.handle_key_sequence(&KeySequence::from_steps([KeyStep::text("vamp")]).unwrap());
+    press_steps(&mut app, &["Esc"]);
+    assert!(
+        app.sheet().is_some(),
+        "First Esc with non-empty query drops to List-Focused"
+    );
+    if let SheetBody::FilterList { query_focused, .. } = &app.sheet().unwrap().body {
+        assert!(!query_focused);
+    }
+    press_steps(&mut app, &["Esc"]);
+    assert!(app.sheet().is_none(), "Second Esc closes sheet");
+
+    // 2. `PreviewSession` on `gs` Browser -> Sub-Graph Presets:
+    //    Hot-swapping Preset A -> Preset B -> `Esc` rolls back with ZERO TRACE!
+    press_steps(&mut app, &["g", "s", "2"]);
+    assert!(app.preview_session().is_some());
+    let prev_a = app.handle_key_sequence(&KeySequence::from_steps(["Down"]).unwrap());
+    assert!(
+        prev_a
+            .commands
+            .iter()
+            .any(|c| matches!(c, HostCommand::Audition(AuditionCommand::Node(_)))),
+        "Browsing SubgraphPreset in gs must audition previewed preset node"
+    );
+    assert!(
+        app.project().graph.nodes().len() > baseline_project.graph.nodes().len(),
+        "Live preview temporarily inserts preset into working graph"
+    );
+    // Hot-swap to second preset: must NOT stack both presets together!
+    let nodes_after_one = app.project().graph.nodes().len();
+    press_steps(&mut app, &["Up"]);
+    assert_eq!(
+        app.project().graph.nodes().len(),
+        nodes_after_one,
+        "Hot-swapping presets restores baseline before inserting next preview"
+    );
+
+    // Press `Esc`: zero-trace rollback!
+    let esc_out = app.handle_key_sequence(&KeySequence::from_steps(["Esc"]).unwrap());
+    assert!(app.sheet().is_none());
+    assert!(app.preview_session().is_none());
+    assert!(
+        esc_out
+            .commands
+            .iter()
+            .any(|c| matches!(c, HostCommand::Audition(AuditionCommand::Stop))),
+        "Esc rollback must stop active preview audition"
+    );
+    assert_eq!(
+        app.project(),
+        &baseline_project,
+        "Esc rollback restores exact project"
+    );
+    assert_eq!(
+        app.revision(),
+        baseline_rev,
+        "Esc rollback restores exact revision"
+    );
+    assert_eq!(
+        app.dirty(),
+        baseline_dirty,
+        "Esc rollback restores exact dirty state"
+    );
+    assert!(!app.audition().is_active());
+
+    // 3. `PreviewSession` commit on `Enter`: browsing two presets then pressing `Enter`
+    //    commits ONLY the chosen preset as a SINGLE clean undo step!
+    press_steps(&mut app, &["g", "s", "2", "Down", "Up", "Enter"]);
+    assert!(app.sheet().is_none());
+    assert!(app.preview_session().is_none());
+    assert!(app.dirty());
+    assert_eq!(
+        app.project().graph.nodes().len(),
+        nodes_after_one,
+        "Enter commits only the single chosen preset"
+    );
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(
+        app.project().graph.nodes().len(),
+        baseline_project.graph.nodes().len(),
+        "Single Undo cleanly reverts the committed preset"
+    );
+
+    // 4. Verify `AUDITION` badge flag strictly true ONLY on Browser.
+    let tel = AudioTelemetry::default();
+    press_steps(&mut app, &["g", "s"]);
+    let SheetBodyView::FilterList {
+        show_audition_badge,
+        ..
+    } = app.workspace_view(&tel).sheet.unwrap().body
+    else {
+        panic!("expected FilterList");
+    };
+    assert!(show_audition_badge);
+    press_steps(&mut app, &["Esc"]);
+}
+
+#[test]
+fn settings_dirs_midi_unbind_confirm_guards_and_take_journal_sheet() {
+    use cadence_app::view::{AudioTelemetry, SheetPreviewView};
+    use cadence_app::{ConfirmAction, MidiSource, MidiTarget, MidiValueMode};
+    use cadence_core::graph::{MacroSpec, ParamTarget};
+    use cadence_core::take::{Take, TakeChange, TakeEvent, TakeHeader};
+
+    let io = Arc::new(MemoryHostIo::new("/virtual/session_dir"));
+    let mut take_proj = Project::new("Recorded Jam Take");
+    let mac = take_proj
+        .graph
+        .insert_node("Sweep", NodeBody::Macro(MacroSpec::default()))
+        .unwrap();
+    let sample_take = Take {
+        header: TakeHeader::new(&take_proj, 0),
+        events: vec![TakeEvent {
+            at: 16,
+            label: "set_param".into(),
+            change: TakeChange::Param {
+                target: ParamTarget::node(mac, MacroSpec::PARAM_VALUE),
+                norm: 0.82,
+            },
+        }],
+        end_step: 64,
+    };
+    io.insert_take(
+        "/virtual/session_dir/takes/take-0001.take.jsonl",
+        &sample_take,
+    );
+
+    let mut app = App::from_project(take_proj, io.clone());
+    app.set_project_path(Some("/virtual/session_dir/song.cadence".into()));
+
+    // 1. Settings (`g,`) Tab `[4]` Defaults: edit Sample Directories & Preset Directories inline!
+    press_steps(&mut app, &["g", ",", "4", "d", "Enter"]);
+    app.handle_key_sequence(
+        &KeySequence::from_steps([
+            KeyStep::text("~/MySamples, /data/drums"),
+            KeyStep::stroke("Enter"),
+        ])
+        .unwrap(),
+    );
+    assert_eq!(
+        app.config().sample_dirs,
+        vec!["~/MySamples".to_string(), "/data/drums".to_string()]
+    );
+    press_steps(&mut app, &["p", "Enter"]);
+    app.handle_key_sequence(
+        &KeySequence::from_steps([KeyStep::text("~/MyPresets"), KeyStep::stroke("Enter")]).unwrap(),
+    );
+    assert_eq!(app.config().preset_dirs, vec!["~/MyPresets".to_string()]);
+    assert_eq!(
+        io.saved_config().unwrap().preset_dirs,
+        vec!["~/MyPresets".to_string()]
+    );
+    press_steps(&mut app, &["Esc"]);
+
+    // 2. Bind a MIDI CC mapping, open Devices (`gd`) MIDI tab, focus binding row, press `d` to unbind!
+    app.apply(Action::BindMidi {
+        source: MidiSource::Cc {
+            channel: Some(0),
+            cc: 74,
+        },
+        mode: MidiValueMode::Absolute,
+        target: MidiTarget::param(ParamTarget::node(mac, MacroSpec::PARAM_VALUE)),
+    })
+    .unwrap();
+    assert_eq!(app.midi().bindings.len(), 1);
+    press_steps(&mut app, &["g", "d", "2"]);
+    // Walk down past the 6 MIDI config rows onto row 6 (the MIDI binding row) and press `d`.
+    press_steps(&mut app, &["j", "j", "j", "j", "j", "j", "d"]);
+    assert!(
+        app.midi().bindings.is_empty(),
+        "Pressing 'd' on a MIDI binding row in Devices MIDI tab must unbind cleanly"
+    );
+    assert!(io.saved_config().unwrap().midi_mappings.is_empty());
+    press_steps(&mut app, &["Esc"]);
+
+    // 3. `gt` Take Journal: opens List-Focused, projects `TakeJournalCard`, and loads take on `Enter`
+    //    (with dirty-state `Confirm` guard when project has unsaved edits!).
+    app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
+    assert!(app.dirty());
+    press_steps(&mut app, &["g", "t"]);
+    assert_eq!(app.sheet().map(|s| s.kind), Some(SheetKind::TakeJournal));
+    let vw = app.workspace_view(&AudioTelemetry::default());
+    let SheetPreviewView::TakeJournal(card) = &vw.sheet.as_ref().unwrap().preview else {
+        panic!("Expected TakeJournalCard preview");
+    };
+    assert!(!card.empty_state);
+    assert_eq!(card.event_count, 1);
+    assert_eq!(card.title, "Recorded Jam Take");
+
+    // Pressing `Enter` while dirty triggers `Confirm` guard; `n` cancels cleanly; confirming loads take!
+    press_steps(&mut app, &["Enter"]);
+    assert!(matches!(
+        app.confirm().map(|c| &c.action),
+        Some(ConfirmAction::LoadTake { .. })
+    ));
+    press_steps(&mut app, &["n"]);
+    assert!((app.project().meta.bpm - 138.0).abs() < 1e-6);
+
+    press_steps(&mut app, &["g", "t", "Enter", "y"]);
+    assert!(app.confirm().is_none());
+    let loaded_norm = app
+        .read_param_norm(ParamTarget::node(mac, MacroSpec::PARAM_VALUE))
+        .unwrap();
+    assert!(
+        (loaded_norm - 0.82).abs() < 1e-4,
+        "Replayed take state must apply recorded Macro value (got {loaded_norm})"
+    );
+
+    // 4. Dirty-state `Confirm` guard across New, Open, Import, and Quit.
+    app.apply(Action::SetTempo { bpm: 145.0 }).unwrap();
+    assert!(app.dirty());
+    for action in [
+        ConfirmAction::NewProject { title: None },
+        ConfirmAction::LoadProject {
+            path: PathBuf::from("/virtual/session_dir/other.json"),
+        },
+        ConfirmAction::ImportExternal {
+            path: PathBuf::from("/virtual/session_dir/classic.rbs"),
+        },
+        ConfirmAction::Quit,
+    ] {
+        let rev_before = app.revision();
+        let out = app.request_destructive(action.clone());
+        assert!(!out.quit);
+        assert_eq!(app.confirm().map(|c| &c.action), Some(&action));
+        press_steps(&mut app, &["Esc"]);
+        assert!(app.confirm().is_none());
+        assert_eq!(
+            app.revision(),
+            rev_before,
+            "Cancelling Confirm with Esc must cause zero state mutation"
+        );
+    }
+}

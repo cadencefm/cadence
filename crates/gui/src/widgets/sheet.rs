@@ -94,6 +94,7 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
                 items,
                 selected,
                 auto_audition,
+                show_audition_badge,
             } => draw_filter_list(
                 dl,
                 left_inner,
@@ -104,6 +105,7 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
                 items,
                 *selected,
                 *auto_audition,
+                *show_audition_badge,
                 theme,
             ),
         });
@@ -182,14 +184,61 @@ fn draw_tagged_form(
         return;
     }
 
-    let row_h = 36.0;
     let gap = 4.0;
-    let visible = ((rect.h / (row_h + gap)).floor() as usize).max(1);
-    let start = centered_window_start(focused_row, rows.len(), visible);
+    let heights: Vec<f32> = rows
+        .iter()
+        .map(|row| {
+            let tag_s = row.tag.as_char().to_string();
+            let kind = if row.focused {
+                if let Some(edit_buf) = inline_edit {
+                    ControlRowKind::InlineEdit { buffer: edit_buf }
+                } else {
+                    form_control_to_row_kind(&row.control, &row.value_label)
+                }
+            } else {
+                form_control_to_row_kind(&row.control, &row.value_label)
+            };
+            ControlRow {
+                tag: Some(&tag_s),
+                label: &row.label,
+                value_label: &row.value_label,
+                selected: row.focused,
+                focused: row.focused,
+                accent: None,
+                kind,
+            }
+            .preferred_height(rect.w, theme)
+        })
+        .collect();
 
-    for (vis_idx, row) in rows.iter().skip(start).take(visible).enumerate() {
-        let ry = rect.y + vis_idx as f32 * (row_h + gap);
-        let r_rect = Rect::new(rect.x, ry, rect.w, row_h);
+    // Find start index so `focused_row` is always fully visible inside `rect.h`.
+    let focused = focused_row.min(rows.len() - 1);
+    let mut start = 0_usize;
+    loop {
+        let mut used = 0.0_f32;
+        for h in &heights[start..=focused] {
+            if used > 0.0 {
+                used += gap;
+            }
+            used += *h;
+        }
+        if used <= rect.h || start >= focused {
+            break;
+        }
+        start += 1;
+    }
+
+    let mut ry = rect.y;
+    for (row, &row_h) in rows.iter().zip(heights.iter()).skip(start) {
+        if ry + row_h > rect.bottom() + 0.5 && ry > rect.y {
+            break;
+        }
+        let r_rect = Rect::new(
+            rect.x,
+            ry,
+            rect.w,
+            row_h.min((rect.bottom() - ry).max(16.0)),
+        );
         let tag_s = row.tag.as_char().to_string();
         let kind = if row.focused {
             if let Some(edit_buf) = inline_edit {
@@ -210,6 +259,7 @@ fn draw_tagged_form(
             kind,
         }
         .draw(dl, r_rect, theme);
+        ry += row_h + gap;
     }
 }
 
@@ -223,11 +273,15 @@ fn form_control_to_row_kind<'a>(
             options,
             selected: *selected,
         },
-        FormControlView::ContinuousBar { norm, default_norm } => ControlRowKind::Bar {
+        FormControlView::ContinuousBar {
+            norm,
+            default_norm,
+            bipolar,
+        } => ControlRowKind::Bar {
             base_norm: *norm,
             effective_norm: *norm,
             default_norm: Some(*default_norm),
-            bipolar: (*default_norm - 0.5).abs() < 0.02,
+            bipolar: *bipolar,
             modulated: false,
         },
         FormControlView::PopupList { .. } => ControlRowKind::Popup { value: value_label },
@@ -250,6 +304,7 @@ fn draw_filter_list(
     items: &[FilterItemView],
     selected: usize,
     auto_audition: bool,
+    show_audition_badge: bool,
     theme: &Theme,
 ) {
     if rect.is_empty() {
@@ -324,41 +379,62 @@ fn draw_filter_list(
 
     let mut y = search_rect.bottom() + 8.0;
 
-    // 2. Scope tabs (`Project` / `Factory` / `User`) + Auto-Audition indicator.
-    if !scope_tabs.is_empty() {
-        let scope_h = 24.0;
+    // 2. Scope/category tabs (wrapped cleanly across 1–2 lines) + Browser-only `AUDITION` badge.
+    if !scope_tabs.is_empty() || show_audition_badge {
+        let scope_h = 22.0;
+        let line_gap = 4.0;
+        let pill_gap = 5.0;
+
+        let mut first_line_right = rect.right();
+        if show_audition_badge {
+            let aud_lbl = if auto_audition {
+                "AUDITION ON"
+            } else {
+                "AUDITION OFF"
+            };
+            let aud_st = if auto_audition {
+                PillStyle::badge(theme.accent.audition, theme)
+            } else {
+                PillStyle::subtle(theme)
+            };
+            let aw = measure_pill_width(aud_lbl, aud_st, theme);
+            if rect.w > aw + 16.0 {
+                draw_pill(
+                    dl,
+                    Rect::new(rect.right() - aw, y, aw, scope_h),
+                    aud_lbl,
+                    aud_st,
+                    theme,
+                );
+                first_line_right = rect.right() - aw - 8.0;
+            }
+        }
+
         let mut sx = rect.x;
+        let mut cur_y = y;
+        let mut on_first_line = true;
         for (idx, sc) in scope_tabs.iter().enumerate() {
-            let st = if idx == active_scope {
+            let mut st = if idx == active_scope {
                 PillStyle::badge(theme.accent.focus, theme)
             } else {
                 PillStyle::subtle(theme)
             };
-            let w = measure_pill_width(sc, st, theme);
-            draw_pill(dl, Rect::new(sx, y, w, scope_h), sc, st, theme);
-            sx += w + 6.0;
+            st.pad_x = 7.0;
+            let w = measure_pill_width(sc, st, theme).min(rect.w);
+            let limit = if on_first_line {
+                first_line_right
+            } else {
+                rect.right()
+            };
+            if sx > rect.x && sx + w > limit + 0.5 {
+                sx = rect.x;
+                cur_y += scope_h + line_gap;
+                on_first_line = false;
+            }
+            draw_pill(dl, Rect::new(sx, cur_y, w, scope_h), sc, st, theme);
+            sx += w + pill_gap;
         }
-        let aud_lbl = if auto_audition {
-            "AUDITION ON"
-        } else {
-            "AUDITION OFF"
-        };
-        let aud_st = if auto_audition {
-            PillStyle::badge(theme.accent.audition, theme)
-        } else {
-            PillStyle::subtle(theme)
-        };
-        let aw = measure_pill_width(aud_lbl, aud_st, theme);
-        if rect.right() - aw > sx + 8.0 {
-            draw_pill(
-                dl,
-                Rect::new(rect.right() - aw, y, aw, scope_h),
-                aud_lbl,
-                aud_st,
-                theme,
-            );
-        }
-        y += scope_h + 8.0;
+        y = cur_y + scope_h + 8.0;
     }
 
     // 3. Filtered item list.

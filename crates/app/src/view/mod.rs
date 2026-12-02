@@ -111,13 +111,6 @@ pub struct AudioTelemetry {
     pub audition_active: bool,
 }
 
-/// Per-petal display scale metadata aligned 1:1 with `RadialHaloView.petals`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RadialPetalMeta {
-    pub bipolar: bool,
-    pub default_norm: Option<f32>,
-}
-
 /// Top-level immutable frame snapshot consumed by `cadence-gui` (`WorkspaceView -> DisplayList -> wgpu`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceView {
@@ -132,7 +125,6 @@ pub struct WorkspaceView {
     pub drawer: Option<LeafDrawerView>,
     pub jam_hud: Option<JamHudView>,
     pub radial: Option<RadialHaloView>,
-    pub radial_petal_meta: Vec<RadialPetalMeta>,
     pub sheet: Option<SheetView>,
     pub confirm: Option<ConfirmView>,
 }
@@ -613,6 +605,8 @@ pub struct RadialPetalView {
     pub value_label: Option<String>,
     pub norm: Option<f32>,
     pub effective_norm: Option<f32>,
+    pub default_norm: Option<f32>,
+    pub bipolar: bool,
     pub is_sculpt: bool,
     pub is_selected: bool,
 }
@@ -647,6 +641,7 @@ pub enum FormControlView {
     ContinuousBar {
         norm: f32,
         default_norm: f32,
+        bipolar: bool,
     },
     PopupList {
         options: Vec<String>,
@@ -693,6 +688,7 @@ pub enum SheetBodyView {
         items: Vec<FilterItemView>,
         selected: usize,
         auto_audition: bool,
+        show_audition_badge: bool,
     },
 }
 
@@ -759,6 +755,8 @@ pub struct ThemePreviewCard {
     pub top_bar_meter_label: String,
     pub default_bpm: f64,
     pub default_scale: String,
+    pub sample_dirs_label: String,
+    pub preset_dirs_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -766,6 +764,22 @@ pub struct HelpDocCard {
     pub chord: String,
     pub scope: String,
     pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeJournalCard {
+    pub name: String,
+    pub title: String,
+    pub path: String,
+    pub event_count: usize,
+    pub start_step: u64,
+    pub end_step: u64,
+    pub duration_steps: u64,
+    pub bars: u64,
+    pub bpm_label: String,
+    pub size_label: String,
+    pub event_highlights: Vec<String>,
+    pub empty_state: bool,
 }
 
 /// Right diagnostic & context preview pane (`45%` width) of [`SheetView`].
@@ -777,6 +791,7 @@ pub enum SheetPreviewView {
     MidiMonitor(MidiMonitorCard),
     ThemePreview(ThemePreviewCard),
     HelpDoc(HelpDocCard),
+    TakeJournal(TakeJournalCard),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

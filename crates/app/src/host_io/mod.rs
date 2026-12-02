@@ -20,7 +20,8 @@ use cadence_core::graph::{
 };
 use cadence_core::runtime::AudioInventory;
 use cadence_core::sampler::{load_sample_file, SampleData, SampleLibrary};
-use cadence_core::store::{self, DirEntryInfo};
+use cadence_core::store::{self, DirEntryInfo, SessionDir};
+use cadence_core::take::{Take, MAX_TAKE_BYTES};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,6 +62,51 @@ pub struct SubgraphPresetEntry {
     pub root: AssetRootKind,
     pub path: PathBuf,
     pub preset: SubgraphPreset,
+}
+
+/// Discovered `.take.jsonl` session recording entry for the Take Journal Sheet (`g -> t`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeCatalogEntry {
+    pub name: String,
+    pub title: String,
+    pub path: PathBuf,
+    pub event_count: usize,
+    pub start_step: u64,
+    pub end_step: u64,
+    pub duration_steps: u64,
+    pub bars: u64,
+    pub bpm_tenths: u32,
+    pub file_bytes: u64,
+    pub event_highlights: Vec<String>,
+}
+
+impl TakeCatalogEntry {
+    /// Summarize a validated [`Take`] into a catalog entry for the Take Journal Sheet.
+    pub fn from_take(path: PathBuf, take: &Take, file_bytes: u64) -> Self {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "take.jsonl".into());
+        let event_highlights = take
+            .events
+            .iter()
+            .take(8)
+            .map(|ev| format!("step {:>4} · {}", ev.at, ev.label))
+            .collect();
+        Self {
+            name,
+            title: take.header.title.clone(),
+            path,
+            event_count: take.events.len(),
+            start_step: take.header.start_step,
+            end_step: take.end_step,
+            duration_steps: take.steps(),
+            bars: take.bars(),
+            bpm_tenths: (take.header.project.meta.bpm * 10.0).round().max(0.0) as u32,
+            file_bytes,
+            event_highlights,
+        }
+    }
 }
 
 /// Narrow host I/O trait injected into [`crate::App`].
@@ -116,6 +162,17 @@ pub trait HostIo: Send + Sync {
         config: &UserConfig,
     ) -> FilterGrooveCatalog {
         discover_filter_grooves_via_io(self, extra_dirs, project_path, config)
+    }
+
+    /// Discover `.take.jsonl` session recordings for the Take Journal Sheet (`g -> t`).
+    fn discover_takes(&self, project_path: Option<&Path>) -> Vec<TakeCatalogEntry> {
+        discover_takes_via_io(self, project_path)
+    }
+
+    /// Load and validate a `.take.jsonl` recording via bounded reads.
+    fn load_take(&self, path: &Path) -> Result<Take> {
+        let bytes = self.read_bounded(path, MAX_TAKE_BYTES)?;
+        Take::from_jsonl_bytes(&bytes, true)
     }
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>>;
@@ -258,6 +315,72 @@ pub(crate) fn discover_filter_grooves_via_io<H: HostIo + ?Sized>(
         }
     }
     FilterGrooveCatalog::empty()
+}
+
+pub(crate) fn discover_takes_via_io<H: HostIo + ?Sized>(
+    io: &H,
+    project_path: Option<&Path>,
+) -> Vec<TakeCatalogEntry> {
+    let mut dirs = Vec::new();
+    if let Some(proj) = project_path {
+        if let Ok(sess) = SessionDir::for_project(proj) {
+            dirs.push(sess.takes_dir());
+        }
+        let base = if io.is_dir(proj) {
+            Some(proj)
+        } else {
+            proj.parent()
+        };
+        if let Some(dir) = base {
+            dirs.push(dir.join("takes"));
+        }
+    }
+    if let Ok(cwd) = io.current_dir() {
+        dirs.push(cwd.join("takes"));
+    }
+
+    let mut visited_dirs = BTreeSet::new();
+    let mut seen_files = BTreeSet::new();
+    let mut entries = Vec::new();
+
+    for dir in dirs {
+        if !io.is_dir(&dir) || entries.len() >= 128 {
+            continue;
+        }
+        let canon = io.canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !visited_dirs.insert(canon) {
+            continue;
+        }
+        let Ok(mut list) = io.read_dir(&dir) else {
+            continue;
+        };
+        // Sort newest filename first (timestamps in `take-<ms>-...take.jsonl`).
+        list.sort_by(|a, b| b.file_name.cmp(&a.file_name));
+        for item in list {
+            if entries.len() >= 128 {
+                break;
+            }
+            if !item.is_file || !item.file_name.ends_with(".take.jsonl") {
+                continue;
+            }
+            let file_key = io
+                .canonicalize(&item.path)
+                .unwrap_or_else(|_| item.path.clone());
+            if !seen_files.insert(file_key) {
+                continue;
+            }
+            if let Ok(bytes) = io.read_bounded(&item.path, MAX_TAKE_BYTES) {
+                if let Ok(take) = Take::from_jsonl_bytes(&bytes, true) {
+                    entries.push(TakeCatalogEntry::from_take(
+                        item.path,
+                        &take,
+                        bytes.len() as u64,
+                    ));
+                }
+            }
+        }
+    }
+    entries
 }
 
 /// Default OS-backed [`HostIo`] delegating to `cadence_core` and `cadence_formats` SPOTs.

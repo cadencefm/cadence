@@ -62,7 +62,7 @@ pub enum SheetRequest {
     SampleBrowser { target_sampler: Option<NodeId> },
     PresetBrowser,
     FileHub,
-    Macros,
+    TakeJournal,
     CommandPalette,
     Help,
 }
@@ -191,6 +191,7 @@ pub enum RadialEffect {
     CommitEndpoint(ClusterEndpoint),
     OpenSheet(SheetRequest),
     OpenConsoleStrip,
+    OpenMacroStrip,
     ToggleJamHud,
     BindMacro {
         target: ParamTarget,

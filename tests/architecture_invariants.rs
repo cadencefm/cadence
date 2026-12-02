@@ -2,8 +2,8 @@
 //! execution parity, exhaustive sibling-variant coverage across the open-graph domain,
 //! and lightweight theme/chrome/samples hygiene that `rustc` cannot check directly.
 
-use cadence_app::commands::{self, ActiveSurface};
-use cadence_app::view::{AudioTelemetry, SheetBodyView};
+use cadence_app::commands::{self, ActiveSurface, CommandCategory, DockSurface};
+use cadence_app::view::{AudioTelemetry, LeafDrawerView, SheetBodyView};
 use cadence_app::{
     Action, App, ConfirmAction, HostCommand, KeySequence, KeyStep, MemoryHostIo, MidiSource,
     MidiTarget, MidiValueMode, ParamValueInput, SheetKind,
@@ -64,13 +64,19 @@ fn gui_theme_chrome_and_private_samples_hygiene() {
     );
     let theme_path = gui_src.join("theme.rs");
     for file in &gui_files {
-        if *file == theme_path {
-            continue;
-        }
         let content = fs::read_to_string(file).expect("read gui source");
         let rel = file.strip_prefix(&root).unwrap_or(file);
         for (idx, raw_line) in content.lines().enumerate() {
             let code = strip_line_comments(raw_line);
+            assert!(
+                !code.contains("cadence_core::"),
+                "{}:{} must not import cadence_core:: directly; consume cadence_app::view::prelude",
+                rel.display(),
+                idx + 1
+            );
+            if *file == theme_path {
+                continue;
+            }
             for forbidden in [
                 "Color::rgba(",
                 "Color::rgb(",
@@ -246,11 +252,31 @@ fn keymap_hints_help_palette_execution_parity() {
     send_keys(&mut app, &["Esc"]);
     assert_eq!(commands::active_surface(&app), ActiveSurface::Cluster);
 
-    // `o` opens Drawer, `Tab` toggles focus, `o` closes; `;` toggles Jam HUD.
+    // `o` opens Drawer with exact per-dock surface & hints, `Tab` toggles focus, `o` closes; `;` toggles Jam HUD.
     app.commit_center(notes_id);
     send_keys(&mut app, &["o"]);
     assert_eq!(app.mode_name(), "DRAWER");
-    assert_eq!(commands::active_surface(&app), ActiveSurface::Drawer);
+    assert_eq!(
+        commands::active_surface(&app),
+        ActiveSurface::Drawer(DockSurface::PianoRoll)
+    );
+    send_keys(&mut app, &["o"]);
+    assert_eq!(app.mode_name(), "CLUSTER");
+
+    // `gm` hands off straight to persistent `MacroStrip` Studio Dock (NOT a modal sheet!).
+    send_keys(&mut app, &["g", "m"]);
+    assert!(
+        app.sheet().is_none(),
+        "gm must open persistent MacroStrip dock, not a retired Macros sheet"
+    );
+    assert_eq!(
+        commands::active_surface(&app),
+        ActiveSurface::Drawer(DockSurface::MacroStrip)
+    );
+    assert!(matches!(
+        app.workspace_view(&tel).drawer,
+        Some(LeafDrawerView::MacroStrip(_))
+    ));
     send_keys(&mut app, &["o"]);
     assert_eq!(app.mode_name(), "CLUSTER");
 
@@ -407,6 +433,438 @@ fn keymap_hints_help_palette_execution_parity() {
         .commands
         .iter()
         .any(|c| matches!(c, HostCommand::Quit)));
+}
+
+fn build_full_dock_parity_app() -> (
+    App,
+    cadence_core::graph::NodeId,
+    cadence_core::graph::NodeId,
+    cadence_core::graph::NodeId,
+    cadence_core::graph::NodeId,
+    cadence_core::graph::NodeId,
+    cadence_core::graph::NodeId,
+    cadence_core::graph::NodeId,
+) {
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let mut proj = Project::new("Full Parity Rig");
+    let sec = proj.start_section;
+    let master = proj.graph.master_bus_id().expect("Master bus");
+    let notes = proj
+        .graph
+        .insert_node("Lead Notes", NodeBody::Notes(NotesSpec::default()))
+        .unwrap();
+    let split = proj
+        .graph
+        .insert_node("Kit Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
+    let vco = proj
+        .graph
+        .insert_node("Lead VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let filter = proj
+        .graph
+        .insert_node("Acid Filter", NodeBody::Filter(FilterModule::default()))
+        .unwrap();
+    let curve = proj
+        .graph
+        .insert_node("Mod Curve", NodeBody::Curve(CurveSpec::default()))
+        .unwrap();
+    let sampler = proj
+        .graph
+        .insert_node("Drum Sampler", NodeBody::Sampler(SamplerModule::default()))
+        .unwrap();
+    let macro_n = proj
+        .graph
+        .insert_node("Sweep Macro", NodeBody::Macro(MacroSpec::default()))
+        .unwrap();
+
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (notes, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (notes, OutPort::Out),
+            (split, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (vco, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(36)),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (filter, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (filter, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sampler, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (curve, OutPort::Out),
+            (filter, InPort::Param(ParamId(1))),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (macro_n, OutPort::Out),
+            (filter, InPort::Param(ParamId(2))),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let mut app = App::from_project(proj, io);
+    app.commit_center(filter);
+    (app, sec, notes, split, filter, curve, sampler, macro_n)
+}
+
+/// Convert a compact chord badge (`"gm"`, `"g,"`, `"Ctrl+j"`, `"Space"`, `"Enter"`, `"Esc"`)
+/// into concrete key strokes that execute against `App`.
+fn chord_to_strokes(chord: &str) -> Vec<String> {
+    match chord {
+        "Space" | "Enter" | "Backspace" | "Tab" | "Esc" | "Up" | "Down" | "Left" | "Right" => {
+            vec![chord.to_string()]
+        }
+        "Bksp" => vec!["Backspace".to_string()],
+        "Up/Dn" => vec!["Down".to_string()],
+        "Ctrl+j/k" => vec!["Ctrl+j".to_string()],
+        "Ctrl+n/p" => vec!["Ctrl+n".to_string()],
+        "hjkl" => vec!["h".to_string()],
+        "HJKL" => vec!["H".to_string()],
+        "h/l" => vec!["l".to_string()],
+        "H/L" => vec!["L".to_string()],
+        "j/k" => vec!["j".to_string()],
+        "k/j" => vec!["k".to_string()],
+        "K/J" => vec!["K".to_string()],
+        "s/S" => vec!["s".to_string()],
+        "T/N/R" => vec!["N".to_string()],
+        "1..9" | "1..8" => vec!["1".to_string()],
+        "z..m," => vec!["z".to_string()],
+        "</>" => vec![">".to_string()],
+        "-/=" => vec!["=".to_string()],
+        "y/Enter" => vec!["y".to_string()],
+        "n/Esc" => vec!["n".to_string()],
+        "Tag" => vec!["c".to_string()],
+        "Text" => vec!["4".to_string()],
+        other if other.starts_with("Ctrl+") || other.starts_with("Alt+") => vec![other.to_string()],
+        other => other.chars().map(|c| c.to_string()).collect(),
+    }
+}
+
+#[test]
+fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
+    let tel = AudioTelemetry::default();
+
+    // 1. Verify ALL 8 Studio Docks project distinct `ActiveSurface::Drawer(DockSurface)` and hints.
+    let (mut dock_app, sec, notes, split, filter, curve, sampler, _mac) =
+        build_full_dock_parity_app();
+    type DockSetup = Box<dyn Fn(&mut App)>;
+    let dock_cases: Vec<(DockSurface, DockSetup)> = vec![
+        (
+            DockSurface::PianoRoll,
+            Box::new(move |a| {
+                a.commit_center(notes);
+                send_keys(a, &["o"]);
+            }),
+        ),
+        (
+            DockSurface::EnsembleStave,
+            Box::new(move |a| {
+                a.commit_center(sec);
+                send_keys(a, &["o"]);
+            }),
+        ),
+        (
+            DockSurface::Curve,
+            Box::new(move |a| {
+                a.commit_center(curve);
+                send_keys(a, &["o"]);
+            }),
+        ),
+        (
+            DockSurface::DspPlot,
+            Box::new(move |a| {
+                a.commit_center(filter);
+                send_keys(a, &["o"]);
+            }),
+        ),
+        (
+            DockSurface::Waveform,
+            Box::new(move |a| {
+                a.commit_center(sampler);
+                send_keys(a, &["o"]);
+            }),
+        ),
+        (
+            DockSurface::SplitStrip,
+            Box::new(move |a| {
+                a.commit_center(split);
+                send_keys(a, &["o"]);
+            }),
+        ),
+        (
+            DockSurface::ConsoleStrip,
+            Box::new(|a| {
+                send_keys(a, &["g", "b"]);
+            }),
+        ),
+        (
+            DockSurface::MacroStrip,
+            Box::new(|a| {
+                send_keys(a, &["g", "m"]);
+            }),
+        ),
+    ];
+    let mut seen_hint_sets = std::collections::BTreeSet::new();
+    for (expected_dock, open_fn) in &dock_cases {
+        if dock_app.leaf().is_open() {
+            send_keys(&mut dock_app, &["o"]);
+        }
+        open_fn(&mut dock_app);
+        assert_eq!(
+            commands::active_surface(&dock_app),
+            ActiveSurface::Drawer(*expected_dock),
+            "Dock {:?} must resolve to its exact ActiveSurface::Drawer variant",
+            expected_dock
+        );
+        let hints = dock_app.workspace_view(&tel).footer_hints;
+        assert!(
+            !hints.is_empty(),
+            "Dock {:?} must emit non-empty footer_hints",
+            expected_dock
+        );
+        let sig: Vec<(&str, &str)> = hints.iter().map(|h| (h.keys, h.label)).collect();
+        seen_hint_sets.insert(sig);
+
+        // Execute every advertised footer_hint key against a live copy of this dock!
+        for hint in &hints {
+            let (mut probe, p_sec, p_notes, p_split, p_filter, p_curve, p_sampler, _) =
+                build_full_dock_parity_app();
+            match expected_dock {
+                DockSurface::PianoRoll => {
+                    probe.commit_center(p_notes);
+                    send_keys(&mut probe, &["o"]);
+                }
+                DockSurface::EnsembleStave => {
+                    probe.commit_center(p_sec);
+                    send_keys(&mut probe, &["o"]);
+                }
+                DockSurface::Curve => {
+                    probe.commit_center(p_curve);
+                    send_keys(&mut probe, &["o"]);
+                }
+                DockSurface::DspPlot => {
+                    probe.commit_center(p_filter);
+                    send_keys(&mut probe, &["o"]);
+                }
+                DockSurface::Waveform => {
+                    probe.commit_center(p_sampler);
+                    send_keys(&mut probe, &["o"]);
+                }
+                DockSurface::SplitStrip => {
+                    probe.commit_center(p_split);
+                    send_keys(&mut probe, &["o"]);
+                }
+                DockSurface::ConsoleStrip => {
+                    send_keys(&mut probe, &["g", "b"]);
+                }
+                DockSurface::MacroStrip => {
+                    send_keys(&mut probe, &["g", "m"]);
+                }
+            }
+            let strokes = chord_to_strokes(hint.keys);
+            let refs: Vec<&str> = strokes.iter().map(String::as_str).collect();
+            let _ = send_keys(&mut probe, &refs);
+        }
+    }
+    assert_eq!(
+        seen_hint_sets.len(),
+        8,
+        "All 8 Studio Docks must project distinct, dock-tailored footer hint sets"
+    );
+
+    // 2. Verify Action Palette has >= 65 categorized typed actions across all 7 categories,
+    //    ZERO Ex commands (`:w`, `:undo`, etc.), NO `AUDITION` badge, and every shortcut badge executes!
+    let (mut pal_app, ..) = build_full_dock_parity_app();
+    let entries = commands::palette_entries(pal_app.project());
+    assert!(
+        entries.len() >= 65,
+        "Action Palette must expose at least 65 typed actions (found {})",
+        entries.len()
+    );
+    for cat in CommandCategory::ALL {
+        assert!(
+            entries.iter().any(|e| e.category == cat),
+            "Action Palette must cover category {:?}",
+            cat
+        );
+    }
+
+    send_keys(&mut pal_app, &[":"]);
+    let pal_view = pal_app.workspace_view(&tel);
+    let SheetBodyView::FilterList {
+        query_focused,
+        show_audition_badge,
+        items: pal_items,
+        ..
+    } = &pal_view.sheet.as_ref().expect("Palette sheet").body
+    else {
+        panic!("Action Palette must be FilterList");
+    };
+    assert!(*query_focused, "Action Palette must start Query-Focused");
+    assert!(
+        !*show_audition_badge,
+        "Action Palette must NEVER show AUDITION badge"
+    );
+    assert!(pal_items.len() >= 65);
+
+    let forbidden_ex = [
+        ":w",
+        ":q",
+        ":wq",
+        ":undo",
+        ":redo",
+        ":settings",
+        ":devices",
+        ":macro",
+        ":bpm",
+        ":open",
+        ":export",
+    ];
+    for item in pal_items {
+        for bad in forbidden_ex {
+            assert!(
+                item.badge != bad && !item.title.contains(bad) && !item.subtitle.contains(bad),
+                "Action Palette contains retired Ex syntax '{bad}': {:?}",
+                item
+            );
+        }
+    }
+
+    // Execute EVERY Action Palette CommandIntent against a fresh live App!
+    for entry in &entries {
+        let (mut probe, ..) = build_full_dock_parity_app();
+        let _ = commands::execute_command_intent(&mut probe, entry.intent.clone());
+    }
+
+    // Execute EVERY shortcut chord advertised in COMMANDS (both `?` Help and Palette badges)
+    // as real `KeyEvent` sequences against a fresh live App on Cluster!
+    for spec in commands::COMMANDS {
+        if spec.chord.is_empty() {
+            continue;
+        }
+        let (mut probe, ..) = build_full_dock_parity_app();
+        // Wrap filter+vco into a group first when testing group chords (`zz`/`zu`).
+        if matches!(spec.chord, "zz" | "zu") {
+            send_keys(&mut probe, &["z", "g"]);
+        }
+        let strokes = chord_to_strokes(spec.chord);
+        let refs: Vec<&str> = strokes.iter().map(String::as_str).collect();
+        let _ = send_keys(&mut probe, &refs);
+        // Verify concrete surface-opening chords actually opened their advertised surface!
+        match spec.chord {
+            "g" | "t" | "c" | "e" | "w" | "i" | "z" | "f" | "ff" => {
+                assert!(
+                    probe.radial().is_some(),
+                    "Chord '{}' ({}) must open its Radial Halo",
+                    spec.chord,
+                    spec.id
+                );
+            }
+            "a" => assert!(probe.nav().pending_attach, "Chord 'a' must arm Attach mode"),
+            "gb" => assert_eq!(
+                commands::active_surface(&probe),
+                ActiveSurface::Drawer(DockSurface::ConsoleStrip)
+            ),
+            "gm" => assert_eq!(
+                commands::active_surface(&probe),
+                ActiveSurface::Drawer(DockSurface::MacroStrip)
+            ),
+            "gs" => assert!(matches!(
+                probe.sheet().map(|s| s.kind),
+                Some(SheetKind::Browser { .. })
+            )),
+            "go" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::FileHub)),
+            "g," => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::Settings)),
+            "gd" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::Devices)),
+            "gt" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::TakeJournal)),
+            ":" => assert_eq!(
+                probe.sheet().map(|s| s.kind),
+                Some(SheetKind::CommandPalette)
+            ),
+            "?" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::Help)),
+            ";" => assert!(probe.jam().is_open(), "Chord ';' must open Jam HUD"),
+            "o" => assert!(probe.leaf().is_open(), "Chord 'o' must open Leaf Drawer"),
+            "Space" => assert!(probe.transport().playing, "Chord 'Space' must toggle Play"),
+            "tv" => assert!(probe.transport().vamp, "Chord 'tv' must toggle Vamp"),
+            "tf" => assert!(probe.transport().follow, "Chord 'tf' must toggle Follow"),
+            "tu" => assert!(
+                probe.transport().audition_node.is_some(),
+                "Chord 'tu' must toggle Audition"
+            ),
+            "tr" => assert!(
+                probe.transport().record_armed,
+                "Chord 'tr' must toggle Record"
+            ),
+            _ => {}
+        }
+    }
+
+    // 3. Verify `?` Help sheet exposes `All` + all 7 `CommandCategory` tabs and NO `AUDITION` badge,
+    //    and `AUDITION` badge renders strictly on `gs` Browser (never on `go`, `?`, `gt`, or `:`).
+    for (chord, expected_audition_badge) in [
+        (vec!["g", "s"], true),
+        (vec!["g", "o"], false),
+        (vec!["?"], false),
+        (vec!["g", "t"], false),
+        (vec![":"], false),
+    ] {
+        let (mut probe, ..) = build_full_dock_parity_app();
+        send_keys(&mut probe, &chord);
+        let vw = probe.workspace_view(&tel);
+        let SheetBodyView::FilterList {
+            show_audition_badge,
+            scope_tabs,
+            ..
+        } = &vw.sheet.as_ref().expect("sheet view").body
+        else {
+            panic!("Expected FilterList for {:?}", chord);
+        };
+        assert_eq!(
+            *show_audition_badge, expected_audition_badge,
+            "show_audition_badge mismatch for {:?}",
+            chord
+        );
+        if chord == vec!["?"] {
+            assert_eq!(
+                scope_tabs.len(),
+                1 + CommandCategory::ALL.len(),
+                "? Help must expose All + all 7 CommandCategory tabs"
+            );
+        }
+    }
 }
 
 #[test]

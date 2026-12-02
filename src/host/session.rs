@@ -8,6 +8,7 @@ use super::RecoverySync;
 use anyhow::Result;
 use cadence_app::{
     App, CoreHostIo, GraphBundleReport, HostIo, SampleCatalogEntry, SubgraphPresetEntry,
+    TakeCatalogEntry,
 };
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::FilterGrooveCatalog;
@@ -122,6 +123,12 @@ impl HostIo for HostOsIo {
         config: &UserConfig,
     ) -> FilterGrooveCatalog {
         CoreHostIo.discover_filter_grooves(extra_dirs, project_path, config)
+    }
+    fn discover_takes(&self, project_path: Option<&Path>) -> Vec<TakeCatalogEntry> {
+        CoreHostIo.discover_takes(project_path)
+    }
+    fn load_take(&self, path: &Path) -> Result<cadence_core::take::Take> {
+        CoreHostIo.load_take(path)
     }
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         CoreHostIo.load_sample_file(path, label)

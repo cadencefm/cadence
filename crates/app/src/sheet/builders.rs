@@ -7,7 +7,7 @@ use cadence_core::config::{
     ThemeId, TopBarMeterMode, UserConfig, MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_BPM,
     MIN_DEFAULT_ROOT_MIDI,
 };
-use cadence_core::graph::{SafeTag, ValueScale};
+use cadence_core::graph::{Project, SafeTag, SafeTagAllocator, ValueScale};
 use cadence_core::midi_map::{MidiPadMode, MidiValueMode};
 use cadence_core::music::NAMED_SCALES;
 use cadence_core::runtime::{
@@ -20,6 +20,7 @@ pub fn build_settings_sheet(
     tab: usize,
     config: &UserConfig,
     midi: &MidiState,
+    project: &Project,
     io: &dyn HostIo,
 ) -> SheetSession {
     let tabs = vec![
@@ -32,7 +33,7 @@ pub fn build_settings_sheet(
     let rows = match active_tab {
         0 => build_theme_ui_rows(config),
         1 => build_audio_io_rows(config, io),
-        2 => build_midi_rows(config, midi, io),
+        2 => build_midi_rows(config, midi, project, io),
         _ => build_defaults_rows(config),
     };
     SheetSession {
@@ -54,6 +55,7 @@ pub fn build_devices_sheet(
     tab: usize,
     config: &UserConfig,
     midi: &MidiState,
+    project: &Project,
     io: &dyn HostIo,
 ) -> SheetSession {
     let tabs = vec!["Audio I/O".into(), "MIDI & Sync".into()];
@@ -61,7 +63,7 @@ pub fn build_devices_sheet(
     let rows = if active_tab == 0 {
         build_audio_io_rows(config, io)
     } else {
-        build_midi_rows(config, midi, io)
+        build_midi_rows(config, midi, project, io)
     };
     SheetSession {
         kind: SheetKind::Devices,
@@ -126,18 +128,41 @@ fn build_theme_ui_rows(config: &UserConfig) -> Vec<FormRow> {
     ]
 }
 
+fn format_sample_rate_pill(sr: u32) -> String {
+    if sr.is_multiple_of(1_000) {
+        format!("{}k", sr / 1_000)
+    } else {
+        format!("{:.1}k", sr as f32 / 1_000.0)
+    }
+}
+
 fn build_audio_io_rows(config: &UserConfig, io: &dyn HostIo) -> Vec<FormRow> {
     let inv = io.audio_inventory();
     let mut out_opts = vec!["System Default".to_string()];
     out_opts.extend(inv.outputs.iter().map(|d| d.name.clone()));
+    if let Some(saved) = config
+        .audio_output_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !out_opts.iter().any(|o| o == saved) {
+            out_opts.push(saved.to_string());
+        }
+    }
     let out_sel = config
         .audio_output_device
         .as_ref()
         .and_then(|n| out_opts.iter().position(|o| o == n))
         .unwrap_or(0);
 
-    let mut sr_opts = vec!["Device Default".to_string()];
-    sr_opts.extend(STANDARD_SAMPLE_RATES.iter().map(|sr| format!("{sr} Hz")));
+    let mut sr_opts = vec!["Auto".to_string()];
+    sr_opts.extend(
+        STANDARD_SAMPLE_RATES
+            .iter()
+            .copied()
+            .map(format_sample_rate_pill),
+    );
     let sr_sel = config
         .audio_sample_rate
         .and_then(|sr| {
@@ -149,7 +174,7 @@ fn build_audio_io_rows(config: &UserConfig, io: &dyn HostIo) -> Vec<FormRow> {
         .unwrap_or(0);
 
     let mut buf_opts = vec!["Auto".to_string()];
-    buf_opts.extend(STANDARD_BUFFER_SIZES.iter().map(|b| format!("{b} frames")));
+    buf_opts.extend(STANDARD_BUFFER_SIZES.iter().map(|b| b.to_string()));
     let buf_sel = config
         .audio_buffer_size
         .and_then(|b| {
@@ -162,6 +187,16 @@ fn build_audio_io_rows(config: &UserConfig, io: &dyn HostIo) -> Vec<FormRow> {
 
     let mut in_opts = vec!["Inactive".to_string()];
     in_opts.extend(inv.inputs.iter().map(|d| d.name.clone()));
+    if let Some(saved) = config
+        .audio_input_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !in_opts.iter().any(|o| o == saved) {
+            in_opts.push(saved.to_string());
+        }
+    }
     let in_sel = config
         .audio_input_device
         .as_ref()
@@ -261,7 +296,12 @@ fn build_audio_io_rows(config: &UserConfig, io: &dyn HostIo) -> Vec<FormRow> {
     ]
 }
 
-fn build_midi_rows(config: &UserConfig, midi: &MidiState, io: &dyn HostIo) -> Vec<FormRow> {
+fn build_midi_rows(
+    config: &UserConfig,
+    midi: &MidiState,
+    project: &Project,
+    io: &dyn HostIo,
+) -> Vec<FormRow> {
     let mut midi_in_opts = vec!["Auto / Any".to_string()];
     midi_in_opts.extend(io.midi_input_ports());
     if let Some(saved) = config
@@ -315,7 +355,7 @@ fn build_midi_rows(config: &UserConfig, midi: &MidiState, io: &dyn HostIo) -> Ve
         MidiPadMode::Sections => 1,
         MidiPadMode::Mutes => 2,
     };
-    vec![
+    let mut rows = vec![
         FormRow {
             tag: SafeTag::I,
             field: FormFieldId::MidiInPort,
@@ -367,7 +407,38 @@ fn build_midi_rows(config: &UserConfig, midi: &MidiState, io: &dyn HostIo) -> Ve
                 selected: pad_sel,
             },
         },
-    ]
+    ];
+
+    // Append selectable learned MIDI binding rows so `d`/`x`/`Backspace` unbinds cleanly.
+    let mut alloc = SafeTagAllocator::new();
+    for reserved in [
+        SafeTag::I,
+        SafeTag::O,
+        SafeTag::P,
+        SafeTag::E,
+        SafeTag::U,
+        SafeTag::M,
+        SafeTag::D,
+        SafeTag::X,
+    ] {
+        alloc.reserve(reserved);
+    }
+    for binding in &midi.bindings {
+        let Some(tag) = alloc.allocate(&binding.label) else {
+            break;
+        };
+        let src_lbl = binding.source.display_label();
+        let dst_lbl = midi.target_label(project, binding.target);
+        rows.push(FormRow {
+            tag,
+            field: FormFieldId::MidiBinding(binding.id),
+            label: src_lbl,
+            control: FormControl::Trigger {
+                action_label: format!("{dst_lbl}  [d/x unbind]"),
+            },
+        });
+    }
+    rows
 }
 
 fn build_defaults_rows(config: &UserConfig) -> Vec<FormRow> {
@@ -424,6 +495,22 @@ fn build_defaults_rows(config: &UserConfig) -> Vec<FormRow> {
             field: FormFieldId::AutoRecordTakes,
             label: "Auto-Record Takes".into(),
             control: FormControl::Toggle(config.auto_record_takes),
+        },
+        FormRow {
+            tag: SafeTag::D,
+            field: FormFieldId::SampleDirs,
+            label: "Sample Directories".into(),
+            control: FormControl::TextPath {
+                text: config.sample_dirs.join(", "),
+            },
+        },
+        FormRow {
+            tag: SafeTag::P,
+            field: FormFieldId::PresetDirs,
+            label: "Preset Directories".into(),
+            control: FormControl::TextPath {
+                text: config.preset_dirs.join(", "),
+            },
         },
     ]
 }

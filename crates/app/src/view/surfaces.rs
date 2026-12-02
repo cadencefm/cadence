@@ -639,10 +639,17 @@ pub(super) fn build_radial(
                 value_label: None,
                 norm: None,
                 effective_norm: None,
+                default_norm: None,
+                bipolar: false,
                 is_sculpt: false,
                 is_selected: idx == rad.selected,
             },
-            PetalRole::Sculpt { target, scale, .. } => {
+            PetalRole::Sculpt {
+                target,
+                scale,
+                default_norm,
+                ..
+            } => {
                 let norm = read_sculpt_norm(project, *target, *scale).unwrap_or(0.0);
                 let eff = target
                     .as_param_target()
@@ -654,6 +661,8 @@ pub(super) fn build_radial(
                     value_label: Some(scale.format(eff)),
                     norm: Some(norm),
                     effective_norm: Some(eff),
+                    default_norm: Some(*default_norm),
+                    bipolar: scale.is_bipolar(),
                     is_sculpt: true,
                     is_selected: idx == rad.selected,
                 }
@@ -706,10 +715,13 @@ pub(super) fn build_sheet(
                             }
                         }
                         FormControl::ContinuousBar {
-                            norm, default_norm, ..
+                            norm,
+                            scale,
+                            default_norm,
                         } => FormControlView::ContinuousBar {
                             norm: *norm,
                             default_norm: *default_norm,
+                            bipolar: scale.is_bipolar(),
                         },
                         FormControl::PopupList { options, selected } => {
                             FormControlView::PopupList {
@@ -772,6 +784,7 @@ pub(super) fn build_sheet(
                 items,
                 selected: sel,
                 auto_audition: sheet.auto_audition,
+                show_audition_badge: matches!(sheet.kind, SheetKind::Browser { .. }),
             }
         }
     };
@@ -846,7 +859,14 @@ fn build_sheet_preview(
                 bindings: app.midi.display_bindings(app.doc.project()),
             })
         }
-        (SheetKind::Settings | SheetKind::Macros, _) => {
+        (SheetKind::Settings, _) => {
+            let fmt_dirs = |dirs: &[String]| {
+                if dirs.is_empty() {
+                    "Defaults only".to_string()
+                } else {
+                    dirs.join(", ")
+                }
+            };
             SheetPreviewView::ThemePreview(ThemePreviewCard {
                 theme: app.config.theme,
                 show_cpu: app.config.show_top_bar_cpu,
@@ -854,6 +874,8 @@ fn build_sheet_preview(
                 top_bar_meter_label: app.config.top_bar_meter.label().to_string(),
                 default_bpm: app.config.default_bpm,
                 default_scale: app.config.default_scale.clone(),
+                sample_dirs_label: fmt_dirs(&app.config.sample_dirs),
+                preset_dirs_label: fmt_dirs(&app.config.preset_dirs),
             })
         }
         (SheetKind::Browser { .. }, _) => match sheet.selected_filter_item().map(|i| &i.payload) {
@@ -911,6 +933,46 @@ fn build_sheet_preview(
                 chord: "gs / eb".into(),
                 scope: "Browser".into(),
                 summary: "Type to filter samples or sub-graph presets; Tab switches roots.".into(),
+            }),
+        },
+        (SheetKind::TakeJournal, _) => match sheet.selected_filter_item().map(|i| &i.payload) {
+            Some(FilterItemPayload::TakeEntry(entry)) => {
+                let bpm = f32::from(entry.bpm_tenths as u16) / 10.0;
+                let size_label = if entry.file_bytes >= 1024 * 1024 {
+                    format!("{:.2} MiB", entry.file_bytes as f64 / (1024.0 * 1024.0))
+                } else if entry.file_bytes >= 1024 {
+                    format!("{:.1} KiB", entry.file_bytes as f64 / 1024.0)
+                } else {
+                    format!("{} B", entry.file_bytes)
+                };
+                SheetPreviewView::TakeJournal(TakeJournalCard {
+                    name: entry.name.clone(),
+                    title: entry.title.clone(),
+                    path: entry.path.to_string_lossy().into_owned(),
+                    event_count: entry.event_count,
+                    start_step: entry.start_step,
+                    end_step: entry.end_step,
+                    duration_steps: entry.duration_steps,
+                    bars: entry.bars,
+                    bpm_label: format!("{bpm:.1} BPM"),
+                    size_label,
+                    event_highlights: entry.event_highlights.clone(),
+                    empty_state: false,
+                })
+            }
+            _ => SheetPreviewView::TakeJournal(TakeJournalCard {
+                name: "No Takes Recorded".into(),
+                title: "Session Take Journal".into(),
+                path: "Enable Auto-Record Takes in g, Settings or pass --record-take".into(),
+                event_count: 0,
+                start_step: 0,
+                end_step: 0,
+                duration_steps: 0,
+                bars: 0,
+                bpm_label: format!("{:.1} BPM", app.doc.project().meta.bpm),
+                size_label: "0 B".into(),
+                event_highlights: Vec::new(),
+                empty_state: true,
             }),
         },
         (SheetKind::FileHub | SheetKind::CommandPalette | SheetKind::Help, _) => {

@@ -252,6 +252,13 @@ fn live_values_fingerprint(live_values: &BTreeMap<ParamTarget, f32>) -> u64 {
 }
 
 impl ClusterViewCache {
+    pub(crate) fn clear(&self) {
+        let mut guard = self.inner.borrow_mut();
+        guard.timeline = None;
+        guard.cluster = None;
+        guard.bound_nodes = None;
+    }
+
     pub(crate) fn timeline(
         &self,
         project: &Project,

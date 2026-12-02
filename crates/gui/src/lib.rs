@@ -152,15 +152,7 @@ pub fn populate_display_list_animated(
                 }
             };
             let bloom = anim.as_deref().map_or(1.0, ClusterAnimState::radial_bloom);
-            draw_radial_halo(
-                dl,
-                halo,
-                &view.radial_petal_meta,
-                screen_anchor,
-                workspace_area,
-                bloom,
-                theme,
-            );
+            draw_radial_halo(dl, halo, screen_anchor, workspace_area, bloom, theme);
         }
         if let Some(sheet) = &view.sheet {
             draw_sheet_modal(dl, viewport, sheet, theme);

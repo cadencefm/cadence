@@ -13,6 +13,7 @@ pub enum ConfirmAction {
     NewProject { title: Option<String> },
     LoadProject { path: PathBuf },
     ImportExternal { path: PathBuf },
+    LoadTake { path: PathBuf },
 }
 
 /// Compact dirty-state safety guard modal payload.
@@ -58,6 +59,16 @@ impl ConfirmDialog {
                         .unwrap_or_else(|| path.display().to_string())
                 ),
                 "Import [y / Enter]".into(),
+            ),
+            ConfirmAction::LoadTake { path } => (
+                "Unsaved Changes".into(),
+                format!(
+                    "Load take '{}' and discard unsaved project changes?",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                ),
+                "Load Take [y / Enter]".into(),
             ),
         };
         Self {

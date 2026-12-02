@@ -11,16 +11,14 @@ use crate::widgets::primitives::{
     draw_card_frame, draw_mono_text, draw_norm_gauge, draw_pill, draw_safe_tag, measure_pill_width,
     mono_text_width, CardFrameSpec, NormGaugeSpec, PillStyle,
 };
-use cadence_app::view::{RadialHaloView, RadialPetalMeta, RadialPetalView};
+use cadence_app::view::{RadialHaloView, RadialPetalView};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Render the translucent non-occluding Radial Halo around `screen_anchor`
 /// (clamped safely inside `safe_bounds`), smoothly scaled by `bloom_progress` (`0.0..=1.0`).
-#[allow(clippy::too_many_arguments)]
 pub fn draw_radial_halo(
     dl: &mut DisplayList,
     halo: &RadialHaloView,
-    petal_meta: &[RadialPetalMeta],
     screen_anchor: [f32; 2],
     safe_bounds: Rect,
     bloom_progress: f32,
@@ -198,8 +196,7 @@ pub fn draw_radial_halo(
 
         for (idx, (petal, pr)) in halo.petals.iter().zip(petal_rects.iter()).enumerate() {
             let selected = petal.is_selected || idx == halo.selected;
-            let meta = petal_meta.get(idx).copied().unwrap_or_default();
-            draw_petal_card(dl, *pr, petal, meta, selected, theme);
+            draw_petal_card(dl, *pr, petal, selected, theme);
         }
     });
 }
@@ -208,7 +205,6 @@ fn draw_petal_card(
     dl: &mut DisplayList,
     rect: Rect,
     petal: &RadialPetalView,
-    meta: RadialPetalMeta,
     selected: bool,
     theme: &Theme,
 ) {
@@ -305,7 +301,7 @@ fn draw_petal_card(
             (rect.w - pad_x * 2.0).max(8.0),
             5.5,
         );
-        let is_unipolar_zero = !meta.bipolar && base <= 0.004 && eff <= 0.004;
+        let is_unipolar_zero = !petal.bipolar && base <= 0.004 && eff <= 0.004;
         if is_unipolar_zero {
             dl.panel(
                 gauge_rect,
@@ -322,8 +318,8 @@ fn draw_petal_card(
                 NormGaugeSpec {
                     base_norm: base,
                     effective_norm: eff,
-                    default_norm: meta.default_norm,
-                    bipolar: meta.bipolar,
+                    default_norm: petal.default_norm,
+                    bipolar: petal.bipolar,
                     accent,
                     emissive: 0.0,
                 },

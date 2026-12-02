@@ -160,8 +160,8 @@ pub fn build_group_radial(
     RadialSession::new(RadialKind::GroupMenu, "Group (z)", anchor, petals)
 }
 
-/// Build `g` Go & Surfaces Radial (`[m]` Macros, `[b]` Console Strip, `[s]` Browser,
-/// `[d]` Devices, `[o]` File Hub, `[,]` Settings, `[p]` Jam HUD + Section jumps).
+/// Build `g` Go & Surfaces Radial (`[m]` Macro Strip, `[b]` Console Strip, `[s]` Browser,
+/// `[d]` Devices, `[o]` File Hub, `[,]` Settings, `[t]` Take Journal, `[p]` Jam HUD + Section jumps).
 pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> RadialSession {
     let mut alloc = SafeTagAllocator::new();
     for reserved in [
@@ -170,6 +170,7 @@ pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> 
         SafeTag::S,
         SafeTag::D,
         SafeTag::O,
+        SafeTag::T,
         SafeTag::P,
     ] {
         alloc.reserve(reserved);
@@ -178,8 +179,8 @@ pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> 
     let mut petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::M),
-            label: "Macros".into(),
-            role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::Macros)),
+            label: "Macro Strip".into(),
+            role: PetalRole::Action(RadialEffect::OpenMacroStrip),
         },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::B),
@@ -207,6 +208,11 @@ pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> 
             tag: PetalTag::Comma,
             label: "App Settings".into(),
             role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::Settings)),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::T),
+            label: "Take Journal".into(),
+            role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::TakeJournal)),
         },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::P),
