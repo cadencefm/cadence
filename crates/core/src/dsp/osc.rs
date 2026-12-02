@@ -3,7 +3,9 @@
 //! and 2× polyphase-halfband oversampled through-zero linear FM.
 
 use crate::dsp::gain::pan_mono_equal_power_f64;
-use crate::dsp::math::{sanitize_sample_f64, semitones_to_ratio_f64, NYQUIST_SAFE_RATIO};
+use crate::dsp::math::{
+    sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f64, NYQUIST_SAFE_RATIO,
+};
 use crate::dsp::saturate::Halfband2x;
 use crate::rack::Waveform;
 use std::f64::consts::{SQRT_2, TAU};
@@ -227,22 +229,26 @@ pub fn step_vco_bank(
     unison_pan: &[[f64; 2]; MAX_UNISON],
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
-    let nyq_cap = params.sample_rate * NYQUIST_SAFE_RATIO;
+    let sr = sanitize_sample_rate(params.sample_rate);
+    let base_hz = sanitize_sample_f64(params.base_hz).max(0.0);
+    let pw = sanitize_sample_f64(params.pw);
+    let level = sanitize_sample_f64(params.level);
+    let nyq_cap = sr * NYQUIST_SAFE_RATIO;
     if count == 1 {
-        let dt = params.base_hz.min(nyq_cap) / params.sample_rate;
-        let val = oscillator_sample(params.waveform, phases[0], dt, params.pw) * params.level;
+        let dt = base_hz.min(nyq_cap) / sr;
+        let val = oscillator_sample(params.waveform, phases[0], dt, pw) * level;
         phases[0] = phase_wrap(phases[0] + dt);
         return [val, val];
     }
     let mut acc = [0.0_f64; 2];
     for copy in 0..count {
-        let dt = (params.base_hz * unison_ratios[copy]).min(nyq_cap) / params.sample_rate;
-        let val = oscillator_sample(params.waveform, phases[copy], dt, params.pw) * params.level;
+        let dt = (base_hz * unison_ratios[copy]).max(0.0).min(nyq_cap) / sr;
+        let val = oscillator_sample(params.waveform, phases[copy], dt, pw) * level;
         phases[copy] = phase_wrap(phases[copy] + dt);
         acc[0] += val * unison_pan[copy][0];
         acc[1] += val * unison_pan[copy][1];
     }
-    acc
+    [sanitize_sample_f64(acc[0]), sanitize_sample_f64(acc[1])]
 }
 
 /// Evaluate one stereo frame of a `1..=MAX_UNISON` VCO bank with 2× polyphase-halfband
@@ -264,48 +270,52 @@ pub fn step_vco_bank_fm_2x(
     fm_cycles: f64,
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
-    let nyq_cap = params.sample_rate * NYQUIST_SAFE_RATIO;
-    let (fm_even, fm_odd) = os.upsample_mono(fm_cycles);
-    let dfm0 = fm_even - *prev_fm_2x;
+    let sr = sanitize_sample_rate(params.sample_rate);
+    let base_hz = sanitize_sample_f64(params.base_hz).max(0.0);
+    let pw = sanitize_sample_f64(params.pw);
+    let level = sanitize_sample_f64(params.level);
+    let nyq_cap = sr * NYQUIST_SAFE_RATIO;
+    let prev_fm = sanitize_sample_f64(*prev_fm_2x);
+    let (fm_even, fm_odd) = os.upsample_mono(sanitize_sample_f64(fm_cycles));
+    let dfm0 = fm_even - prev_fm;
     let dfm1 = fm_odd - fm_even;
     *prev_fm_2x = fm_odd;
 
     let (even_out, odd_out) = if count == 1 {
-        let half_dt = (params.base_hz.min(nyq_cap) / params.sample_rate) * 0.5;
+        let half_dt = (base_hz.min(nyq_cap) / sr) * 0.5;
         let s0 = oscillator_sample(
             params.waveform,
             phase_wrap(phases[0] + fm_even),
             half_dt + dfm0,
-            params.pw,
-        ) * params.level;
+            pw,
+        ) * level;
         phases[0] = phase_wrap(phases[0] + half_dt);
         let s1 = oscillator_sample(
             params.waveform,
             phase_wrap(phases[0] + fm_odd),
             half_dt + dfm1,
-            params.pw,
-        ) * params.level;
+            pw,
+        ) * level;
         phases[0] = phase_wrap(phases[0] + half_dt);
         ([s0, s0], [s1, s1])
     } else {
         let mut acc0 = [0.0_f64; 2];
         let mut acc1 = [0.0_f64; 2];
         for copy in 0..count {
-            let half_dt =
-                ((params.base_hz * unison_ratios[copy]).min(nyq_cap) / params.sample_rate) * 0.5;
+            let half_dt = ((base_hz * unison_ratios[copy]).max(0.0).min(nyq_cap) / sr) * 0.5;
             let s0 = oscillator_sample(
                 params.waveform,
                 phase_wrap(phases[copy] + fm_even),
                 half_dt + dfm0,
-                params.pw,
-            ) * params.level;
+                pw,
+            ) * level;
             phases[copy] = phase_wrap(phases[copy] + half_dt);
             let s1 = oscillator_sample(
                 params.waveform,
                 phase_wrap(phases[copy] + fm_odd),
                 half_dt + dfm1,
-                params.pw,
-            ) * params.level;
+                pw,
+            ) * level;
             phases[copy] = phase_wrap(phases[copy] + half_dt);
             let pan = unison_pan[copy];
             acc0[0] += s0 * pan[0];
@@ -313,7 +323,10 @@ pub fn step_vco_bank_fm_2x(
             acc1[0] += s1 * pan[0];
             acc1[1] += s1 * pan[1];
         }
-        (acc0, acc1)
+        (
+            [sanitize_sample_f64(acc0[0]), sanitize_sample_f64(acc0[1])],
+            [sanitize_sample_f64(acc1[0]), sanitize_sample_f64(acc1[1])],
+        )
     };
     os.downsample_stereo(even_out, odd_out)
 }
@@ -631,6 +644,62 @@ mod tests {
                     (ym[0] - y1[0]).abs() < 1e-12 && (ym[1] - y1[1]).abs() < 1e-12,
                     "count={count} frame={frame}: width=0 unison drifted from single voice: ym={ym:?} vs y1={y1:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn vco_bank_sanitizes_invalid_sample_rates_and_non_finite_params() {
+        let bad_ratios = [f64::NAN, f64::INFINITY, -2.0, 1.0, 1.0, 1.0, 1.0];
+        let bad_pan = [
+            [f64::NAN, 1.0],
+            [1.0, f64::INFINITY],
+            [1.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 1.0],
+        ];
+        for &sr in &[
+            0.0_f64,
+            -48_000.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            for count in [1usize, 3] {
+                let params = VcoStepParams {
+                    waveform: Waveform::Saw,
+                    unison_count: count,
+                    base_hz: f64::NAN,
+                    sample_rate: sr,
+                    pw: f64::INFINITY,
+                    level: f64::NAN,
+                };
+                let mut phases = [f64::NAN; MAX_UNISON];
+                let y = step_vco_bank(params, &mut phases, &bad_ratios, &bad_pan);
+                assert!(y[0].is_finite() && y[1].is_finite());
+                assert!(phases.iter().take(count).all(|p| p.is_finite()));
+
+                let mut os = Halfband2x::new();
+                let mut prev_fm = f64::NAN;
+                let mut phases_fm = [f64::INFINITY; MAX_UNISON];
+                let y_fm = step_vco_bank_fm_2x(
+                    VcoStepParams {
+                        base_hz: 440.0,
+                        level: 1.0,
+                        ..params
+                    },
+                    &mut os,
+                    &mut phases_fm,
+                    &mut prev_fm,
+                    &bad_ratios,
+                    &bad_pan,
+                    f64::NAN,
+                );
+                assert!(y_fm[0].is_finite() && y_fm[1].is_finite());
+                assert!(prev_fm.is_finite());
+                assert!(phases_fm.iter().take(count).all(|p| p.is_finite()));
             }
         }
     }

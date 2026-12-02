@@ -6,6 +6,15 @@
 pub const DB_FLOOR_F32: f32 = -120.0;
 pub const DB_FLOOR_F64: f64 = -120.0;
 
+/// Lower decibel cutoff below which [`db_to_lin`] / [`db_to_lin_f64`] flush to exact `0.0`.
+pub const DB_ZERO_FLOOR_F32: f32 = -300.0;
+pub const DB_ZERO_FLOOR_F64: f64 = -300.0;
+
+/// Upper decibel cap for [`db_to_lin`] / [`db_to_lin_f64`] (`+300.0 dB` = `1e15`),
+/// preventing `10^(db / 20)` from overflowing to `+Inf`.
+pub const DB_CEILING_F32: f32 = 300.0;
+pub const DB_CEILING_F64: f64 = 300.0;
+
 /// Linear amplitude corresponding to `-120.0 dB` (`10^(-120/20) == 1e-6`).
 pub const LIN_FLOOR_F32: f32 = 1e-6;
 pub const LIN_FLOOR_F64: f64 = 1e-6;
@@ -58,22 +67,24 @@ pub fn sanitize_sample_rate(sample_rate: f64) -> f64 {
     }
 }
 
-/// Convert decibels to linear amplitude (`10^(db / 20)`). Non-finite values map to `0.0`.
+/// Convert decibels to linear amplitude (`10^(db / 20)`), capped at `+300.0 dB` (`1e15`).
+/// Non-finite values and values `<= -300.0 dB` map to `0.0`.
 #[inline]
 pub fn db_to_lin(db: f32) -> f32 {
-    if !db.is_finite() || db <= -300.0 {
+    if !db.is_finite() || db <= DB_ZERO_FLOOR_F32 {
         return 0.0;
     }
-    10.0_f32.powf(db / 20.0)
+    10.0_f32.powf(db.min(DB_CEILING_F32) / 20.0)
 }
 
-/// Convert decibels to linear amplitude in `f64` (`10^(db / 20)`). Non-finite values map to `0.0`.
+/// Convert decibels to linear amplitude in `f64` (`10^(db / 20)`), capped at `+300.0 dB` (`1e15`).
+/// Non-finite values and values `<= -300.0 dB` map to `0.0`.
 #[inline]
 pub fn db_to_lin_f64(db: f64) -> f64 {
-    if !db.is_finite() || db <= -300.0 {
+    if !db.is_finite() || db <= DB_ZERO_FLOOR_F64 {
         return 0.0;
     }
-    10.0_f64.powf(db / 20.0)
+    10.0_f64.powf(db.min(DB_CEILING_F64) / 20.0)
 }
 
 /// Convert linear amplitude to decibels with a `-120.0 dB` floor.
@@ -890,13 +901,22 @@ impl PeakHold {
         } else {
             0.0
         };
+        let hold_decay = sanitize_clamp_f32(hold_decay, 0.0, 1.0, 0.0);
+        let zero_floor = if zero_floor.is_finite() {
+            zero_floor.max(0.0)
+        } else {
+            Self::DEFAULT_ZERO_FLOOR
+        };
+        if !self.value.is_finite() {
+            self.value = 0.0;
+        }
         if peak >= self.value && peak > 0.0 {
             self.value = peak;
             self.timer = hold_frames;
         } else if self.timer > 0 {
             self.timer -= 1;
         } else {
-            let decayed = (self.value * hold_decay).max(floor);
+            let decayed = sanitize_sample(self.value * hold_decay).max(floor);
             self.value = if decayed < zero_floor { 0.0 } else { decayed };
         }
         self.value
@@ -1265,6 +1285,49 @@ mod tests {
             assert!(settled, "sr={sr}: BypassFader did not settle");
             assert!(bf.is_idle());
             assert_eq!(bf.step(true), BypassStep::Idle);
+        }
+    }
+
+    #[test]
+    fn db_to_lin_caps_upper_bound_and_peak_hold_sanitizes_decay_and_floor() {
+        // Upper cap at +300 dB prevents +Inf overflow in both f32 and f64.
+        let cap32 = db_to_lin(DB_CEILING_F32);
+        let cap64 = db_to_lin_f64(DB_CEILING_F64);
+        assert!(cap32.is_finite() && cap32 > 0.0);
+        assert!(cap64.is_finite() && (cap64 - 1e15).abs() / 1e15 < 1e-12);
+        for db in [300.0_f32, 500.0, 1_000.0, f32::MAX] {
+            let v = db_to_lin(db);
+            assert!(v.is_finite() && v == cap32, "db={db}: got {v}");
+        }
+        for db in [300.0_f64, 1_000.0, 10_000.0, f64::MAX] {
+            let v = db_to_lin_f64(db);
+            assert!(v.is_finite() && v == cap64, "db={db}: got {v}");
+        }
+        assert_eq!(db_to_lin(f32::INFINITY), 0.0);
+        assert_eq!(db_to_lin_f64(f64::INFINITY), 0.0);
+        assert_eq!(db_to_lin_f64(f64::NAN), 0.0);
+
+        // PeakHold sanitizes non-finite and out-of-range hold_decay / zero_floor cleanly.
+        for &(decay, zfloor) in &[
+            (f32::NAN, 1e-4_f32),
+            (f32::INFINITY, 1e-4),
+            (f32::NEG_INFINITY, 1e-4),
+            (-0.5, 1e-4),
+            (2.5, 1e-4),
+            (0.9, f32::NAN),
+            (0.9, f32::INFINITY),
+            (0.9, -1.0),
+        ] {
+            let mut hold = PeakHold::new();
+            let v0 = hold.observe(0.75, 0.0, 0, decay, zfloor);
+            assert_eq!(v0, 0.75);
+            for _ in 0..32 {
+                let v = hold.observe(0.0, 0.0, 0, decay, zfloor);
+                assert!(
+                    v.is_finite() && (0.0..=0.75).contains(&v),
+                    "decay={decay} zfloor={zfloor}: invalid peak {v}"
+                );
+            }
         }
     }
 }

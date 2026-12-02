@@ -1,11 +1,13 @@
 //! Tempo-syncable multi-shape LFO voice node with Sample/Hold PRNG.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+    write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs, ProcessCtx, TriggerCtx,
+    TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{ideal_waveform_f64, phase_wrap, LogSmoother, XorShift32};
+use cadence_core::dsp::{
+    flush_denormal_f64, ideal_waveform_f64, phase_wrap, LogSmoother, XorShift32,
+};
 use cadence_core::rack::{LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, Waveform};
 
 #[derive(Clone, Copy, Debug)]
@@ -117,8 +119,9 @@ impl VoiceModule for LfoNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         self.current.rate_hz = self.rate.step(s64) as f32;
+        self.rate.is_settled()
     }
 
     #[inline]
@@ -142,5 +145,38 @@ impl VoiceModule for LfoNode {
             self.hold = self.rng.next_bipolar_f64();
         }
         [val, val]
+    }
+
+    #[inline]
+    fn process_block(
+        &mut self,
+        _inputs: &BlockInputs<'_>,
+        ctx: &mut BlockProcessCtx<'_>,
+        out: &mut [[f64; 2]],
+    ) {
+        let lfo = self.current;
+        let inc = lfo.effective_hz(ctx.bpm) / ctx.sample_rate;
+        let shape = lfo.shape;
+        let is_bipolar = lfo.bipolar;
+        for dst in out.iter_mut() {
+            let bipolar = match shape {
+                LfoShape::Sine => ideal_waveform_f64(Waveform::Sine, self.phase, 0.5),
+                LfoShape::Triangle => ideal_waveform_f64(Waveform::Triangle, self.phase, 0.5),
+                LfoShape::Saw => ideal_waveform_f64(Waveform::Saw, self.phase, 0.5),
+                LfoShape::Square => ideal_waveform_f64(Waveform::Pulse, self.phase, 0.5),
+                LfoShape::SampleHold => self.hold,
+            };
+            let val = flush_denormal_f64(if is_bipolar {
+                bipolar
+            } else {
+                0.5 * (bipolar + 1.0)
+            });
+            let old_phase = self.phase;
+            self.phase = phase_wrap(self.phase + inc);
+            if self.phase < old_phase {
+                self.hold = self.rng.next_bipolar_f64();
+            }
+            *dst = [val, val];
+        }
     }
 }

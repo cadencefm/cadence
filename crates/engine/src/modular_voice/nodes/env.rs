@@ -1,11 +1,11 @@
 //! ADSR / Hold-Decay modular envelope voice node with pre-delay, multi-burst, and external TrigIn.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule, TRIG_THRESHOLD,
+    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
 };
 use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{acid_filter_decay_ms, smooth_step_f32, ModularEnv};
+use cadence_core::dsp::{acid_filter_decay_ms, flush_denormal_f64, ModularEnv};
 use cadence_core::rack::{
     EnvModule, FilterMode, ModuleKind, ModuleKindTag, ModuleParam, TriggerMode,
 };
@@ -17,6 +17,7 @@ pub(in crate::modular_voice) struct EnvNode {
     pub env: ModularEnv,
     prev_trig: f64,
     has_trig_in: bool,
+    stopped: bool,
 }
 
 impl EnvNode {
@@ -28,7 +29,13 @@ impl EnvNode {
             env: ModularEnv::new_idle(sample_rate, params.to_dsp_params()),
             prev_trig: 0.0,
             has_trig_in: false,
+            stopped: false,
         }
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn has_trig_in(&self) -> bool {
+        self.has_trig_in
     }
 }
 
@@ -75,6 +82,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
+        self.stopped = false;
         let target = self.target;
         if ctx.eff_legato {
             self.current.mode = target.mode;
@@ -128,6 +136,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn on_gate_retrig(&mut self, sample_rate: f64, _vel: f32, _seed: u32) {
+        self.stopped = false;
         if !self.has_trig_in {
             self.current = self.target;
             self.env.retrigger(sample_rate, self.target.to_dsp_params());
@@ -135,15 +144,15 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.sustain, self.target.sustain, s32);
+        smooth_f32_settled(&mut self.current.sustain, self.target.sustain, s32)
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let env_p = self.current;
-        if self.has_trig_in {
+        if self.has_trig_in && !self.stopped {
             if self.prev_trig < TRIG_THRESHOLD && inputs.trig_in >= TRIG_THRESHOLD {
                 self.env.retrigger(ctx.sample_rate, env_p.to_dsp_params());
             } else if self.prev_trig >= TRIG_THRESHOLD && inputs.trig_in < TRIG_THRESHOLD {
@@ -156,6 +165,36 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
+    fn process_block(
+        &mut self,
+        inputs: &BlockInputs<'_>,
+        ctx: &mut BlockProcessCtx<'_>,
+        out: &mut [[f64; 2]],
+    ) {
+        let env_p = self.current;
+        let sustain = env_p.sustain;
+        if !self.has_trig_in || self.stopped {
+            for dst in out.iter_mut() {
+                let v = flush_denormal_f64(self.env.next(sustain));
+                *dst = [v, v];
+            }
+            return;
+        }
+        let dsp_params = env_p.to_dsp_params();
+        let sr = ctx.sample_rate;
+        for (&trig, dst) in inputs.trig_in.iter().zip(out.iter_mut()) {
+            if self.prev_trig < TRIG_THRESHOLD && trig >= TRIG_THRESHOLD {
+                self.env.retrigger(sr, dsp_params);
+            } else if self.prev_trig >= TRIG_THRESHOLD && trig < TRIG_THRESHOLD {
+                self.env.release();
+            }
+            self.prev_trig = trig;
+            let v = flush_denormal_f64(self.env.next(sustain));
+            *dst = [v, v];
+        }
+    }
+
+    #[inline]
     fn on_note_off(&mut self, has_lifetime_envs: bool) {
         if has_lifetime_envs && !self.has_trig_in {
             self.env.release();
@@ -164,6 +203,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn on_force_release(&mut self, sample_rate: f64, _rel_coeff: f64) {
+        self.stopped = true;
         if self.current.trigger_mode == TriggerMode::OneShot {
             self.env.choke(sample_rate);
         } else {
@@ -173,6 +213,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn on_choke(&mut self, sample_rate: f64, _choke_coeff: f64) {
+        self.stopped = true;
         self.env.choke(sample_rate);
     }
 }

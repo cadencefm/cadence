@@ -519,6 +519,20 @@ impl Halfband2xDryAlign {
         *self = Self::default();
     }
 
+    /// Seed internal allpass states to exact unity-DC steady state for `input`,
+    /// enabling click-free resumption when dry alignment wakes up from `mix == 1.0`.
+    #[inline]
+    pub fn prime_dc(&mut self, input: [f64; 2]) {
+        let x = [sanitize_sample_f64(input[0]), sanitize_sample_f64(input[1])];
+        for ch in 0..2 {
+            for i in 0..2 {
+                let s = flush_denormal_f64((1.0 - HALFBAND_A0[i]) * x[ch]);
+                self.stage1[ch][i] = s;
+                self.stage2[ch][i] = s;
+            }
+        }
+    }
+
     /// Process one stereo frame through two cascaded `HALFBAND_A0` allpass stages (`A0(z)²`).
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
@@ -594,6 +608,7 @@ pub struct Drive {
     bypass: BypassFader,
     os: Halfband2x,
     dry_align: Halfband2xDryAlign,
+    dry_align_active: bool,
     tone_lpf: TptOnePoleLpf,
     dc_blocker: DcBlocker,
     last_patch: DrivePatch,
@@ -635,6 +650,7 @@ impl Drive {
             bypass: BypassFader::new(sr),
             os: Halfband2x::new(),
             dry_align: Halfband2xDryAlign::new(),
+            dry_align_active: true,
             tone_lpf: TptOnePoleLpf::new(sr, init_tone),
             dc_blocker: DcBlocker::new(sr),
             last_patch: default,
@@ -662,6 +678,7 @@ impl Drive {
     pub fn reset(&mut self) {
         self.os.reset();
         self.dry_align.reset();
+        self.dry_align_active = true;
         self.tone_lpf.reset();
         self.dc_blocker.reset();
         self.prev_mode = self.mode;
@@ -794,6 +811,7 @@ impl Drive {
             BypassStep::SettledBypass => {
                 self.os.reset();
                 self.dry_align.reset();
+                self.dry_align_active = true;
                 self.tone_lpf.reset();
                 self.dc_blocker.reset();
                 self.bypass.mark_idle();
@@ -819,7 +837,20 @@ impl Drive {
         self.ctrl_count = self.ctrl_count.wrapping_add(1) & self.ctrl_mask;
 
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
-        let dry_aligned = self.dry_align.process_stereo(dry64);
+        let settled_wet = mix >= 1.0 - LIN_FLOOR_F64 && self.mix.target() >= 1.0 - LIN_FLOOR_F64;
+        let dry_aligned = if settled_wet {
+            if self.dry_align_active {
+                self.dry_align.reset();
+                self.dry_align_active = false;
+            }
+            dry64
+        } else {
+            if !self.dry_align_active {
+                self.dry_align.prime_dc(dry64);
+                self.dry_align_active = true;
+            }
+            self.dry_align.process_stereo(dry64)
+        };
         let shaped = if drv <= 0.0 || m_xf >= 1.0 - LIN_FLOOR_F64 {
             let key = (drv.to_bits(), asym.to_bits(), self.mode);
             if key != self.cached_shaper_key {
@@ -843,7 +874,11 @@ impl Drive {
         let dc_free = self.dc_blocker.process_stereo(shaped);
         let toned = self.tone_lpf.process_stereo(dc_free);
         let wet = [toned[0] * out_g, toned[1] * out_g];
-        let active_out = mix_stereo_f64(dry_aligned, wet, mix);
+        let active_out = if settled_wet {
+            wet
+        } else {
+            mix_stereo_f64(dry_aligned, wet, mix)
+        };
         let out = mix_stereo_f64(dry64, active_out, bypass_w);
         [out[0] as f32, out[1] as f32]
     }
@@ -1637,6 +1672,129 @@ mod tests {
             drv.set_parameters(nan_patch);
             let y = drv.process([0.5, -0.5], false);
             assert!(y[0].is_finite() && y[1].is_finite());
+        }
+    }
+
+    #[test]
+    fn drive_mix_one_dry_align_skip_resumes_click_free_phase_aligned_and_handles_hot_and_zero() {
+        use crate::dsp::StereoEffect;
+
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            for mode in DriveMode::ALL {
+                // 1. Exact zero input -> exact zero output & quiet retirement at mix=1.0 and mix=0.5.
+                for &mix in &[1.0_f32, 0.5] {
+                    let mut drv = Drive::new(sr);
+                    drv.set_parameters(DrivePatch {
+                        mode,
+                        drive: 0.75,
+                        asymmetry: 0.35,
+                        tone_hz: 12_000.0,
+                        output_db: 0.0,
+                        mix,
+                    });
+                    for _ in 0..128 {
+                        assert_eq!(drv.process([0.0, 0.0], false), [0.0, 0.0]);
+                    }
+                    assert!(drv.is_quiet(false));
+                }
+
+                // 2. Smooth click-free transition mix = 1.0 -> 0.5 -> 1.0 -> 0.5 with exact
+                //    post-transition phase alignment (zero comb notch at 8 kHz when drive == 0.0).
+                let mut drv = Drive::new(sr);
+                let p_wet = DrivePatch {
+                    mode,
+                    drive: 0.0,
+                    asymmetry: 0.0,
+                    tone_hz: 18_000.0,
+                    output_db: 0.0,
+                    mix: 1.0,
+                };
+                let p_half = DrivePatch { mix: 0.5, ..p_wet };
+                drv.set_parameters(p_wet);
+
+                // Run at mix=1.0 so dry_align is skipped and reset.
+                let mut prev = [0.0_f32; 2];
+                for i in 0..512 {
+                    let x = (TAU * 350.0 * i as f64 / sr).sin() as f32 * 0.6;
+                    prev = drv.process([x, -x], false);
+                }
+                assert!(
+                    !drv.dry_align_active,
+                    "sr={sr}: mix=1.0 must skip dry_align"
+                );
+
+                // Drop mix to 0.5 mid-waveform: verify zero click on transition samples.
+                drv.set_parameters(p_half);
+                let mut max_step_jump = 0.0_f32;
+                let settle_frames = (sr * 0.04) as usize;
+                for i in 512..(512 + settle_frames) {
+                    let x = (TAU * 350.0 * i as f64 / sr).sin() as f32 * 0.6;
+                    let y = drv.process([x, -x], false);
+                    assert!(y[0].is_finite() && y[1].is_finite());
+                    max_step_jump = max_step_jump
+                        .max((y[0] - prev[0]).abs())
+                        .max((y[1] - prev[1]).abs());
+                    prev = y;
+                }
+                assert!(
+                    drv.dry_align_active,
+                    "sr={sr}: mix=0.5 must resume dry_align"
+                );
+                // Expected natural max delta of 350 Hz * 0.6 sine is 2*pi*350/44100 * 0.6 ≈ 0.030.
+                assert!(
+                    max_step_jump < 0.06,
+                    "sr={sr} mode={mode:?}: mix 1.0->0.5 transition clicked: max_jump={max_step_jump}"
+                );
+
+                // Verify flat phase-aligned parallel magnitude at 8 kHz after resuming dry_align.
+                let measure_start = (sr * 0.04) as usize;
+                let measure_len = (sr * 0.04) as usize;
+                let mut in_sq = 0.0_f64;
+                let mut out_sq = 0.0_f64;
+                for i in 0..(measure_start + measure_len) {
+                    let x = (TAU * 8_000.0 * i as f64 / sr).sin() as f32 * 0.5;
+                    let y = drv.process([x, x], false);
+                    if i >= measure_start {
+                        in_sq += f64::from(x) * f64::from(x);
+                        out_sq += f64::from(y[0]) * f64::from(y[0]);
+                    }
+                }
+                let gain_db = crate::dsp::lin_to_db_f64((out_sq / in_sq).sqrt());
+                assert!(
+                    gain_db > -2.5 && gain_db < 0.2,
+                    "sr={sr} mode={mode:?}: resumed dry_align phase-combed at 8 kHz: {gain_db:+.2} dB"
+                );
+
+                // 3. Hot +6/+18/+24 dB inputs stay finite, bounded, and retire to quiet cleanly.
+                for &db in &[6.0_f32, 18.0, 24.0] {
+                    let amp = crate::dsp::db_to_lin(db);
+                    let mut hot_drv = Drive::new(sr);
+                    hot_drv.set_parameters(DrivePatch {
+                        mode,
+                        drive: 0.9,
+                        asymmetry: 0.4,
+                        tone_hz: 14_000.0,
+                        output_db: 0.0,
+                        mix: 1.0,
+                    });
+                    for i in 0..512 {
+                        let x = (TAU * 220.0 * i as f64 / sr).sin() as f32 * amp;
+                        let y = hot_drv.process([x, -x], false);
+                        assert!(
+                            y[0].is_finite() && y[1].is_finite() && y[0].abs() < 4.0,
+                            "sr={sr} mode={mode:?} db={db}: invalid hot output {y:?}"
+                        );
+                    }
+                    let drain = (sr * 0.35) as usize;
+                    for _ in 0..drain {
+                        let _ = hot_drv.process([0.0, 0.0], false);
+                    }
+                    assert!(
+                        hot_drv.is_quiet(false),
+                        "sr={sr} mode={mode:?} db={db}: Drive failed to retire to quiet"
+                    );
+                }
+            }
         }
     }
 }

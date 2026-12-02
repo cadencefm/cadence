@@ -10,11 +10,12 @@ use crate::dsp::math::{
     mix_stereo_f64, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate,
     BypassFader, BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
-use crate::mixer::ChorusPatch;
+use crate::mixer::{ChorusPatch, EffectParam};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 const MAX_CHORUS_SECONDS: f64 = 0.064;
 const BBD_TONE_HZ: f64 = 8_500.0;
+const LFO_MAX_RATE_HZ: f64 = 40.0;
 
 /// Evaluate primary stereo quadrature LFO channels `(L, R)` at normalized cycle `phase_cycles`
 /// and stereo spread `width ∈ [0.0, 1.0]` (0° mono -> 90° quadrature wide).
@@ -27,11 +28,29 @@ pub fn eval_quadrature(phase_cycles: f64, width: f64) -> [f64; 2] {
     [a.sin(), (a + spread).sin()]
 }
 
+/// Resync interval mask (`256` frames) re-anchoring the 2D complex oscillator onto
+/// the exact unit circle `exp(i * 2π * phase)` so amplitude and phase never drift.
+const LFO_RESYNC_MASK: u32 = 0xFF;
+
 /// Dual-voice stereo quadrature LFO oscillator (`phase ∈ [0, 1)`).
+///
+/// Advances via a 2D complex rotation `(cos_a, sin_a)` with cached `sin_cos(spread)`
+/// and periodic 256-sample unit-circle resynchronization to `phase * TAU`, eliminating
+/// per-sample transcendentals and `rem_euclid` while preventing multi-hour drift.
 #[derive(Clone, Copy, Debug)]
 pub struct QuadratureLfo {
     sample_rate: f64,
     phase: f64,
+    cos_a: f64,
+    sin_a: f64,
+    cached_rate_bits: u64,
+    cached_inc: f64,
+    cos_d: f64,
+    sin_d: f64,
+    cached_width_bits: u64,
+    cos_spread: f64,
+    sin_spread: f64,
+    sync_counter: u32,
 }
 
 impl QuadratureLfo {
@@ -39,12 +58,25 @@ impl QuadratureLfo {
         Self {
             sample_rate: sanitize_sample_rate(sample_rate),
             phase: 0.0,
+            cos_a: 1.0,
+            sin_a: 0.0,
+            cached_rate_bits: 0.0_f64.to_bits(),
+            cached_inc: 0.0,
+            cos_d: 1.0,
+            sin_d: 0.0,
+            cached_width_bits: 0.0_f64.to_bits(),
+            cos_spread: 1.0,
+            sin_spread: 0.0,
+            sync_counter: 0,
         }
     }
 
     #[inline]
     pub fn reset(&mut self) {
         self.phase = 0.0;
+        self.cos_a = 1.0;
+        self.sin_a = 0.0;
+        self.sync_counter = 0;
     }
 
     #[inline]
@@ -55,20 +87,56 @@ impl QuadratureLfo {
     /// Advance by one sample and return `(voice1_lr, voice2_lr)` in `[-1.0, 1.0]`.
     #[inline]
     pub fn next(&mut self, rate_hz: f64, width: f64) -> ([f64; 2], [f64; 2]) {
-        let a = self.phase * TAU;
-        let spread = sanitize_sample_f64(width).clamp(0.0, 1.0) * FRAC_PI_2;
-        let v1 = [a.sin(), (a + spread).sin()];
-        let v2 = [-v1[0], -v1[1]];
-        let inc = sanitize_sample_f64(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
-        self.phase = (self.phase + inc).rem_euclid(1.0);
+        let rate_bits = rate_hz.to_bits();
+        if rate_bits != self.cached_rate_bits {
+            self.cached_rate_bits = rate_bits;
+            let inc = sanitize_sample_f64(rate_hz).clamp(0.0, LFO_MAX_RATE_HZ) / self.sample_rate;
+            self.cached_inc = inc;
+            let (sin_d, cos_d) = (inc * TAU).sin_cos();
+            self.sin_d = sin_d;
+            self.cos_d = cos_d;
+        }
+        let width_bits = width.to_bits();
+        if width_bits != self.cached_width_bits {
+            self.cached_width_bits = width_bits;
+            let spread = sanitize_sample_f64(width).clamp(0.0, 1.0) * FRAC_PI_2;
+            let (sin_s, cos_s) = spread.sin_cos();
+            self.sin_spread = sin_s;
+            self.cos_spread = cos_s;
+        }
+
+        let v1_l = self.sin_a;
+        let v1_r = self.sin_a * self.cos_spread + self.cos_a * self.sin_spread;
+        let v1 = [v1_l, v1_r];
+        let v2 = [-v1_l, -v1_r];
+
+        self.phase += self.cached_inc;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+        }
+        self.sync_counter = self.sync_counter.wrapping_add(1) & LFO_RESYNC_MASK;
+        if self.sync_counter == 0 {
+            let (s, c) = (self.phase * TAU).sin_cos();
+            self.sin_a = s;
+            self.cos_a = c;
+        } else {
+            let next_cos = self.cos_a * self.cos_d - self.sin_a * self.sin_d;
+            let next_sin = self.sin_a * self.cos_d + self.cos_a * self.sin_d;
+            self.cos_a = next_cos;
+            self.sin_a = next_sin;
+        }
         (v1, v2)
     }
 
     /// Advance LFO phase by `frames` samples in O(1) while the chorus is sleeping on silence.
     #[inline]
     pub fn advance_frames(&mut self, frames: usize, rate_hz: f64) {
-        let inc = sanitize_sample_f64(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
+        let inc = sanitize_sample_f64(rate_hz).clamp(0.0, LFO_MAX_RATE_HZ) / self.sample_rate;
         self.phase = (self.phase + inc * frames as f64).rem_euclid(1.0);
+        let (s, c) = (self.phase * TAU).sin_cos();
+        self.sin_a = s;
+        self.cos_a = c;
+        self.sync_counter = 0;
     }
 }
 
@@ -139,10 +207,34 @@ impl Chorus {
 
     pub fn set_parameters(&mut self, patch: ChorusPatch) {
         let def = ChorusPatch::default();
-        let rate = sanitize_clamp_f64(f64::from(patch.rate_hz), 0.05, 6.0, f64::from(def.rate_hz));
-        let depth = sanitize_clamp_f64(f64::from(patch.depth), 0.0, 1.0, f64::from(def.depth));
-        let width = sanitize_clamp_f64(f64::from(patch.width), 0.0, 1.0, f64::from(def.width));
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let (rate_lo, rate_hi) = EffectParam::Rate.range();
+        let (depth_lo, depth_hi) = EffectParam::Depth.range();
+        let (width_lo, width_hi) = EffectParam::Width.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
+        let rate = sanitize_clamp_f64(
+            f64::from(patch.rate_hz),
+            f64::from(rate_lo),
+            f64::from(rate_hi),
+            f64::from(def.rate_hz),
+        );
+        let depth = sanitize_clamp_f64(
+            f64::from(patch.depth),
+            f64::from(depth_lo),
+            f64::from(depth_hi),
+            f64::from(def.depth),
+        );
+        let width = sanitize_clamp_f64(
+            f64::from(patch.width),
+            f64::from(width_lo),
+            f64::from(width_hi),
+            f64::from(def.width),
+        );
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let sanitized = ChorusPatch {
             rate_hz: rate as f32,
             depth: depth as f32,
@@ -444,15 +536,108 @@ mod tests {
                     let expected_v1 = eval_quadrature(phase, width);
                     let expected_v2 = [(a + PI).sin(), (a + PI + spread).sin()];
                     let (v1, v2) = lfo.next(1.75, width);
-                    assert_eq!(v1, expected_v1);
+                    assert!(
+                        (v1[0] - expected_v1[0]).abs() < 1e-12
+                            && (v1[1] - expected_v1[1]).abs() < 1e-12,
+                        "sr={sr} width={width}: v1={v1:?} vs expected={expected_v1:?}"
+                    );
                     assert_eq!(v2, [-v1[0], -v1[1]]);
                     assert!(
-                        (v2[0] - expected_v2[0]).abs() < 1e-14
-                            && (v2[1] - expected_v2[1]).abs() < 1e-14,
+                        (v2[0] - expected_v2[0]).abs() < 1e-12
+                            && (v2[1] - expected_v2[1]).abs() < 1e-12,
                         "sr={sr} width={width}: v2={v2:?} vs expected={expected_v2:?}"
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn quadrature_lfo_long_run_parity_zero_input_tail_and_hot_signal_invariants() {
+        use crate::dsp::StereoEffect;
+
+        // 1. 1,000,000-sample drift check across sample rates and stereo widths (< 1e-10 error).
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut lfo = QuadratureLfo::new(sr);
+            let rate = 2.37;
+            let width = 0.85;
+            let mut max_err = 0.0_f64;
+            for i in 0..1_000_000usize {
+                let phase_before = lfo.phase();
+                let (v1, v2) = lfo.next(rate, width);
+                assert_eq!(v2, [-v1[0], -v1[1]]);
+                // Check every sample in first 1024 + every 257th sample (coprime to 256 resync!)
+                // + final 1024 samples so test finishes quickly in debug while testing full 1M run.
+                if !(1024..998_976).contains(&i) || i % 257 == 0 {
+                    let expected = eval_quadrature(phase_before, width);
+                    max_err = max_err
+                        .max((v1[0] - expected[0]).abs())
+                        .max((v1[1] - expected[1]).abs());
+                }
+            }
+            assert!(
+                max_err < 1e-10,
+                "sr={sr}: QuadratureLfo drifted over 1M samples: max_err={max_err:e}"
+            );
+
+            // Verify exact frequency invariance across sample rates: after 0.5 s at 2.0 Hz,
+            // phase completes exactly 1.0 cycle (lands back near 0.0).
+            let mut freq_lfo = QuadratureLfo::new(sr);
+            let half_sec = (sr * 0.5).round() as usize;
+            for _ in 0..half_sec {
+                let _ = freq_lfo.next(2.0, 1.0);
+            }
+            let dist = freq_lfo.phase().min(1.0 - freq_lfo.phase());
+            assert!(
+                dist < 1e-4,
+                "sr={sr}: 2 Hz LFO after 0.5 s phase={}",
+                freq_lfo.phase()
+            );
+
+            // Verify advance_frames matches stepping sample-by-sample.
+            let mut stepped = QuadratureLfo::new(sr);
+            let mut jumped = QuadratureLfo::new(sr);
+            for _ in 0..777 {
+                let _ = stepped.next(1.5, 0.75);
+            }
+            jumped.advance_frames(777, 1.5);
+            let (sv1, _) = stepped.next(1.5, 0.75);
+            let (jv1, _) = jumped.next(1.5, 0.75);
+            assert!(
+                (sv1[0] - jv1[0]).abs() < 1e-10 && (sv1[1] - jv1[1]).abs() < 1e-10,
+                "sr={sr}: advance_frames drifted: {sv1:?} vs {jv1:?}"
+            );
+
+            // 2. Exact zero input -> exact zero output (zero DC drift), hot +24 dB finiteness,
+            //    and clean tail retirement (`is_quiet`).
+            let mut ch = Chorus::new(sr);
+            ch.set_parameters(ChorusPatch {
+                rate_hz: 1.2,
+                depth: 0.7,
+                width: 1.0,
+                mix: 0.5,
+            });
+            for _ in 0..256 {
+                assert_eq!(ch.process([0.0, 0.0], false), [0.0, 0.0]);
+            }
+            assert!(ch.is_quiet(false));
+
+            let hot = crate::dsp::db_to_lin(24.0);
+            for i in 0..512 {
+                let x = (TAU * 220.0 * i as f64 / sr).sin() as f32 * hot;
+                let y = ch.process([x, -x], false);
+                assert!(y[0].is_finite() && y[1].is_finite());
+            }
+            assert!(!ch.is_quiet(false));
+            let drain = (sr * 0.12) as usize;
+            for _ in 0..drain {
+                let y = ch.process([0.0, 0.0], false);
+                assert!(y[0].is_finite() && y[1].is_finite());
+            }
+            assert!(
+                ch.is_quiet(false),
+                "sr={sr}: Chorus tail must retire to quiet"
+            );
         }
     }
 }

@@ -3560,3 +3560,746 @@ fn all_post_vca_tail_topologies_ring_out_and_retire_cleanly() {
         }
     }
 }
+
+#[test]
+fn env_and_sampler_trig_in_stopped_latch_prevents_lfo_retrigger_after_force_release_and_choke() {
+    for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        // 1. LFO (20 Hz square) -> Env (TrigIn) -> VCA (Cv) -> Out:
+        //    must retrigger repeatedly while playing, then terminate to exact silence after
+        //    force_release() or choke() without ever retriggering Attack again.
+        let env_zone = build_zone(
+            vec![
+                RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+                RackModule::new(
+                    2,
+                    "Lfo",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Square,
+                        rate_hz: 20.0,
+                        sync: false,
+                        retrigger: true,
+                        bipolar: false,
+                        ..LfoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    3,
+                    "Env",
+                    ModuleKind::Env(EnvModule {
+                        mode: EnvMode::Adsr,
+                        attack_ms: 1.0,
+                        decay_ms: 12.0,
+                        sustain: 0.4,
+                        release_ms: 10.0,
+                        trigger_mode: TriggerMode::Gate,
+                        ..EnvModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    4,
+                    "Vca",
+                    ModuleKind::Vca(VcaModule {
+                        gain: 1.0,
+                        bias: 0.0,
+                    }),
+                ),
+                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                PatchCable::new(1, 2, 3, InPort::TrigIn, 1.0),
+                PatchCable::new(2, 1, 4, InPort::In, 1.0),
+                PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
+                PatchCable::new(4, 4, 5, InPort::In, 1.0),
+            ],
+        );
+        let env_graph = compile_zone_graph(&env_zone).unwrap();
+        let bank = Vec::new();
+
+        for use_choke in [false, true] {
+            let mut voice =
+                ModularVoice::new_boxed(&spec(&env_zone, &env_graph, sr, 120.0), start(60, None));
+            let active_frames = (sr * 0.06) as usize; // >1 full 20 Hz LFO cycle
+            let mut active_peak = 0.0_f32;
+            for _ in 0..active_frames {
+                let y = voice.next_frame(&bank, None);
+                active_peak = active_peak.max(y[0].abs());
+            }
+            assert!(
+                active_peak > 0.1,
+                "sr={sr}: LFO-triggered Env must sound before stop"
+            );
+
+            if use_choke {
+                voice.choke(sr);
+            } else {
+                voice.force_release();
+            }
+
+            // Step across 3+ full LFO cycles (160 ms): Env must reach Done and NEVER retrigger.
+            let stop_frames = (sr * 0.16) as usize;
+            let mut saw_done = false;
+            for _ in 0..stop_frames {
+                let y = voice.next_frame(&bank, None);
+                assert!(y[0].is_finite() && y[1].is_finite());
+                let (stage, lvl) = voice.env_stage_and_level(3).unwrap();
+                if saw_done {
+                    assert_eq!(
+                        stage,
+                        AdsrStage::Done,
+                        "sr={sr} choke={use_choke}: stopped Env retriggered to {stage:?}!"
+                    );
+                    assert_eq!(lvl, 0.0);
+                } else if stage == AdsrStage::Done {
+                    saw_done = true;
+                }
+            }
+            assert!(
+                saw_done,
+                "sr={sr} choke={use_choke}: stopped Env never finished"
+            );
+            assert!(
+                !voice.is_active(),
+                "sr={sr} choke={use_choke}: voice with LFO-triggered Env must retire"
+            );
+            // Once inactive, output is exact silence.
+            assert_eq!(voice.next_frame(&bank, None), [0.0, 0.0]);
+
+            // Fresh retrigger clears `stopped` latch cleanly.
+            voice.begin_trigger_from_zone(&spec(&env_zone, &env_graph, sr, 120.0));
+            voice.finalize_trigger(start(64, None), false, false);
+            let mut re_peak = 0.0_f32;
+            for _ in 0..active_frames {
+                re_peak = re_peak.max(voice.next_frame(&bank, None)[0].abs());
+            }
+            assert!(
+                re_peak > 0.1,
+                "sr={sr} choke={use_choke}: fresh trigger must clear Env stopped latch"
+            );
+        }
+
+        // 2. Sibling symmetry: LFO -> Sampler (TrigIn) -> Out must also retire after force_release/choke.
+        let smp_zone = build_zone(
+            vec![
+                RackModule::new(
+                    1,
+                    "Lfo",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Square,
+                        rate_hz: 20.0,
+                        sync: false,
+                        retrigger: true,
+                        bipolar: false,
+                        ..LfoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "Smp",
+                    ModuleKind::Sampler(SamplerModule {
+                        path: Some("./test.wav".into()),
+                        one_shot: true,
+                        ..SamplerModule::default()
+                    }),
+                ),
+                RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                PatchCable::new(1, 1, 2, InPort::TrigIn, 1.0),
+                PatchCable::new(2, 2, 3, InPort::In, 1.0),
+            ],
+        );
+        let smp_graph = compile_zone_graph(&smp_zone).unwrap();
+        let smp_key = module_sample_key(1, smp_zone.id, 2);
+        let smp_bank = vec![(
+            smp_key,
+            synthetic_sample((sr * 0.015) as usize, sr as u32, 440.0),
+        )];
+        for use_choke in [false, true] {
+            let mut voice =
+                ModularVoice::new_boxed(&spec(&smp_zone, &smp_graph, sr, 120.0), start(60, None));
+            let mut active_peak = 0.0_f32;
+            for _ in 0..((sr * 0.06) as usize) {
+                active_peak = active_peak.max(voice.next_frame(&smp_bank, None)[0].abs());
+            }
+            assert!(active_peak > 0.1);
+            if use_choke {
+                voice.choke(sr);
+            } else {
+                voice.force_release();
+            }
+            for _ in 0..((sr * 0.35) as usize) {
+                let _ = voice.next_frame(&smp_bank, None);
+            }
+            assert!(
+                !voice.is_active(),
+                "sr={sr} choke={use_choke}: LFO-triggered Sampler must retire after stop"
+            );
+        }
+    }
+}
+
+#[test]
+fn acyclic_sub_block_and_settled_smoothers_match_single_sample_reference_across_rates() {
+    let bank = Vec::new();
+    let zones: Vec<(&str, RackZone, Option<u32>)> = vec![
+        (
+            "vco_svf_out_static",
+            build_zone(
+                vec![
+                    RackModule::new(
+                        1,
+                        "Vco",
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Saw,
+                            unison_voices: 5,
+                            unison_detune_cents: 14.0,
+                            unison_width: 0.7,
+                            ..VcoModule::default()
+                        }),
+                    ),
+                    RackModule::new(2, "Flt", ModuleKind::Filter(FilterModule::default())),
+                    RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                    PatchCable::new(2, 2, 3, InPort::In, 1.0),
+                ],
+            ),
+            Some(400),
+        ),
+        (
+            "vco_lfo_acid_vca_env_out",
+            build_zone(
+                vec![
+                    RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+                    RackModule::new(
+                        2,
+                        "Lfo",
+                        ModuleKind::Lfo(LfoModule {
+                            shape: LfoShape::Sine,
+                            rate_hz: 6.5,
+                            sync: false,
+                            retrigger: true,
+                            bipolar: true,
+                            ..LfoModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        3,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            attack_ms: 4.0,
+                            decay_ms: 50.0,
+                            sustain: 0.5,
+                            release_ms: 35.0,
+                            ..EnvModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        4,
+                        "Acid",
+                        ModuleKind::Filter(FilterModule {
+                            mode: FilterMode::AcidLowPass,
+                            cutoff_hz: 900.0,
+                            resonance: 0.72,
+                            drive: 0.3,
+                            ..FilterModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        5,
+                        "Vca",
+                        ModuleKind::Vca(VcaModule {
+                            gain: 1.0,
+                            bias: 0.0,
+                        }),
+                    ),
+                    RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    PatchCable::new(1, 1, 4, InPort::In, 1.0),
+                    PatchCable::new(2, 2, 4, InPort::Cv, 1.5),
+                    PatchCable::new(3, 3, 4, InPort::Cv, 2.0),
+                    PatchCable::new(4, 4, 5, InPort::In, 1.0),
+                    PatchCable::new(5, 3, 5, InPort::Cv, 1.0),
+                    PatchCable::new(6, 5, 6, InPort::In, 1.0),
+                ],
+            ),
+            Some(373), // odd mid-block gate boundary
+        ),
+        (
+            "vco_drive_cv_lofi_resonator_out",
+            build_zone(
+                vec![
+                    RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+                    RackModule::new(
+                        2,
+                        "Lfo",
+                        ModuleKind::Lfo(LfoModule {
+                            shape: LfoShape::Triangle,
+                            rate_hz: 4.0,
+                            sync: false,
+                            retrigger: true,
+                            bipolar: false,
+                            ..LfoModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        3,
+                        "Drv",
+                        ModuleKind::Drive(DriveModule {
+                            mode: DriveMode::Tape,
+                            drive: 0.35,
+                            asymmetry: 0.2,
+                            mix: 0.65,
+                            ..DriveModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        4,
+                        "LoFi",
+                        ModuleKind::LoFi(LoFiModule {
+                            bits: 8.5,
+                            rate_hz: 16_000.0,
+                            mix: 0.7,
+                        }),
+                    ),
+                    RackModule::new(
+                        5,
+                        "Res",
+                        ModuleKind::Resonator(ResonatorModule {
+                            mode: ResonatorMode::Bar,
+                            decay_ms: 80.0,
+                            mix: 0.5,
+                            ..ResonatorModule::default()
+                        }),
+                    ),
+                    RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    PatchCable::new(1, 1, 3, InPort::In, 1.0),
+                    PatchCable::new(2, 2, 3, InPort::Cv, 0.5),
+                    PatchCable::new(3, 3, 4, InPort::In, 1.0),
+                    PatchCable::new(4, 4, 5, InPort::In, 1.0),
+                    PatchCable::new(5, 2, 5, InPort::PitchCv, 2.0),
+                    PatchCable::new(6, 5, 6, InPort::In, 1.0),
+                ],
+            ),
+            Some(500),
+        ),
+        (
+            "feedback_filter_loop",
+            build_zone(
+                vec![
+                    RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+                    RackModule::new(2, "Flt", ModuleKind::Filter(FilterModule::default())),
+                    RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    PatchCable::new(1, 1, 2, InPort::In, 0.7),
+                    PatchCable::new(2, 2, 2, InPort::In, 0.25),
+                    PatchCable::new(3, 2, 3, InPort::In, 1.0),
+                ],
+            ),
+            Some(300),
+        ),
+    ];
+
+    for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        for (name, zone, gate) in &zones {
+            let graph = compile_zone_graph(zone).unwrap();
+            let mut v_ref =
+                ModularVoice::new_boxed(&spec(zone, &graph, sr, 124.0), start(60, *gate));
+            let mut v_blk =
+                ModularVoice::new_boxed(&spec(zone, &graph, sr, 124.0), start(60, *gate));
+            let expect_fb = graph.cables.iter().any(|c| c.feedback);
+            assert_eq!(v_blk.has_feedback_cables, expect_fb);
+
+            let mut max_err = 0.0_f64;
+            let mut blk_buf = [[0.0_f32; 2]; 128];
+            let mut ref_act = RackActivityTelemetry::default();
+            let mut blk_act = RackActivityTelemetry::default();
+
+            for block_idx in 0..8 {
+                if block_idx == 2 {
+                    // Mutate continuous pan/tune mid-stream to verify dirtying & re-settling.
+                    v_ref.set_continuous_zone_pan_and_tune(0.25, 0.5);
+                    v_blk.set_continuous_zone_pan_and_tune(0.25, 0.5);
+                }
+                let mut ref_buf = [[0.0_f32; 2]; 128];
+                let mut ref_written = 0usize;
+                for slot in &mut ref_buf {
+                    if !v_ref.is_active() {
+                        break;
+                    }
+                    let mut mp = [0.0_f32; MAX_MODULES_PER_ZONE];
+                    let mut cp = [0.0_f32; MAX_CABLES_PER_ZONE];
+                    *slot = v_ref.next_frame_inner::<true>(&bank, None, &mut mp, &mut cp);
+                    for (op, &p) in v_ref.ops[..v_ref.op_count].iter().zip(&mp) {
+                        ref_act.merge_module_peak(op.module_id, p);
+                    }
+                    for (c, &p) in v_ref.cables[..v_ref.cable_count].iter().zip(&cp) {
+                        ref_act.merge_cable_peak(c.cable_id, p);
+                    }
+                    ref_written += 1;
+                }
+
+                let mut blk_written = 0usize;
+                assert_no_heap_operations(|| {
+                    blk_written = v_blk.render_block_with_activity(
+                        &bank,
+                        None,
+                        &mut blk_buf,
+                        Some(&mut blk_act),
+                    );
+                });
+                assert_eq!(
+                    blk_written, ref_written,
+                    "{name} sr={sr} block={block_idx}: written mismatch"
+                );
+                assert_eq!(
+                    v_blk.is_active(),
+                    v_ref.is_active(),
+                    "{name} sr={sr} block={block_idx}: active mismatch"
+                );
+                for i in 0..blk_written {
+                    max_err = max_err
+                        .max((f64::from(blk_buf[i][0]) - f64::from(ref_buf[i][0])).abs())
+                        .max((f64::from(blk_buf[i][1]) - f64::from(ref_buf[i][1])).abs());
+                }
+                if !expect_fb && block_idx == 1 && v_blk.is_active() {
+                    assert!(
+                        v_blk.params_settled && v_blk.control_synced,
+                        "{name} sr={sr}: steady-state acyclic voice must settle smoothers"
+                    );
+                }
+            }
+            assert!(
+                max_err < 1e-11,
+                "{name} sr={sr}: block vs single-sample drifted: max_err={max_err:e}"
+            );
+            for op in &v_ref.ops[..v_ref.op_count] {
+                let p_ref = ref_act.module_peak(op.module_id);
+                let p_blk = blk_act.module_peak(op.module_id);
+                assert!(
+                    (p_ref - p_blk).abs() < 1e-5,
+                    "{name} sr={sr} mod {}: telemetry peak mismatch {p_blk} vs {p_ref}",
+                    op.module_id
+                );
+            }
+            for c in &v_ref.cables[..v_ref.cable_count] {
+                let p_ref = ref_act.cable_peak(c.cable_id);
+                let p_blk = blk_act.cable_peak(c.cable_id);
+                assert!(
+                    (p_ref - p_blk).abs() < 1e-5,
+                    "{name} sr={sr} cable {}: telemetry peak mismatch {p_blk} vs {p_ref}",
+                    c.cable_id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn drive_node_cv_subrate_cadence_and_mix_transitions_stay_aligned_across_sample_rates() {
+    let bank = Vec::new();
+    for (sr, expected_mask) in [
+        (44_100.0_f64, 7_u32),
+        (48_000.0, 7),
+        (96_000.0, 15),
+        (192_000.0, 31),
+    ] {
+        let mut zone = build_zone(
+            vec![
+                RackModule::new(
+                    1,
+                    "Vco",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "Lfo",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Sine,
+                        rate_hz: 5.0,
+                        sync: false,
+                        retrigger: true,
+                        bipolar: false,
+                        ..LfoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    3,
+                    "Drv",
+                    ModuleKind::Drive(DriveModule {
+                        mode: DriveMode::HardClip,
+                        drive: 0.25,
+                        asymmetry: 0.15,
+                        tone_hz: 16_000.0,
+                        output_db: 0.0,
+                        mix: 1.0,
+                    }),
+                ),
+                RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                PatchCable::new(1, 1, 3, InPort::In, 1.0),
+                PatchCable::new(2, 2, 3, InPort::Cv, 0.6),
+                PatchCable::new(3, 3, 4, InPort::In, 1.0),
+            ],
+        );
+        let graph = compile_zone_graph(&zone).unwrap();
+        let mut voice = ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(60, None));
+        let drv_slot = voice.slot_for_module(3).unwrap();
+        match &voice.nodes[drv_slot] {
+            ModuleNode::Drive(dn) => assert_eq!(
+                dn.cv_subrate_mask(),
+                expected_mask,
+                "sr={sr}: DriveNode 6 kHz CV sub-rate mask mismatch"
+            ),
+            other => panic!("expected DriveNode, got {other:?}"),
+        }
+
+        // Run at mix=1.0 then smoothly transition to mix=0.5 mid-stream: verify zero click & finite.
+        let mut buf = [[0.0_f32; 2]; 256];
+        let w1 = voice.render_block(&bank, None, &mut buf);
+        assert_eq!(w1, 256);
+        let mut prev = buf[255];
+
+        if let ModuleKind::Drive(d) = &mut zone.modules[2].kind {
+            d.mix = 0.5;
+        }
+        voice.update_continuous_from_zone(&zone, 0.0, 0.0, 120.0);
+        let mut max_jump = 0.0_f32;
+        for _ in 0..4 {
+            let w = voice.render_block(&bank, None, &mut buf);
+            assert_eq!(w, 256);
+            for &frame in &buf {
+                assert!(frame[0].is_finite() && frame[1].is_finite());
+                max_jump = max_jump
+                    .max((frame[0] - prev[0]).abs())
+                    .max((frame[1] - prev[1]).abs());
+                prev = frame;
+            }
+        }
+        assert!(
+            max_jump < 0.25,
+            "sr={sr}: DriveNode mix 1.0->0.5 transition clicked: max_jump={max_jump}"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_dsp_and_modular_voice_throughput() {
+    use cadence_core::dsp::{Chorus, Drive, LoFiProcessor, ModalResonator};
+    use cadence_core::mixer::{ChorusPatch, DrivePatch};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let sr = 48_000.0;
+    let total_frames = 480_000usize; // 10 seconds of audio
+    let block = 128usize;
+    let blocks = total_frames / block;
+    let bank = Vec::new();
+
+    // 1. ModVoice: VCO -> SVF -> Out (static)
+    let z_svf = build_zone(
+        vec![
+            RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+            RackModule::new(2, "Flt", ModuleKind::Filter(FilterModule::default())),
+            RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::In, 1.0),
+        ],
+    );
+    let g_svf = compile_zone_graph(&z_svf).unwrap();
+    let mut v_svf = ModularVoice::new_boxed(&spec(&z_svf, &g_svf, sr, 120.0), start(60, None));
+    let mut out = [[0.0_f32; 2]; 128];
+    let t0 = Instant::now();
+    for _ in 0..blocks {
+        black_box(v_svf.render_block(&bank, None, &mut out));
+    }
+    let ns_svf = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 2. ModVoice: VCO -> SVF + LFO -> Out (mod)
+    let z_svf_mod = build_zone(
+        vec![
+            RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+            RackModule::new(2, "Lfo", ModuleKind::Lfo(LfoModule::default())),
+            RackModule::new(3, "Flt", ModuleKind::Filter(FilterModule::default())),
+            RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::Cv, 2.0),
+            PatchCable::new(3, 3, 4, InPort::In, 1.0),
+        ],
+    );
+    let g_svf_mod = compile_zone_graph(&z_svf_mod).unwrap();
+    let mut v_svf_mod =
+        ModularVoice::new_boxed(&spec(&z_svf_mod, &g_svf_mod, sr, 120.0), start(60, None));
+    let t0 = Instant::now();
+    for _ in 0..blocks {
+        black_box(v_svf_mod.render_block(&bank, None, &mut out));
+    }
+    let ns_svf_mod = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 3. ModVoice: VCO -> Resonator + Pitch LFO -> Out (mod)
+    let z_res_mod = build_zone(
+        vec![
+            RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+            RackModule::new(2, "Lfo", ModuleKind::Lfo(LfoModule::default())),
+            RackModule::new(3, "Res", ModuleKind::Resonator(ResonatorModule::default())),
+            RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::PitchCv, 2.0),
+            PatchCable::new(3, 3, 4, InPort::In, 1.0),
+        ],
+    );
+    let g_res_mod = compile_zone_graph(&z_res_mod).unwrap();
+    let mut v_res_mod =
+        ModularVoice::new_boxed(&spec(&z_res_mod, &g_res_mod, sr, 120.0), start(60, None));
+    let t0 = Instant::now();
+    for _ in 0..blocks {
+        black_box(v_res_mod.render_block(&bank, None, &mut out));
+    }
+    let ns_res_mod = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 4. ModVoice: VCO -> Drive (Tape + LFO CV) -> Out
+    let z_drv_mod = build_zone(
+        vec![
+            RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+            RackModule::new(2, "Lfo", ModuleKind::Lfo(LfoModule::default())),
+            RackModule::new(
+                3,
+                "Drv",
+                ModuleKind::Drive(DriveModule {
+                    mode: DriveMode::Tape,
+                    drive: 0.5,
+                    mix: 1.0,
+                    ..DriveModule::default()
+                }),
+            ),
+            RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::Cv, 0.4),
+            PatchCable::new(3, 3, 4, InPort::In, 1.0),
+        ],
+    );
+    let g_drv_mod = compile_zone_graph(&z_drv_mod).unwrap();
+    let mut v_drv_mod =
+        ModularVoice::new_boxed(&spec(&z_drv_mod, &g_drv_mod, sr, 120.0), start(60, None));
+    let t0 = Instant::now();
+    for _ in 0..blocks {
+        black_box(v_drv_mod.render_block(&bank, None, &mut out));
+    }
+    let ns_drv_mod = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 5. Chorus (stereo insert)
+    let mut chorus = Chorus::new(sr);
+    chorus.set_parameters(ChorusPatch::default());
+    let mut acc = 0.0_f32;
+    let t0 = Instant::now();
+    for i in 0..total_frames {
+        let s = ((i & 63) as f32) * 0.01 - 0.32;
+        let y = chorus.process([s, -s], false);
+        acc += y[0] + y[1];
+    }
+    black_box(acc);
+    let ns_chorus = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 6. ModalResonator: String 32-mode pitch-mod @ 3 kHz (every 16 frames)
+    let mut res = ModalResonator::new(sr);
+    res.set_parameters(ResonatorMode::String, 220.0, 0.5, 900.0, 0.65, 0.35);
+    let mut acc64 = 0.0_f64;
+    let t0 = Instant::now();
+    for i in 0..total_frames {
+        if (i & 15) == 0 {
+            let hz = 220.0 + 30.0 * ((i as f64 * 0.0005).sin());
+            res.set_parameters(ResonatorMode::String, hz, 0.5, 900.0, 0.65, 0.35);
+        }
+        let s = if (i & 1023) == 0 { 0.5 } else { 0.0 };
+        let y = res.process_stereo([s, -s], 1.0);
+        acc64 += y[0] + y[1];
+    }
+    black_box(acc64);
+    let ns_res_pitch = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 7. Drive (2x OS insert, Tape, mix=1.0)
+    let mut drv = Drive::new(sr);
+    drv.set_parameters(DrivePatch {
+        mode: DriveMode::Tape,
+        drive: 0.75,
+        asymmetry: 0.2,
+        tone_hz: 12_000.0,
+        output_db: 0.0,
+        mix: 1.0,
+    });
+    let mut acc_drv = 0.0_f32;
+    let t0 = Instant::now();
+    for i in 0..total_frames {
+        let s = ((i & 63) as f32) * 0.01 - 0.32;
+        let y = drv.process([s, -s], false);
+        acc_drv += y[0] + y[1];
+    }
+    black_box(acc_drv);
+    let ns_drv_ins = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 8. LoFi (8-bit cached)
+    let mut lofi = LoFiProcessor::new(sr);
+    let mut acc_lofi = 0.0_f64;
+    let t0 = Instant::now();
+    for i in 0..total_frames {
+        let s = ((i & 63) as f64) * 0.01 - 0.32;
+        let y = lofi.process_stereo([s, -s], 8.0, 48_000.0, 1.0);
+        acc_lofi += y[0] + y[1];
+    }
+    black_box(acc_lofi);
+    let ns_lofi = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    // 9. Vco: Saw (7v unison) throughput
+    let offsets = cadence_core::dsp::unison_offsets(7, 18.0, 0.7);
+    let mut ratios = [1.0_f64; cadence_core::dsp::MAX_UNISON];
+    let mut pan = [[1.0_f64; 2]; cadence_core::dsp::MAX_UNISON];
+    for i in 0..7 {
+        ratios[i] = offsets[i].detune_ratio;
+        pan[i] = offsets[i].pan;
+    }
+    let vco7_params = cadence_core::dsp::VcoStepParams {
+        waveform: Waveform::Saw,
+        unison_count: 7,
+        base_hz: 220.0,
+        sample_rate: sr,
+        pw: 0.5,
+        level: cadence_core::dsp::unison_gain_comp(7),
+    };
+    let mut phases7 = [0.0_f64; cadence_core::dsp::MAX_UNISON];
+    let mut acc_vco7 = 0.0_f64;
+    let t0 = Instant::now();
+    for _ in 0..total_frames {
+        let y = cadence_core::dsp::step_vco_bank(vco7_params, &mut phases7, &ratios, &pan);
+        acc_vco7 += y[0] + y[1];
+    }
+    black_box(acc_vco7);
+    let ns_vco7 = t0.elapsed().as_nanos() as f64 / total_frames as f64;
+
+    println!("ModVoice: VCO->SVF->Out (static)     : {ns_svf:.2} ns/sample");
+    println!("ModVoice: VCO->SVF+LFO->Out (mod)    : {ns_svf_mod:.2} ns/sample");
+    println!("ModVoice: VCO->Resonator+LFO (mod)   : {ns_res_mod:.2} ns/sample");
+    println!("ModVoice: VCO->Drive+LFO (mod)       : {ns_drv_mod:.2} ns/sample");
+    println!("Chorus (stereo insert)               : {ns_chorus:.2} ns/sample");
+    println!("Resonator: String 32-mode (3kHz mod) : {ns_res_pitch:.2} ns/sample");
+    println!("Drive (2x OS insert, mix=1.0)        : {ns_drv_ins:.2} ns/sample");
+    println!("LoFi (8-bit cached)                  : {ns_lofi:.2} ns/sample");
+    println!("Vco: Saw (7v unison)                 : {ns_vco7:.2} ns/sample");
+}

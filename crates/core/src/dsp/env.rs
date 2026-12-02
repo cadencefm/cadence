@@ -767,6 +767,47 @@ impl ModularEnv {
             EnvMode::HoldDecay => self.hd_releasing || self.hd_done,
         }
     }
+
+    /// Conservative lower bound on the number of frames before `is_done()` can become `true`
+    /// without an external `release()` or `choke()` call. Returns `usize::MAX` when the
+    /// envelope cannot finish on its own (e.g. gated ADSR before release).
+    #[inline]
+    pub fn min_frames_until_done(&self) -> usize {
+        if !self.started {
+            return self.delay_remaining as usize;
+        }
+        if self.bursts_left > 0 {
+            return self.burst_countdown as usize;
+        }
+        match self.params.mode {
+            EnvMode::Adsr => match self.adsr.stage {
+                AdsrStage::Sustain => usize::MAX,
+                AdsrStage::Attack => {
+                    if self.adsr.one_shot {
+                        (self.adsr.remaining as usize)
+                            .saturating_add(self.adsr.decay_frames as usize)
+                    } else {
+                        usize::MAX
+                    }
+                }
+                AdsrStage::Decay => {
+                    if self.adsr.one_shot {
+                        self.adsr.remaining as usize
+                    } else {
+                        usize::MAX
+                    }
+                }
+                AdsrStage::Release | AdsrStage::Done => 0,
+            },
+            EnvMode::HoldDecay => {
+                if self.hd_done || self.hd_releasing {
+                    0
+                } else {
+                    self.hold_decay.hold_frames as usize
+                }
+            }
+        }
+    }
 }
 
 /// Evaluate a visual [`ModularEnv`] contour across `samples` `(x, y)` points

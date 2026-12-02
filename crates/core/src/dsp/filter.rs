@@ -1336,4 +1336,41 @@ mod tests {
             assert_eq!(rf.coeff_recomputes(), settled_count);
         }
     }
+
+    #[test]
+    fn acid_ladder_survives_hot_inputs_and_decays_to_exact_silence_across_sample_rates() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let coeffs = AcidCoeffs::new(sr, 1_200.0, 0.88);
+            let mut ladder = AcidLadder::default();
+            // Exact zero input -> exact zero output.
+            for _ in 0..64 {
+                assert_eq!(ladder.process_stereo([0.0, 0.0], coeffs), [0.0, 0.0]);
+            }
+            assert!(ladder.quiet());
+
+            // Hot +6/+18/+24 dB inputs remain smooth, finite, and bounded.
+            for &db in &[6.0_f64, 18.0, 24.0] {
+                let amp = crate::dsp::db_to_lin_f64(db);
+                for i in 0..512 {
+                    let x = (TAU * 220.0 * i as f64 / sr).sin() * amp;
+                    let y = ladder.process_stereo([x, -x], coeffs);
+                    assert!(
+                        y[0].is_finite() && y[1].is_finite() && y[0].abs() < 6.0,
+                        "sr={sr} db={db}: AcidLadder blew up: {y:?}"
+                    );
+                }
+            }
+
+            // Exponential decay to quiet without denormal stalls.
+            let drain = (sr * 0.25) as usize;
+            for _ in 0..drain {
+                let y = ladder.process_stereo([0.0, 0.0], coeffs);
+                assert!(y[0].is_finite() && y[1].is_finite());
+            }
+            assert!(
+                ladder.quiet(),
+                "sr={sr}: AcidLadder failed to decay to quiet"
+            );
+        }
+    }
 }

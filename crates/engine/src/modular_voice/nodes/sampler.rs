@@ -1,12 +1,13 @@
 //! Modular stereo sample-player voice node backed by [`SamplerParams`] and [`SamplerCursor`].
 
 use super::{
-    NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
+    smooth_f32_settled, smooth_f64_settled, NodeInputs, ProcessCtx, TriggerCtx, TriggerState,
+    VoiceLocks, VoiceModule, TRIG_THRESHOLD,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    decay_coeff_60db_ms, semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, SamplerCursor,
-    FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    decay_coeff_60db_ms, semitones_to_ratio_f64, SamplerCursor, FAST_RELEASE_MS,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, SampleLoopMode, SamplerParams};
 
@@ -21,6 +22,7 @@ pub(in crate::modular_voice) struct SamplerNode {
     coarse_smooth: f64,
     prev_trig: f64,
     has_trig_in: bool,
+    stopped: bool,
     pub sample_key: u64,
     pub cached_bank_idx: Option<usize>,
     pub is_preview: bool,
@@ -41,6 +43,7 @@ impl SamplerNode {
             coarse_smooth: f64::from(params.coarse_semitones),
             prev_trig: 0.0,
             has_trig_in: false,
+            stopped: false,
             sample_key: 0,
             cached_bank_idx: None,
             is_preview: false,
@@ -89,6 +92,7 @@ impl VoiceModule for SamplerNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
+        self.stopped = false;
         let smp = self.target;
         self.release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, ctx.sample_rate);
         if ctx.eff_legato {
@@ -118,6 +122,7 @@ impl VoiceModule for SamplerNode {
 
     #[inline]
     fn on_gate_retrig(&mut self, sample_rate: f64, _vel: f32, _seed: u32) {
+        self.stopped = false;
         if !self.has_trig_in {
             let smp = self.target;
             self.current = smp;
@@ -129,22 +134,23 @@ impl VoiceModule for SamplerNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f64(
+        let mut settled = smooth_f64_settled(
             &mut self.coarse_smooth,
             f64::from(self.target.coarse_semitones),
             s64,
         );
         self.current.coarse_semitones = self.target.coarse_semitones;
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
+        settled &= smooth_f32_settled(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        settled &= smooth_f32_settled(&mut self.current.level, self.target.level, s32);
+        settled
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let smp = self.current;
-        if self.has_trig_in {
+        if self.has_trig_in && !self.stopped {
             if self.prev_trig < TRIG_THRESHOLD && inputs.trig_in >= TRIG_THRESHOLD {
                 self.cursor.retrigger(smp.sample_start);
                 self.releasing = false;
@@ -215,12 +221,14 @@ impl VoiceModule for SamplerNode {
 
     #[inline]
     fn on_force_release(&mut self, _sample_rate: f64, rel_coeff: f64) {
+        self.stopped = true;
         self.releasing = true;
         self.release_coeff = rel_coeff;
     }
 
     #[inline]
     fn on_choke(&mut self, _sample_rate: f64, choke_coeff: f64) {
+        self.stopped = true;
         self.releasing = true;
         self.release_coeff = choke_coeff;
     }

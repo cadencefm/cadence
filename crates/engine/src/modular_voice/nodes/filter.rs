@@ -1,14 +1,15 @@
 //! Multi-mode ZDF filter voice node (SVF 12 dB, Acid ladder 18/24 dB, and TPT 6 dB LPF).
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, CV_CHANGE_EPS,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    clamp_freq_hz, control_stride_mask, filter_velocity_mod, mix_stereo_f64, octaves_to_ratio_f64,
-    sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32, AcidCoeffs, AcidLadder, LogSmoother,
-    ModalResonator, SoftClipCoeffs, Svf, SvfCoeffs, TptOnePoleLpf,
+    clamp_freq_hz, control_stride_last_tick, control_stride_mask, filter_velocity_mod,
+    flush_denormal_f64, mix_stereo_f64, octaves_to_ratio_f64, sanitize_clamp_f32,
+    sanitize_clamp_f64, stereo_mid_f64, AcidCoeffs, AcidLadder, LogSmoother, ModalResonator,
+    SoftClipCoeffs, Svf, SvfCoeffs, TptOnePoleLpf,
 };
 use cadence_core::rack::{FilterMode, FilterModule, ModuleKind, ModuleKindTag, ModuleParam};
 
@@ -99,6 +100,41 @@ impl FilterNode {
                 self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance);
             }
         }
+    }
+
+    #[inline]
+    fn apply_modulated_coeffs(
+        &mut self,
+        sr: f64,
+        flt: FilterModule,
+        note_pitch: f64,
+        velocity: f64,
+        cv_octaves: f64,
+        filter_env_level: f64,
+    ) {
+        self.last_cv_octaves = cv_octaves;
+        let key_oct = (note_pitch - 60.0) / 12.0 * f64::from(flt.key_tracking);
+        let vel_mod = filter_velocity_mod(
+            flt.mode,
+            velocity,
+            filter_env_level,
+            flt.vel_amount,
+            flt.resonance,
+        );
+        let total_oct = sanitize_clamp_f64(
+            key_oct + cv_octaves + vel_mod.cutoff_octaves,
+            -12.0,
+            12.0,
+            0.0,
+        );
+        let fc = clamp_freq_hz(
+            self.cutoff.current() * octaves_to_ratio_f64(total_oct),
+            20.0,
+            sr,
+            1_000.0,
+        );
+        self.effective_cutoff_hz = fc as f32;
+        self.update_coeffs(sr, flt.mode, fc, vel_mod.resonance);
     }
 }
 
@@ -214,18 +250,20 @@ impl VoiceModule for FilterNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
         self.current.cutoff_hz = self.cutoff.step(s64) as f32;
-        smooth_step_f32(&mut self.current.resonance, self.target.resonance, s32);
-        smooth_step_f32(&mut self.current.drive, self.target.drive, s32);
-        smooth_step_f32(
+        let mut settled = self.cutoff.is_settled();
+        settled &= smooth_f32_settled(&mut self.current.resonance, self.target.resonance, s32);
+        settled &= smooth_f32_settled(&mut self.current.drive, self.target.drive, s32);
+        settled &= smooth_f32_settled(
             &mut self.current.key_tracking,
             self.target.key_tracking,
             s32,
         );
-        smooth_step_f32(&mut self.current.vel_amount, self.target.vel_amount, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        settled &= smooth_f32_settled(&mut self.current.vel_amount, self.target.vel_amount, s32);
+        settled &= smooth_f32_settled(&mut self.current.mix, self.target.mix, s32);
+        settled
     }
 
     #[inline]
@@ -244,36 +282,21 @@ impl VoiceModule for FilterNode {
         let need_update = cv_uninit
             || ctx.control_tick
             || big_jump
-            || (self.has_cv && sub_tick && cv_delta > 1e-5);
+            || (self.has_cv && sub_tick && cv_delta > CV_CHANGE_EPS);
         self.cv_sub_counter = if need_update {
             1 & self.cv_subrate_mask
         } else {
             self.cv_sub_counter.wrapping_add(1) & self.cv_subrate_mask
         };
         if need_update {
-            self.last_cv_octaves = cv_octaves;
-            let key_oct = (ctx.note_pitch - 60.0) / 12.0 * f64::from(flt.key_tracking);
-            let vel_mod = filter_velocity_mod(
-                flt.mode,
-                ctx.velocity,
-                inputs.filter_env_level,
-                flt.vel_amount,
-                flt.resonance,
-            );
-            let total_oct = sanitize_clamp_f64(
-                key_oct + cv_octaves + vel_mod.cutoff_octaves,
-                -12.0,
-                12.0,
-                0.0,
-            );
-            let fc = clamp_freq_hz(
-                self.cutoff.current() * octaves_to_ratio_f64(total_oct),
-                20.0,
+            self.apply_modulated_coeffs(
                 sr,
-                1_000.0,
+                flt,
+                ctx.note_pitch,
+                ctx.velocity,
+                cv_octaves,
+                inputs.filter_env_level,
             );
-            self.effective_cutoff_hz = fc as f32;
-            self.update_coeffs(sr, flt.mode, fc, vel_mod.resonance);
         }
 
         let drv = f64::from(sanitize_clamp_f32(flt.drive, 0.0, 1.0, 0.0));
@@ -294,6 +317,128 @@ impl VoiceModule for FilterNode {
             mode => self.svf.process_stereo(driven, self.svf_coeffs, mode),
         };
         mix_stereo_f64(inputs.in_audio, wet, f64::from(flt.mix))
+    }
+
+    #[inline]
+    fn process_block(
+        &mut self,
+        inputs: &BlockInputs<'_>,
+        ctx: &mut BlockProcessCtx<'_>,
+        out: &mut [[f64; 2]],
+    ) {
+        let flt = self.current;
+        let sr = ctx.sample_rate;
+        let drv = f64::from(sanitize_clamp_f32(flt.drive, 0.0, 1.0, 0.0));
+        let use_drive = drv > 0.0;
+        let drive_coeffs = if use_drive {
+            let drv_bits = drv.to_bits();
+            if drv_bits != self.cached_drive_bits {
+                self.cached_drive_bits = drv_bits;
+                self.cached_drive_coeffs = SoftClipCoeffs::new(drv);
+            }
+            self.cached_drive_coeffs
+        } else {
+            self.cached_drive_coeffs
+        };
+        let mix = f64::from(flt.mix);
+        let in_audio = inputs.in_audio;
+
+        if !self.has_cv {
+            let last_tick = control_stride_last_tick(ctx.start_ctrl, ctx.ctrl_mask, out.len());
+            if !self.last_cv_octaves.is_finite() || last_tick.is_some() {
+                self.apply_modulated_coeffs(sr, flt, ctx.note_pitch, ctx.velocity, 0.0, 0.0);
+            }
+            self.cv_sub_counter = match last_tick {
+                Some(t) => (1u32.wrapping_add((out.len() - 1 - t) as u32)) & self.cv_subrate_mask,
+                None => self.cv_sub_counter.wrapping_add(out.len() as u32) & self.cv_subrate_mask,
+            };
+
+            match flt.mode {
+                FilterMode::AcidLowPass => {
+                    let coeffs = self.acid_coeffs;
+                    for (x, dst) in in_audio.iter().zip(out.iter_mut()) {
+                        let driven = if use_drive {
+                            [drive_coeffs.shape(x[0]), drive_coeffs.shape(x[1])]
+                        } else {
+                            *x
+                        };
+                        let wet = self.acid.process_stereo(driven, coeffs);
+                        let y = mix_stereo_f64(*x, wet, mix);
+                        *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
+                    }
+                }
+                FilterMode::LowPass6 => {
+                    for (x, dst) in in_audio.iter().zip(out.iter_mut()) {
+                        let driven = if use_drive {
+                            [drive_coeffs.shape(x[0]), drive_coeffs.shape(x[1])]
+                        } else {
+                            *x
+                        };
+                        let wet = self.one_pole.process_stereo(driven);
+                        let y = mix_stereo_f64(*x, wet, mix);
+                        *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
+                    }
+                }
+                mode => {
+                    let coeffs = self.svf_coeffs;
+                    for (x, dst) in in_audio.iter().zip(out.iter_mut()) {
+                        let driven = if use_drive {
+                            [drive_coeffs.shape(x[0]), drive_coeffs.shape(x[1])]
+                        } else {
+                            *x
+                        };
+                        let wet = self.svf.process_stereo(driven, coeffs, mode);
+                        let y = mix_stereo_f64(*x, wet, mix);
+                        *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
+                    }
+                }
+            }
+            return;
+        }
+
+        for (i, dst) in out.iter_mut().enumerate() {
+            let x = in_audio[i];
+            let cv_octaves = stereo_mid_f64(inputs.cv_stereo[i]);
+            let cv_uninit = !self.last_cv_octaves.is_finite();
+            let cv_delta = if cv_uninit {
+                0.0
+            } else {
+                (cv_octaves - self.last_cv_octaves).abs()
+            };
+            let sub_tick = self.cv_sub_counter == 0;
+            let big_jump = cv_delta >= BIG_CV_JUMP_OCTAVES;
+            let need_update = cv_uninit
+                || ctx.control_tick_at(i)
+                || big_jump
+                || (sub_tick && cv_delta > CV_CHANGE_EPS);
+            self.cv_sub_counter = if need_update {
+                1 & self.cv_subrate_mask
+            } else {
+                self.cv_sub_counter.wrapping_add(1) & self.cv_subrate_mask
+            };
+            if need_update {
+                self.apply_modulated_coeffs(
+                    sr,
+                    flt,
+                    ctx.note_pitch,
+                    ctx.velocity,
+                    cv_octaves,
+                    inputs.filter_env_level[i],
+                );
+            }
+            let driven = if use_drive {
+                [drive_coeffs.shape(x[0]), drive_coeffs.shape(x[1])]
+            } else {
+                x
+            };
+            let wet = match flt.mode {
+                FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
+                FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
+                mode => self.svf.process_stereo(driven, self.svf_coeffs, mode),
+            };
+            let y = mix_stereo_f64(x, wet, mix);
+            *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
+        }
     }
 
     #[inline]

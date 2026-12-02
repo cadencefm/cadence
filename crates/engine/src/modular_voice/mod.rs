@@ -8,8 +8,8 @@ mod nodes;
 
 use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
-    glide_coeff_ms, one_pole_coeff_ms, sanitize_sample, sanitize_sample_rate, smooth_step_f32,
-    smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator, CHOKE_MS,
+    glide_coeff_ms, one_pole_coeff_ms, sanitize_sample, sanitize_sample_rate, smooth_step_f64,
+    stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator, AUDIO_SUB_BLOCK_FRAMES, CHOKE_MS,
     FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
 pub use cadence_core::rack::SamplerParams;
@@ -17,16 +17,69 @@ use cadence_core::rack::{
     cable_signal_level, denormalize_cable_amount, module_sample_key, CompiledCable, CompiledOp,
     CompiledZoneGraph, DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule,
     LoFiModule, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule, OutModule, OutPort,
-    PitchTracking, RackZone, ResonatorModule, SampleLoopMode, TriggerMode, UpdatePolicy, VcaModule,
-    VcoModule, VoiceMode, VoiceSettings, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    PitchTracking, RackParam, RackZone, ResonatorModule, SampleLoopMode, TriggerMode, UpdatePolicy,
+    VcaModule, VcoModule, VoiceMode, VoiceSettings, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
     MAX_RESONATORS_PER_ZONE,
 };
 #[cfg(test)]
 use cadence_core::rack::{LfoShape, ResonatorMode, SamplerModule};
 use cadence_core::runtime::{RackActivityTelemetry, SampleBank};
 use cadence_core::sampler::SampleData;
-use nodes::{ModuleNode, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks};
+use cadence_core::score::TEMPO_BPM;
+use nodes::{
+    smooth_f32_settled, smooth_f64_settled, BlockInputs, BlockProcessCtx, ModuleNode, NodeInputs,
+    ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
+};
 use std::sync::Arc;
+
+static ZERO_STEREO_BLOCK: [[f64; 2]; AUDIO_SUB_BLOCK_FRAMES] = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
+static ZERO_MONO_BLOCK: [f64; AUDIO_SUB_BLOCK_FRAMES] = [0.0; AUDIO_SUB_BLOCK_FRAMES];
+
+#[inline]
+fn sanitize_bpm(bpm: f64) -> f64 {
+    bpm.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end())
+}
+
+#[inline]
+fn sanitize_zone_pan(zone_pan: f32) -> f32 {
+    sanitize_sample(zone_pan).clamp(RackZone::MIN_PAN, RackZone::MAX_PAN)
+}
+
+#[inline]
+fn sanitize_rack_tune(rack_tune: f32) -> f64 {
+    let (lo, hi) = RackParam::Tune.range();
+    f64::from(sanitize_sample(rack_tune).clamp(lo, hi))
+}
+
+/// Pre-allocated heap scratch for acyclic 64-frame sub-block DAG execution (zero RT allocs,
+/// zero debug-stack growth).
+#[derive(Debug)]
+struct SubBlockScratch {
+    slots: Box<[[[f64; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
+    in_audio: Box<[[f64; 2]; AUDIO_SUB_BLOCK_FRAMES]>,
+    cv_stereo: Box<[[f64; 2]; AUDIO_SUB_BLOCK_FRAMES]>,
+    pitch_cv: Box<[f64; AUDIO_SUB_BLOCK_FRAMES]>,
+    fm_cycles: Box<[f64; AUDIO_SUB_BLOCK_FRAMES]>,
+    pw_cv: Box<[f64; AUDIO_SUB_BLOCK_FRAMES]>,
+    trig_in: Box<[f64; AUDIO_SUB_BLOCK_FRAMES]>,
+    filter_env: Box<[f64; AUDIO_SUB_BLOCK_FRAMES]>,
+}
+
+impl SubBlockScratch {
+    fn new_boxed() -> Box<Self> {
+        Box::new(Self {
+            slots: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MODULES_PER_ZONE]
+                .into_boxed_slice(),
+            in_audio: Box::new([[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]),
+            cv_stereo: Box::new([[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]),
+            pitch_cv: Box::new([0.0; AUDIO_SUB_BLOCK_FRAMES]),
+            fm_cycles: Box::new([0.0; AUDIO_SUB_BLOCK_FRAMES]),
+            pw_cv: Box::new([0.0; AUDIO_SUB_BLOCK_FRAMES]),
+            trig_in: Box::new([0.0; AUDIO_SUB_BLOCK_FRAMES]),
+            filter_env: Box::new([0.0; AUDIO_SUB_BLOCK_FRAMES]),
+        })
+    }
+}
 
 const VOICE_CONTROL_RATE_HZ: f64 = 3_000.0;
 const DEFAULT_TAIL_TIMEOUT_SEC: f64 = 2.0;
@@ -210,6 +263,9 @@ pub struct ModularVoice {
     rack_tune: f64,
     target_rack_tune: f64,
     smoothing: f64,
+    params_settled: bool,
+    control_synced: bool,
+    has_feedback_cables: bool,
     control_counter: u32,
     control_mask: u32,
     tail_frames: u32,
@@ -252,6 +308,7 @@ pub struct ModularVoice {
     // Stereo audio/CV slot buffers (`prev_slots` serves `z⁻¹` feedback edges).
     slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
     prev_slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
+    sub_block: Box<SubBlockScratch>,
 
     // Inline per-voice P-lock overrides (zero heap allocs).
     locked_keys: [Option<VoiceLockKey>; MAX_VOICE_LOCKS],
@@ -282,6 +339,9 @@ impl ModularVoice {
             rack_tune: 0.0,
             target_rack_tune: 0.0,
             smoothing: one_pole_coeff_ms(5.0, sr),
+            params_settled: false,
+            control_synced: false,
+            has_feedback_cables: false,
             control_counter: 0,
             control_mask: control_stride_mask(sr, VOICE_CONTROL_RATE_HZ),
             tail_frames: (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32,
@@ -316,6 +376,7 @@ impl ModularVoice {
                 .into_boxed_slice(),
             slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
             prev_slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
+            sub_block: SubBlockScratch::new_boxed(),
             locked_keys: [None; MAX_VOICE_LOCKS],
             locked_count: 0,
         })
@@ -327,6 +388,12 @@ impl ModularVoice {
         voice.begin_trigger_from_zone(spec);
         voice.finalize_trigger(start, false, false);
         voice
+    }
+
+    #[inline]
+    fn mark_params_dirty(&mut self) {
+        self.params_settled = false;
+        self.control_synced = false;
     }
 
     #[inline]
@@ -545,7 +612,7 @@ impl ModularVoice {
         self.sample_rate = sr;
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
         self.bpm = if bpm.is_finite() {
-            bpm.clamp(20.0, 300.0)
+            sanitize_bpm(bpm)
         } else {
             120.0
         };
@@ -553,8 +620,9 @@ impl ModularVoice {
         self.voice_settings = zone.voice;
         self.sync_glide_coeff();
         self.zone_root_midi = zone.root_midi.min(127);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
+        self.mark_params_dirty();
         self.clear_locks();
 
         // Copy compiled graph into fixed inline arrays and stage base parameters on each node.
@@ -585,6 +653,7 @@ impl ModularVoice {
 
         let cable_count = graph.cables.len().min(MAX_CABLES_PER_ZONE);
         self.cable_count = cable_count;
+        let mut has_feedback = false;
         for ci in 0..cable_count {
             let c = graph.cables[ci];
             self.cables[ci] = c;
@@ -594,7 +663,9 @@ impl ModularVoice {
                 .get(ci)
                 .copied()
                 .unwrap_or((c.cable_id, ci as u8));
+            has_feedback |= c.feedback;
         }
+        self.has_feedback_cables = has_feedback;
 
         self.out_slot = graph.out_slot.min(op_count.saturating_sub(1) as u8);
 
@@ -631,11 +702,12 @@ impl ModularVoice {
             return;
         };
         if slot < self.op_count {
-            if self.nodes[slot].write_target_normalized(param, norm, total_frames)
-                && param == ModuleParam::RootMidi
-            {
-                if let ModuleNode::Sampler(smp) = &self.nodes[slot] {
-                    self.zone_root_midi = smp.target.root_midi;
+            if self.nodes[slot].write_target_normalized(param, norm, total_frames) {
+                self.mark_params_dirty();
+                if param == ModuleParam::RootMidi {
+                    if let ModuleNode::Sampler(smp) = &self.nodes[slot] {
+                        self.zone_root_midi = smp.target.root_midi;
+                    }
                 }
             }
             if lock {
@@ -656,6 +728,7 @@ impl ModularVoice {
             if to_slot < self.op_count {
                 let to_kind = self.ops[to_slot].kind;
                 self.cable_target[ci] = denormalize_cable_amount(to_kind, c.to_port, norm);
+                self.mark_params_dirty();
                 if lock {
                     self.record_lock(VoiceLockKey::Cable { cable_id });
                 }
@@ -682,8 +755,9 @@ impl ModularVoice {
         self.voice_settings = voice_settings;
         self.sync_glide_coeff();
         self.zone_root_midi = zone_root_midi.min(127);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
+        self.mark_params_dirty();
     }
 
     fn all_lifetime_envs_one_shot(&self, use_target: bool) -> bool {
@@ -848,6 +922,7 @@ impl ModularVoice {
             0.0
         };
         self.tail_frames = self.compute_tail_frames(max_tail_res_decay_ms);
+        self.mark_params_dirty();
     }
 
     /// Update monophonic/continuous voice pitch (`PortMask::PitchOnly`) without retriggering
@@ -864,6 +939,9 @@ impl ModularVoice {
             }
         }
         let target = f64::from(midi.min(127));
+        if target.to_bits() != self.target_note_pitch.to_bits() {
+            self.control_synced = false;
+        }
         self.target_note_pitch = target;
         if self.voice_settings.glide_ms <= 0.0 {
             self.note_pitch = target;
@@ -889,8 +967,8 @@ impl ModularVoice {
         self.voice_settings = voice_settings;
         self.sync_glide_coeff();
         self.zone_root_midi = zone_root_midi.min(127);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
 
         let sr = self.sample_rate;
         for s in 0..self.op_count {
@@ -903,6 +981,7 @@ impl ModularVoice {
         for ci in 0..cable_count {
             self.cable_target[ci] = sanitize_sample(graph.cables[ci].amount);
         }
+        self.mark_params_dirty();
     }
 
     /// Re-fire onset envelopes, sampler cursors, and internal resonator strike exciters
@@ -930,6 +1009,7 @@ impl ModularVoice {
             let max_dec = self.max_tail_resonator_decay_ms(false);
             self.tail_frames = self.compute_tail_frames(max_dec);
         }
+        self.mark_params_dirty();
     }
 
     /// Retarget an active voice cleanly in-place (preserving glide, phases, filter
@@ -949,7 +1029,7 @@ impl ModularVoice {
     #[inline]
     pub fn set_bpm(&mut self, bpm: f64) {
         if bpm.is_finite() {
-            self.bpm = bpm.clamp(20.0, 300.0);
+            self.bpm = sanitize_bpm(bpm);
         }
     }
 
@@ -963,8 +1043,8 @@ impl ModularVoice {
         bpm: f64,
     ) {
         self.set_bpm(bpm);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
 
         for m in &zone.modules {
             let Some(slot) = self.slot_for_module(m.id) else {
@@ -988,14 +1068,22 @@ impl ModularVoice {
                 self.cable_target[ci] = sanitize_sample(c.amount);
             }
         }
+        self.mark_params_dirty();
     }
 
     /// Fast-path update for continuous `Zone.Pan` and `Rack.Tune` modulation lanes
     /// without rescanning unchanged module/cable topology.
     #[inline]
     pub fn set_continuous_zone_pan_and_tune(&mut self, zone_pan: f32, rack_tune: f32) {
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        let new_pan = sanitize_zone_pan(zone_pan);
+        let new_tune = sanitize_rack_tune(rack_tune);
+        if new_pan.to_bits() != self.target_zone_pan.to_bits()
+            || new_tune.to_bits() != self.target_rack_tune.to_bits()
+        {
+            self.target_zone_pan = new_pan;
+            self.target_rack_tune = new_tune;
+            self.mark_params_dirty();
+        }
     }
 
     /// Apply one unlocked continuous module modulation (`ModLane`) directly onto this voice.
@@ -1009,6 +1097,7 @@ impl ModularVoice {
         };
         if slot < self.op_count && self.nodes[slot].write_target_normalized(param, norm, 0) {
             self.nodes[slot].sync_target_logs();
+            self.mark_params_dirty();
         }
     }
 
@@ -1026,7 +1115,11 @@ impl ModularVoice {
             let to_slot = usize::from(c.to_slot);
             if to_slot < self.op_count {
                 let to_kind = self.ops[to_slot].kind;
-                self.cable_target[ci] = denormalize_cable_amount(to_kind, c.to_port, norm);
+                let new_amt = denormalize_cable_amount(to_kind, c.to_port, norm);
+                if new_amt.to_bits() != self.cable_target[ci].to_bits() {
+                    self.cable_target[ci] = new_amt;
+                    self.mark_params_dirty();
+                }
             }
         }
     }
@@ -1083,19 +1176,23 @@ impl ModularVoice {
 
     #[inline]
     fn smooth_params(&mut self) {
+        if self.params_settled {
+            return;
+        }
         let s64 = self.smoothing;
         let s32 = s64 as f32;
-        smooth_step_f64(&mut self.velocity, self.target_velocity, s64);
-        smooth_step_f32(&mut self.zone_pan, self.target_zone_pan, s32);
-        smooth_step_f64(&mut self.rack_tune, self.target_rack_tune, s64);
+        let mut settled = smooth_f64_settled(&mut self.velocity, self.target_velocity, s64);
+        settled &= smooth_f32_settled(&mut self.zone_pan, self.target_zone_pan, s32);
+        settled &= smooth_f64_settled(&mut self.rack_tune, self.target_rack_tune, s64);
 
         for ci in 0..self.cable_count {
-            smooth_step_f32(&mut self.cable_current[ci], self.cable_target[ci], s32);
+            settled &= smooth_f32_settled(&mut self.cable_current[ci], self.cable_target[ci], s32);
         }
 
         for node in &mut self.nodes[..self.op_count] {
-            node.smooth_step(s64);
+            settled &= node.smooth_step(s64);
         }
+        self.params_settled = settled;
     }
 
     #[inline]
@@ -1139,14 +1236,16 @@ impl ModularVoice {
 
         self.smooth_params();
 
-        if self.voice_settings.glide_ms > 0.0 {
-            smooth_step_f64(
-                &mut self.note_pitch,
-                self.target_note_pitch,
-                self.glide_coeff,
-            );
-        } else {
-            self.note_pitch = self.target_note_pitch;
+        if self.note_pitch != self.target_note_pitch {
+            if self.voice_settings.glide_ms > 0.0 {
+                smooth_step_f64(
+                    &mut self.note_pitch,
+                    self.target_note_pitch,
+                    self.glide_coeff,
+                );
+            } else {
+                self.note_pitch = self.target_note_pitch;
+            }
         }
 
         if self.fallback_releasing {
@@ -1206,7 +1305,13 @@ impl ModularVoice {
             }
         }
 
-        self.prev_slots[..op_count].copy_from_slice(&self.slots[..op_count]);
+        if self.has_feedback_cables {
+            self.prev_slots[..op_count].copy_from_slice(&self.slots[..op_count]);
+        }
+
+        if control_tick && self.params_settled && self.note_pitch == self.target_note_pitch {
+            self.control_synced = true;
+        }
 
         let out_idx = usize::from(self.out_slot).min(op_count - 1);
         let raw_out = self.slots[out_idx];
@@ -1222,6 +1327,366 @@ impl ModularVoice {
         out
     }
 
+    #[inline]
+    fn min_frames_until_retire(&self) -> usize {
+        let sampler_guard = || -> usize {
+            if self.sampler_slot_count == 0 {
+                return 0;
+            }
+            let mut max_keep = 0usize;
+            for &s in &self.sampler_slots[..self.sampler_slot_count] {
+                if let Some(ModuleNode::Sampler(node)) = self.nodes.get(usize::from(s)) {
+                    if node.cursor.is_playing()
+                        && !node.releasing
+                        && node.target.loop_mode != SampleLoopMode::Off
+                    {
+                        max_keep = usize::MAX;
+                        break;
+                    }
+                }
+            }
+            max_keep
+        };
+
+        if self.lifetime_env_count > 0 {
+            let mut env_guard = 0usize;
+            for &s in &self.lifetime_envs[..self.lifetime_env_count] {
+                if let Some(ModuleNode::Env(node)) = self.nodes.get(usize::from(s)) {
+                    if !node.has_trig_in() {
+                        env_guard = env_guard.max(node.env.min_frames_until_done());
+                    }
+                }
+            }
+            if self.sampler_only && !self.any_sampler_has_trig_in {
+                env_guard.min(sampler_guard())
+            } else {
+                env_guard
+            }
+        } else if self.sampler_only {
+            if self.any_sampler_has_trig_in {
+                if !self.released {
+                    usize::MAX
+                } else {
+                    0
+                }
+            } else {
+                sampler_guard()
+            }
+        } else if self.resonator_only {
+            0
+        } else if !self.fallback_releasing {
+            usize::MAX
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    fn max_acyclic_chunk_len(&self, remaining: usize) -> usize {
+        if self.has_feedback_cables
+            || !self.params_settled
+            || !self.control_synced
+            || self.note_pitch != self.target_note_pitch
+            || self.fallback_releasing
+            || remaining < 2
+        {
+            return 0;
+        }
+        let mut cap = remaining.min(AUDIO_SUB_BLOCK_FRAMES);
+        if !self.released {
+            if let Some(gate) = self.gate_frames {
+                let gate_u64 = u64::from(gate);
+                if self.age >= gate_u64 {
+                    return 0;
+                }
+                cap = cap.min((gate_u64 - self.age).min(cap as u64) as usize);
+            }
+        }
+        if cap < 2 {
+            return 0;
+        }
+        let retire_guard = self.min_frames_until_retire();
+        cap.min(retire_guard)
+    }
+
+    #[inline(always)]
+    fn render_acyclic_sub_block<const RECORD_ACTIVITY: bool>(
+        &mut self,
+        bank: &SampleBank,
+        preview: Option<&Arc<SampleData>>,
+        out: &mut [[f32; 2]],
+        mod_peaks: &mut [f32],
+        cable_peaks: &mut [f32],
+    ) -> usize {
+        let len = out.len();
+        let op_count = self.op_count;
+        let cable_count = self.cable_count;
+        let start_ctrl = self.control_counter;
+        let ctrl_mask = self.control_mask;
+        let use_fallback_gate = if self.resonator_only {
+            self.fallback_releasing
+        } else {
+            self.lifetime_env_count == 0 && !self.sampler_only
+        };
+
+        let mut slot_block_peaks = [0.0_f32; MAX_MODULES_PER_ZONE];
+        let SubBlockScratch {
+            slots: slot_bufs,
+            in_audio,
+            cv_stereo,
+            pitch_cv,
+            fm_cycles,
+            pw_cv,
+            trig_in,
+            filter_env,
+        } = &mut *self.sub_block;
+
+        let mut bctx = BlockProcessCtx {
+            sample_rate: self.sample_rate,
+            bpm: self.bpm,
+            note_pitch: self.note_pitch,
+            rack_tune: self.rack_tune,
+            velocity: self.velocity,
+            zone_pan: self.zone_pan,
+            start_ctrl,
+            ctrl_mask,
+            use_fallback_gate,
+            fallback_env: self.fallback_env,
+            bank,
+            preview,
+            resonator_banks: &mut self.resonator_banks,
+        };
+
+        for s in 0..op_count {
+            let op = self.ops[s];
+            let (prev_bufs, rest_bufs) = slot_bufs.split_at_mut(s);
+            let dst_buf = &mut rest_bufs[0][..len];
+            let c_start = usize::from(op.in_cable_start).min(cable_count);
+            let c_end = (c_start + usize::from(op.in_cable_len)).min(cable_count);
+
+            let mut in_direct: Option<usize> = None;
+            let mut in_count = 0u8;
+            let mut cv_direct: Option<usize> = None;
+            let mut cv_count = 0u8;
+            let mut has_pitch_cv = false;
+            let mut has_fm_in = false;
+            let mut has_pw_cv = false;
+            let mut has_trig_in = false;
+            let mut has_filter_env = false;
+
+            for ci in c_start..c_end {
+                let c = self.cables[ci];
+                let from = usize::from(c.from_slot);
+                if from >= s {
+                    continue;
+                }
+                let amt_f32 = self.cable_current[ci];
+                if RECORD_ACTIVITY {
+                    if let Some(peak_slot) = cable_peaks.get_mut(ci) {
+                        let level =
+                            cable_signal_level(op.kind, c.to_port, slot_block_peaks[from], amt_f32);
+                        if level > *peak_slot {
+                            *peak_slot = level;
+                        }
+                    }
+                }
+                let amt = f64::from(amt_f32);
+                let src = &prev_bufs[from][..len];
+                match c.to_port {
+                    InPort::In => {
+                        if in_count == 0 && amt == 1.0 {
+                            in_direct = Some(from);
+                        } else {
+                            if let Some(prev_from) = in_direct.take() {
+                                in_audio[..len].copy_from_slice(&prev_bufs[prev_from][..len]);
+                            }
+                            if in_count == 0 {
+                                for i in 0..len {
+                                    in_audio[i] = [src[i][0] * amt, src[i][1] * amt];
+                                }
+                            } else {
+                                for i in 0..len {
+                                    in_audio[i][0] += src[i][0] * amt;
+                                    in_audio[i][1] += src[i][1] * amt;
+                                }
+                            }
+                        }
+                        in_count = in_count.saturating_add(1);
+                    }
+                    InPort::Cv => {
+                        if cv_count == 0 && amt == 1.0 {
+                            cv_direct = Some(from);
+                        } else {
+                            if let Some(prev_from) = cv_direct.take() {
+                                cv_stereo[..len].copy_from_slice(&prev_bufs[prev_from][..len]);
+                            }
+                            if cv_count == 0 {
+                                for i in 0..len {
+                                    cv_stereo[i] = [src[i][0] * amt, src[i][1] * amt];
+                                }
+                            } else {
+                                for i in 0..len {
+                                    cv_stereo[i][0] += src[i][0] * amt;
+                                    cv_stereo[i][1] += src[i][1] * amt;
+                                }
+                            }
+                        }
+                        cv_count = cv_count.saturating_add(1);
+                        if op.kind == ModuleKindTag::Filter
+                            && self.ops[from].kind == ModuleKindTag::Env
+                        {
+                            if !has_filter_env {
+                                for i in 0..len {
+                                    filter_env[i] = stereo_mid_f64(src[i]).clamp(0.0, 1.0);
+                                }
+                                has_filter_env = true;
+                            } else {
+                                for i in 0..len {
+                                    let env_lvl = stereo_mid_f64(src[i]).clamp(0.0, 1.0);
+                                    if env_lvl > filter_env[i] {
+                                        filter_env[i] = env_lvl;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    InPort::PitchCv => {
+                        if !has_pitch_cv {
+                            for i in 0..len {
+                                pitch_cv[i] = stereo_mid_f64(src[i]) * amt;
+                            }
+                            has_pitch_cv = true;
+                        } else {
+                            for i in 0..len {
+                                pitch_cv[i] += stereo_mid_f64(src[i]) * amt;
+                            }
+                        }
+                    }
+                    InPort::FmIn => {
+                        let depth = amt.signum() * fm_depth_from_amount(amt.abs() as f32);
+                        if !has_fm_in {
+                            for i in 0..len {
+                                fm_cycles[i] = stereo_mid_f64(src[i]) * depth;
+                            }
+                            has_fm_in = true;
+                        } else {
+                            for i in 0..len {
+                                fm_cycles[i] += stereo_mid_f64(src[i]) * depth;
+                            }
+                        }
+                    }
+                    InPort::PwCv => {
+                        if !has_pw_cv {
+                            for i in 0..len {
+                                pw_cv[i] = stereo_mid_f64(src[i]) * amt;
+                            }
+                            has_pw_cv = true;
+                        } else {
+                            for i in 0..len {
+                                pw_cv[i] += stereo_mid_f64(src[i]) * amt;
+                            }
+                        }
+                    }
+                    InPort::TrigIn => {
+                        if !has_trig_in {
+                            for i in 0..len {
+                                trig_in[i] = stereo_mid_f64(src[i]) * amt;
+                            }
+                            has_trig_in = true;
+                        } else {
+                            for i in 0..len {
+                                trig_in[i] += stereo_mid_f64(src[i]) * amt;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let in_slice: &[[f64; 2]] = if let Some(from) = in_direct {
+                &prev_bufs[from][..len]
+            } else if in_count > 0 {
+                &in_audio[..len]
+            } else {
+                &ZERO_STEREO_BLOCK[..len]
+            };
+            let cv_slice: &[[f64; 2]] = if let Some(from) = cv_direct {
+                &prev_bufs[from][..len]
+            } else if cv_count > 0 {
+                &cv_stereo[..len]
+            } else {
+                &ZERO_STEREO_BLOCK[..len]
+            };
+            let binputs = BlockInputs {
+                in_audio: in_slice,
+                cv_stereo: cv_slice,
+                pitch_cv: if has_pitch_cv {
+                    &pitch_cv[..len]
+                } else {
+                    &ZERO_MONO_BLOCK[..len]
+                },
+                fm_cycles: if has_fm_in {
+                    &fm_cycles[..len]
+                } else {
+                    &ZERO_MONO_BLOCK[..len]
+                },
+                pw_cv: if has_pw_cv {
+                    &pw_cv[..len]
+                } else {
+                    &ZERO_MONO_BLOCK[..len]
+                },
+                trig_in: if has_trig_in {
+                    &trig_in[..len]
+                } else {
+                    &ZERO_MONO_BLOCK[..len]
+                },
+                filter_env_level: if has_filter_env {
+                    &filter_env[..len]
+                } else {
+                    &ZERO_MONO_BLOCK[..len]
+                },
+                has_pitch_cv,
+                has_pw_cv,
+            };
+
+            self.nodes[s].process_block(&binputs, &mut bctx, dst_buf);
+
+            if RECORD_ACTIVITY {
+                let mut block_peak = 0.0_f32;
+                for frame in dst_buf.iter() {
+                    let mag = frame[0].abs().max(frame[1].abs()) as f32;
+                    if mag.is_finite() && mag > block_peak {
+                        block_peak = mag;
+                    }
+                }
+                slot_block_peaks[s] = block_peak;
+                if let Some(peak_slot) = mod_peaks.get_mut(s) {
+                    if block_peak > *peak_slot {
+                        *peak_slot = block_peak;
+                    }
+                }
+            }
+        }
+
+        let out_idx = usize::from(self.out_slot).min(op_count - 1);
+        let out_buf = &slot_bufs[out_idx][..len];
+        for (i, (&raw, dst)) in out_buf.iter().zip(out.iter_mut()).enumerate() {
+            let frame = [raw[0] as f32, raw[1] as f32];
+            if !frame[0].is_finite() || !frame[1].is_finite() {
+                self.active = false;
+                *dst = [0.0; 2];
+                let step_len = i + 1;
+                self.control_counter = start_ctrl.wrapping_add(step_len as u32) & ctrl_mask;
+                self.age = self.age.saturating_add(step_len as u64);
+                return step_len;
+            }
+            *dst = frame;
+        }
+
+        self.control_counter = start_ctrl.wrapping_add(len as u32) & ctrl_mask;
+        self.age = self.age.saturating_add(len as u64);
+        len
+    }
+
     /// Execute up to `out.len()` consecutive frames for this voice while keeping its
     /// entire modular state hot in L1D cache. Returns the number of active frames
     /// written (`0..=out.len()`) before voice retirement.
@@ -1232,6 +1697,36 @@ impl ModularVoice {
         out: &mut [[f32; 2]],
     ) -> usize {
         self.render_block_with_activity(bank, preview, out, None)
+    }
+
+    #[inline(always)]
+    fn render_block_inner<const RECORD_ACTIVITY: bool>(
+        &mut self,
+        bank: &SampleBank,
+        preview: Option<&Arc<SampleData>>,
+        out: &mut [[f32; 2]],
+        mod_peaks: &mut [f32],
+        cable_peaks: &mut [f32],
+    ) -> usize {
+        let total = out.len();
+        let mut written = 0usize;
+        while written < total && self.active {
+            let chunk = self.max_acyclic_chunk_len(total - written);
+            if chunk >= 2 {
+                written += self.render_acyclic_sub_block::<RECORD_ACTIVITY>(
+                    bank,
+                    preview,
+                    &mut out[written..written + chunk],
+                    mod_peaks,
+                    cable_peaks,
+                );
+            } else {
+                out[written] =
+                    self.next_frame_inner::<RECORD_ACTIVITY>(bank, preview, mod_peaks, cable_peaks);
+                written += 1;
+            }
+        }
+        written
     }
 
     /// Execute up to `out.len()` consecutive frames, optionally merging per-module and
@@ -1246,39 +1741,28 @@ impl ModularVoice {
         if !self.active || self.op_count == 0 {
             return 0;
         }
-        let mut written = 0usize;
         match activity {
             None => {
                 let mut empty_mods = [0.0_f32; 0];
                 let mut empty_cables = [0.0_f32; 0];
-                for slot in out.iter_mut() {
-                    if !self.active {
-                        break;
-                    }
-                    *slot = self.next_frame_inner::<false>(
-                        bank,
-                        preview,
-                        &mut empty_mods,
-                        &mut empty_cables,
-                    );
-                    written += 1;
-                }
+                self.render_block_inner::<false>(
+                    bank,
+                    preview,
+                    out,
+                    &mut empty_mods,
+                    &mut empty_cables,
+                )
             }
             Some(telemetry) => {
                 let mut mod_peaks = [0.0_f32; MAX_MODULES_PER_ZONE];
                 let mut cable_peaks = [0.0_f32; MAX_CABLES_PER_ZONE];
-                for slot in out.iter_mut() {
-                    if !self.active {
-                        break;
-                    }
-                    *slot = self.next_frame_inner::<true>(
-                        bank,
-                        preview,
-                        &mut mod_peaks,
-                        &mut cable_peaks,
-                    );
-                    written += 1;
-                }
+                let written = self.render_block_inner::<true>(
+                    bank,
+                    preview,
+                    out,
+                    &mut mod_peaks,
+                    &mut cable_peaks,
+                );
                 if written > 0 {
                     for (op, &peak) in self.ops[..self.op_count].iter().zip(&mod_peaks) {
                         telemetry.merge_module_peak(op.module_id, peak);
@@ -1287,9 +1771,9 @@ impl ModularVoice {
                         telemetry.merge_cable_peak(cable.cable_id, peak);
                     }
                 }
+                written
             }
         }
-        written
     }
 
     #[inline]

@@ -1,14 +1,16 @@
 //! Physical 32-mode modal resonator voice node referencing the voice's heap-hosted bank pool.
 
 use super::{
-    resolve_tracked_pitch_hz, write_copy_module_normalized, NodeInputs, ProcessCtx, TrackedPitch,
-    TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
+    resolve_tracked_pitch_hz, smooth_f32_settled, write_copy_module_normalized, BlockInputs,
+    BlockProcessCtx, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState, VoiceLocks,
+    VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    decay_coeff_60db_ms, mix_seed, sanitize_clamp_f32, smooth_step_f32, LogSmoother,
-    ModalResonator, NoiseGen, NYQUIST_SAFE_RATIO, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
-    RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ, TAIL_SILENCE_FLOOR_F64,
+    decay_coeff_60db_ms, flush_denormal_f64, mix_seed, sanitize_clamp_f32, stereo_mid_f64,
+    LogSmoother, ModalResonator, NoiseGen, NYQUIST_SAFE_RATIO, RESONATOR_ABS_UPDATE_FLOOR,
+    RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ, RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
+    RESONATOR_PARAM_UPDATE_EPS, RESONATOR_REL_UPDATE_EPS, TAIL_SILENCE_FLOOR_F64,
 };
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, ResonatorMode, ResonatorModule,
@@ -86,6 +88,72 @@ impl ResonatorNode {
     #[cfg(test)]
     pub(in crate::modular_voice) fn param_update_count(&self) -> u32 {
         self.param_update_count
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn sync_bank_params(
+        &mut self,
+        bank: &mut ModalResonator,
+        res: ResonatorModule,
+        sr: f64,
+        note_pitch: f64,
+        rack_tune: f64,
+        pitch_cv: f64,
+        cv_mono: f64,
+    ) {
+        let max_hz = (sr * NYQUIST_SAFE_RATIO).min(f64::from(RESONATOR_MAX_HZ));
+        let base_hz = resolve_tracked_pitch_hz(
+            TrackedPitch {
+                mode: res.pitch_tracking,
+                fixed_hz: self.fixed_hz.current(),
+                note_pitch,
+                rack_tune,
+                tune_semitones: res.tune_semitones,
+                fine_cents: res.fine_cents,
+                pitch_cv,
+            },
+            f64::from(RESONATOR_MIN_HZ),
+            max_hz,
+            440.0,
+        );
+        let eff_bright = if self.has_cv {
+            sanitize_clamp_f32(res.brightness + cv_mono as f32, 0.0, 1.0, 0.65)
+        } else {
+            sanitize_clamp_f32(res.brightness, 0.0, 1.0, 0.65)
+        };
+        let decay_ms = self.decay.current() as f32;
+        let needs_update = !self.initialized
+            || self.applied_mode != res.mode
+            || (base_hz - self.applied_f0_hz).abs()
+                > (self.applied_f0_hz * RESONATOR_REL_UPDATE_EPS).max(RESONATOR_ABS_UPDATE_FLOOR)
+            || (res.structure - self.applied_structure).abs() > RESONATOR_PARAM_UPDATE_EPS
+            || f64::from((decay_ms - self.applied_decay_ms).abs())
+                > (f64::from(self.applied_decay_ms) * RESONATOR_REL_UPDATE_EPS)
+                    .max(RESONATOR_ABS_UPDATE_FLOOR)
+            || (eff_bright - self.applied_brightness).abs() > RESONATOR_PARAM_UPDATE_EPS
+            || (res.position - self.applied_position).abs() > RESONATOR_PARAM_UPDATE_EPS;
+        if needs_update {
+            bank.set_parameters(
+                res.mode,
+                base_hz,
+                res.structure,
+                decay_ms,
+                eff_bright,
+                res.position,
+            );
+            self.applied_mode = res.mode;
+            self.applied_f0_hz = base_hz;
+            self.applied_structure = res.structure;
+            self.applied_decay_ms = decay_ms;
+            self.applied_brightness = eff_bright;
+            self.applied_position = res.position;
+            self.initialized = true;
+            #[cfg(test)]
+            {
+                self.param_update_count = self.param_update_count.saturating_add(1);
+            }
+        }
     }
 }
 
@@ -248,20 +316,23 @@ impl VoiceModule for ResonatorNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(
+        let mut settled = smooth_f32_settled(
             &mut self.current.tune_semitones,
             self.target.tune_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        settled &= smooth_f32_settled(&mut self.current.fine_cents, self.target.fine_cents, s32);
         self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
-        smooth_step_f32(&mut self.current.structure, self.target.structure, s32);
+        settled &= self.fixed_hz.is_settled();
+        settled &= smooth_f32_settled(&mut self.current.structure, self.target.structure, s32);
         self.current.decay_ms = self.decay.step(s64) as f32;
-        smooth_step_f32(&mut self.current.brightness, self.target.brightness, s32);
-        smooth_step_f32(&mut self.current.position, self.target.position, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        settled &= self.decay.is_settled();
+        settled &= smooth_f32_settled(&mut self.current.brightness, self.target.brightness, s32);
+        settled &= smooth_f32_settled(&mut self.current.position, self.target.position, s32);
+        settled &= smooth_f32_settled(&mut self.current.mix, self.target.mix, s32);
+        settled
     }
 
     #[inline]
@@ -269,57 +340,15 @@ impl VoiceModule for ResonatorNode {
         let res = self.current;
         if let Some(bank) = ctx.resonator_banks.get_mut(usize::from(self.bank_idx)) {
             if !self.initialized || ctx.control_tick {
-                let sr = ctx.sample_rate;
-                let max_hz = (sr * NYQUIST_SAFE_RATIO).min(f64::from(RESONATOR_MAX_HZ));
-                let base_hz = resolve_tracked_pitch_hz(
-                    TrackedPitch {
-                        mode: res.pitch_tracking,
-                        fixed_hz: self.fixed_hz.current(),
-                        note_pitch: ctx.note_pitch,
-                        rack_tune: ctx.rack_tune,
-                        tune_semitones: res.tune_semitones,
-                        fine_cents: res.fine_cents,
-                        pitch_cv: inputs.pitch_cv,
-                    },
-                    f64::from(RESONATOR_MIN_HZ),
-                    max_hz,
-                    440.0,
+                self.sync_bank_params(
+                    bank,
+                    res,
+                    ctx.sample_rate,
+                    ctx.note_pitch,
+                    ctx.rack_tune,
+                    inputs.pitch_cv,
+                    inputs.cv_mono(),
                 );
-                let eff_bright = if self.has_cv {
-                    sanitize_clamp_f32(res.brightness + inputs.cv_mono() as f32, 0.0, 1.0, 0.65)
-                } else {
-                    sanitize_clamp_f32(res.brightness, 0.0, 1.0, 0.65)
-                };
-                let decay_ms = self.decay.current() as f32;
-                let needs_update = !self.initialized
-                    || self.applied_mode != res.mode
-                    || (base_hz - self.applied_f0_hz).abs() > (self.applied_f0_hz * 1e-4).max(0.01)
-                    || (res.structure - self.applied_structure).abs() > 1e-4
-                    || (decay_ms - self.applied_decay_ms).abs()
-                        > (self.applied_decay_ms * 1e-4).max(0.01)
-                    || (eff_bright - self.applied_brightness).abs() > 1e-4
-                    || (res.position - self.applied_position).abs() > 1e-4;
-                if needs_update {
-                    bank.set_parameters(
-                        res.mode,
-                        base_hz,
-                        res.structure,
-                        decay_ms,
-                        eff_bright,
-                        res.position,
-                    );
-                    self.applied_mode = res.mode;
-                    self.applied_f0_hz = base_hz;
-                    self.applied_structure = res.structure;
-                    self.applied_decay_ms = decay_ms;
-                    self.applied_brightness = eff_bright;
-                    self.applied_position = res.position;
-                    self.initialized = true;
-                    #[cfg(test)]
-                    {
-                        self.param_update_count = self.param_update_count.saturating_add(1);
-                    }
-                }
             }
             let in_audio = if self.exciter_amp > TAIL_SILENCE_FLOOR_F64 {
                 let exc = self.noise.next_sample(NoiseColor::White) * self.exciter_amp;
@@ -334,6 +363,56 @@ impl VoiceModule for ResonatorNode {
             bank.process_stereo(in_audio, f64::from(res.mix))
         } else {
             inputs.in_audio
+        }
+    }
+
+    #[inline]
+    fn process_block(
+        &mut self,
+        inputs: &BlockInputs<'_>,
+        ctx: &mut BlockProcessCtx<'_>,
+        out: &mut [[f64; 2]],
+    ) {
+        let res = self.current;
+        let sr = ctx.sample_rate;
+        let note_pitch = ctx.note_pitch;
+        let rack_tune = ctx.rack_tune;
+        let start_ctrl = ctx.start_ctrl;
+        let ctrl_mask = ctx.ctrl_mask;
+        let Some(bank) = ctx.resonator_banks.get_mut(usize::from(self.bank_idx)) else {
+            for (x, dst) in inputs.in_audio.iter().zip(out.iter_mut()) {
+                *dst = [flush_denormal_f64(x[0]), flush_denormal_f64(x[1])];
+            }
+            return;
+        };
+        let mix = f64::from(res.mix);
+
+        for (i, dst) in out.iter_mut().enumerate() {
+            let control_tick = (start_ctrl.wrapping_add(i as u32) & ctrl_mask) == 0;
+            if !self.initialized || control_tick {
+                self.sync_bank_params(
+                    bank,
+                    res,
+                    sr,
+                    note_pitch,
+                    rack_tune,
+                    inputs.pitch_cv[i],
+                    stereo_mid_f64(inputs.cv_stereo[i]),
+                );
+            }
+            let x = inputs.in_audio[i];
+            let in_audio = if self.exciter_amp > TAIL_SILENCE_FLOOR_F64 {
+                let exc = self.noise.next_sample(NoiseColor::White) * self.exciter_amp;
+                self.exciter_amp *= self.exciter_decay;
+                if self.exciter_amp <= TAIL_SILENCE_FLOOR_F64 {
+                    self.exciter_amp = 0.0;
+                }
+                [x[0] + exc, x[1] + exc]
+            } else {
+                x
+            };
+            let y = bank.process_stereo(in_audio, mix);
+            *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
         }
     }
 

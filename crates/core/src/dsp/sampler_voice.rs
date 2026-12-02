@@ -224,9 +224,6 @@ impl SamplerCursor {
                         }
                     }
                 }
-                if self.pos >= lo {
-                    self.pingpong_entered = true;
-                }
                 self.pos += step_ratio * self.pingpong_dir;
                 if hi <= lo {
                     self.pos = lo;
@@ -408,5 +405,84 @@ mod tests {
         assert_eq!(cursor.pingpong_dir, 1.0);
         assert!(!cursor.pingpong_entered);
         assert!(cursor.is_playing());
+    }
+
+    #[test]
+    fn pingpong_initial_forward_pass_is_click_free_and_turnarounds_crossfade_across_sample_rates() {
+        for sr in [44_100_u32, 48_000, 96_000, 192_000] {
+            // 1. Constant-amplitude attack with sample_start == loop_start and loop_xfade_ms > 0:
+            //    initial forward pass must NOT drop amplitude on frame 1 or trigger low-end xfade
+            //    until after bouncing at loop_end.
+            let frames = ((f64::from(sr) * 0.04) as usize).max(1024);
+            let mut amp_data = Vec::with_capacity(frames);
+            for i in 0..frames {
+                // Starts at +0.90 at index 0 and drops linearly to 0.0 across the xfade window,
+                // so any premature frame-1 blend with mirror_pos would cause an instant ~45% click!
+                let t = i as f32 / (frames - 1) as f32;
+                amp_data.push(0.90 * (1.0 - t));
+            }
+            let sample = make_sample(amp_data.clone(), None, sr);
+            let region = SamplerRegion {
+                sample_start: 0,
+                sample_end: frames,
+                loop_mode: SampleLoopMode::PingPong,
+                loop_start: 0,
+                loop_end: frames,
+                loop_xfade_ms: 5.0,
+            };
+            let mut cursor = SamplerCursor::new(0, true);
+            let y0 = cursor.step(&sample, region, 1.0, f64::from(sr));
+            assert!(
+                !cursor.pingpong_entered,
+                "sr={sr}: must not latch pingpong_entered on frame 0"
+            );
+            let y1 = cursor.step(&sample, region, 1.0, f64::from(sr));
+            assert!(
+                !cursor.pingpong_entered,
+                "sr={sr}: must not latch pingpong_entered on frame 1"
+            );
+            assert!(
+                (y0[0] - f64::from(amp_data[0])).abs() < 1e-6,
+                "sr={sr}: frame 0 mismatch: got {} expected {}",
+                y0[0],
+                amp_data[0]
+            );
+            assert!(
+                (y1[0] - f64::from(amp_data[1])).abs() < 1e-6,
+                "sr={sr}: frame 1 clicked: got {} expected {}",
+                y1[0],
+                amp_data[1]
+            );
+
+            // Step through two full ping-pong roundtrips: verify pingpong_entered latches on
+            // the high-end bounce and sample-to-sample jumps stay smooth across both turnarounds.
+            let mut prev = y1[0];
+            let mut max_jump = (y1[0] - y0[0]).abs();
+            let mut saw_reverse = false;
+            let mut saw_second_forward = false;
+            for _ in 2..(frames * 4) {
+                let y = cursor.step(&sample, region, 1.0, f64::from(sr));
+                assert!(y[0].is_finite() && y[1].is_finite());
+                max_jump = max_jump.max((y[0] - prev).abs());
+                prev = y[0];
+                if cursor.pingpong_dir < 0.0 {
+                    saw_reverse = true;
+                    assert!(
+                        cursor.pingpong_entered,
+                        "sr={sr}: bounce must latch pingpong_entered"
+                    );
+                } else if saw_reverse && cursor.pingpong_dir > 0.0 {
+                    saw_second_forward = true;
+                }
+            }
+            assert!(
+                saw_reverse && saw_second_forward,
+                "sr={sr}: incomplete ping-pong cycles"
+            );
+            assert!(
+                max_jump < 0.02,
+                "sr={sr}: expected smooth ping-pong crossfades across turnarounds, max_jump={max_jump}"
+            );
+        }
     }
 }
