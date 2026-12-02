@@ -2,8 +2,8 @@
 //! `NoteSpan`, `PitchSpec`, `ChordVoicing`).
 
 use super::{lin, param_table, NodeSpec, PCT};
-use crate::graph::ids::ParamTarget;
-use crate::graph::params::ParamSpec;
+use crate::graph::ids::{ParamId, ParamTarget};
+use crate::graph::params::{ParamSpec, ValueScale};
 use crate::music::{euclidean_hit, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -317,6 +317,9 @@ impl Default for EuclidSpec {
 }
 
 impl EuclidSpec {
+    pub const PARAM_PITCH_MODE: ParamId = ParamId(6);
+    pub const PARAM_PITCH_VALUE: ParamId = ParamId(7);
+
     #[inline]
     pub fn hit(&self, step: i64) -> bool {
         euclidean_hit(
@@ -364,6 +367,22 @@ param_table!(
             (0.5 - MIN_GATE_STEPS) / (MAX_GATE_STEPS - MIN_GATE_STEPS),
             Continuous
         ),
+        (
+            6,
+            M,
+            "Pitch Mode",
+            ValueScale::Choice(&["Trigger", "MIDI", "Degree"]),
+            0.0,
+            OnTrigger
+        ),
+        (
+            7,
+            N,
+            "Pitch Note",
+            lin(0.0, 127.0, 1.0, ""),
+            60.0 / 127.0,
+            OnTrigger
+        ),
     ]
 );
 
@@ -384,6 +403,18 @@ impl NodeSpec for EuclidSpec {
             3 => Some(self.velocity),
             4 => Some(self.accent),
             5 => Some(self.gate),
+            6 => Some(match self.pitch {
+                PitchSpec::Trigger => 0.0,
+                PitchSpec::Midi(_) => 1.0,
+                PitchSpec::Degree { .. } => 2.0,
+            }),
+            7 => Some(match self.pitch {
+                PitchSpec::Trigger => 60.0,
+                PitchSpec::Midi(m) => f32::from(m),
+                PitchSpec::Degree { degree, .. } => {
+                    f32::from((60 + i16::from(degree)).clamp(0, 127) as u8)
+                }
+            }),
             _ => None,
         }
     }
@@ -399,6 +430,41 @@ impl NodeSpec for EuclidSpec {
             3 => self.velocity = v,
             4 => self.accent = v,
             5 => self.gate = v,
+            6 => {
+                let idx = v.round().max(0.0) as usize;
+                self.pitch = match idx {
+                    1 => match self.pitch {
+                        PitchSpec::Midi(m) => PitchSpec::Midi(m),
+                        _ => PitchSpec::Midi(60),
+                    },
+                    2 => match self.pitch {
+                        d @ PitchSpec::Degree { .. } => d,
+                        _ => PitchSpec::degree(1),
+                    },
+                    _ => PitchSpec::Trigger,
+                };
+            }
+            7 => {
+                let n = v.round().clamp(0.0, 127.0) as u8;
+                self.pitch = match self.pitch {
+                    PitchSpec::Degree {
+                        accidental,
+                        octave,
+                        chord,
+                        ..
+                    } => {
+                        let raw = i16::from(n) - 60;
+                        let deg = if raw == 0 { 1 } else { raw.clamp(-64, 64) } as i8;
+                        PitchSpec::Degree {
+                            degree: deg,
+                            accidental,
+                            octave,
+                            chord,
+                        }
+                    }
+                    PitchSpec::Midi(_) | PitchSpec::Trigger => PitchSpec::Midi(n),
+                };
+            }
             _ => return false,
         }
         true

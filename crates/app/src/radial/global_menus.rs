@@ -99,6 +99,57 @@ pub fn build_group_radial(
                 });
             }
         }
+        if project
+            .graph
+            .group(gid)
+            .is_some_and(|g| matches!(g.scope, GroupScope::Poly { .. }))
+        {
+            petals.push(RadialPetal {
+                tag: PetalTag::Safe(SafeTag::V),
+                label: "Poly Voices".into(),
+                role: PetalRole::Sculpt {
+                    target: SculptTarget::PolyVoices(gid),
+                    scale: ValueScale::Linear {
+                        min: 1.0,
+                        max: 16.0,
+                        step: 1.0,
+                        unit: "v",
+                    },
+                    default_norm: 7.0 / 15.0,
+                    modulatable: false,
+                },
+            });
+            petals.push(RadialPetal {
+                tag: PetalTag::Safe(SafeTag::O),
+                label: "Alloc Policy".into(),
+                role: PetalRole::Sculpt {
+                    target: SculptTarget::PolyLegato(gid),
+                    scale: ValueScale::Choice(&["Retrig", "Legato"]),
+                    default_norm: 0.0,
+                    modulatable: false,
+                },
+            });
+            petals.push(RadialPetal {
+                tag: PetalTag::Safe(SafeTag::M),
+                label: "Glide".into(),
+                role: PetalRole::Sculpt {
+                    target: SculptTarget::PolyGlide(gid),
+                    scale: ValueScale::Linear {
+                        min: 0.0,
+                        max: 2_000.0,
+                        step: 5.0,
+                        unit: "ms",
+                    },
+                    default_norm: 0.0,
+                    modulatable: false,
+                },
+            });
+        }
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(SafeTag::R),
+            label: "Rename Group".into(),
+            role: PetalRole::Action(RadialEffect::BeginRenameGroup(gid)),
+        });
         petals.push(RadialPetal {
             tag: PetalTag::Safe(SafeTag::U),
             label: "Unwrap Group".into(),

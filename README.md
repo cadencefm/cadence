@@ -172,7 +172,7 @@ cadence --project examples/demo/project.json --render afterglow.wav --render-rep
 cadence --project examples/demo/project.json --stems afterglow-stems/
 
 # Clean-room import a ReBirth RB-338 .rbs song
-cadence --import-rbs song.rbs
+cadence --import song.rbs
 
 # Launch GUI with --ctl socket and control/inspect it from another terminal
 cadence --project examples/iron-circuit/project.json --ctl

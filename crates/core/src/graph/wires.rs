@@ -21,6 +21,10 @@ pub const EVENT_PARAM_HIGH_VEL: ParamId = ParamId(3);
 pub const EVENT_PARAM_CHOKE_GROUP: ParamId = ParamId(4);
 pub const EVENT_PARAM_TRANSPOSE: ParamId = ParamId(5);
 
+pub const SCORE_PARAM_TRANSITION: ParamId = ParamId(0);
+pub const SCORE_PARAM_COUNT: ParamId = ParamId(1);
+pub const SCORE_PARAM_PICKUP: ParamId = ParamId(2);
+
 pub const EVENT_ROUTE_TRANSPOSE_MIN: i8 = -48;
 pub const EVENT_ROUTE_TRANSPOSE_MAX: i8 = 48;
 
@@ -563,6 +567,43 @@ const WIRE_EVENTS_SPECS: &[ParamSpec] = &[
     ),
 ];
 
+const WIRE_SCORE_SPECS: &[ParamSpec] = &[
+    ParamSpec::new(
+        0,
+        SafeTag::M,
+        "Transition",
+        ValueScale::Choice(&["Next", "LoopBack", "VoltaPass"]),
+        0.0,
+        UpdatePolicy::Structural,
+    ),
+    ParamSpec::new(
+        1,
+        SafeTag::C,
+        "Count",
+        ValueScale::Linear {
+            min: 1.0,
+            max: 64.0,
+            step: 1.0,
+            unit: "x",
+        },
+        0.0,
+        UpdatePolicy::Structural,
+    ),
+    ParamSpec::new(
+        2,
+        SafeTag::P,
+        "Pickup",
+        ValueScale::Linear {
+            min: -64.0,
+            max: 64.0,
+            step: 1.0,
+            unit: "steps",
+        },
+        0.5,
+        UpdatePolicy::Structural,
+    ),
+];
+
 /// Authoritative [`ParamSpec`] table for [`WirePayload::Signal`] smart wires.
 #[inline]
 pub const fn wire_param_specs() -> &'static [ParamSpec] {
@@ -575,12 +616,19 @@ pub const fn event_wire_param_specs() -> &'static [ParamSpec] {
     WIRE_EVENTS_SPECS
 }
 
+/// Authoritative [`ParamSpec`] table for [`WirePayload::Score`] roadmap transition wires.
+#[inline]
+pub const fn score_wire_param_specs() -> &'static [ParamSpec] {
+    WIRE_SCORE_SPECS
+}
+
 impl SmartWire {
     pub fn param_specs(&self) -> &'static [ParamSpec] {
         match self.payload {
             WirePayload::Signal { .. } => WIRE_SIGNAL_SPECS,
             WirePayload::Events(_) => WIRE_EVENTS_SPECS,
-            WirePayload::Score(_) | WirePayload::Activate => &[],
+            WirePayload::Score(_) => WIRE_SCORE_SPECS,
+            WirePayload::Activate => &[],
         }
     }
 
@@ -618,7 +666,21 @@ impl SmartWire {
                 5 => f32::from(route.transpose),
                 _ => return None,
             },
-            WirePayload::Score(_) | WirePayload::Activate => return None,
+            WirePayload::Score(edge) => match id.0 {
+                0 => match edge.transition {
+                    ScoreTransition::Next => 0.0,
+                    ScoreTransition::LoopBack { .. } => 1.0,
+                    ScoreTransition::VoltaPass { .. } => 2.0,
+                },
+                1 => match edge.transition {
+                    ScoreTransition::Next => 1.0,
+                    ScoreTransition::LoopBack { repeats } => f32::from(repeats),
+                    ScoreTransition::VoltaPass { pass } => f32::from(pass),
+                },
+                2 => f32::from(edge.pickup_steps),
+                _ => return None,
+            },
+            WirePayload::Activate => return None,
         };
         Some(spec.normalize(native))
     }
@@ -697,7 +759,47 @@ impl SmartWire {
                 }
                 _ => return false,
             },
-            WirePayload::Score(_) | WirePayload::Activate => return false,
+            WirePayload::Score(edge) => match id.0 {
+                0 => {
+                    let idx = v.round().max(0.0) as usize;
+                    edge.transition = match idx {
+                        1 => {
+                            let repeats = match edge.transition {
+                                ScoreTransition::LoopBack { repeats } => repeats,
+                                ScoreTransition::VoltaPass { pass } => pass.clamp(1, 64),
+                                ScoreTransition::Next => 2,
+                            };
+                            ScoreTransition::LoopBack { repeats }
+                        }
+                        2 => {
+                            let pass = match edge.transition {
+                                ScoreTransition::VoltaPass { pass } => pass,
+                                ScoreTransition::LoopBack { repeats } => repeats.clamp(1, 32),
+                                ScoreTransition::Next => 1,
+                            };
+                            ScoreTransition::VoltaPass { pass }
+                        }
+                        _ => ScoreTransition::Next,
+                    };
+                }
+                1 => {
+                    let count = v.round().clamp(1.0, 64.0) as u8;
+                    match &mut edge.transition {
+                        ScoreTransition::LoopBack { repeats } => *repeats = count,
+                        ScoreTransition::VoltaPass { pass } => *pass = count.clamp(1, 32),
+                        ScoreTransition::Next => {
+                            if count > 1 {
+                                edge.transition = ScoreTransition::LoopBack { repeats: count };
+                            }
+                        }
+                    }
+                }
+                2 => {
+                    edge.pickup_steps = v.round().clamp(-64.0, 64.0) as i8;
+                }
+                _ => return false,
+            },
+            WirePayload::Activate => return false,
         }
         true
     }

@@ -349,6 +349,11 @@ pub(super) fn install_isolated_section(
             r.pins
                 .iter()
                 .map(|(&target, &norm)| SectionDelta::Pin { target, norm })
+                .chain(
+                    r.mute_overrides
+                        .iter()
+                        .map(|(&node, &muted)| SectionDelta::MuteOverride { node, muted }),
+                )
                 .collect()
         })
         .unwrap_or_default();

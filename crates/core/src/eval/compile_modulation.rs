@@ -282,14 +282,28 @@ pub(crate) fn build_dynamic_mixer_automations(
                 continue;
             };
             let target = ParamTarget::node(nid, pid);
-            if !pinned_targets.contains(&target)
+            let has_mute_delta = ch_param == ChannelParam::Gain
+                && timeline
+                    .spans
+                    .iter()
+                    .any(|sp| sp.mute_overrides.contains_key(&nid));
+            if !has_mute_delta
+                && !pinned_targets.contains(&target)
                 && !has_incoming_control_wire(graph, nid, InPort::Param(pid))
             {
                 continue;
             }
             let mut vals = Vec::with_capacity(total_steps);
             for step in 0..total_steps {
-                let (ctx, _) = step_control_ctx(project, timeline, bound_nodes, live_values, step);
+                let (ctx, span) =
+                    step_control_ctx(project, timeline, bound_nodes, live_values, step);
+                let muted = span
+                    .and_then(|sp| sp.mute_overrides.get(&nid).copied())
+                    .unwrap_or(node.muted);
+                if ch_param == ChannelParam::Gain && muted {
+                    vals.push(0.0);
+                    continue;
+                }
                 let norm = resolve_target_norm(graph, target, &ctx).unwrap_or(spec.default_norm);
                 vals.push(ch_param.normalize(spec.denormalize(norm)));
             }

@@ -104,9 +104,9 @@ pub(super) fn retain_refs(
     for node in nodes.values_mut() {
         match &mut node.body {
             NodeBody::Section(sec) => sec.deltas.retain(|d| match *d {
-                SectionDelta::Activate { node: n } | SectionDelta::Suppress { node: n } => {
-                    keep_node(n)
-                }
+                SectionDelta::Activate { node: n }
+                | SectionDelta::Suppress { node: n }
+                | SectionDelta::MuteOverride { node: n, .. } => keep_node(n),
                 SectionDelta::Swap {
                     inherited,
                     replacement,

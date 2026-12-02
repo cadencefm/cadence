@@ -194,6 +194,7 @@ pub fn compile_execution_plan_with_context(
             active_nodes: Some(&span.active_nodes),
             section_bound_nodes: Some(&bound_nodes),
             solo_nodes: solo_events.as_ref(),
+            mute_overrides: Some(&span.mute_overrides),
             unmute_node: None,
             ancestor_activated: false,
         };
@@ -733,6 +734,30 @@ fn emit_route_events(
     let Some(inst) = lowered.instruments.get(usize::from(vg.inst_idx)) else {
         return;
     };
+    if !span.mute_overrides.is_empty() {
+        let mut any_member = false;
+        let mut all_muted = true;
+        for (_, members) in &vg.zone_members {
+            for &nid in members {
+                any_member = true;
+                let muted = span
+                    .mute_overrides
+                    .get(&nid)
+                    .copied()
+                    .unwrap_or_else(|| graph.node(nid).is_none_or(|n| n.muted));
+                if !muted {
+                    all_muted = false;
+                    break;
+                }
+            }
+            if !all_muted {
+                break;
+            }
+        }
+        if any_member && all_muted {
+            return;
+        }
+    }
     required_ids.insert(vg.inst_id);
     let inst_idx = vg.inst_idx;
     let poly_cap = vg.poly_voices;
@@ -945,7 +970,13 @@ pub(crate) fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<Node
                         bound.insert(inherited);
                         bound.insert(replacement);
                     }
-                    SectionDelta::Pin { .. } => {}
+                    SectionDelta::MuteOverride {
+                        node: id,
+                        muted: true,
+                    } => {
+                        bound.insert(id);
+                    }
+                    SectionDelta::Pin { .. } | SectionDelta::MuteOverride { muted: false, .. } => {}
                 }
             }
         }

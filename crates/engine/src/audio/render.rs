@@ -20,7 +20,30 @@ pub fn render_graph_project(
     path: impl AsRef<Path>,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
+    render_graph_project_in(
+        project,
+        &cadence_core::eval::CompileContext::empty(),
+        samples,
+        path,
+        sample_rate,
+    )
+}
+
+/// Compile and render a unified [`cadence_core::graph::Project`] to a 16-bit PCM WAV file
+/// using an explicit [`cadence_core::eval::CompileContext`].
+pub fn render_graph_project_in(
+    project: &cadence_core::graph::Project,
+    compile_ctx: &cadence_core::eval::CompileContext<'_>,
+    samples: SampleBank,
+    path: impl AsRef<Path>,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    let plan = cadence_core::eval::compile_execution_plan_with_context(
+        project,
+        None,
+        sample_rate,
+        compile_ctx,
+    )?;
     let steps = plan.timeline.total_steps.max(1);
     render_schedule_report(&[(0, &plan.score)], 0, steps, samples, path, sample_rate)
 }
@@ -32,7 +55,28 @@ pub fn render_graph_project_f32(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[f32; 2]>)> {
-    let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
+    render_graph_project_f32_in(
+        project,
+        &cadence_core::eval::CompileContext::empty(),
+        samples,
+        sample_rate,
+    )
+}
+
+/// Compile and render a unified [`cadence_core::graph::Project`] in memory using an explicit
+/// [`cadence_core::eval::CompileContext`].
+pub fn render_graph_project_f32_in(
+    project: &cadence_core::graph::Project,
+    compile_ctx: &cadence_core::eval::CompileContext<'_>,
+    samples: SampleBank,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<[f32; 2]>)> {
+    let plan = cadence_core::eval::compile_execution_plan_with_context(
+        project,
+        None,
+        sample_rate,
+        compile_ctx,
+    )?;
     render_plan_f32(&plan, samples, sample_rate)
 }
 
@@ -43,7 +87,28 @@ pub fn render_graph_project_measure(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
+    render_graph_project_measure_in(
+        project,
+        &cadence_core::eval::CompileContext::empty(),
+        samples,
+        sample_rate,
+    )
+}
+
+/// Compile and measure a unified [`cadence_core::graph::Project`] in memory using an explicit
+/// [`cadence_core::eval::CompileContext`].
+pub fn render_graph_project_measure_in(
+    project: &cadence_core::graph::Project,
+    compile_ctx: &cadence_core::eval::CompileContext<'_>,
+    samples: SampleBank,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    let plan = cadence_core::eval::compile_execution_plan_with_context(
+        project,
+        None,
+        sample_rate,
+        compile_ctx,
+    )?;
     render_plan_measure(&plan, samples, sample_rate)
 }
 
@@ -784,5 +849,45 @@ mod tests {
         // Overflowing `start_step + steps` returns a clean error instead of wrapping or panicking.
         let err = validate_render_schedule(&[(0, &fx.score)], u64::MAX - 4, 16, &fx.samples, 8_000);
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn canonical_open_graph_demo_renders_finite_unclipped_multi_section_audio() {
+        let project = cadence_core::graph::demo::canonical_open_graph_project();
+        project.validate().expect("canonical demo validates");
+
+        let ctx = cadence_core::eval::CompileContext::empty();
+        let plan =
+            cadence_core::eval::compile_execution_plan_with_context(&project, None, 24_000, &ctx)
+                .expect("canonical demo compiles");
+        // Intro (1) + Groove pass 1 (1) + Groove pass 2 (1) + Bridge (1) + Outro (1) = 5 spans
+        assert_eq!(plan.timeline.spans.len(), 5);
+        assert_eq!(plan.timeline.total_bars, 5);
+        assert!(!plan.score.events.is_empty());
+        assert!(!plan.score.locks.is_empty());
+
+        let (report, frames) =
+            render_graph_project_f32_in(&project, &ctx, Vec::new(), 24_000).expect("render demo");
+        assert!(!frames.is_empty());
+        assert!(
+            frames.iter().all(|&[l, r]| l.is_finite() && r.is_finite()),
+            "all rendered stereo frames must be finite"
+        );
+        let peak = frames
+            .iter()
+            .fold(0.0_f32, |acc, &[l, r]| acc.max(l.abs()).max(r.abs()));
+        assert!(
+            peak > 0.02 && peak <= 1.0,
+            "canonical demo must be clearly audible and unclipped, got peak={peak}"
+        );
+        assert!(
+            report.channels.iter().all(|ch| !ch.clipped),
+            "canonical demo must not clip Master output"
+        );
+        assert!(
+            report.output.rms[0] > 0.005 && report.output.rms[1] > 0.005,
+            "stereo output must have audible L/R RMS, got {:?}",
+            report.output.rms
+        );
     }
 }

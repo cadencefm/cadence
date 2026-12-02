@@ -352,6 +352,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
         live: None,
         active_nodes: None,
         section_bound_nodes: None,
+        mute_overrides: None,
         solo_nodes: None,
         unmute_node: None,
         ancestor_activated: false,

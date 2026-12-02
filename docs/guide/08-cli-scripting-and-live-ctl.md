@@ -71,9 +71,9 @@ Third-party song format importers are isolated in the feature-gated **`cadence-f
 
 ```sh
 # Open a ReBirth .rbs song directly in the GUI (or convert headless with --output)
-cargo run --release -- --import-rbs classic-acid.rbs
-cargo run --release -- --import-rbs classic-acid.rbs --output classic-acid.cadence.json
-cargo run --release -- --import-rbs classic-acid.rbs --render classic-acid.wav
+cargo run --release -- --import classic-acid.rbs
+cargo run --release -- --import classic-acid.rbs --output classic-acid.cadence.json
+cargo run --release -- --import classic-acid.rbs --render classic-acid.wav
 
 # Passing an .rbs file to --project also auto-imports it cleanly
 cargo run --release -- --project classic-acid.rbs

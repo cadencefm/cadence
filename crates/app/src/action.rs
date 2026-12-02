@@ -235,6 +235,14 @@ pub enum Action {
     UnwrapGroup {
         group: GroupId,
     },
+    RenameGroup {
+        group: GroupId,
+        name: String,
+    },
+    SetGroupScope {
+        group: GroupId,
+        scope: GroupScope,
+    },
     SetGroupMembers {
         group: GroupId,
         members: BTreeSet<NodeId>,
@@ -283,6 +291,26 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pitch: Option<PitchSpec>,
     },
+    SetNotePitch {
+        node: NodeId,
+        step: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_pitch: Option<PitchSpec>,
+        pitch: PitchSpec,
+    },
+    SetNoteParamLock {
+        node: NodeId,
+        step: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<PitchSpec>,
+        target: ParamTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        norm: Option<f32>,
+    },
+    SetEuclidPitch {
+        node: NodeId,
+        pitch: PitchSpec,
+    },
     SetCurvePoint {
         node: NodeId,
         point: CurvePoint,
@@ -295,6 +323,20 @@ pub enum Action {
         section: NodeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_section: Option<NodeId>,
+    },
+    SetSectionKey {
+        section: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<ScaleSpec>,
+    },
+    SetSectionMeter {
+        section: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_signature: Option<TimeSignature>,
+    },
+    SetSectionLoop {
+        section: NodeId,
+        passes: u8,
     },
     SetSectionDelta {
         section: NodeId,

@@ -10,8 +10,9 @@ use crate::document::CoalesceKey;
 use crate::keys::{CompassDir, KeyCode, KeyEvent, KeyModifiers};
 use anyhow::Result;
 use cadence_core::graph::{
-    ClusterEndpoint, GroupId, GroupScope, NodeBody, NodeId, ParamId, ParamTarget, PitchSpec,
-    Project, SafeTag, ValueScale, WireId,
+    ClusterEndpoint, GroupId, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamId, ParamTarget,
+    PitchSpec, Project, SafeTag, ScoreEdge, ScoreTransition, SectionDelta, ValueScale, WireId,
+    WirePayload,
 };
 
 /// `{h, j, k, l}`-free radial petal tag (`SafeTag` plus explicit `,` punctuation in `g`).
@@ -76,6 +77,8 @@ pub enum NoteSculptField {
     Micro,
     Slide,
     ChordVoicing,
+    PitchMode,
+    Degree,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +107,12 @@ pub enum SculptTarget {
         pitch: PitchSpec,
         field: NoteSculptField,
     },
+    NoteLock {
+        node: NodeId,
+        step: u16,
+        pitch: PitchSpec,
+        target: ParamTarget,
+    },
     CurvePoint {
         node: NodeId,
         index: usize,
@@ -114,6 +123,17 @@ pub enum SculptTarget {
         slice_index: Option<usize>,
         field: SliceSculptField,
     },
+    SectionLoop(NodeId),
+    SectionKeyRoot(NodeId),
+    SectionScale(NodeId),
+    SectionMeter(NodeId),
+    SectionPin {
+        section: NodeId,
+        target: ParamTarget,
+    },
+    PolyVoices(GroupId),
+    PolyLegato(GroupId),
+    PolyGlide(GroupId),
     ProjectBpm,
     ProjectSwing,
 }
@@ -121,10 +141,19 @@ pub enum SculptTarget {
 impl SculptTarget {
     pub fn coalesce_key(self) -> CoalesceKey {
         match self {
-            Self::Param(t) => CoalesceKey::Param(t),
-            Self::Note { node, step, .. } => CoalesceKey::Note { node, step },
+            Self::Param(t) | Self::SectionPin { target: t, .. } => CoalesceKey::Param(t),
+            Self::Note { node, step, .. } | Self::NoteLock { node, step, .. } => {
+                CoalesceKey::Note { node, step }
+            }
             Self::CurvePoint { node, .. } => CoalesceKey::CurvePoint(node),
             Self::Slice { node, .. } => CoalesceKey::SamplerRegion(node),
+            Self::SectionLoop(node)
+            | Self::SectionKeyRoot(node)
+            | Self::SectionScale(node)
+            | Self::SectionMeter(node) => CoalesceKey::Param(ParamTarget::node(node, ParamId(0))),
+            Self::PolyVoices(_) | Self::PolyLegato(_) | Self::PolyGlide(_) => {
+                CoalesceKey::ProjectSwing
+            }
             Self::ProjectBpm => CoalesceKey::ProjectBpm,
             Self::ProjectSwing => CoalesceKey::ProjectSwing,
         }
@@ -198,7 +227,50 @@ pub enum RadialEffect {
         source: NodeId,
         hub: NodeId,
     },
+    ConnectHubTarget {
+        hub: NodeId,
+        target: NodeId,
+    },
     DisconnectWire(WireId),
+    DeleteNode(NodeId),
+    BeginRenameNode(NodeId),
+    BeginRenameGroup(GroupId),
+    OpenSectionBasePicker(NodeId),
+    SetSectionBase {
+        section: NodeId,
+        base_section: Option<NodeId>,
+    },
+    OpenSectionPins(NodeId),
+    AddSectionPin {
+        section: NodeId,
+        target: ParamTarget,
+    },
+    ClearSectionPin {
+        section: NodeId,
+        target: ParamTarget,
+    },
+    OpenSectionMutes(NodeId),
+    CycleSectionMuteOverride {
+        section: NodeId,
+        node: NodeId,
+    },
+    ClearSectionMutes(NodeId),
+    OpenNoteLocks {
+        node: NodeId,
+        step: u16,
+        pitch: PitchSpec,
+    },
+    AddNoteLock {
+        node: NodeId,
+        step: u16,
+        pitch: PitchSpec,
+        target: ParamTarget,
+    },
+    ClearNoteLocks {
+        node: NodeId,
+        step: u16,
+        pitch: PitchSpec,
+    },
     GroupToggleFold(GroupId),
     GroupWrap {
         scope: GroupScope,
@@ -245,13 +317,46 @@ pub struct RadialPetal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RadialKind {
-    Flash { two_hop: bool },
+    Flash {
+        two_hop: bool,
+    },
     Sculpt(SculptSubject),
-    ParamBind { target: ParamTarget },
-    WireSculpt { wire: WireId },
-    HubWirePicker { hub: NodeId },
-    Splice { wire: WireId },
-    Attach { hub: NodeId, dir: CompassDir },
+    ParamBind {
+        target: ParamTarget,
+    },
+    WireSculpt {
+        wire: WireId,
+    },
+    HubWirePicker {
+        hub: NodeId,
+    },
+    Splice {
+        wire: WireId,
+    },
+    Attach {
+        hub: NodeId,
+        dir: CompassDir,
+    },
+    RenameNode {
+        node: NodeId,
+    },
+    RenameGroup {
+        group: GroupId,
+    },
+    SectionBasePicker {
+        section: NodeId,
+    },
+    SectionPins {
+        section: NodeId,
+    },
+    SectionMutes {
+        section: NodeId,
+    },
+    NoteLocks {
+        node: NodeId,
+        step: u16,
+        pitch: PitchSpec,
+    },
     GroupMenu,
     Go,
     Cue,
@@ -265,6 +370,14 @@ pub enum RadialStepOutcome {
     ExpandFlashTwoHop,
     OpenParamBind(ParamTarget),
     ExecuteAction(RadialEffect),
+    SubmitRenameNode {
+        node: NodeId,
+        name: String,
+    },
+    SubmitRenameGroup {
+        group: GroupId,
+        name: String,
+    },
     NudgeSculpt {
         target: SculptTarget,
         scale: ValueScale,
@@ -388,7 +501,14 @@ impl RadialSession {
             return match key.code {
                 KeyCode::Esc => {
                     self.value_input = None;
-                    RadialStepOutcome::Consumed
+                    if matches!(
+                        self.kind,
+                        RadialKind::RenameNode { .. } | RadialKind::RenameGroup { .. }
+                    ) {
+                        RadialStepOutcome::Close
+                    } else {
+                        RadialStepOutcome::Consumed
+                    }
                 }
                 KeyCode::Backspace => {
                     buf.pop();
@@ -396,6 +516,21 @@ impl RadialSession {
                 }
                 KeyCode::Enter => {
                     let submitted = self.value_input.take().unwrap_or_default();
+                    match self.kind {
+                        RadialKind::RenameNode { node } => {
+                            return RadialStepOutcome::SubmitRenameNode {
+                                node,
+                                name: submitted,
+                            };
+                        }
+                        RadialKind::RenameGroup { group } => {
+                            return RadialStepOutcome::SubmitRenameGroup {
+                                group,
+                                name: submitted,
+                            };
+                        }
+                        _ => {}
+                    }
                     if let Some(RadialPetal {
                         role: PetalRole::Sculpt { target, scale, .. },
                         ..
@@ -537,11 +672,22 @@ impl RadialSession {
 
 pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueScale) -> Result<f32> {
     let norm = match target {
-        SculptTarget::Param(ParamTarget::Node { node, param }) => project
-            .graph
-            .node(node)
-            .and_then(|n| n.body.read_param_norm(param))
-            .unwrap_or(0.0),
+        SculptTarget::Param(ParamTarget::Node { node, param }) => {
+            if let Some(n) = project.graph.node(node) {
+                if let NodeBody::Section(sec) = &n.body {
+                    if let Ok(resolved) = project.resolve_section(node) {
+                        sec.read_resolved_param_norm(param, &resolved)
+                            .unwrap_or(0.0)
+                    } else {
+                        n.body.read_param_norm(param).unwrap_or(0.0)
+                    }
+                } else {
+                    n.body.read_param_norm(param).unwrap_or(0.0)
+                }
+            } else {
+                0.0
+            }
+        }
         SculptTarget::Param(ParamTarget::Wire { wire, param }) => project
             .graph
             .wire(wire)
@@ -553,6 +699,28 @@ pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueSca
             pitch,
             field,
         } => leaf_menus::read_note_sculpt_norm(project, node, step, pitch, field, scale),
+        SculptTarget::NoteLock {
+            node,
+            step,
+            pitch,
+            target: lock_target,
+        } => project
+            .graph
+            .node(node)
+            .and_then(|n| match &n.body {
+                NodeBody::Notes(ns) => ns
+                    .events
+                    .iter()
+                    .find(|ev| ev.step == step && ev.pitch == pitch)
+                    .or_else(|| ns.events.iter().find(|ev| ev.step == step))
+                    .and_then(|ev| {
+                        ev.locks
+                            .iter()
+                            .find_map(|&(t, v)| (t == lock_target).then_some(v))
+                    }),
+                _ => None,
+            })
+            .unwrap_or(0.0),
         SculptTarget::CurvePoint { node, index, field } => {
             leaf_menus::read_curve_point_sculpt_norm(project, node, index, field, scale)
         }
@@ -561,6 +729,98 @@ pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueSca
             slice_index,
             field,
         } => leaf_menus::read_slice_sculpt_norm(project, node, slice_index, field, scale),
+        SculptTarget::SectionLoop(section) => {
+            let idx = project
+                .graph
+                .wires()
+                .values()
+                .find_map(|w| {
+                    if !w.muted
+                        && w.from == (section, OutPort::Out)
+                        && w.to == (section, InPort::ScoreIn)
+                    {
+                        if let WirePayload::Score(ScoreEdge {
+                            transition: ScoreTransition::LoopBack { repeats },
+                            ..
+                        }) = w.payload
+                        {
+                            return Some(usize::from(repeats).clamp(1, 15));
+                        }
+                    }
+                    None
+                })
+                .unwrap_or(0);
+            scale.normalize(idx as f32)
+        }
+        SculptTarget::SectionKeyRoot(section) => {
+            let pc = project
+                .resolve_section(section)
+                .map_or(project.meta.scale.root_midi % 12, |r| {
+                    r.scale.root_midi % 12
+                });
+            scale.normalize(f32::from(pc))
+        }
+        SculptTarget::SectionScale(section) => {
+            let sc = project
+                .resolve_section(section)
+                .map_or_else(|_| project.meta.scale.clone(), |r| r.scale);
+            let idx = cadence_core::music::NAMED_SCALES
+                .iter()
+                .position(|ns| ns.intervals == sc.intervals.as_slice())
+                .unwrap_or(0);
+            scale.normalize(idx as f32)
+        }
+        SculptTarget::SectionMeter(section) => {
+            let ts = project
+                .resolve_section(section)
+                .map_or(project.meta.time_signature, |r| r.time_signature);
+            let idx = menus::METER_PRESETS
+                .iter()
+                .position(|&m| m == ts)
+                .unwrap_or(2);
+            scale.normalize(idx as f32)
+        }
+        SculptTarget::SectionPin {
+            section,
+            target: pin_target,
+        } => project
+            .graph
+            .node(section)
+            .and_then(|n| match &n.body {
+                NodeBody::Section(sec) => sec.deltas.iter().rev().find_map(|d| match *d {
+                    SectionDelta::Pin { target: t, norm } if t == pin_target => Some(norm),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .or_else(|| {
+                project
+                    .resolve_section(section)
+                    .ok()
+                    .and_then(|r| r.pins.get(&pin_target).copied())
+            })
+            .unwrap_or(0.0),
+        SculptTarget::PolyVoices(gid) => {
+            let voices = match project.graph.group(gid).map(|g| &g.scope) {
+                Some(GroupScope::Poly { voices, .. }) => f32::from((*voices).clamp(1, 16)),
+                _ => 8.0,
+            };
+            scale.normalize(voices)
+        }
+        SculptTarget::PolyLegato(gid) => {
+            let leg = match project.graph.group(gid).map(|g| &g.scope) {
+                Some(GroupScope::Poly { legato, .. }) => f32::from(u8::from(*legato)),
+                _ => 0.0,
+            };
+            scale.normalize(leg)
+        }
+        SculptTarget::PolyGlide(gid) => {
+            let glide = match project.graph.group(gid).map(|g| &g.scope) {
+                Some(GroupScope::Poly { glide_ms, .. }) => *glide_ms,
+                _ => 0.0,
+            };
+            scale.normalize(glide)
+        }
         SculptTarget::ProjectBpm => scale.normalize(project.meta.bpm as f32),
         SculptTarget::ProjectSwing => scale.normalize(project.meta.swing),
     };

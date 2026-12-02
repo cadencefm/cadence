@@ -282,7 +282,9 @@ impl ProjectGraph {
         }
         for delta in &sec.deltas {
             match *delta {
-                SectionDelta::Activate { node } | SectionDelta::Suppress { node } => {
+                SectionDelta::Activate { node }
+                | SectionDelta::Suppress { node }
+                | SectionDelta::MuteOverride { node, .. } => {
                     ensure!(self.nodes.contains_key(&node), "Section delta node missing");
                 }
                 SectionDelta::Swap {
