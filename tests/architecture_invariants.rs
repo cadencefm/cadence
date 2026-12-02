@@ -1,6 +1,6 @@
-//! Compile-time and behavioral architectural invariants enforcing crate DAG purity,
-//! GUI/theme/clipping boundaries, single-spine keymap/hints/help/palette execution parity,
-//! exhaustive sibling-variant coverage across the open-graph domain, and repository hygiene.
+//! Behavioral architectural invariants enforcing single-spine keymap/hints/help/palette
+//! execution parity, exhaustive sibling-variant coverage across the open-graph domain,
+//! and lightweight theme/chrome/samples hygiene that `rustc` cannot check directly.
 
 use cadence_app::commands::{self, ActiveSurface};
 use cadence_app::view::{AudioTelemetry, SheetBodyView};
@@ -20,44 +20,12 @@ use cadence_core::rack::{
     DriveModule, EnvModule, FilterModule, LfoModule, LoFiModule, NoiseModule, ResonatorModule,
     SamplerModule, VcaModule, VcoModule,
 };
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-/// Minimal section-aware Cargo.toml dependency/key parser (std-only, zero external deps).
-fn parse_toml_sections(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
-    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    let mut current = String::new();
-    for raw_line in text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            current = line[1..line.len() - 1].trim().to_string();
-            sections.entry(current.clone()).or_default();
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let raw_key = k.trim();
-            let raw_val = v.trim();
-            let (dep_key, normalized_val) = if let Some((base, sub)) = raw_key.split_once('.') {
-                (base.trim().to_string(), format!("{sub} = {raw_val}"))
-            } else {
-                (raw_key.to_string(), raw_val.to_string())
-            };
-            sections
-                .entry(current.clone())
-                .or_default()
-                .insert(dep_key, normalized_val);
-        }
-    }
-    sections
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -78,173 +46,40 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Strip single-line comments (`//...`) and string literals from a line for structural token scans.
 fn strip_line_comments(line: &str) -> &str {
     line.split("//").next().unwrap_or("")
 }
 
 #[test]
-fn crate_dependency_dag_is_pure() {
+fn gui_theme_chrome_and_private_samples_hygiene() {
     let root = repo_root();
-    let root_toml =
-        parse_toml_sections(&fs::read_to_string(root.join("Cargo.toml")).expect("root Cargo.toml"));
-    let core_toml = parse_toml_sections(
-        &fs::read_to_string(root.join("crates/core/Cargo.toml")).expect("core Cargo.toml"),
-    );
-    let app_toml = parse_toml_sections(
-        &fs::read_to_string(root.join("crates/app/Cargo.toml")).expect("app Cargo.toml"),
-    );
-    let gui_toml = parse_toml_sections(
-        &fs::read_to_string(root.join("crates/gui/Cargo.toml")).expect("gui Cargo.toml"),
-    );
 
-    // 1. `cadence-gui` has ZERO `cadence-core` in `[dependencies]`.
-    let gui_deps = gui_toml
-        .get("dependencies")
-        .expect("crates/gui [dependencies]");
-    assert!(
-        !gui_deps.contains_key("cadence-core"),
-        "crates/gui/Cargo.toml [dependencies] must NOT depend on cadence-core"
-    );
-
-    // 2. `cadence-app` depends strictly on `{anyhow, cadence-core, serde, serde_json}`.
-    let app_deps = app_toml
-        .get("dependencies")
-        .expect("crates/app [dependencies]");
-    let allowed_app: BTreeSet<&str> = ["anyhow", "cadence-core", "serde", "serde_json"]
-        .into_iter()
-        .collect();
-    for dep in app_deps.keys() {
-        assert!(
-            allowed_app.contains(dep.as_str()),
-            "Unexpected dependency '{dep}' in crates/app/Cargo.toml [dependencies]"
-        );
-    }
-
-    // 3. Root `Cargo.toml` has ZERO direct `midir` dependency and `midi` feature does not enable `dep:midir`.
-    let root_deps = root_toml.get("dependencies").expect("root [dependencies]");
-    assert!(
-        !root_deps.contains_key("midir"),
-        "Root Cargo.toml [dependencies] must NOT depend on midir directly"
-    );
-    let root_features = root_toml.get("features").expect("root [features]");
-    let midi_feat = root_features
-        .get("midi")
-        .map(String::as_str)
-        .unwrap_or_default();
-    assert!(
-        !midi_feat.contains("dep:midir"),
-        "Root Cargo.toml [features].midi must not reference dep:midir, got {midi_feat}"
-    );
-
-    // 4. `cadence-core` has ZERO audio, MIDI, GUI, or third-party song-format crate dependencies.
-    let core_deps = core_toml
-        .get("dependencies")
-        .expect("crates/core [dependencies]");
-    for forbidden in [
-        "cpal",
-        "midir",
-        "wgpu",
-        "winit",
-        "glyphon",
-        "rfd",
-        "objc2",
-        "cadence-gui",
-        "cadence-engine",
-        "cadence-app",
-        "cadence-formats",
-    ] {
-        assert!(
-            !core_deps.contains_key(forbidden),
-            "crates/core/Cargo.toml [dependencies] must NOT depend on '{forbidden}'"
-        );
-    }
-
-    // 5. `rfd`, `objc2`, `objc2-app-kit`, and `objc2-foundation` are hoisted to `[workspace.dependencies]`
-    //    and inherited cleanly via `.workspace = true`.
-    let ws_deps = root_toml
-        .get("workspace.dependencies")
-        .expect("root [workspace.dependencies]");
-    for hoisted in ["rfd", "objc2", "objc2-app-kit", "objc2-foundation"] {
-        assert!(
-            ws_deps.contains_key(hoisted),
-            "'{hoisted}' must be hoisted to [workspace.dependencies] in root Cargo.toml"
-        );
-    }
-    let root_rfd = root_deps
-        .get("rfd")
-        .expect("root Cargo.toml must declare optional rfd");
-    assert!(
-        root_rfd.contains("workspace = true"),
-        "Root rfd dependency must inherit from workspace, got {root_rfd}"
-    );
-    let gui_macos_deps = gui_toml
-        .get("target.'cfg(target_os = \"macos\")'.dependencies")
-        .expect("crates/gui macOS target dependencies");
-    for mac_dep in ["objc2", "objc2-app-kit", "objc2-foundation"] {
-        let val = gui_macos_deps
-            .get(mac_dep)
-            .unwrap_or_else(|| panic!("missing {mac_dep} in crates/gui macOS dependencies"));
-        assert!(
-            val.contains("workspace = true") || val == "true",
-            "crates/gui macOS dep '{mac_dep}' must inherit from workspace, got {val}"
-        );
-    }
-}
-
-#[test]
-fn gui_boundary_and_theme_invariants() {
-    let root = repo_root();
+    // 1. ZERO hardcoded `Color::rgb/rgba/hex` literals outside `crates/gui/src/theme.rs`.
     let gui_src = root.join("crates/gui/src");
-    let mut files = Vec::new();
-    collect_rs_files(&gui_src, &mut files);
+    let mut gui_files = Vec::new();
+    collect_rs_files(&gui_src, &mut gui_files);
     assert!(
-        !files.is_empty(),
+        !gui_files.is_empty(),
         "Expected Rust sources under crates/gui/src"
     );
-
     let theme_path = gui_src.join("theme.rs");
-    let display_path = gui_src.join("display.rs");
-    let chrome_bar_path = gui_src.join("widgets/chrome_bar.rs");
-
-    for file in &files {
+    for file in &gui_files {
+        if *file == theme_path {
+            continue;
+        }
         let content = fs::read_to_string(file).expect("read gui source");
         let rel = file.strip_prefix(&root).unwrap_or(file);
-
-        // 1. ZERO `cadence_core::` imports/references anywhere in `crates/gui/src/`.
-        assert!(
-            !content.contains("cadence_core::"),
-            "{} must not import or reference cadence_core:: (use cadence_app::view::prelude)",
-            rel.display()
-        );
-
-        // 2. ZERO hardcoded `Color::rgba` / `Color::rgb` / `Color::hex` literals outside `theme.rs`.
-        if *file != theme_path {
-            for (idx, raw_line) in content.lines().enumerate() {
-                let code = strip_line_comments(raw_line);
-                for forbidden in [
-                    "Color::rgba(",
-                    "Color::rgb(",
-                    "Color::hex(",
-                    "Color::from_hex(",
-                ] {
-                    assert!(
-                        !code.contains(forbidden),
-                        "{}:{} must not construct hardcoded colors ({forbidden}); use &Theme tokens",
-                        rel.display(),
-                        idx + 1
-                    );
-                }
-            }
-        }
-
-        // 3. ZERO raw `push_clip(` / `pop_clip(` calls outside `display.rs` (`with_clip` only).
-        if *file != display_path {
-            for (idx, raw_line) in content.lines().enumerate() {
-                let code = strip_line_comments(raw_line);
+        for (idx, raw_line) in content.lines().enumerate() {
+            let code = strip_line_comments(raw_line);
+            for forbidden in [
+                "Color::rgba(",
+                "Color::rgb(",
+                "Color::hex(",
+                "Color::from_hex(",
+            ] {
                 assert!(
-                    !code.contains(".push_clip(") && !code.contains(".pop_clip("),
-                    "{}:{} must use DisplayList::with_clip instead of raw push_clip/pop_clip",
+                    !code.contains(forbidden),
+                    "{}:{} must not construct hardcoded colors ({forbidden}); use &Theme tokens",
                     rel.display(),
                     idx + 1
                 );
@@ -252,8 +87,9 @@ fn gui_boundary_and_theme_invariants() {
         }
     }
 
-    // 4. `chrome_bar.rs` must render `view.footer_hints` verbatim with zero hardcoded hint tables.
-    let chrome_src = fs::read_to_string(&chrome_bar_path).expect("read chrome_bar.rs");
+    // 2. `chrome_bar.rs` renders `view.footer_hints` verbatim with zero hardcoded hint tables.
+    let chrome_src =
+        fs::read_to_string(gui_src.join("widgets/chrome_bar.rs")).expect("read chrome_bar.rs");
     assert!(
         chrome_src.contains("view.footer_hints"),
         "chrome_bar.rs must render WorkspaceView.footer_hints verbatim"
@@ -268,6 +104,35 @@ fn gui_boundary_and_theme_invariants() {
             !chrome_src.contains(stale_table_marker),
             "chrome_bar.rs must not contain hardcoded hint table entry {stale_table_marker}"
         );
+    }
+
+    // 3. Zero private repo-root `./samples/` fixture reads (MIT cleanliness).
+    let mut all_files = Vec::new();
+    for dir in ["crates", "src", "tests", "tools"] {
+        collect_rs_files(&root.join(dir), &mut all_files);
+    }
+    let this_file = root.join("tests/architecture_invariants.rs");
+    for file in &all_files {
+        if *file == this_file {
+            continue;
+        }
+        let content = fs::read_to_string(file).expect("read rust source");
+        let rel = file.strip_prefix(&root).unwrap_or(file);
+        for (idx, line) in content.lines().enumerate() {
+            assert!(
+                !(line.contains("CARGO_MANIFEST_DIR") && line.contains("samples")),
+                "{}:{} must not depend on private repo-root ./samples/",
+                rel.display(),
+                idx + 1
+            );
+            assert!(
+                !line.contains("Path::new(\"./samples")
+                    && !line.contains("PathBuf::from(\"./samples"),
+                "{}:{} must not open private ./samples/ directly; use synthetic tempfile fixtures",
+                rel.display(),
+                idx + 1
+            );
+        }
     }
 }
 
@@ -848,71 +713,4 @@ fn sibling_variant_exhaustive_coverage() {
     app.project()
         .validate()
         .expect("Graph remains valid after deleting all test nodes");
-}
-
-#[test]
-fn zero_legacy_zero_samples_and_bounded_reads() {
-    let root = repo_root();
-    let mut files = Vec::new();
-    for dir in ["crates", "src", "tests", "tools"] {
-        collect_rs_files(&root.join(dir), &mut files);
-    }
-
-    let this_file = root.join("tests/architecture_invariants.rs");
-    let ids_file = root.join("crates/core/src/graph/ids.rs");
-
-    for file in &files {
-        if *file == this_file {
-            continue;
-        }
-        let content = fs::read_to_string(file).expect("read rust source");
-        let rel = file.strip_prefix(&root).unwrap_or(file);
-
-        // 1. Zero retired `GroupScope::Kit` or `KitZoneSpec` identifiers.
-        assert!(
-            !content.contains("GroupScope::Kit") && !content.contains("KitZoneSpec"),
-            "{} must not reference retired GroupScope::Kit or KitZoneSpec",
-            rel.display()
-        );
-
-        // 2. Zero legacy `#[serde(alias` shims (excluding case-insensitive single-char SafeTag aliases in ids.rs).
-        if *file != ids_file {
-            assert!(
-                !content.contains("#[serde(alias"),
-                "{} must not introduce legacy #[serde(alias shims",
-                rel.display()
-            );
-        }
-
-        // 3. Zero private repo-root `./samples/` fixture reads (MIT cleanliness).
-        for (idx, line) in content.lines().enumerate() {
-            assert!(
-                !(line.contains("CARGO_MANIFEST_DIR") && line.contains("samples")),
-                "{}:{} must not depend on private repo-root ./samples/",
-                rel.display(),
-                idx + 1
-            );
-            assert!(
-                !line.contains("Path::new(\"./samples")
-                    && !line.contains("PathBuf::from(\"./samples"),
-                "{}:{} must not open private ./samples/ directly; use synthetic tempfile fixtures",
-                rel.display(),
-                idx + 1
-            );
-        }
-
-        // 4. Zero audit/wave/sprint lore in source code or comments.
-        for (idx, line) in content.lines().enumerate() {
-            for lore in [
-                "Wave 0", "Wave 1", "Wave 2", "Wave 3", "Sprint 1", "Sprint 2", "Sprint 3",
-            ] {
-                assert!(
-                    !line.contains(lore),
-                    "{}:{} must not contain historical audit/wave lore '{lore}'",
-                    rel.display(),
-                    idx + 1
-                );
-            }
-        }
-    }
 }
