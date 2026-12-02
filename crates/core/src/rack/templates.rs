@@ -25,6 +25,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "VCO 1", ModuleKind::Vco(VcoModule::default())),
@@ -109,6 +110,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),
@@ -188,6 +190,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![RackModule::new(
                 1,
@@ -221,6 +224,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Mono,
                 legato: true,

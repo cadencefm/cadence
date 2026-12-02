@@ -632,6 +632,7 @@ impl Engine {
                         slide: false,
                         continuous_gate: false,
                         poly_cap: None,
+                        target_zone_id: 0,
                     },
                 );
             }

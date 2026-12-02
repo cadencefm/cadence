@@ -3,7 +3,6 @@
 
 use super::mutate::retain_refs;
 use super::{ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
-use crate::graph::groups::GroupScope;
 use crate::graph::ids::{GroupId, NodeId, ParamTarget, WireId};
 use crate::graph::nodes::{validate_printable_name, BusRole, NodeBody, SectionDelta};
 use crate::graph::ports::{accepts_in_port, out_port_signal, InPort, OutPort};
@@ -167,6 +166,36 @@ impl SubgraphPreset {
         }
         Ok(())
     }
+
+    /// Return the audio output port(s) of this preset: its explicit `exit_port` when audio,
+    /// or all terminal internal audio nodes (nodes with an `Audio` `Out` port and no outgoing
+    /// internal `AudioIn` wire) when `exit_port` is unset.
+    pub fn terminal_audio_outputs(&self) -> Vec<(NodeId, OutPort)> {
+        if let Some((nid, port)) = self.exit_port {
+            let is_audio = self
+                .graph
+                .node(nid)
+                .and_then(|n| out_port_signal(&n.body, port))
+                == Some(crate::graph::SignalKind::Audio);
+            return if is_audio {
+                vec![(nid, port)]
+            } else {
+                Vec::new()
+            };
+        }
+        self.graph
+            .nodes
+            .iter()
+            .filter_map(|(&nid, n)| {
+                let is_audio =
+                    out_port_signal(&n.body, OutPort::Out) == Some(crate::graph::SignalKind::Audio);
+                let has_internal_audio_out = self.graph.wires.values().any(|w| {
+                    !w.muted && w.from == (nid, OutPort::Out) && w.to.1 == InPort::AudioIn
+                });
+                (is_audio && !has_internal_audio_out).then_some((nid, OutPort::Out))
+            })
+            .collect()
+    }
 }
 
 impl ProjectGraph {
@@ -271,11 +300,6 @@ impl ProjectGraph {
                 .iter()
                 .map(|(t, l, n, p)| (*t, l.clone(), node_map[n], *p))
                 .collect();
-            if let GroupScope::Kit { zones } = &mut c.scope {
-                for z in zones {
-                    z.nodes = z.nodes.iter().map(|n| node_map[n]).collect();
-                }
-            }
             self.groups.insert(id, c);
         }
 

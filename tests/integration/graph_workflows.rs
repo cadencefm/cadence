@@ -269,16 +269,7 @@ fn group_wrap_fold_pin_unwrap_share_cord_clone_cue_and_audition_chords() {
     );
     assert!(app.project().graph.node(vco_a).is_some());
 
-    // `z -> t` wraps `Kit` and `z -> u` unwraps; `z -> g` wraps `Visual`.
-    app.commit_center(vco_a);
-    send_strokes(&mut app, &["z", "t"]);
-    let gid_kit = *app.project().graph.groups().keys().next().unwrap();
-    assert!(matches!(
-        app.project().graph.group(gid_kit).unwrap().scope,
-        GroupScope::Kit { .. }
-    ));
-    send_strokes(&mut app, &["z", "u"]);
-
+    // `z -> g` wraps `Visual` and `z -> u` unwraps.
     app.commit_center(vco_a);
     send_strokes(&mut app, &["z", "g"]);
     let gid_vis = *app.project().graph.groups().keys().next().unwrap();

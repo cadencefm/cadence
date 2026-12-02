@@ -122,6 +122,7 @@ impl TestProject {
                         chord_len: chord_len as u8,
                         lock_start: 0,
                         lock_len: 0,
+                        target_zone_id: 0,
                     });
                     required_ids.insert(lane.inst_id);
                 }
@@ -332,6 +333,7 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
         chord_len: 0,
         lock_start: 0,
         lock_len: 0,
+        target_zone_id: 0,
     };
     score.events = vec![make_ev(0.0, 60), make_ev(0.5, 72)];
     score.step_ranges[0] = (0, 2);
@@ -507,6 +509,7 @@ fn make_kick_zone(id: u16, midi: u8) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        choke_scope_id: None,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -577,6 +580,7 @@ fn make_snare_zone(id: u16, midi: u8) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        choke_scope_id: None,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -641,6 +645,7 @@ fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32
         gain_db: 0.0,
         pan: 0.0,
         choke_group: choke,
+        choke_scope_id: None,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -1091,6 +1096,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
         chord_len: 0,
         lock_start: 0,
         lock_len: 0,
+        target_zone_id: 0,
     };
     s_order.events = vec![make_ev(0.9999, 48), make_ev(0.0, 72)];
     s_order.step_ranges[0] = (0, 1);
@@ -2357,6 +2363,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
             chord_len: 0,
             lock_start: 0,
             lock_len: 0,
+            target_zone_id: 0,
         })
         .collect();
     dense.step_ranges[0] = (0, total_events as u32);
@@ -2438,6 +2445,7 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
         chord_len: 0,
         lock_start: 0,
         lock_len: 0,
+        target_zone_id: 0,
     };
     // Intentionally out of chronological order + tie at offset=0.25 across two instruments.
     score.events = vec![
@@ -3208,6 +3216,7 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
                 gain_db: 0.0,
                 pan: 0.0,
                 choke_group: None,
+                choke_scope_id: None,
                 voice: VoiceSettings::default(),
                 modules: vec![
                     RackModule::new(
@@ -3835,6 +3844,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
             slide: false,
             continuous_gate: false,
             poly_cap: None,
+            target_zone_id: 0,
         },
     );
     let mut pre_steal = pool.render_frame(&samples, None);
@@ -3869,6 +3879,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
                 slide: false,
                 continuous_gate: false,
                 poly_cap: None,
+                target_zone_id: 0,
             },
         );
     }
@@ -3927,6 +3938,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
             slide: false,
             continuous_gate: false,
             poly_cap: None,
+            target_zone_id: 0,
         },
     );
     for _ in 0..16 {
@@ -3948,6 +3960,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
                 slide: false,
                 continuous_gate: false,
                 poly_cap: None,
+                target_zone_id: 0,
             },
         );
     }
@@ -4827,6 +4840,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -4959,6 +4973,7 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(

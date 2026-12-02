@@ -1,5 +1,5 @@
 //! Unit tests for `CurveSpec::sample` full-bar ramps & mutation invariants, `InPort::WireParam`
-//! modulation (`Macro -> LFO wire amount`), `splice_node` rollback & `KitZoneSpec` healing,
+//! modulation (`Macro -> LFO wire amount`), `splice_node` rollback & group healing,
 //! `Poly`/`Kit`/`Visual` group scope rules, `SamplerModule` loop bounds, and `MAX_SAFE_ID`.
 
 use crate::graph::*;
@@ -284,7 +284,15 @@ fn splice_rollback_preserves_pins_kit_zones_heal_and_group_scopes_enforce_member
         assert_eq!(sec.deltas, vec![SectionDelta::pin(w_ab_amt, 0.8)]);
     }
 
-    // 2. Splicing inside a Kit zone adds the spliced processor to matching `zone.nodes`.
+    // 2. Splicing inside a Visual Split kit group adds the spliced processor to the group.
+    let split = project
+        .graph
+        .insert_node("808 Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
+    let kit_bus = project
+        .graph
+        .insert_node("808 Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
     let smp = project
         .graph
         .insert_node("Kick Smp", NodeBody::Sampler(Default::default()))
@@ -301,15 +309,20 @@ fn splice_rollback_preserves_pins_kit_zones_heal_and_group_scopes_enforce_member
         .graph
         .create_group(
             "808 Kit",
-            GroupScope::Kit {
-                zones: vec![
-                    KitZoneSpec::single_pad("Kick", 36, BTreeSet::from([smp, vca])),
-                    KitZoneSpec::single_pad("Hat", 42, BTreeSet::from([hat])),
-                ],
-            },
-            BTreeSet::from([smp, vca, hat]),
+            GroupScope::Visual,
+            BTreeSet::from([split, kit_bus, smp, vca, hat]),
         )
         .unwrap();
+    let _ = project.graph.connect_wire(
+        (split, OutPort::Out),
+        (smp, InPort::Events),
+        WirePayload::Events(EventRoute::single_pad(36)),
+    );
+    let _ = project.graph.connect_wire(
+        (split, OutPort::Out),
+        (hat, InPort::Events),
+        WirePayload::Events(EventRoute::single_pad(42)),
+    );
     let w_kick = project
         .graph
         .connect_wire(
@@ -320,6 +333,11 @@ fn splice_rollback_preserves_pins_kit_zones_heal_and_group_scopes_enforce_member
         .unwrap();
     let _ = project.graph.connect_wire(
         (vca, OutPort::Out),
+        (kit_bus, InPort::AudioIn),
+        WirePayload::signal_default(),
+    );
+    let _ = project.graph.connect_wire(
+        (kit_bus, OutPort::Out),
         (master, InPort::AudioIn),
         WirePayload::signal_default(),
     );
@@ -327,13 +345,11 @@ fn splice_rollback_preserves_pins_kit_zones_heal_and_group_scopes_enforce_member
     let (drv, _, w_kick_2) = project
         .splice_node(w_kick, "Kick Drive", NodeBody::Drive(Default::default()))
         .unwrap();
-    if let GroupScope::Kit { zones } = &project.graph.group(kit_gid).unwrap().scope {
-        assert!(zones[0].nodes.contains(&drv));
-        assert!(!zones[1].nodes.contains(&drv));
-    }
+    assert!(project.graph.group(kit_gid).unwrap().members.contains(&drv));
     let _ = w_kick_2;
 
-    // 3. GroupScope::Poly/Kit reject non-voice nodes; GroupScope::Visual rejects Section.
+    // 3. GroupScope::Poly rejects non-voice nodes (including Split/Bus/Notes/AudioIn);
+    //    GroupScope::Visual rejects Section and Master.
     let notes = project
         .graph
         .insert_node("Notes", NodeBody::Notes(NotesSpec::default()))
@@ -361,55 +377,53 @@ fn splice_rollback_preserves_pins_kit_zones_heal_and_group_scopes_enforce_member
     assert!(project
         .graph
         .create_group(
+            "Bad Poly Split",
+            GroupScope::poly_default(),
+            BTreeSet::from([split]),
+        )
+        .is_err());
+    assert!(project
+        .graph
+        .create_group(
             "Bad Visual Section",
             GroupScope::Visual,
             BTreeSet::from([project.start_section]),
         )
         .is_err());
+    assert!(project
+        .graph
+        .create_group(
+            "Bad Visual Master",
+            GroupScope::Visual,
+            BTreeSet::from([master]),
+        )
+        .is_err());
 
-    // 4. Multi-zone synthesized Kit supports >32 total members (up to 256), while capping Poly & each KitZoneSpec at 24.
+    // 4. Visual group supports >32 total members (up to 256), while capping Poly at 24.
     let mut all_kit_nodes = BTreeSet::new();
-    let mut kit_zones = Vec::new();
     for z in 0..8_u8 {
-        let mut z_nodes = BTreeSet::new();
         for m in 0..5_u8 {
             let nid = project
                 .graph
                 .insert_node(format!("Z{z}M{m}"), NodeBody::Vco(Default::default()))
                 .unwrap();
-            z_nodes.insert(nid);
             all_kit_nodes.insert(nid);
         }
-        kit_zones.push(KitZoneSpec::single_pad(format!("Pad {z}"), 36 + z, z_nodes));
     }
     assert_eq!(all_kit_nodes.len(), 40);
     assert!(project
         .graph
         .create_group(
             "TR-909 Synth Kit",
-            GroupScope::Kit { zones: kit_zones },
-            all_kit_nodes.clone(),
+            GroupScope::Visual,
+            all_kit_nodes.clone()
         )
         .is_ok());
 
     let twenty_five: BTreeSet<NodeId> = all_kit_nodes.iter().copied().take(25).collect();
     assert!(project
         .graph
-        .create_group(
-            "Oversized Poly",
-            GroupScope::poly_default(),
-            twenty_five.clone()
-        )
-        .is_err());
-    assert!(project
-        .graph
-        .create_group(
-            "Oversized Zone Kit",
-            GroupScope::Kit {
-                zones: vec![KitZoneSpec::single_pad("Big", 60, twenty_five.clone())],
-            },
-            twenty_five,
-        )
+        .create_group("Oversized Poly", GroupScope::poly_default(), twenty_five)
         .is_err());
 }
 

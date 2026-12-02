@@ -3,7 +3,7 @@
 
 use crate::graph::ids::{ParamId, WireId};
 use crate::graph::nodes::{BusRole, NodeBody, TransformOp};
-use crate::graph::wires::wire_param_specs;
+use crate::graph::wires::{event_wire_param_specs, wire_param_specs};
 use serde::{Deserialize, Serialize};
 
 /// Signal domain carried across a [`crate::graph::SmartWire`].
@@ -44,10 +44,15 @@ pub enum InPort {
     WireParam { wire: WireId, param: ParamId },
     /// Stereo audio input on processors and buses (multiple wires sum linearly).
     AudioIn,
+    /// Unified 1-wire `Events` input (`Split` demux input, and voice-chain heads `Vco`, `Sampler`,
+    /// `Env`, `Resonator`, `Noise` distributing Pitch + Gate/Trig across the voice chain).
+    Events,
     /// `1V/Oct` / semitone pitch input (`Vco`, `Sampler`, `Resonator`).
     PitchCv,
     /// Gate / strike onset input (`Env`, `Sampler`, `Resonator`).
     TrigIn,
+    /// Explicit cross-node voice choke trigger input (`Env`, `Sampler`, `Resonator`).
+    Choke,
     /// Audio-rate through-zero linear FM input (`Vco`).
     FmIn,
     /// Pulse-width modulation CV input (`Vco`).
@@ -64,7 +69,7 @@ pub enum InPort {
     HarmonyIn,
     /// Section transition roadmap input (`Section`).
     ScoreIn,
-    /// Root generator activation input (`Notes`, `Euclidean`, `Transform`, `Curve`, `Lfo`, `Env`).
+    /// Root generator activation input (`Notes`, `Euclidean`, `Transform`, `Split`, `Curve`, `Lfo`, `Env`).
     ScoreActivate,
 }
 
@@ -77,6 +82,8 @@ pub enum PortCoercion {
     EventsToPitchCv,
     /// `Events -> TrigIn`: note/trigger onset gate + velocity.
     EventsToTrigGate,
+    /// `Events -> Choke`: explicit voice-choke trigger stream.
+    EventsToChoke,
     /// `Events -> SidechainTrig`: rhythmic ducking trigger stream.
     EventsToSidechain,
     /// `Control -> Cv / PitchCv / PwCv / TrigIn`: scalar control driving synthesis CV/gate.
@@ -90,9 +97,13 @@ pub fn out_port_signal(body: &NodeBody, port: OutPort) -> Option<SignalKind> {
     match (body, port) {
         (NodeBody::Section(_), OutPort::Out | OutPort::Activate) => Some(SignalKind::Score),
         (_, OutPort::Activate) => None,
-        (NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_), OutPort::Out) => {
-            Some(SignalKind::Events)
-        }
+        (
+            NodeBody::Notes(_)
+            | NodeBody::Euclidean(_)
+            | NodeBody::Transform(_)
+            | NodeBody::Split(_),
+            OutPort::Out,
+        ) => Some(SignalKind::Events),
         (
             NodeBody::Curve(_) | NodeBody::Macro(_) | NodeBody::Env(_) | NodeBody::Lfo(_),
             OutPort::Out,
@@ -153,6 +164,7 @@ pub fn coerce_port(
                 NodeBody::Notes(_)
                 | NodeBody::Euclidean(_)
                 | NodeBody::Transform(_)
+                | NodeBody::Split(_)
                 | NodeBody::Curve(_)
                 | NodeBody::Lfo(_)
                 | NodeBody::Env(_),
@@ -169,15 +181,16 @@ pub fn coerce_port(
             .filter(|spec| spec.is_modulatable())
             .map(|_| PortCoercion::Identity(SignalKind::Control)),
 
-        // Control -> any modulatable WireParam on a Signal wire terminating at `target`
+        // Control -> any modulatable WireParam on a wire terminating at `target`
         // (target wire existence and endpoint ownership are verified by `ProjectGraph`).
         (SignalKind::Control, target, InPort::WireParam { param, .. })
             if !matches!(target, NodeBody::Notes(_) | NodeBody::Curve(_)) =>
         {
             wire_param_specs()
-                .get(usize::from(param.0))
-                .filter(|spec| spec.id == param && spec.is_modulatable())
-                .map(|_| PortCoercion::Identity(SignalKind::Control))
+                .iter()
+                .chain(event_wire_param_specs())
+                .any(|spec| spec.id == param && spec.is_modulatable())
+                .then_some(PortCoercion::Identity(SignalKind::Control))
         }
 
         // Control -> Section.HarmonyIn.
@@ -195,7 +208,19 @@ pub fn coerce_port(
             Some(PortCoercion::Identity(sig))
         }
 
-        // Events coercions onto synthesis, sampler, resonator, compressor & bus ports.
+        // Events -> Split.Events and 1-wire voice-head Events input.
+        (
+            SignalKind::Events,
+            NodeBody::Split(_)
+            | NodeBody::Vco(_)
+            | NodeBody::Sampler(_)
+            | NodeBody::Env(_)
+            | NodeBody::Resonator(_)
+            | NodeBody::Noise(_),
+            InPort::Events,
+        ) => Some(PortCoercion::Identity(SignalKind::Events)),
+
+        // Events coercions onto explicit cross-port synthesis, choke, compressor & bus ports.
         (
             SignalKind::Events,
             NodeBody::Vco(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_),
@@ -206,6 +231,11 @@ pub fn coerce_port(
             NodeBody::Env(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_),
             InPort::TrigIn,
         ) => Some(PortCoercion::EventsToTrigGate),
+        (
+            SignalKind::Events,
+            NodeBody::Env(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_),
+            InPort::Choke,
+        ) => Some(PortCoercion::EventsToChoke),
         (SignalKind::Events, NodeBody::Compressor(_) | NodeBody::Bus(_), InPort::SidechainTrig) => {
             Some(PortCoercion::EventsToSidechain)
         }

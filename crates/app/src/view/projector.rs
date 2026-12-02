@@ -282,7 +282,6 @@ fn build_cluster(
                 let title = group.map_or_else(|| format!("Group {gid}"), |g| g.name.clone());
                 let kind_label = match group.map(|g| &g.scope) {
                     Some(GroupScope::Poly { voices, .. }) => format!("Poly({voices}) Group"),
-                    Some(GroupScope::Kit { zones }) => format!("Kit({}z) Group", zones.len()),
                     Some(GroupScope::Visual) | None => "Visual Group".into(),
                 };
                 let muted = group.is_some_and(|g| {

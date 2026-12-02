@@ -45,11 +45,19 @@ pub(super) fn validate_wire_endpoints(
     }
 
     payload.validate()?;
+    let sig = out_port_signal(from_body, from.1);
     match (from.1, to.1, payload) {
         (OutPort::Out, InPort::ScoreIn, WirePayload::Score(_))
         | (OutPort::Activate, InPort::ScoreActivate, WirePayload::Activate) => Ok(()),
+        (OutPort::Out, port, WirePayload::Events(_))
+            if sig == Some(SignalKind::Events)
+                && !matches!(port, InPort::ScoreIn | InPort::ScoreActivate) =>
+        {
+            Ok(())
+        }
         (OutPort::Out, port, WirePayload::Signal { .. })
-            if !matches!(port, InPort::ScoreIn | InPort::ScoreActivate) =>
+            if !matches!(from_body, NodeBody::Split(_))
+                && !matches!(port, InPort::ScoreIn | InPort::ScoreActivate) =>
         {
             Ok(())
         }
@@ -318,9 +326,9 @@ impl ProjectGraph {
         check_dag(
             &self.nodes,
             &self.wires,
-            |n| matches!(n.body, NodeBody::Transform(_)),
-            |w| matches!(w.to.1, InPort::MainIn | InPort::SideIn),
-            "Events Transform",
+            |n| matches!(n.body, NodeBody::Transform(_) | NodeBody::Split(_)),
+            |w| matches!(w.to.1, InPort::MainIn | InPort::SideIn | InPort::Events),
+            "Events Transform/Split",
         )?;
         check_dag(
             &self.nodes,

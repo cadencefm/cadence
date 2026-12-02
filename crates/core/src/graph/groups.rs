@@ -1,8 +1,7 @@
-//! Transparent [`Group`] containers (`Visual`, `Poly`, `Kit`), drum/multisample
-//! [`KitZoneSpec`] routing, curated group `macro_pins`, and folded-cluster endpoint proxying.
+//! Transparent [`Group`] containers strictly scoped to two orthogonal roles (`Visual`, `Poly`),
+//! curated group `macro_pins`, and folded-cluster endpoint proxying.
 
 use crate::graph::ids::{GroupId, NodeId, ParamId, SafeTag};
-use crate::graph::nodes::validate_printable_name;
 use crate::graph::project::ProjectGraph;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -13,95 +12,22 @@ pub const MAX_ZONE_MEMBERS: usize = crate::rack::MAX_ZONE_MEMBERS;
 pub const MAX_MODULES_PER_ZONE: usize = MAX_ZONE_MEMBERS;
 pub const MAX_MACRO_PINS: usize = 16;
 pub const MAX_POLY_VOICES_PER_GROUP: u8 = 32;
-pub const MAX_KIT_ZONES: usize = 32;
-pub const MAX_CHOKE_GROUPS: u8 = 8;
-
-fn default_one() -> f32 {
-    1.0
-}
-
-/// Key/velocity split zone with optional choke group inside a [`GroupScope::Kit`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KitZoneSpec {
-    pub name: String,
-    pub low_midi: u8,
-    pub high_midi: u8,
-    pub root_midi: u8,
-    #[serde(default)]
-    pub low_vel: f32,
-    #[serde(default = "default_one")]
-    pub high_vel: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub choke_group: Option<u8>,
-    /// Subset of parent `Group.members` forming this zone's voice sub-patch.
-    #[serde(default)]
-    pub nodes: BTreeSet<NodeId>,
-}
-
-impl KitZoneSpec {
-    pub fn single_pad(name: impl Into<String>, midi: u8, nodes: BTreeSet<NodeId>) -> Self {
-        let m = midi.min(127);
-        Self {
-            name: name.into(),
-            low_midi: m,
-            high_midi: m,
-            root_midi: m,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            choke_group: None,
-            nodes,
-        }
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        validate_printable_name(&self.name, 32, "Kit zone")?;
-        ensure!(
-            self.nodes.len() <= MAX_MODULES_PER_ZONE,
-            "Kit zone '{}' exceeds {MAX_MODULES_PER_ZONE} modules (got {})",
-            self.name,
-            self.nodes.len()
-        );
-        ensure!(
-            self.low_midi <= self.high_midi && self.high_midi <= 127 && self.root_midi <= 127,
-            "Kit zone MIDI bounds must satisfy 0 <= low_midi <= high_midi <= 127 and root_midi <= 127"
-        );
-        ensure!(
-            self.low_vel.is_finite()
-                && self.high_vel.is_finite()
-                && 0.0 <= self.low_vel
-                && self.low_vel <= self.high_vel
-                && self.high_vel <= 1.0,
-            "Kit zone velocity bounds must satisfy 0.0 <= low_vel <= high_vel <= 1.0"
-        );
-        if let Some(cg) = self.choke_group {
-            ensure!(
-                (1..=MAX_CHOKE_GROUPS).contains(&cg),
-                "Kit zone choke_group must be 1..={MAX_CHOKE_GROUPS}, got {cg}"
-            );
-        }
-        Ok(())
-    }
-}
+pub const MAX_CHOKE_GROUPS: u8 = crate::rack::MAX_CHOKE_GROUPS;
 
 /// Execution and voice-allocation semantics for a transparent [`Group`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupScope {
-    /// Organizational sub-graph folder; members execute as continuous stream nodes.
+    /// Pure transparent visual folding + curated `macro_pins`.
+    /// Any non-`Master`, non-`Section` node may belong (including `Split`, `Bus`, `Transform`, `Macro`, `Notes`, DSP).
     Visual,
-    /// Voice-cloned polyphonic synthesis patch (`1..=32` voices, legato, portamento glide).
+    /// Polyphonic voice-cloned synthesis slice (`1..=32` voices, legato, portamento glide).
     Poly {
         voices: u8,
         #[serde(default)]
         legato: bool,
         #[serde(default)]
         glide_ms: f32,
-    },
-    /// Key/velocity zone router with choke groups (`1..=8`) for drum kits and multisamplers.
-    Kit {
-        #[serde(default)]
-        zones: Vec<KitZoneSpec>,
     },
 }
 
@@ -117,7 +43,7 @@ impl GroupScope {
     #[inline]
     pub const fn max_members(&self) -> usize {
         match self {
-            Self::Visual | Self::Kit { .. } => MAX_GROUP_MEMBERS,
+            Self::Visual => MAX_GROUP_MEMBERS,
             Self::Poly { .. } => MAX_MODULES_PER_ZONE,
         }
     }
@@ -129,12 +55,6 @@ impl GroupScope {
             "Group exceeds maximum of {cap} members (got {})",
             members.len()
         );
-        if let Self::Kit { zones } = self {
-            ensure!(
-                zones.iter().all(|z| z.nodes.is_subset(members)),
-                "Kit zone references nodes outside group members"
-            );
-        }
         Ok(())
     }
 
@@ -152,16 +72,6 @@ impl GroupScope {
                     glide_ms.is_finite() && (0.0..=2_000.0).contains(glide_ms),
                     "Poly group glide_ms must be finite and within 0.0..=2000.0"
                 );
-                Ok(())
-            }
-            Self::Kit { zones } => {
-                ensure!(
-                    zones.len() <= MAX_KIT_ZONES,
-                    "Kit group exceeds {MAX_KIT_ZONES} zones"
-                );
-                for zone in zones {
-                    zone.validate()?;
-                }
                 Ok(())
             }
         }

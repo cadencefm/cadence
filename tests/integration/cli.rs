@@ -9,9 +9,9 @@ use cadence_core::{
     bundle::{export_bundle, load_bundle},
     eval::compile_group_audition_score,
     graph::{
-        load_preset, load_project, save_preset, save_project, GroupScope, InPort, KitZoneSpec,
-        NodeBody, NoteSpan, NotesSpec, OutPort, PitchSpec, Project, SubgraphPreset, WirePayload,
-        SUBGRAPH_PRESET_VERSION,
+        load_preset, load_project, save_preset, save_project, BusSpec, EventRoute, GroupScope,
+        InPort, NodeBody, NoteSpan, NotesSpec, OutPort, PitchSpec, Project, SplitSpec,
+        SubgraphPreset, WirePayload, SUBGRAPH_PRESET_VERSION,
     },
     rack::{drum_midi, EnvModule, SamplerModule, VcaModule, VcoModule, Waveform},
     sampler::SampleLibrary,
@@ -155,7 +155,16 @@ fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
 
     let mut kit_src = Project::new("Synthetic Source Kit");
     let mut all_members = std::collections::BTreeSet::new();
-    let mut src_zones = Vec::new();
+    let split = kit_src
+        .graph
+        .insert_node("Kit Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
+    let kit_bus = kit_src
+        .graph
+        .insert_node("Kit Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
+    all_members.insert(split);
+    all_members.insert(kit_bus);
     let specs = [
         ("BD", drum_midi::BD, None, Waveform::Sine, 60.0),
         ("SD", drum_midi::SD, None, Waveform::Triangle, 120.0),
@@ -198,6 +207,17 @@ fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
         kit_src
             .graph
             .connect_wire(
+                (split, OutPort::Out),
+                (vco, InPort::Events),
+                WirePayload::Events(EventRoute {
+                    choke_group,
+                    ..EventRoute::single_pad(midi)
+                }),
+            )
+            .unwrap();
+        kit_src
+            .graph
+            .connect_wire(
                 (vco, OutPort::Out),
                 (vca, InPort::AudioIn),
                 WirePayload::signal_default(),
@@ -211,27 +231,29 @@ fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
                 WirePayload::signal_default(),
             )
             .unwrap();
-        let znodes = std::collections::BTreeSet::from([vco, env, vca]);
-        all_members.extend(znodes.iter().copied());
-        let mut z = KitZoneSpec::single_pad(name, midi, znodes);
-        z.choke_group = choke_group;
-        src_zones.push(z);
+        kit_src
+            .graph
+            .connect_wire(
+                (vca, OutPort::Out),
+                (kit_bus, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        all_members.extend([vco, env, vca]);
     }
     kit_src
         .graph
-        .create_group(
-            "Source Synth Kit",
-            GroupScope::Kit { zones: src_zones },
-            all_members.clone(),
-        )
+        .create_group("Source Synth Kit", GroupScope::Visual, all_members.clone())
         .unwrap();
-    let src_preset = SubgraphPreset::extract(
+    let mut src_preset = SubgraphPreset::extract(
         &kit_src.graph,
         "Source Synth Kit",
         Some("kits".into()),
         &all_members,
     )
     .unwrap();
+    src_preset.entry_port = Some((split, InPort::Events));
+    src_preset.exit_port = Some((kit_bus, OutPort::Out));
     save_preset(&source_kit, &src_preset).unwrap();
 
     let out = cadence_bin()
@@ -257,7 +279,8 @@ fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Baked `GroupScope::Kit` SubgraphPreset validates, carries relative sample paths, and compiles audition!
+    // Baked open-modular `Split` + `Kit Bus` `Visual` SubgraphPreset validates, carries relative
+    // sample paths, preserves hat choke routes, and compiles audition cleanly.
     let baked = load_preset(&kit_preset_out).expect("load baked kit SubgraphPreset");
     assert_eq!(baked.version, SUBGRAPH_PRESET_VERSION);
     assert_eq!(baked.name, "Custom Baked Kit");
@@ -268,18 +291,45 @@ fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
     let ins = proj.graph.insert_preset(&baked).unwrap();
     let kit_gid = *ins.group_map.values().next().expect("kit group");
     let grp = proj.graph.group(kit_gid).unwrap();
-    let GroupScope::Kit { zones } = &grp.scope else {
-        panic!("expected GroupScope::Kit on baked preset");
-    };
-    assert!(zones.len() >= 8, "expected >= 8 baked drum zones");
+    assert_eq!(
+        grp.scope,
+        GroupScope::Visual,
+        "baked kit preset must wrap Split + pads + Kit Bus in GroupScope::Visual"
+    );
+    let baked_split = grp
+        .members
+        .iter()
+        .copied()
+        .find(|&nid| {
+            matches!(
+                proj.graph.node(nid).map(|n| &n.body),
+                Some(NodeBody::Split(_))
+            )
+        })
+        .expect("baked kit must contain a Split node");
+    let split_routes: Vec<EventRoute> = proj
+        .graph
+        .wires()
+        .values()
+        .filter(|w| w.from == (baked_split, OutPort::Out))
+        .filter_map(|w| match w.payload {
+            WirePayload::Events(route) => Some(route),
+            _ => None,
+        })
+        .collect();
     assert!(
-        zones.iter().any(
-            |z| matches!(z.low_midi, drum_midi::CH | drum_midi::OH) && z.choke_group == Some(1)
+        split_routes.len() >= 8,
+        "expected >= 8 baked drum Split routes, got {}",
+        split_routes.len()
+    );
+    assert!(
+        split_routes.iter().any(
+            |r| matches!(r.low_midi, drum_midi::CH | drum_midi::OH) && r.choke_group == Some(1)
         ),
-        "baked kit must preserve hat choke_group=Some(1)"
+        "baked kit must preserve hat choke_group=Some(1) on Split EventRoute wires"
     );
 
-    for (&nid, n) in proj.graph.nodes().clone().iter() {
+    for n in proj.graph.nodes().values() {
         if let NodeBody::Sampler(smp) = &n.body {
             let loc = smp.path.as_deref().expect("baked sampler path");
             assert!(
@@ -287,16 +337,17 @@ fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
                 "baked kit sampler locator must be portable/relative: {loc}"
             );
         }
-        if matches!(n.body, NodeBody::Vca(_)) {
-            proj.graph
-                .connect_wire(
-                    (nid, OutPort::Out),
-                    (master, InPort::AudioIn),
-                    WirePayload::signal_default(),
-                )
-                .unwrap();
-        }
     }
+    let exit = ins
+        .exit_port
+        .expect("baked kit must expose Kit Bus exit_port");
+    proj.graph
+        .connect_wire(
+            exit,
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
 
     let mut lib = SampleLibrary::from_roots(&[], Some(&kit_preset_out));
     let sample_rep = load_graph_samples(&proj, &mut lib);

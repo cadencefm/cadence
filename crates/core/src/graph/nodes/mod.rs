@@ -7,6 +7,7 @@ pub mod dsp;
 pub mod effects;
 pub mod generators;
 pub mod section;
+pub mod split;
 pub mod transforms;
 
 pub use curves::{CurveClock, CurveDomain, CurvePoint, CurveSpec, MacroSpec, SegmentShape};
@@ -19,6 +20,7 @@ pub use generators::{
 pub use section::{
     ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, MAX_BARS, MAX_SECTION_INHERITANCE_DEPTH,
 };
+pub use split::SplitSpec;
 pub use transforms::{ArpMode, TransformOp, TransposeMode};
 
 use crate::graph::ids::{GroupId, NodeId, ParamId};
@@ -173,6 +175,7 @@ pub enum NodeBody {
     Curve(CurveSpec),
     Macro(MacroSpec),
     Transform(TransformOp),
+    Split(SplitSpec),
     Vco(VcoModule),
     Sampler(SamplerModule),
     Noise(NoiseModule),
@@ -203,6 +206,7 @@ macro_rules! dispatch_node_body {
             NodeBody::Curve($inner) => $expr,
             NodeBody::Macro($inner) => $expr,
             NodeBody::Transform($inner) => $expr,
+            NodeBody::Split($inner) => $expr,
             NodeBody::Vco($inner) => $expr,
             NodeBody::Sampler($inner) => $expr,
             NodeBody::Noise($inner) => $expr,

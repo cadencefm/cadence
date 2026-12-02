@@ -260,11 +260,13 @@ pub fn infer_best_connection(
     let sig = out_port_signal(src_body, src.1).context("Source node has no output signal")?;
     let candidates: &[InPort] = match sig {
         SignalKind::Events => &[
+            InPort::Events,
             InPort::MainIn,
             InPort::PitchCv,
             InPort::TrigIn,
             InPort::SidechainTrig,
             InPort::SideIn,
+            InPort::Choke,
         ],
         SignalKind::Audio => &[InPort::AudioIn, InPort::FmIn, InPort::Cv, InPort::PitchCv],
         SignalKind::Control => &[
@@ -297,7 +299,12 @@ pub fn infer_best_connection(
 
     for &cand in candidates {
         if can_connect(src_body, src.1, dst_body, cand) {
-            return Ok((src, cand, WirePayload::signal_default()));
+            let payload = if matches!(src_body, NodeBody::Split(_)) {
+                WirePayload::events_default()
+            } else {
+                WirePayload::signal_default()
+            };
+            return Ok((src, cand, payload));
         }
     }
 

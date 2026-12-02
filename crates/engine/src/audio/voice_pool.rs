@@ -78,6 +78,7 @@ pub(super) struct TriggerRequest<'a> {
     pub(super) slide: bool,
     pub(super) continuous_gate: bool,
     pub(super) poly_cap: Option<u8>,
+    pub(super) target_zone_id: u16,
 }
 
 /// Live Jam Key note payload targeting a resolved instrument track.
@@ -566,15 +567,33 @@ impl VoicePool {
         index
     }
 
-    /// Choke all active voices on `track_id` whose `choke_group` bit is set in `choke_mask`.
-    fn choke_active(&mut self, track_id: u64, choke_mask: u16, sample_rate: f64) {
+    /// Choke all previously sounding active voices (`age > 0`) in `choke_scope_id`
+    /// whose `choke_group` bit is set in `choke_mask`, supporting cross-instrument
+    /// choke scopes (e.g. a `Split` pad routed to its own downstream FX channel).
+    fn choke_active(&mut self, choke_scope_id: u64, choke_mask: u16, sample_rate: f64) {
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let voice = &mut self.voices[slot_u16 as usize];
             if voice.active
-                && voice.track_id == track_id
+                && voice.age > 0
+                && voice.choke_scope_id == choke_scope_id
                 && voice.choke_group > 0
                 && voice.choke_group < 16
                 && (choke_mask & (1u16 << voice.choke_group)) != 0
+            {
+                voice.choke(sample_rate);
+            }
+        }
+    }
+
+    /// Choke all active voices targeting `(track_id, target_zone_id)` for explicit
+    /// `InPort::Choke` (`PortMask::ChokeOnly`) wires.
+    fn choke_target_zone(&mut self, track_id: u64, target_zone_id: u16, sample_rate: f64) {
+        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+            let voice = &mut self.voices[slot_u16 as usize];
+            if voice.active
+                && voice.track != PREVIEW_TRACK
+                && voice.track_id == track_id
+                && (target_zone_id == 0 || voice.zone_id == target_zone_id)
             {
                 voice.choke(sample_rate);
             }
@@ -635,6 +654,7 @@ impl VoicePool {
         voice.zone_locks = 0;
         voice.live_key = None;
         voice.choke_group = 0;
+        voice.choke_scope_id = 0;
         voice.age = 0;
         voice.gate = gate;
         self.track_active_slot(slot);
@@ -806,6 +826,7 @@ impl VoicePool {
                 slide: false,
                 continuous_gate: false,
                 poly_cap: None,
+                target_zone_id: 0,
             },
         );
     }
@@ -872,6 +893,7 @@ impl VoicePool {
                     slide: false,
                     continuous_gate: false,
                     poly_cap: None,
+                    target_zone_id: 0,
                 },
             );
         }
@@ -889,8 +911,20 @@ impl VoicePool {
         let inst_index = usize::from(event.inst_idx);
         let port_mask = event.port_mask();
         let slide = event.slide();
+        if port_mask == PortMask::ChokeOnly {
+            if let Some(inst) = ctx.project.instruments.get(inst_index) {
+                self.choke_target_zone(inst.id, event.target_zone_id, ctx.sample_rate);
+            }
+            return;
+        }
         if port_mask == PortMask::PitchOnly {
-            self.apply_pitch_only_on_track(ctx, inst_index, event.midi, slide);
+            self.apply_pitch_only_on_track(
+                ctx,
+                inst_index,
+                event.target_zone_id,
+                event.midi,
+                slide,
+            );
             return;
         }
         let continuous_gate = event.continuous_gate();
@@ -911,6 +945,7 @@ impl VoicePool {
                 slide,
                 continuous_gate,
                 poly_cap,
+                target_zone_id: event.target_zone_id,
             },
         );
         for (idx, tone) in event.chord_tones().iter().enumerate() {
@@ -932,6 +967,7 @@ impl VoicePool {
                     slide,
                     continuous_gate,
                     poly_cap,
+                    target_zone_id: event.target_zone_id,
                 },
             );
         }
@@ -944,6 +980,7 @@ impl VoicePool {
         &mut self,
         ctx: &ZoneTriggerCtx<'_>,
         inst_index: usize,
+        target_zone_id: u16,
         midi: u8,
         slide: bool,
     ) {
@@ -953,22 +990,31 @@ impl VoicePool {
         let track_id = inst.id;
         let pitch = f64::from(midi.min(127));
         for zone in &inst.rack.zones {
-            if midi >= zone.low_midi && midi <= zone.high_midi {
+            let zone_hit = if target_zone_id != 0 {
+                zone.id == target_zone_id
+            } else {
+                midi >= zone.low_midi && midi <= zone.high_midi
+            };
+            if zone_hit {
                 self.record_mono_pitch(track_id, zone.id, pitch);
             }
         }
         let glide_override = slide.then_some(55.0_f32);
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let voice = &mut self.voices[usize::from(slot_u16)];
-            if voice.active && voice.track != PREVIEW_TRACK && voice.track_id == track_id {
+            if voice.active
+                && voice.track != PREVIEW_TRACK
+                && voice.track_id == track_id
+                && (target_zone_id == 0 || voice.zone_id == target_zone_id)
+            {
                 voice.modular.set_pitch_only(midi, glide_override);
             }
         }
     }
 
-    /// Unified zero-allocation Rack trigger dispatching across all matching zones,
-    /// applying choke groups first so simultaneous layered zones never choke each
-    /// other, then spawning or mono-retargeting each layer.
+    /// Unified zero-allocation Rack trigger dispatching across all matching zones (or a direct
+    /// `target_zone_id`), applying `(choke_scope_id, choke_group)` chokes first so simultaneous
+    /// layered zones never choke each other, then spawning or mono-retargeting each layer.
     pub(super) fn trigger_on_track(&mut self, ctx: &ZoneTriggerCtx<'_>, req: &TriggerRequest<'_>) {
         let Some(inst) = ctx.project.instruments.get(req.inst_index) else {
             return;
@@ -978,14 +1024,47 @@ impl VoicePool {
 
         let mut matched = [0usize; MAX_MATCHED_ZONES];
         let mut match_count = 0usize;
-        let mut choke_mask: u16 = 0;
-        for (z_idx, zone) in inst.rack.zones.iter().enumerate() {
-            if zone.matches(req.midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
-                matched[match_count] = z_idx;
-                match_count += 1;
+        let mut choke_scopes = [(0_u64, 0_u16); MAX_MATCHED_ZONES];
+        let mut choke_scope_count = 0usize;
+
+        let mut push_choke = |scope: u64, group: u8| {
+            if group == 0 || group >= 16 {
+                return;
+            }
+            let bit = 1u16 << group;
+            for entry in &mut choke_scopes[..choke_scope_count] {
+                if entry.0 == scope {
+                    entry.1 |= bit;
+                    return;
+                }
+            }
+            if choke_scope_count < MAX_MATCHED_ZONES {
+                choke_scopes[choke_scope_count] = (scope, bit);
+                choke_scope_count += 1;
+            }
+        };
+
+        if req.target_zone_id != 0 {
+            if let Some((z_idx, zone)) = inst
+                .rack
+                .zones
+                .iter()
+                .enumerate()
+                .find(|(_, z)| z.id == req.target_zone_id)
+            {
+                matched[0] = z_idx;
+                match_count = 1;
                 if let Some(g) = zone.choke_group {
-                    if g > 0 && g < 16 {
-                        choke_mask |= 1u16 << g;
+                    push_choke(zone.choke_scope_id.unwrap_or(track_id), g);
+                }
+            }
+        } else {
+            for (z_idx, zone) in inst.rack.zones.iter().enumerate() {
+                if zone.matches(req.midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
+                    matched[match_count] = z_idx;
+                    match_count += 1;
+                    if let Some(g) = zone.choke_group {
+                        push_choke(zone.choke_scope_id.unwrap_or(track_id), g);
                     }
                 }
             }
@@ -994,8 +1073,10 @@ impl VoicePool {
             return;
         }
 
-        if choke_mask != 0 {
-            self.choke_active(track_id, choke_mask, ctx.sample_rate);
+        for &(scope_id, mask) in &choke_scopes[..choke_scope_count] {
+            if mask != 0 {
+                self.choke_active(scope_id, mask, ctx.sample_rate);
+            }
         }
 
         for (layer_idx, &zone_idx) in matched[..match_count].iter().enumerate() {
@@ -1035,6 +1116,7 @@ impl VoicePool {
         let track_id = inst.id;
         let zone_id = zone.id;
         let zone_choke = zone.choke_group.unwrap_or(0);
+        let zone_choke_scope = zone.choke_scope_id.unwrap_or(track_id);
         let raw_vel = sanitize_sample(req.velocity).clamp(0.0, 1.0);
         let auto_pos = req.mod_pos.map(|p| automation_position(ctx.project, p));
 
@@ -1201,6 +1283,7 @@ impl VoicePool {
         voice.zone_pan = zone_state.pan;
         voice.live_key = req.live_key;
         voice.choke_group = zone_choke;
+        voice.choke_scope_id = zone_choke_scope;
         voice.age = 0;
         voice.gate = gate_frames.unwrap_or(u32::MAX);
 

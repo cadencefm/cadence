@@ -1,4 +1,5 @@
-//! Portable mixer/device definitions. No UI, filesystem, or audio backend dependencies.
+//! Compiled backend IR for mixer channels, buses, sidechain ducks, and studio insert
+//! effect devices targeted by [`crate::eval`]. Authoring lives solely in [`crate::graph`].
 
 mod channel;
 mod effect_params;

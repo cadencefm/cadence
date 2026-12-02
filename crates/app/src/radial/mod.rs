@@ -419,24 +419,6 @@ impl RadialSession {
             return RadialStepOutcome::ExpandFlashTwoHop;
         }
 
-        // In `GroupMenu` (pure Action ring, zero Sculpt petals), accept chord `z -> k` alongside `[t]` SafeTag!
-        if self.kind == RadialKind::GroupMenu && key.plain_char() == Some('k') {
-            if let Some(idx) = self.petals.iter().position(|p| {
-                matches!(
-                    p.role,
-                    PetalRole::Action(RadialEffect::GroupWrap {
-                        scope: GroupScope::Kit { .. },
-                        ..
-                    })
-                )
-            }) {
-                self.selected = idx;
-                if let PetalRole::Action(eff) = &self.petals[idx].role {
-                    return RadialStepOutcome::ExecuteAction(eff.clone());
-                }
-            }
-        }
-
         let len = self.petals.len();
         match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
             (KeyCode::Char('h'), _) | (KeyCode::Left, false) => {

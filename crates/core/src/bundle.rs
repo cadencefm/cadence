@@ -248,7 +248,7 @@ pub fn load_bundle(bundle_path: &Path) -> Result<(Project, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{GroupScope, KitZoneSpec};
+    use crate::graph::{EventRoute, GroupScope, InPort, OutPort, SplitSpec, WirePayload};
     use crate::rack::SamplerModule;
 
     fn insert_sampler(project: &mut Project, name: &str, path: &str) -> NodeId {
@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn bundle_supports_kit_group_hints_deduplication_and_partial_missing() {
+    fn bundle_supports_split_kit_hints_deduplication_and_partial_missing() {
         let src_dir = tempfile::tempdir().unwrap();
         let hat_wav = src_dir.path().join("hat.wav");
         std::fs::write(&hat_wav, b"RIFF_HAT_WAVE").unwrap();
@@ -308,6 +308,10 @@ mod tests {
         std::fs::write(&snare_hint, b"RIFF_SNARE_WAVE").unwrap();
 
         let mut project = Project::new("Kit Bundle");
+        let split = project
+            .graph
+            .insert_node("Kit Split", NodeBody::Split(SplitSpec::default()))
+            .unwrap();
         let ch = insert_sampler(&mut project, "CH", "./hat.wav");
         let oh = insert_sampler(&mut project, "OH", "./../".to_string().as_str());
         if let Some(NodeBody::Sampler(s)) = project.graph.node_mut(oh).map(|n| &mut n.body) {
@@ -316,16 +320,25 @@ mod tests {
         let sd = insert_sampler(&mut project, "SD", "unresolvable_label.wav");
         let ghost = insert_sampler(&mut project, "Ghost", "./missing.wav");
 
-        let members = BTreeSet::from([ch, oh, sd, ghost]);
-        let zones = vec![
-            KitZoneSpec::single_pad("CH", 42, BTreeSet::from([ch])),
-            KitZoneSpec::single_pad("OH", 46, BTreeSet::from([oh])),
-            KitZoneSpec::single_pad("SD", 38, BTreeSet::from([sd])),
-            KitZoneSpec::single_pad("Ghost", 39, BTreeSet::from([ghost])),
-        ];
+        for (pad, midi, choke) in [
+            (ch, 42, Some(1)),
+            (oh, 46, Some(1)),
+            (sd, 38, None),
+            (ghost, 39, None),
+        ] {
+            project
+                .graph
+                .connect_wire(
+                    (split, OutPort::Out),
+                    (pad, InPort::Events),
+                    WirePayload::Events(EventRoute::single_pad(midi).with_choke_group(choke)),
+                )
+                .unwrap();
+        }
+        let members = BTreeSet::from([split, ch, oh, sd, ghost]);
         project
             .graph
-            .create_group("Kit", GroupScope::Kit { zones }, members)
+            .create_group("Kit", GroupScope::Visual, members)
             .unwrap();
 
         let mut hints = BTreeMap::new();

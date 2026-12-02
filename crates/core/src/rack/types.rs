@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 pub const MAX_ZONES: usize = 32;
 pub const MAX_CHOKE_GROUPS: u8 = 8;
-/// Maximum user-authored modular nodes in a single [`RackZone`] or [`crate::graph::KitZoneSpec`].
+/// Maximum user-authored modular nodes in a single [`RackZone`] or `Poly` voice group.
 pub const MAX_ZONE_MEMBERS: usize = 24;
 /// Maximum modules in a lowered [`RackZone`] (`MAX_ZONE_MEMBERS` user modules + 1 synthetic `Out`).
 pub const MAX_MODULES_PER_ZONE: usize = MAX_ZONE_MEMBERS + 1;
@@ -193,22 +193,7 @@ crate::define_choice_enum! {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdatePolicy {
-    Continuous,
-    OnTrigger,
-    Structural,
-}
-
-impl UpdatePolicy {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Continuous => "LIVE",
-            Self::OnTrigger => "TRIG",
-            Self::Structural => "VOICE",
-        }
-    }
-}
+pub use crate::graph::UpdatePolicy;
 
 crate::define_choice_enum! {
     /// Input port on a Eurorack [`RackModule`].
@@ -390,6 +375,10 @@ pub struct RackZone {
     pub pan: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choke_group: Option<u8>,
+    /// Optional cross-instrument choke scope ID (populated from the upstream `Split` `NodeId`).
+    /// When `None`, choking scopes locally to the owning instrument track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choke_scope_id: Option<u64>,
     #[serde(default)]
     pub voice: VoiceSettings,
     pub modules: Vec<RackModule>,
@@ -416,6 +405,7 @@ impl RackZone {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),

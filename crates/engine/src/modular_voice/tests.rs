@@ -83,6 +83,7 @@ fn build_zone(modules: Vec<RackModule>, cables: Vec<PatchCable>) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        choke_scope_id: None,
         voice: VoiceSettings::default(),
         modules,
         cables,

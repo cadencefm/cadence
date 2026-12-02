@@ -1,25 +1,30 @@
-//! Synthesis subgraph partitioning and lowering into `ScoreInstrument`s (`GroupScope::Poly`,
-//! `GroupScope::Kit`, and continuous/cross-port monophonic modular rigs).
+//! Synthesis subgraph partitioning, transparent `Split` pad auto-packing, and lowering into
+//! `ScoreInstrument`s (`GroupScope::Poly`, auto-packed multi-zone `Split` kits/multisamplers,
+//! and continuous/cross-port modular rigs).
 
 pub(crate) use super::compile_zone::{
     alloc_id, count_audio, resolve_cloned_body, sanitize_channel_name, scale_wire_to_cable_amount,
 };
-use super::compile_zone::{
-    build_kit_zone, build_rack_zone, filter_modular_members, infer_zone_root_midi,
-};
+use super::compile_zone::{build_rack_zone, filter_modular_members, infer_zone_root_midi};
 use super::control::ControlEvalCtx;
-use crate::graph::{GroupId, GroupScope, InPort, NodeBody, NodeId, ProjectGraph, WireId};
+use super::events::MAX_EVENT_DAG_DEPTH;
+use crate::graph::{
+    BusRole, EventRoute, GroupId, GroupScope, InPort, NodeBody, NodeId, OutPort, ProjectGraph,
+    WireId, WirePayload, MAX_ZONE_MEMBERS,
+};
 use crate::mixer::{Channel, ChannelKind, ChannelRef, LiveFlags, MAX_AUDIO_CHANNELS};
 use crate::rack::{
     compile_zone_graph, InPort as RackInPort, ModuleKindTag, RackPatch, VoiceMode, VoiceSettings,
+    MAX_ZONES,
 };
 use crate::score::{ScoreInstrument, MAX_INSTRUMENTS};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(crate) const GROUP_INST_ID_BIT: u64 = 1_u64 << 30;
+const PACKED_SPLIT_INST_ID_BIT: u64 = 1_u64 << 29;
 
-/// One lowered synthesis/sampler voice group or continuous/cross-port monophonic rig.
+/// One lowered synthesis/sampler voice group, auto-packed `Split` kit/multisampler, or continuous rig.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledVoiceGroup {
     pub inst_idx: u8,
@@ -182,6 +187,161 @@ pub(crate) fn partition_continuous_rigs(
     comps
 }
 
+/// Inspect incoming `Split` `WirePayload::Events` wires landing on `members`.
+/// Returns `Some((split_id, route))` when all direct `Split` wires feeding `members`
+/// come from one `Split` node with a consistent `EventRoute`.
+fn find_direct_split_route(
+    graph: &ProjectGraph,
+    members: &BTreeSet<NodeId>,
+) -> Option<(NodeId, EventRoute)> {
+    let mut found: Option<(NodeId, EventRoute)> = None;
+    for w in graph.wires().values() {
+        if w.muted
+            || !members.contains(&w.to.0)
+            || !matches!(w.to.1, InPort::Events | InPort::PitchCv | InPort::TrigIn)
+        {
+            continue;
+        }
+        let Some(src) = graph.node(w.from.0) else {
+            continue;
+        };
+        if !matches!(src.body, NodeBody::Split(_)) {
+            continue;
+        }
+        let WirePayload::Events(route) = w.payload else {
+            continue;
+        };
+        match found {
+            None => found = Some((w.from.0, route)),
+            Some((prev_sid, prev_route)) if prev_sid == w.from.0 && prev_route == route => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+/// Trace upstream from `members` through `Split` and `Transform` nodes to resolve any
+/// `(choke_scope_id, choke_group)` assigned by an upstream `Split` `EventRoute`.
+fn find_upstream_split_choke(
+    graph: &ProjectGraph,
+    members: &BTreeSet<NodeId>,
+) -> Option<(u64, u8)> {
+    if let Some((split_id, route)) = find_direct_split_route(graph, members) {
+        if let Some(cg) = route.choke_group {
+            return Some((split_id.get(), cg));
+        }
+    }
+    let mut stack: Vec<(NodeId, usize)> = Vec::new();
+    let mut visited = BTreeSet::new();
+    for w in graph.wires().values() {
+        if w.muted
+            || !members.contains(&w.to.0)
+            || !matches!(w.to.1, InPort::Events | InPort::PitchCv | InPort::TrigIn)
+        {
+            continue;
+        }
+        if let WirePayload::Events(route) = w.payload {
+            if let Some(cg) = route.choke_group {
+                if graph
+                    .node(w.from.0)
+                    .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
+                {
+                    return Some((w.from.0.get(), cg));
+                }
+            }
+        }
+        if visited.insert(w.from.0) {
+            stack.push((w.from.0, 1));
+        }
+    }
+    while let Some((cur, depth)) = stack.pop() {
+        if depth >= MAX_EVENT_DAG_DEPTH {
+            continue;
+        }
+        let Some(node) = graph.node(cur) else {
+            continue;
+        };
+        if !matches!(node.body, NodeBody::Transform(_) | NodeBody::Split(_)) {
+            continue;
+        }
+        for w in graph.wires().values() {
+            if w.muted
+                || w.to.0 != cur
+                || !matches!(w.to.1, InPort::MainIn | InPort::SideIn | InPort::Events)
+            {
+                continue;
+            }
+            if let WirePayload::Events(route) = w.payload {
+                if let Some(cg) = route.choke_group {
+                    if graph
+                        .node(w.from.0)
+                        .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
+                    {
+                        return Some((w.from.0.get(), cg));
+                    }
+                }
+            }
+            if visited.insert(w.from.0) {
+                stack.push((w.from.0, depth + 1));
+            }
+        }
+    }
+    None
+}
+
+/// If `members` has exactly one outgoing non-muted audio wire terminating directly on a
+/// non-`Return` `Bus` (no divergent studio FX inserts, return sends, or parallel taps),
+/// return that destination `Bus` `NodeId`.
+fn find_single_converging_bus(graph: &ProjectGraph, members: &BTreeSet<NodeId>) -> Option<NodeId> {
+    let mut dst_bus: Option<NodeId> = None;
+    for w in graph.wires().values() {
+        if w.muted || !members.contains(&w.from.0) || members.contains(&w.to.0) {
+            continue;
+        }
+        if w.from.1 != OutPort::Out {
+            continue;
+        }
+        if w.to.1 == InPort::AudioIn {
+            let dst = graph.node(w.to.0)?;
+            match &dst.body {
+                NodeBody::Bus(b) if b.role != BusRole::Return => {
+                    if let Some(prev) = dst_bus {
+                        if prev != w.to.0 {
+                            return None;
+                        }
+                    } else {
+                        dst_bus = Some(w.to.0);
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    dst_bus
+}
+
+/// Check whether `members` has explicit cross-port `PitchCv`/`TrigIn` splitting (which
+/// relies on monophonic voice retargeting across separate pitch and trigger streams).
+fn has_cross_port_split(graph: &ProjectGraph, members: &BTreeSet<NodeId>) -> bool {
+    let mut pitch_srcs = BTreeSet::new();
+    let mut trig_srcs = BTreeSet::new();
+    for w in graph.wires().values() {
+        if w.muted || !members.contains(&w.to.0) || members.contains(&w.from.0) {
+            continue;
+        }
+        match w.to.1 {
+            InPort::PitchCv => {
+                pitch_srcs.insert(w.from.0);
+            }
+            InPort::TrigIn => {
+                trig_srcs.insert(w.from.0);
+            }
+            _ => {}
+        }
+    }
+    !pitch_srcs.is_empty() && !trig_srcs.is_empty() && pitch_srcs != trig_srcs
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_voice_groups_and_rigs(
     graph: &ProjectGraph,
@@ -212,7 +372,91 @@ pub(crate) fn lower_voice_groups_and_rigs(
         }
     }
 
-    for comp in continuous_components {
+    // Group packable `Split`-fed voice/pad components that converge cleanly onto the same
+    // downstream `Bus` without independent FX/sidechain branches or per-pad solo isolation.
+    let mut pack_buckets: BTreeMap<(NodeId, NodeId), Vec<(usize, EventRoute)>> = BTreeMap::new();
+    for (idx, comp) in continuous_components.iter().enumerate() {
+        if comp.len() > MAX_ZONE_MEMBERS {
+            continue;
+        }
+        if comp
+            .iter()
+            .any(|&nid| graph.node(nid).is_some_and(|n| n.solo))
+        {
+            continue;
+        }
+        let Some((split_id, route)) = find_direct_split_route(graph, comp) else {
+            continue;
+        };
+        let Some(target_bus) = find_single_converging_bus(graph, comp) else {
+            continue;
+        };
+        pack_buckets
+            .entry((split_id, target_bus))
+            .or_default()
+            .push((idx, route));
+    }
+
+    let mut packed_indices = BTreeSet::new();
+    for ((split_id, _target_bus), mut entries) in pack_buckets {
+        if entries.len() < 2 {
+            continue;
+        }
+        entries.sort_by(|(ia, ra), (ib, rb)| {
+            ra.low_midi
+                .cmp(&rb.low_midi)
+                .then_with(|| ra.high_midi.cmp(&rb.high_midi))
+                .then_with(|| ra.low_vel.total_cmp(&rb.low_vel))
+                .then_with(|| ia.cmp(ib))
+        });
+        for &(idx, _) in &entries {
+            packed_indices.insert(idx);
+        }
+        for (batch_idx, chunk) in entries.chunks(MAX_ZONES).enumerate() {
+            if instruments.len() >= MAX_INSTRUMENTS || count_audio(channels) >= MAX_AUDIO_CHANNELS {
+                break;
+            }
+            let base_name = graph.node(split_id).map_or_else(
+                || "Split Kit".to_string(),
+                |n| sanitize_channel_name(&n.name),
+            );
+            let name = if batch_idx == 0 {
+                base_name
+            } else {
+                sanitize_channel_name(&format!("{base_name} {}", batch_idx + 1))
+            };
+            let cid = alloc_id(next_channel_id);
+            let ch = Channel::new(cid, ChannelKind::Audio, name.clone());
+            let inst_idx = instruments.len() as u8;
+            let inst_id = PACKED_SPLIT_INST_ID_BIT
+                | ((split_id.get() & 0x01FF_FFFF) << 4)
+                | ((batch_idx as u64) & 0xF);
+            let batch_slices: Vec<(&BTreeSet<NodeId>, EventRoute)> = chunk
+                .iter()
+                .map(|&(idx, route)| (&continuous_components[idx], route))
+                .collect();
+            if let Some((inst, vg)) = build_packed_split_instrument(
+                graph,
+                inst_idx,
+                inst_id,
+                cid,
+                split_id,
+                &name,
+                &batch_slices,
+                init_ctx,
+                flags,
+            )? {
+                channels.push(ch);
+                instruments.push(inst);
+                voice_groups.push(vg);
+            }
+        }
+    }
+
+    for (idx, comp) in continuous_components.iter().enumerate() {
+        if packed_indices.contains(&idx) {
+            continue;
+        }
         if instruments.len() >= MAX_INSTRUMENTS || count_audio(channels) >= MAX_AUDIO_CHANNELS {
             break;
         }
@@ -225,7 +469,7 @@ pub(crate) fn lower_voice_groups_and_rigs(
         let cid = alloc_id(next_channel_id);
         let ch = Channel::new(cid, ChannelKind::Audio, name.clone());
         let inst_idx = instruments.len() as u8;
-        let inst_id = first_nid.get() & (GROUP_INST_ID_BIT - 1);
+        let inst_id = first_nid.get() & (PACKED_SPLIT_INST_ID_BIT - 1);
         let (inst, vg) = build_continuous_instrument(
             graph, inst_idx, inst_id, cid, &name, comp, init_ctx, flags,
         )?;
@@ -235,6 +479,106 @@ pub(crate) fn lower_voice_groups_and_rigs(
     }
 
     Ok((instruments, voice_groups))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_packed_split_instrument(
+    graph: &ProjectGraph,
+    inst_idx: u8,
+    inst_id: u64,
+    channel_id: u64,
+    split_id: NodeId,
+    name: &str,
+    entries: &[(&BTreeSet<NodeId>, EventRoute)],
+    init_ctx: &ControlEvalCtx<'_>,
+    flags: &mut LiveFlags,
+) -> Result<Option<(ScoreInstrument, CompiledVoiceGroup)>> {
+    let mut zones = Vec::with_capacity(entries.len());
+    let mut zone_members = Vec::with_capacity(entries.len());
+    let mut node_to_module = BTreeMap::new();
+    let mut wire_to_cable = BTreeMap::new();
+    let mut all_muted = true;
+
+    for (i, &(members, route)) in entries.iter().enumerate() {
+        let mod_members = filter_modular_members(graph, members);
+        if mod_members.is_empty() {
+            continue;
+        }
+        if mod_members
+            .iter()
+            .any(|&nid| graph.node(nid).is_some_and(|n| !n.muted))
+        {
+            all_muted = false;
+        }
+        let zid = (i + 1) as u16;
+        let zone_name = mod_members
+            .first()
+            .and_then(|&nid| graph.node(nid))
+            .map_or_else(|| format!("Pad {zid}"), |n| n.name.clone());
+        let root = route
+            .root_override
+            .or_else(|| infer_zone_root_midi(graph, &mod_members, init_ctx))
+            .unwrap_or(route.low_midi)
+            .min(127);
+        let choke_scope_id = route.choke_group.map(|_| split_id.get());
+        let z = build_rack_zone(
+            graph,
+            zid,
+            &zone_name,
+            (route.low_midi, route.high_midi, root),
+            (route.low_vel, route.high_vel),
+            route.choke_group,
+            choke_scope_id,
+            VoiceSettings::default(),
+            &mod_members,
+            init_ctx,
+            &mut node_to_module,
+            &mut wire_to_cable,
+        )?;
+        zones.push(z);
+        zone_members.push((zid, mod_members));
+    }
+
+    if zones.is_empty() {
+        return Ok(None);
+    }
+    if all_muted {
+        let _ = flags.set_channel_muted(ChannelRef::Channel(channel_id), true);
+    }
+
+    let rack = RackPatch {
+        kit_name: sanitize_channel_name(name),
+        zones,
+        gain_db: 0.0,
+        pan: 0.0,
+        tune_semitones: 0.0,
+        cutoff_hz: 20_000.0,
+        resonance: 0.0,
+    };
+    let mut inst = ScoreInstrument {
+        id: inst_id,
+        name: sanitize_channel_name(name),
+        rack,
+        compiled_zones: Vec::new(),
+        channel: channel_id,
+    };
+    inst.compile_zones()?;
+
+    Ok(Some((
+        inst,
+        CompiledVoiceGroup {
+            inst_idx,
+            inst_id,
+            channel_id,
+            group_id: None,
+            poly_voices: None,
+            is_continuous_rig: false,
+            ungated_drone: false,
+            zone_members,
+            node_to_module,
+            wire_to_cable,
+        },
+    )))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -252,7 +596,6 @@ fn build_group_instrument(
     let mut zone_members = Vec::new();
     let mut node_to_module = BTreeMap::new();
     let mut wire_to_cable = BTreeMap::new();
-    let mut poly_voices = None;
 
     if grp
         .members
@@ -270,13 +613,12 @@ fn build_group_instrument(
         let _ = flags.set_channel_muted(ChannelRef::Channel(channel_id), true);
     }
 
-    match &grp.scope {
+    let poly_voices = match &grp.scope {
         GroupScope::Poly {
             voices,
             legato,
             glide_ms,
         } => {
-            poly_voices = Some(*voices);
             let members = filter_modular_members(graph, &grp.members);
             if members.is_empty() {
                 return Ok(None);
@@ -291,6 +633,7 @@ fn build_group_instrument(
                 glide_ms: *glide_ms,
                 ..VoiceSettings::default()
             };
+            let upstream_choke = find_upstream_split_choke(graph, &members);
             let root = infer_zone_root_midi(graph, &members, init_ctx).unwrap_or(60);
             let z = build_rack_zone(
                 graph,
@@ -298,7 +641,8 @@ fn build_group_instrument(
                 &grp.name,
                 (0, 127, root),
                 (0.0, 1.0),
-                None,
+                upstream_choke.map(|(_, cg)| cg),
+                upstream_choke.map(|(scope, _)| scope),
                 voice,
                 &members,
                 init_ctx,
@@ -307,62 +651,13 @@ fn build_group_instrument(
             )?;
             zones.push(z);
             zone_members.push((1, members));
-        }
-        GroupScope::Kit { zones: kit_zones } => {
-            if kit_zones.is_empty() {
-                let members = filter_modular_members(graph, &grp.members);
-                if members.is_empty() {
-                    return Ok(None);
-                }
-                let root = infer_zone_root_midi(graph, &members, init_ctx).unwrap_or(60);
-                let z = build_rack_zone(
-                    graph,
-                    1,
-                    &grp.name,
-                    (0, 127, root),
-                    (0.0, 1.0),
-                    None,
-                    VoiceSettings::default(),
-                    &members,
-                    init_ctx,
-                    &mut node_to_module,
-                    &mut wire_to_cable,
-                )?;
-                zones.push(z);
-                zone_members.push((1, members));
-            } else {
-                for (i, kz) in kit_zones.iter().enumerate() {
-                    let members = filter_modular_members(graph, &kz.nodes);
-                    if members.is_empty() {
-                        continue;
-                    }
-                    let zid = (i + 1) as u16;
-                    let z = build_kit_zone(
-                        graph,
-                        zid,
-                        kz,
-                        &members,
-                        init_ctx,
-                        &mut node_to_module,
-                        &mut wire_to_cable,
-                    )?;
-                    zones.push(z);
-                    zone_members.push((zid, members));
-                }
-                if zones.is_empty() {
-                    return Ok(None);
-                }
-            }
+            Some(*voices)
         }
         GroupScope::Visual => return Ok(None),
-    }
+    };
 
     let rack = RackPatch {
-        kit_name: if matches!(grp.scope, GroupScope::Kit { .. }) {
-            sanitize_channel_name(&grp.name)
-        } else {
-            String::new()
-        },
+        kit_name: String::new(),
         zones,
         gain_db: 0.0,
         pan: 0.0,
@@ -423,20 +718,33 @@ fn build_continuous_instrument(
         let _ = flags.set_channel_muted(ChannelRef::Channel(channel_id), true);
     }
 
+    let direct_split = find_direct_split_route(graph, members);
+    let upstream_choke = find_upstream_split_choke(graph, members);
+    let voice_mode = if direct_split.is_some() && !has_cross_port_split(graph, members) {
+        VoiceMode::Poly
+    } else {
+        VoiceMode::Mono
+    };
     let voice = VoiceSettings {
-        voice_mode: VoiceMode::Mono,
+        voice_mode,
         legato: false,
         glide_ms: 0.0,
         ..VoiceSettings::default()
     };
-    let root = infer_zone_root_midi(graph, members, init_ctx).unwrap_or(60);
+    let root = direct_split
+        .and_then(|(_, r)| r.root_override)
+        .or_else(|| infer_zone_root_midi(graph, members, init_ctx))
+        .or_else(|| direct_split.map(|(_, r)| r.low_midi))
+        .unwrap_or(60)
+        .min(127);
     let zone = build_rack_zone(
         graph,
         1,
         name,
         (0, 127, root),
         (0.0, 1.0),
-        None,
+        upstream_choke.map(|(_, cg)| cg),
+        upstream_choke.map(|(scope, _)| scope),
         voice,
         members,
         init_ctx,
@@ -454,11 +762,14 @@ fn build_continuous_instrument(
         !w.muted
             && members.contains(&w.to.0)
             && !members.contains(&w.from.0)
-            && w.to.1 == InPort::TrigIn
+            && matches!(w.to.1, InPort::TrigIn | InPort::Events)
             && graph.node(w.from.0).is_some_and(|sn| {
                 matches!(
                     sn.body,
-                    NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_)
+                    NodeBody::Notes(_)
+                        | NodeBody::Euclidean(_)
+                        | NodeBody::Transform(_)
+                        | NodeBody::Split(_)
                 )
             })
     });
@@ -488,8 +799,8 @@ fn build_continuous_instrument(
             inst_id,
             channel_id,
             group_id: None,
-            poly_voices: Some(1),
-            is_continuous_rig: true,
+            poly_voices: (voice_mode == VoiceMode::Mono).then_some(1),
+            is_continuous_rig: voice_mode == VoiceMode::Mono,
             ungated_drone,
             zone_members: vec![(1, members.clone())],
             node_to_module,

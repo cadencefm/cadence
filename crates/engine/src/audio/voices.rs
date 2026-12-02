@@ -60,6 +60,7 @@ pub(super) struct Voice {
     pub(super) sample_rate: f64,
     pub(super) live_key: Option<u8>,
     pub(super) choke_group: u8,
+    pub(super) choke_scope_id: u64,
     pub(super) age: u32,
     pub(super) gate: u32,
     pub(super) last_output: [f32; 2],
@@ -101,6 +102,7 @@ impl Voice {
             sample_rate: sr,
             live_key: None,
             choke_group: 0,
+            choke_scope_id: 0,
             age: 0,
             gate: 1,
             last_output: [0.0; 2],
@@ -116,6 +118,7 @@ impl Voice {
         self.zone_id = 0;
         self.live_key = None;
         self.choke_group = 0;
+        self.choke_scope_id = 0;
         self.rack_locks = 0;
         self.zone_locks = 0;
         self.age = 0;

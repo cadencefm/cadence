@@ -36,7 +36,8 @@ const POLY_CAP_SHIFT: u16 = 10;
 const POLY_CAP_MASK: u16 = 0x003F;
 
 /// Zero-allocation cross-port dispatch mask on [`ScoreEvent`] controlling whether an event
-/// updates voice pitch (`PitchCv`), fires onset envelopes/exciters (`TrigIn`), or both.
+/// updates voice pitch (`PitchCv`), fires onset envelopes/exciters (`TrigIn`), chokes an
+/// active voice (`Choke`), or updates both pitch and trigger (`Events` / default).
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -49,17 +50,20 @@ pub enum PortMask {
     PitchOnly,
     /// Fires trigger/gate (`TrigIn`) at the current latched monophonic pitch without overwriting pitch.
     TrigOnly,
+    /// Explicit cross-node choke trigger (`InPort::Choke`): chokes matching active voices without spawning.
+    ChokeOnly,
 }
 
 impl PortMask {
     /// Deterministic intra-step ordering rank so simultaneous `PitchOnly` events update pitch
-    /// immediately before a co-timed `TrigOnly` event strikes at the new pitch.
+    /// and `ChokeOnly` events silence prior tails immediately before co-timed triggers strike.
     #[inline]
     pub const fn order_rank(self) -> u8 {
         match self {
             Self::PitchOnly => 0,
-            Self::PitchAndTrig => 1,
-            Self::TrigOnly => 2,
+            Self::ChokeOnly => 1,
+            Self::PitchAndTrig => 2,
+            Self::TrigOnly => 3,
         }
     }
 
@@ -69,6 +73,7 @@ impl PortMask {
             Self::PitchAndTrig => 0,
             Self::PitchOnly => 1,
             Self::TrigOnly => 2,
+            Self::ChokeOnly => 3,
         }
     }
 
@@ -77,6 +82,7 @@ impl PortMask {
         match bits & PORT_MASK_BITS {
             1 => Self::PitchOnly,
             2 => Self::TrigOnly,
+            3 => Self::ChokeOnly,
             _ => Self::PitchAndTrig,
         }
     }
@@ -170,11 +176,21 @@ pub struct ScoreEvent {
     pub gate: f32,
     pub chord: [ResolvedChordTone; MAX_CHORD_TONES],
     pub chord_len: u8,
+    /// Optional explicit target zone ID (`0` = match all zones by MIDI/velocity bounds;
+    /// nonzero = route directly to that `RackZone.id`, enabling packed `Split` pads,
+    /// `root_override`/`transpose`, and targeted `InPort::Choke` with zero allocation).
+    pub target_zone_id: u16,
     pub lock_start: u32,
     pub lock_len: u16,
 }
 
 impl ScoreEvent {
+    /// Return a copy of this event targeting a specific `RackZone.id` (`0` = broadcast match).
+    #[inline]
+    pub const fn with_target_zone(mut self, zone_id: u16) -> Self {
+        self.target_zone_id = zone_id;
+        self
+    }
     #[inline]
     pub fn chord_tones(&self) -> &[ResolvedChordTone] {
         &self.chord[..usize::from(self.chord_len).min(MAX_CHORD_TONES)]

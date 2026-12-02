@@ -153,10 +153,7 @@ impl JamController {
     pub fn playable_targets(project: &Project) -> Vec<NodeId> {
         let mut targets = Vec::new();
         for (&gid, group) in project.graph.groups() {
-            if matches!(
-                group.scope,
-                GroupScope::Poly { .. } | GroupScope::Kit { .. }
-            ) {
+            if matches!(group.scope, GroupScope::Poly { .. }) {
                 if let Some(primary) = ClusterSolver::primary_group_member(&project.graph, gid) {
                     if !targets.contains(&primary) {
                         targets.push(primary);

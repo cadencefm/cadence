@@ -47,14 +47,6 @@ pub fn build_group_radial(
         }),
     });
     petals.push(RadialPetal {
-        tag: PetalTag::Safe(SafeTag::T),
-        label: "Wrap Kit".into(),
-        role: PetalRole::Action(RadialEffect::GroupWrap {
-            scope: GroupScope::Kit { zones: Vec::new() },
-            label: "Drum Kit",
-        }),
-    });
-    petals.push(RadialPetal {
         tag: PetalTag::Safe(SafeTag::G),
         label: "Wrap Visual".into(),
         role: PetalRole::Action(RadialEffect::GroupWrap {

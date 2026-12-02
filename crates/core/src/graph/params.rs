@@ -28,6 +28,15 @@ impl UpdatePolicy {
     pub const fn is_modulatable(self) -> bool {
         !matches!(self, Self::Structural)
     }
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Continuous => "LIVE",
+            Self::OnTrigger => "TRIG",
+            Self::Structural => "VOICE",
+        }
+    }
 }
 
 /// Authoritative descriptor for one node or smart-wire parameter.

@@ -9,8 +9,8 @@ use crate::document::CoalesceKey;
 use crate::App;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::graph::{
-    out_port_signal, serialize_project_json, GroupScope, InPort, KitZoneSpec, NodeBody, OutPort,
-    Project, ProjectMeta, ScaleSpec, SignalKind, WirePayload, MAX_PROJECT_BYTES,
+    serialize_project_json, InPort, NodeBody, OutPort, Project, ProjectMeta, ScaleSpec,
+    WirePayload, MAX_PROJECT_BYTES,
 };
 use cadence_core::runtime::TransportIntent;
 
@@ -383,14 +383,9 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
         }
         Action::WrapGroup {
             name,
-            mut scope,
+            scope,
             members,
         } => {
-            if let GroupScope::Kit { zones } = &mut scope {
-                if zones.is_empty() && !members.is_empty() {
-                    zones.push(KitZoneSpec::single_pad("Pad 1", 36, members.clone()));
-                }
-            }
             let gid = app.doc.commit("Wrap Group", None, |p, _| {
                 p.graph.create_group(name, scope, members)
             })?;
@@ -439,11 +434,6 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
                 if let Some(g) = p.graph.group_mut(group) {
                     g.members = members.clone();
                     g.macro_pins.retain(|&(_, _, m, _)| members.contains(&m));
-                    if let GroupScope::Kit { zones } = &mut g.scope {
-                        for z in zones {
-                            z.nodes.retain(|n| members.contains(n));
-                        }
-                    }
                 }
                 Ok(())
             })?;
@@ -579,39 +569,19 @@ fn insert_preset_into_app(
             }
             let mut attached_wire = None;
             if let Some((target_nid, target_port)) = attach_to {
-                let mut exit_sources: Vec<(NodeId, OutPort)> = Vec::new();
-                if let Some(ep) = ins.exit_port {
-                    exit_sources.push(ep);
-                }
-                if target_port == InPort::AudioIn {
-                    for &gid in ins.group_map.values() {
-                        let Some(GroupScope::Kit { zones }) = p.graph.group(gid).map(|g| &g.scope)
-                        else {
-                            continue;
-                        };
-                        for zone in zones {
-                            for &nid in &zone.nodes {
-                                let is_audio = p
-                                    .graph
-                                    .node(nid)
-                                    .and_then(|n| out_port_signal(&n.body, OutPort::Out))
-                                    == Some(SignalKind::Audio);
-                                let has_internal_audio_out = p.graph.wires().values().any(|w| {
-                                    !w.muted
-                                        && w.from == (nid, OutPort::Out)
-                                        && zone.nodes.contains(&w.to.0)
-                                        && w.to.1 == InPort::AudioIn
-                                });
-                                if is_audio
-                                    && !has_internal_audio_out
-                                    && !exit_sources.contains(&(nid, OutPort::Out))
-                                {
-                                    exit_sources.push((nid, OutPort::Out));
-                                }
-                            }
-                        }
-                    }
-                }
+                let exit_sources: Vec<(NodeId, OutPort)> = if let Some(src) = ins.exit_port {
+                    vec![src]
+                } else if target_port == InPort::AudioIn {
+                    preset
+                        .terminal_audio_outputs()
+                        .into_iter()
+                        .filter_map(|(old_nid, port)| {
+                            ins.node_map.get(&old_nid).copied().map(|nid| (nid, port))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 for src in exit_sources {
                     let wid = p.graph.connect_wire(
                         src,

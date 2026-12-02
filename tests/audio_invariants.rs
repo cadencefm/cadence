@@ -1,7 +1,8 @@
 //! Release audio signal hygiene, sample determinism, offline/live ring parity,
 //! mixed-meter & sub-step timing, master/limiter headroom, equal-power pan law,
-//! `GroupScope::Kit` velocity/gain/choke, cross-port `PitchCv`/`TrigIn` & audition
-//! release tail, and portable relative sample path invariants (`AGENTS.md` §4 Gate 6).
+//! `Split` auto-packing/velocity/gain/choke, 1-wire `Events` & cross-port
+//! `PitchCv`/`TrigIn`/`Choke` override, audition release tail, and portable
+//! relative sample path invariants (`AGENTS.md` §4 Gate 6).
 
 mod common;
 
@@ -14,11 +15,13 @@ use cadence_core::{
     },
     graph::{
         load_project, save_project, BusSpec, CombineMode, CurveClock, CurveDomain, CurvePoint,
-        CurveSpec, EuclidSpec, GroupScope, InPort, KitZoneSpec, NodeBody, NoteSpan, NotesSpec,
+        CurveSpec, EuclidSpec, EventRoute, GroupScope, InPort, NodeBody, NoteSpan, NotesSpec,
         OutPort, ParamId, PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec,
-        SegmentShape, WireCurve, WirePayload,
+        SegmentShape, SplitSpec, WireCurve, WirePayload,
     },
-    mixer::{ChorusPatch, DelayMode, DelayPatch, LimiterPatch, ReverbPatch},
+    mixer::{
+        ChannelKind, ChorusPatch, DelayMode, DelayPatch, EffectKind, LimiterPatch, ReverbPatch,
+    },
     music::{EndRule, TimeSignature},
     rack::{
         drum_midi, EnvModule, FilterModule, PitchTracking, ResonatorModule, SamplerModule,
@@ -1509,9 +1512,9 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
 }
 
 #[test]
-fn kit_zone_velocity_split_gain_and_choke_invariants() {
+fn split_velocity_gain_and_choke_invariants() {
     let sr = 24_000_u32;
-    let mut project = Project::new("Kit Split & Choke");
+    let mut project = Project::new("Split Velocity & Choke");
     project.meta.bpm = 120.0;
     project.meta.end_rule = EndRule::Stop;
     let sec = project.start_section;
@@ -1519,6 +1522,23 @@ fn kit_zone_velocity_split_gain_and_choke_invariants() {
     if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec).map(|n| &mut n.body) {
         s.bars = 1;
     }
+
+    let split = project
+        .graph
+        .insert_node("Kit Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
+    let kit_bus = project
+        .graph
+        .insert_node("Kit Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (kit_bus, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
 
     let make_zone_nodes =
         |p: &mut Project, name: &str, freq_hz: f32, vca_gain: f32, decay_ms: f32, sustain: f32| {
@@ -1575,7 +1595,7 @@ fn kit_zone_velocity_split_gain_and_choke_invariants() {
             p.graph
                 .connect_wire(
                     (vca, OutPort::Out),
-                    (master, InPort::AudioIn),
+                    (kit_bus, InPort::AudioIn),
                     WirePayload::signal_default(),
                 )
                 .unwrap();
@@ -1585,54 +1605,54 @@ fn kit_zone_velocity_split_gain_and_choke_invariants() {
     // Velocity split on MIDI 36:
     // - Soft [0.0, 0.5): 220 Hz, VCA gain 0.4
     // - Hard [0.5, 1.0]: 880 Hz, VCA gain 0.8 (+6.02 dB), choke_group = Some(1)
-    // Choker on MIDI 42: 1760 Hz, 5 ms decay, sustain = 0.0, choke_group = Some(1)
+    // Choker on MIDI 42: 1760 Hz, 4 ms decay, sustain = 0.0, choke_group = Some(1)
     let (s_vco, s_env, s_vca) = make_zone_nodes(&mut project, "Soft", 220.0, 0.4, 20.0, 0.9);
     let (h_vco, h_env, h_vca) = make_zone_nodes(&mut project, "Hard", 880.0, 0.8, 20.0, 0.9);
     let (c_vco, c_env, c_vca) = make_zone_nodes(&mut project, "Choke", 1_760.0, 0.4, 4.0, 0.0);
 
+    project
+        .graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (s_env, InPort::Events),
+            WirePayload::Events(EventRoute {
+                low_vel: 0.0,
+                high_vel: 0.5,
+                ..EventRoute::single_pad(36)
+            }),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (h_env, InPort::Events),
+            WirePayload::Events(EventRoute {
+                low_vel: 0.5,
+                high_vel: 1.0,
+                choke_group: Some(1),
+                ..EventRoute::single_pad(36)
+            }),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (c_env, InPort::Events),
+            WirePayload::Events(EventRoute {
+                choke_group: Some(1),
+                ..EventRoute::single_pad(42)
+            }),
+        )
+        .unwrap();
+
     let all_members = BTreeSet::from([
-        s_vco, s_env, s_vca, h_vco, h_env, h_vca, c_vco, c_env, c_vca,
+        split, kit_bus, s_vco, s_env, s_vca, h_vco, h_env, h_vca, c_vco, c_env, c_vca,
     ]);
     project
         .graph
-        .create_group(
-            "Split Kit",
-            GroupScope::Kit {
-                zones: vec![
-                    KitZoneSpec {
-                        name: "Soft".into(),
-                        low_midi: 36,
-                        high_midi: 36,
-                        root_midi: 36,
-                        low_vel: 0.0,
-                        high_vel: 0.5,
-                        choke_group: None,
-                        nodes: BTreeSet::from([s_vco, s_env, s_vca]),
-                    },
-                    KitZoneSpec {
-                        name: "Hard".into(),
-                        low_midi: 36,
-                        high_midi: 36,
-                        root_midi: 36,
-                        low_vel: 0.5,
-                        high_vel: 1.0,
-                        choke_group: Some(1),
-                        nodes: BTreeSet::from([h_vco, h_env, h_vca]),
-                    },
-                    KitZoneSpec {
-                        name: "Choke".into(),
-                        low_midi: 42,
-                        high_midi: 42,
-                        root_midi: 42,
-                        low_vel: 0.0,
-                        high_vel: 1.0,
-                        choke_group: Some(1),
-                        nodes: BTreeSet::from([c_vco, c_env, c_vca]),
-                    },
-                ],
-            },
-            all_members,
-        )
+        .create_group("Split Kit", GroupScope::Visual, all_members)
         .unwrap();
 
     // 1. Velocity split boundary & +6 dB zone gain:
@@ -1680,16 +1700,14 @@ fn kit_zone_velocity_split_gain_and_choke_invariants() {
             WirePayload::Activate,
         )
         .unwrap();
-    for env_id in [s_env, h_env, c_env] {
-        project
-            .graph
-            .connect_wire(
-                (pat, OutPort::Out),
-                (env_id, InPort::TrigIn),
-                WirePayload::signal_default(),
-            )
-            .unwrap();
-    }
+    project
+        .graph
+        .connect_wire(
+            (pat, OutPort::Out),
+            (split, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
 
     let (_, frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
     let spf = 3_000_usize; // 24 kHz at 120 BPM = 3_000 frames/step
@@ -2106,4 +2124,547 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     report
         .ensure_ready()
         .expect("relative sibling sample resolves cleanly on reload");
+}
+
+#[test]
+fn split_kit_auto_packing_cross_instrument_choke_and_explicit_choke_invariants() {
+    let sr = 24_000_u32;
+    let spf = 3_000_usize; // 24 kHz at 120 BPM = 3_000 frames/step
+
+    // 1. 9-pad `Split` kit converging onto `Kit Bus` -> auto-packs into 1 ScoreInstrument / 1 Audio channel.
+    let mut project = Project::new("9-Pad Split Kit");
+    project.meta.bpm = 120.0;
+    project.meta.end_rule = EndRule::Stop;
+    let sec = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 1; // 16 steps
+    }
+
+    let split = add_node(
+        &mut project,
+        "Kit Split",
+        NodeBody::Split(SplitSpec::default()),
+    );
+    let kit_bus = add_node(&mut project, "Kit Bus", NodeBody::Bus(BusSpec::group()));
+    wire_signal(
+        &mut project,
+        (kit_bus, OutPort::Out),
+        (master, InPort::AudioIn),
+    );
+
+    let pad_specs: [(&str, u8, f32, f32, Option<u8>); 9] = [
+        ("BD", drum_midi::BD, 65.0, 40.0, None),
+        ("SD", drum_midi::SD, 180.0, 40.0, None),
+        ("CP", drum_midi::CP, 320.0, 40.0, None),
+        ("CH", drum_midi::CH, 950.0, 20.0, Some(1)),
+        ("OH", drum_midi::OH, 640.0, 1_200.0, Some(1)),
+        ("LT", drum_midi::LT, 110.0, 40.0, None),
+        ("MT", drum_midi::MT, 150.0, 40.0, None),
+        ("HT", drum_midi::HT, 210.0, 40.0, None),
+        ("RS", drum_midi::RS, 480.0, 35.0, None),
+    ];
+
+    let mut members = BTreeSet::from([split, kit_bus]);
+    let mut oh_vca_id = None;
+    let mut oh_bus_wire = None;
+    for (name, midi, freq_hz, decay_ms, choke_group) in pad_specs {
+        let vco = add_node(
+            &mut project,
+            format!("{name} VCO"),
+            NodeBody::Vco(VcoModule {
+                waveform: Waveform::Sine,
+                pitch_tracking: PitchTracking::Fixed,
+                fixed_hz: freq_hz,
+                level: 0.45,
+                ..VcoModule::default()
+            }),
+        );
+        let env = add_node(
+            &mut project,
+            format!("{name} Env"),
+            NodeBody::Env(EnvModule {
+                attack_ms: 0.5,
+                decay_ms,
+                sustain: 0.0,
+                release_ms: decay_ms,
+                trigger_mode: TriggerMode::OneShot,
+                ..EnvModule::default()
+            }),
+        );
+        let vca = add_node(
+            &mut project,
+            format!("{name} VCA"),
+            NodeBody::Vca(VcaModule::default()),
+        );
+        project
+            .graph
+            .connect_wire(
+                (split, OutPort::Out),
+                (vco, InPort::Events),
+                WirePayload::Events(EventRoute {
+                    choke_group,
+                    ..EventRoute::single_pad(midi)
+                }),
+            )
+            .unwrap();
+        wire_signal(&mut project, (vco, OutPort::Out), (vca, InPort::AudioIn));
+        wire_signal(&mut project, (env, OutPort::Out), (vca, InPort::Cv));
+        let w_bus = project
+            .graph
+            .connect_wire(
+                (vca, OutPort::Out),
+                (kit_bus, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        if name == "OH" {
+            oh_vca_id = Some(vca);
+            oh_bus_wire = Some(w_bus);
+        }
+        members.extend([vco, env, vca]);
+    }
+    project
+        .graph
+        .create_group("909 Kit", GroupScope::Visual, members)
+        .unwrap();
+
+    // Hit all 9 pads sequentially on steps 0..9.
+    let all_pads_pat = add_node(
+        &mut project,
+        "All 9 Pads",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: pad_specs
+                .iter()
+                .enumerate()
+                .map(|(i, &(_, midi, _, _, _))| NoteSpan {
+                    gate: 0.5,
+                    velocity: 0.9,
+                    ..NoteSpan::new(i as u16, PitchSpec::Midi(midi))
+                })
+                .collect(),
+        }),
+    );
+    wire_activate(&mut project, sec, all_pads_pat);
+    project
+        .graph
+        .connect_wire(
+            (all_pads_pat, OutPort::Out),
+            (split, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    let packed_plan = compile_execution_plan(&project, sr).expect("compile 9-pad kit");
+    assert_eq!(
+        packed_plan.score.instruments.len(),
+        1,
+        "9 unbranched Split pads converging on Kit Bus must auto-pack into 1 ScoreInstrument"
+    );
+    assert_eq!(
+        packed_plan.score.instruments[0].rack.zones.len(),
+        9,
+        "packed ScoreInstrument must contain all 9 pad zones"
+    );
+    let audio_ch_count = packed_plan
+        .score
+        .mixer
+        .channels
+        .iter()
+        .filter(|ch| ch.kind == ChannelKind::Audio)
+        .count();
+    assert_eq!(
+        audio_ch_count, 1,
+        "9 auto-packed Split pads must occupy strictly 1 Audio channel"
+    );
+
+    let (_, packed_frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
+    for (step, &(name, _, _, _, _)) in pad_specs.iter().enumerate() {
+        let rms = window_rms(&packed_frames, step * spf + 20, step * spf + 240);
+        assert!(
+            rms > 0.03,
+            "packed 9-pad kit step {step} ({name}) must sound cleanly (rms={rms:.5})"
+        );
+    }
+
+    // 2. Branch `OH -> Delay -> Kit Bus`: compiles OH onto its own channel with Delay insert while
+    //    the remaining 8 pads stay packed on 1 channel — AND `CH` STILL chokes `OH` across channels!
+    let oh_vca = oh_vca_id.expect("oh vca");
+    project
+        .graph
+        .disconnect_wire(oh_bus_wire.expect("oh bus wire"));
+    let oh_delay = add_node(
+        &mut project,
+        "OH Delay",
+        NodeBody::Delay(DelayPatch {
+            mode: DelayMode::Stereo,
+            mix: 0.0, // Keep wet mix at 0 so post-choke silence measures dry OH cut unambiguously
+            feedback: 0.0,
+            ..DelayPatch::default()
+        }),
+    );
+    wire_signal(
+        &mut project,
+        (oh_vca, OutPort::Out),
+        (oh_delay, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut project,
+        (oh_delay, OutPort::Out),
+        (kit_bus, InPort::AudioIn),
+    );
+
+    // Replace pattern with OH at step 0 (1.2s tail) and CH at step 4 (choke_group 1).
+    if let Some(NodeBody::Notes(n)) = project.graph.node_mut(all_pads_pat).map(|n| &mut n.body) {
+        n.events = vec![
+            NoteSpan {
+                gate: 1.0,
+                velocity: 0.9,
+                ..NoteSpan::new(0, PitchSpec::Midi(drum_midi::OH))
+            },
+            NoteSpan {
+                gate: 0.5,
+                velocity: 0.9,
+                ..NoteSpan::new(4, PitchSpec::Midi(drum_midi::CH))
+            },
+        ];
+    }
+
+    let branched_plan = compile_execution_plan(&project, sr).expect("compile branched kit");
+    assert_eq!(
+        branched_plan.score.instruments.len(),
+        2,
+        "branching OH into OH Delay must yield 2 instruments (8 packed pads + 1 branched OH)"
+    );
+    let mut zone_counts: Vec<usize> = branched_plan
+        .score
+        .instruments
+        .iter()
+        .map(|inst| inst.rack.zones.len())
+        .collect();
+    zone_counts.sort_unstable();
+    assert_eq!(zone_counts, vec![1, 8]);
+    assert!(
+        branched_plan.score.mixer.channels.iter().any(|ch| {
+            ch.kind == ChannelKind::Audio
+                && ch
+                    .inserts
+                    .iter()
+                    .any(|fx| matches!(fx.kind, EffectKind::Delay(_)))
+        }),
+        "branched OH channel must carry its Delay insert"
+    );
+
+    let (_, branched_frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
+    let oh_ring = window_rms(&branched_frames, spf, 3 * spf);
+    let oh_after_choke = window_rms(&branched_frames, 6 * spf, 9 * spf);
+    assert!(
+        oh_ring > 0.03 && oh_after_choke < 1e-4,
+        "CH on packed channel must choke OH on its branched Delay channel (ring={oh_ring:.5}, after={oh_after_choke:.6})"
+    );
+
+    // 3. Explicit `InPort::Choke` wire chokes a sustaining voice directly in an open modular graph.
+    let mut choke_proj = Project::new("Explicit Choke Port");
+    choke_proj.meta.bpm = 120.0;
+    choke_proj.meta.end_rule = EndRule::Stop;
+    let c_sec = choke_proj.start_section;
+    let c_master = choke_proj.graph.master_bus_id().unwrap();
+    if let Some(NodeBody::Section(s)) = choke_proj.graph.node_mut(c_sec).map(|n| &mut n.body) {
+        s.bars = 1;
+    }
+    let pad_vco = add_node(
+        &mut choke_proj,
+        "Drone",
+        NodeBody::Vco(VcoModule {
+            waveform: Waveform::Sine,
+            pitch_tracking: PitchTracking::Fixed,
+            fixed_hz: 330.0,
+            level: 0.5,
+            ..VcoModule::default()
+        }),
+    );
+    let pad_env = add_node(
+        &mut choke_proj,
+        "Pad Env",
+        NodeBody::Env(EnvModule {
+            attack_ms: 1.0,
+            decay_ms: 10.0,
+            sustain: 1.0,
+            release_ms: 10.0,
+            ..EnvModule::default()
+        }),
+    );
+    let pad_vca = add_node(
+        &mut choke_proj,
+        "Pad VCA",
+        NodeBody::Vca(VcaModule::default()),
+    );
+    wire_signal(
+        &mut choke_proj,
+        (pad_vco, OutPort::Out),
+        (pad_vca, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut choke_proj,
+        (pad_env, OutPort::Out),
+        (pad_vca, InPort::Cv),
+    );
+    wire_signal(
+        &mut choke_proj,
+        (pad_vca, OutPort::Out),
+        (c_master, InPort::AudioIn),
+    );
+
+    let trig_pat = add_node(
+        &mut choke_proj,
+        "Hold Pat",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan {
+                gate: 12.0,
+                velocity: 0.9,
+                ..NoteSpan::new(0, PitchSpec::Midi(60))
+            }],
+        }),
+    );
+    let choke_pat = add_node(
+        &mut choke_proj,
+        "Choke Pat",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan {
+                gate: 0.25,
+                velocity: 1.0,
+                ..NoteSpan::new(4, PitchSpec::Trigger)
+            }],
+        }),
+    );
+    wire_activate(&mut choke_proj, c_sec, trig_pat);
+    wire_activate(&mut choke_proj, c_sec, choke_pat);
+    choke_proj
+        .graph
+        .connect_wire(
+            (trig_pat, OutPort::Out),
+            (pad_vco, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    choke_proj
+        .graph
+        .connect_wire(
+            (choke_pat, OutPort::Out),
+            (pad_env, InPort::Choke),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    let (_, choke_frames) = render_graph_project_f32(&choke_proj, Vec::new(), sr).unwrap();
+    let before_choke = window_rms(&choke_frames, spf, 3 * spf);
+    let after_choke = window_rms(&choke_frames, 5 * spf, 9 * spf);
+    assert!(
+        before_choke > 0.15 && after_choke < 1e-4,
+        "explicit InPort::Choke wire at step 4 must silence sustaining voice (before={before_choke:.4}, after={after_choke:.6})"
+    );
+}
+
+#[test]
+fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
+    let sr = 24_000_u32;
+    let spf = 3_000_usize; // 24 kHz at 120 BPM = 3_000 frames/step
+
+    let make_voice_project = || {
+        let mut p = Project::new("One-Wire Events");
+        p.meta.bpm = 120.0;
+        p.meta.end_rule = EndRule::Stop;
+        let sec = p.start_section;
+        let master = p.graph.master_bus_id().unwrap();
+        if let Some(NodeBody::Section(s)) = p.graph.node_mut(sec).map(|n| &mut n.body) {
+            s.bars = 1;
+        }
+        let vco = add_node(
+            &mut p,
+            "VCO",
+            NodeBody::Vco(VcoModule {
+                waveform: Waveform::Sine,
+                level: 0.5,
+                ..VcoModule::default()
+            }),
+        );
+        let env = add_node(
+            &mut p,
+            "Env",
+            NodeBody::Env(EnvModule {
+                attack_ms: 1.0,
+                decay_ms: 10.0,
+                sustain: 1.0,
+                release_ms: 6.0,
+                ..EnvModule::default()
+            }),
+        );
+        let vca = add_node(&mut p, "VCA", NodeBody::Vca(VcaModule::default()));
+        wire_signal(&mut p, (vco, OutPort::Out), (vca, InPort::AudioIn));
+        wire_signal(&mut p, (env, OutPort::Out), (vca, InPort::Cv));
+        wire_signal(&mut p, (vca, OutPort::Out), (master, InPort::AudioIn));
+        (p, sec, vco, env)
+    };
+
+    // Case A: Single `Events` wire drives BOTH Pitch (MIDI 57 = 220 Hz -> MIDI 69 = 440 Hz) AND Gate/Trig.
+    let (mut p_one, sec, vco, _env) = make_voice_project();
+    let pat = add_node(
+        &mut p_one,
+        "Melody",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![
+                NoteSpan {
+                    gate: 2.0,
+                    velocity: 0.9,
+                    ..NoteSpan::new(0, PitchSpec::Midi(57)) // 220 Hz
+                },
+                NoteSpan {
+                    gate: 2.0,
+                    velocity: 0.9,
+                    ..NoteSpan::new(4, PitchSpec::Midi(69)) // 440 Hz
+                },
+            ],
+        }),
+    );
+    wire_activate(&mut p_one, sec, pat);
+    p_one
+        .graph
+        .connect_wire(
+            (pat, OutPort::Out),
+            (vco, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    let (_, one_frames) = render_graph_project_f32(&p_one, Vec::new(), sr).unwrap();
+    let rms_s0 = window_rms(&one_frames, 300, 2 * spf - 300);
+    let rms_gap = window_rms(&one_frames, 2 * spf + 800, 4 * spf - 100);
+    let rms_s4 = window_rms(&one_frames, 4 * spf + 300, 6 * spf - 300);
+    let zcr_220 = zero_crossing_rate(&one_frames, 300, 2 * spf - 300);
+    let zcr_440 = zero_crossing_rate(&one_frames, 4 * spf + 300, 6 * spf - 300);
+    assert!(
+        rms_s0 > 0.15 && rms_gap < 1e-3 && rms_s4 > 0.15,
+        "1-wire Events must gate steps 0..2 & 4..6 cleanly with silent gap (s0={rms_s0:.4}, gap={rms_gap:.5}, s4={rms_s4:.4})"
+    );
+    let ratio = zcr_440 / zcr_220.max(1e-9);
+    assert!(
+        (ratio - 2.0).abs() < 0.08,
+        "1-wire Events must track octave jump 220Hz->440Hz (ratio={ratio:.3})"
+    );
+
+    // Case B: Explicit `InPort::PitchCv` overrides pitch independently while `Events` still triggers gate!
+    let (mut p_pitch, sec_p, vco_p, _env_p) = make_voice_project();
+    let ev_pat = add_node(
+        &mut p_pitch,
+        "Gate Source",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan {
+                gate: 3.0,
+                velocity: 0.9,
+                ..NoteSpan::new(0, PitchSpec::Midi(57)) // 220 Hz on Events
+            }],
+        }),
+    );
+    let pitch_pat = add_node(
+        &mut p_pitch,
+        "Pitch Override",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan {
+                gate: 3.0,
+                velocity: 0.9,
+                ..NoteSpan::new(0, PitchSpec::Midi(81)) // 880 Hz on PitchCv
+            }],
+        }),
+    );
+    wire_activate(&mut p_pitch, sec_p, ev_pat);
+    wire_activate(&mut p_pitch, sec_p, pitch_pat);
+    p_pitch
+        .graph
+        .connect_wire(
+            (ev_pat, OutPort::Out),
+            (vco_p, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    wire_signal(
+        &mut p_pitch,
+        (pitch_pat, OutPort::Out),
+        (vco_p, InPort::PitchCv),
+    );
+    let (_, pitch_frames) = render_graph_project_f32(&p_pitch, Vec::new(), sr).unwrap();
+    let zcr_override = zero_crossing_rate(&pitch_frames, 300, 2 * spf - 300);
+    let override_ratio = zcr_override / zcr_220.max(1e-9);
+    assert!(
+        (override_ratio - 4.0).abs() < 0.15,
+        "explicit PitchCv (880 Hz) must override Events pitch (220 Hz) while keeping Events gate (ratio={override_ratio:.3})"
+    );
+
+    // Case C: Explicit `InPort::TrigIn` overrides gate/trigger independently while `Events` sets pitch!
+    let (mut p_trig, sec_t, vco_t, env_t) = make_voice_project();
+    let ev_pitch = add_node(
+        &mut p_trig,
+        "Pitch Via Events",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan {
+                gate: 2.0,
+                velocity: 0.9,
+                ..NoteSpan::new(0, PitchSpec::Midi(69)) // 440 Hz pitch at step 0
+            }],
+        }),
+    );
+    let trig_override = add_node(
+        &mut p_trig,
+        "Trig Override",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan {
+                gate: 2.0,
+                velocity: 0.9,
+                ..NoteSpan::new(4, PitchSpec::Trigger) // triggers strictly at step 4
+            }],
+        }),
+    );
+    wire_activate(&mut p_trig, sec_t, ev_pitch);
+    wire_activate(&mut p_trig, sec_t, trig_override);
+    p_trig
+        .graph
+        .connect_wire(
+            (ev_pitch, OutPort::Out),
+            (vco_t, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    wire_signal(
+        &mut p_trig,
+        (trig_override, OutPort::Out),
+        (env_t, InPort::TrigIn),
+    );
+    let (_, trig_frames) = render_graph_project_f32(&p_trig, Vec::new(), sr).unwrap();
+    let trig_s0 = window_rms(&trig_frames, 300, 2 * spf - 300);
+    let trig_s4 = window_rms(&trig_frames, 4 * spf + 300, 6 * spf - 300);
+    let trig_zcr = zero_crossing_rate(&trig_frames, 4 * spf + 300, 6 * spf - 300);
+    assert!(
+        trig_s0 < 1e-4 && trig_s4 > 0.15,
+        "explicit TrigIn at step 4 must override Events trigger at step 0 (s0={trig_s0:.6}, s4={trig_s4:.4})"
+    );
+    let trig_pitch_ratio = trig_zcr / zcr_440.max(1e-9);
+    assert!(
+        (trig_pitch_ratio - 1.0).abs() < 0.08,
+        "explicit TrigIn must preserve 440 Hz pitch supplied by Events wire (ratio={trig_pitch_ratio:.3})"
+    );
 }

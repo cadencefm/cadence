@@ -4,7 +4,6 @@
 use super::mutate::node_allowed_in_scope;
 use super::{ProjectGraph, ProjectMeta, MAX_NODES, MAX_WIRES};
 use crate::eval::control::{resolve_target_norm_with_signals, ControlEvalCtx};
-use crate::graph::groups::{GroupScope, MAX_MODULES_PER_ZONE};
 use crate::graph::ids::{NodeId, ParamTarget, WireId};
 use crate::graph::nodes::{
     BusRole, MacroSpec, Node, NodeBody, ResolvedSection, SectionDelta, SectionSpec,
@@ -21,6 +20,7 @@ fn primary_through_in_port(body: &NodeBody) -> Option<InPort> {
     match body {
         NodeBody::Section(_) => Some(InPort::ScoreIn),
         NodeBody::Transform(_) => Some(InPort::MainIn),
+        NodeBody::Split(_) => Some(InPort::Events),
         NodeBody::Macro(_) => Some(InPort::Param(MacroSpec::PARAM_VALUE)),
         NodeBody::Filter(_)
         | NodeBody::Drive(_)
@@ -54,6 +54,7 @@ fn heal_wire_payload(up: WirePayload, down: WirePayload) -> WirePayload {
             range,
             curve,
         },
+        (WirePayload::Events(r), _) => WirePayload::Events(r),
         (_, other) => other,
     }
 }
@@ -79,14 +80,41 @@ impl ProjectGraph {
         let to_body = &self.nodes.get(&orig.to.0).context("Missing target")?.body;
         let sig = out_port_signal(from_body, orig.from.1).context("No output signal")?;
 
-        let (new_in, new_out, up_payload) = match (sig, &body) {
+        let (new_in, new_out, up_payload, down_payload) = match (sig, &body) {
             (SignalKind::Score, NodeBody::Section(_)) if orig.from.1 == OutPort::Out => (
                 InPort::ScoreIn,
                 OutPort::Out,
                 WirePayload::Score(ScoreEdge::next()),
+                orig.payload,
             ),
             (SignalKind::Events, NodeBody::Transform(_)) => {
-                (InPort::MainIn, OutPort::Out, WirePayload::signal_default())
+                if matches!(from_body, NodeBody::Split(_)) {
+                    (
+                        InPort::MainIn,
+                        OutPort::Out,
+                        orig.payload,
+                        WirePayload::events_default(),
+                    )
+                } else {
+                    (
+                        InPort::MainIn,
+                        OutPort::Out,
+                        WirePayload::signal_default(),
+                        orig.payload,
+                    )
+                }
+            }
+            (SignalKind::Events, NodeBody::Split(_)) => {
+                let down = match orig.payload {
+                    WirePayload::Events(r) => WirePayload::Events(r),
+                    _ => WirePayload::events_default(),
+                };
+                (
+                    InPort::Events,
+                    OutPort::Out,
+                    WirePayload::events_default(),
+                    down,
+                )
             }
             (SignalKind::Control, NodeBody::Macro(_)) => (
                 InPort::Param(MacroSpec::PARAM_VALUE),
@@ -97,10 +125,14 @@ impl ProjectGraph {
                     range: None,
                     curve: WireCurve::Linear,
                 },
+                orig.payload,
             ),
-            (SignalKind::Audio, _) => {
-                (InPort::AudioIn, OutPort::Out, WirePayload::signal_default())
-            }
+            (SignalKind::Audio, _) => (
+                InPort::AudioIn,
+                OutPort::Out,
+                WirePayload::signal_default(),
+                orig.payload,
+            ),
             _ => bail!("Cannot splice {} node onto {sig:?} wire", body.kind_label()),
         };
 
@@ -128,7 +160,7 @@ impl ProjectGraph {
                 return Err(e);
             }
         };
-        let w2 = match self.connect_wire_inner((new_id, new_out), orig.to, orig.payload, orig.muted)
+        let w2 = match self.connect_wire_inner((new_id, new_out), orig.to, down_payload, orig.muted)
         {
             Ok(w) => w,
             Err(e) => {
@@ -185,16 +217,6 @@ impl ProjectGraph {
             }) {
                 if let Some(g) = self.groups.get_mut(&gid) {
                     g.members.insert(new_id);
-                    if let GroupScope::Kit { zones } = &mut g.scope {
-                        for zone in zones {
-                            if zone.nodes.len() < MAX_MODULES_PER_ZONE
-                                && zone.nodes.contains(&orig.from.0)
-                                && zone.nodes.contains(&orig.to.0)
-                            {
-                                zone.nodes.insert(new_id);
-                            }
-                        }
-                    }
                 }
                 if let Some(n) = self.nodes.get_mut(&new_id) {
                     n.group = Some(gid);
