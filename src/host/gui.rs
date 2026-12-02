@@ -2,18 +2,15 @@
 //! native `rfd` file dialogs, `.take.jsonl` recording, and optional live `--ctl`
 //! Unix control socket to `cadence-gui`.
 
-use super::ctl::CtlServer;
 use super::protocol::{CapturedScreenshot, ScreenshotCapture};
 use super::session::HostSession;
 use super::{project_telemetry_from_snapshot, OutcomeHooks, RecoverySync, TelemetrySnapshot};
 use anyhow::Result;
 use cadence_app::view::AudioTelemetry;
 use cadence_app::{Action, App, AppOutcome, ConfirmAction, HostCommand};
-use cadence_core::filter_patterns::FilterGrooveCatalog;
 #[cfg(feature = "midi")]
 use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback, MidiProfile, TransportLedKind};
 use cadence_core::runtime::{AudioStreamRequest, MidiMessage};
-use cadence_core::store::SessionDir;
 use cadence_engine::audio::{AudioDeviceChange, AudioRuntime};
 use cadence_gui::{FrameCapture, GuiOptions, HostBridge, HostPollResult};
 use std::path::{Path, PathBuf};
@@ -400,24 +397,10 @@ impl HostBridge for GuiHostBridge<'_> {
     }
 }
 
-/// Launch the interactive GPU window bridged onto `engine`, MIDI ports, crash-recovery,
-/// `.take.jsonl` recording, and optional `--ctl` control socket.
+/// Launch the interactive GPU window bridged onto `engine`, MIDI ports, and a
+/// cohesive [`HostSession`] carrying explicit `FilterGrooveCatalog`, `InstanceLock`,
+/// `RecoverySync`, and optional `--ctl` `CtlServer`.
 pub fn run_gui(
-    app: &mut App,
-    engine: &mut AudioRuntime,
-    midi_in: Option<&str>,
-    midi_out: Option<&str>,
-    session: Option<SessionDir>,
-    record_take: Option<&Path>,
-    ctl: Option<CtlServer>,
-) -> Result<()> {
-    let host_session = HostSession::new(session, FilterGrooveCatalog::empty(), None, ctl);
-    run_gui_with_session(app, engine, midi_in, midi_out, record_take, host_session)
-}
-
-/// Launch the interactive GPU window using a pre-constructed [`HostSession`] carrying
-/// explicit `FilterGrooveCatalog`, `InstanceLock`, `RecoverySync`, and optional `CtlServer`.
-pub fn run_gui_with_session(
     app: &mut App,
     engine: &mut AudioRuntime,
     midi_in: Option<&str>,

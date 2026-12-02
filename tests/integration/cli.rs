@@ -1,6 +1,6 @@
 //! End-to-end CLI integration tests for the `cadence` host binary:
 //! `--write-demo`, `--check`, `--render`, `--stems`, `--render-kit`, `--script`,
-//! `--key-script`, `--import-rbs`, and `.cadpkg` portable bundle round-trips.
+//! `--key-script`, `--import`, and `.cadpkg` portable bundle round-trips.
 
 use crate::common;
 use cadence_app::{Action, App, CoreHostIo};
@@ -535,20 +535,20 @@ fn script_key_script_and_portable_cadpkg_bundle_roundtrip() {
 }
 
 #[test]
-fn import_rbs_cli_fails_cleanly_in_standalone_build() {
+fn import_cli_fails_cleanly_in_standalone_build() {
     let dir = tempfile::tempdir().unwrap();
     let rbs_path = dir.path().join("acid_cli.rbs");
     std::fs::write(&rbs_path, b"not-a-loaded-importer").unwrap();
 
     let out = cadence_bin()
-        .arg("--import-rbs")
+        .arg("--import")
         .arg(&rbs_path)
         .arg("--check")
         .output()
-        .expect("run --import-rbs");
+        .expect("run --import");
     assert!(
         !out.status.success(),
-        "--import-rbs must fail cleanly when external importers are not enabled"
+        "--import must fail cleanly when external importers are not enabled"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

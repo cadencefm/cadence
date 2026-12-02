@@ -39,7 +39,6 @@ pub(crate) struct Args {
     /// Import an external song file (e.g., `.rbs` when enabled) directly into Cadence.
     #[arg(
         long = "import",
-        visible_alias = "import-rbs",
         value_name = "PATH",
         conflicts_with_all = ["path", "project", "empty", "write_demo", "render_kit", "list_midi"]
     )]
@@ -664,7 +663,7 @@ mod tests {
             ],
             vec!["cadence", "--empty", "--project", "foo.json"],
             vec!["cadence", "--empty", "foo.json"],
-            vec!["cadence", "--empty", "--import-rbs", "foo.rbs"],
+            vec!["cadence", "--empty", "--import", "foo.rbs"],
             vec!["cadence", "--stdio", "--stems", "stems_dir"],
             vec!["cadence", "--stdio", "--ctl"],
             vec!["cadence", "--write-demo", "a.json", "--stems", "stems_dir"],

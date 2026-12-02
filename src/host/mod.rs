@@ -24,7 +24,7 @@ pub use export::{
     GraphStemExportSummary,
 };
 #[cfg(feature = "gui")]
-pub use gui::{run_gui, run_gui_with_session};
+pub use gui::run_gui;
 pub use kit_render::{
     render_kit, ExportedVoicePreset, KitRenderOptions, KitRenderSummary, RenderedVoiceSummary,
 };

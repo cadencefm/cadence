@@ -607,7 +607,7 @@ fn run() -> Result<()> {
             None
         };
         let gui_session = host::HostSession::new(session_dir, grooves, session_lock, ctl_server);
-        let result = host::run_gui_with_session(
+        let result = host::run_gui(
             &mut app,
             &mut engine,
             args.midi_in.as_deref(),
