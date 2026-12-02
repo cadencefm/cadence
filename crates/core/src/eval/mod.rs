@@ -36,7 +36,8 @@ pub use control::{
     resolve_target_norm, sample_curve, sample_harmony_degrees, sample_lfo, ControlEvalCtx,
 };
 pub use events::{
-    evaluate_events_window, event_node_period_steps, EvalEvent, EvalPitch, EventEvalEnv,
+    evaluate_event_wire_window, evaluate_events_window, event_node_period_steps,
+    filter_events_by_route, EvalEvent, EvalPitch, EventEvalEnv,
 };
 pub use walk::{walk_score, walk_score_with_live, ScoreTimeline, SectionSpan};
 

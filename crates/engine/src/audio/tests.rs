@@ -507,6 +507,7 @@ fn make_kick_zone(id: u16, midi: u8) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        choke_scope_id: None,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -577,6 +578,7 @@ fn make_snare_zone(id: u16, midi: u8) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        choke_scope_id: None,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -641,6 +643,7 @@ fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32
         gain_db: 0.0,
         pan: 0.0,
         choke_group: choke,
+        choke_scope_id: None,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -3208,6 +3211,7 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
                 gain_db: 0.0,
                 pan: 0.0,
                 choke_group: None,
+                choke_scope_id: None,
                 voice: VoiceSettings::default(),
                 modules: vec![
                     RackModule::new(
@@ -4827,6 +4831,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -4959,6 +4964,7 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(

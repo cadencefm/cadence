@@ -321,10 +321,7 @@ impl ClusterSolver {
 
     pub fn primary_group_member(graph: &ProjectGraph, group_id: GroupId) -> Option<NodeId> {
         let group = graph.group(group_id)?;
-        let is_voice_group = matches!(
-            group.scope,
-            GroupScope::Poly { .. } | GroupScope::Kit { .. }
-        );
+        let is_voice_group = matches!(group.scope, GroupScope::Poly { .. });
         group.members.iter().copied().min_by_key(|&nid| {
             graph.node(nid).map_or((99, nid), |n| {
                 let rank = if is_voice_group {
@@ -368,8 +365,12 @@ fn classify_incoming_wire(graph: &ProjectGraph, wire: &SmartWire) -> CompassDir 
         .and_then(|n| out_port_signal(&n.body, wire.from.1));
     match (from_sig, wire.to.1) {
         (_, InPort::ScoreActivate) => CompassDir::North,
-        (_, InPort::ScoreIn | InPort::MainIn | InPort::AudioIn) => CompassDir::West,
-        (Some(SignalKind::Events), InPort::PitchCv | InPort::TrigIn) => CompassDir::West,
+        (_, InPort::ScoreIn | InPort::MainIn | InPort::Events | InPort::AudioIn) => {
+            CompassDir::West
+        }
+        (Some(SignalKind::Events), InPort::PitchCv | InPort::TrigIn | InPort::Choke) => {
+            CompassDir::West
+        }
         _ => CompassDir::South,
     }
 }
@@ -391,7 +392,7 @@ pub fn endpoint_domain(graph: &ProjectGraph, ep: ClusterEndpoint) -> SignalKind 
             .node(nid)
             .map_or(SignalKind::Audio, |n| body_domain(&n.body)),
         ClusterEndpoint::FoldedGroup(gid) => match graph.group(gid).map(|g| &g.scope) {
-            Some(GroupScope::Poly { .. } | GroupScope::Kit { .. }) => SignalKind::Audio,
+            Some(GroupScope::Poly { .. }) => SignalKind::Audio,
             Some(GroupScope::Visual) => ClusterSolver::primary_group_member(graph, gid)
                 .and_then(|nid| graph.node(nid))
                 .map_or(SignalKind::Audio, |n| body_domain(&n.body)),
@@ -403,7 +404,10 @@ pub fn endpoint_domain(graph: &ProjectGraph, ep: ClusterEndpoint) -> SignalKind 
 pub fn body_domain(body: &NodeBody) -> SignalKind {
     match body {
         NodeBody::Section(_) => SignalKind::Score,
-        NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_) => SignalKind::Events,
+        NodeBody::Notes(_)
+        | NodeBody::Euclidean(_)
+        | NodeBody::Transform(_)
+        | NodeBody::Split(_) => SignalKind::Events,
         NodeBody::Curve(_) | NodeBody::Macro(_) | NodeBody::Env(_) | NodeBody::Lfo(_) => {
             SignalKind::Control
         }
@@ -417,29 +421,30 @@ pub fn body_kind_rank(body: &NodeBody) -> u8 {
         NodeBody::Notes(_) => 2,
         NodeBody::Euclidean(_) => 3,
         NodeBody::Transform(_) => 4,
-        NodeBody::Macro(_) => 5,
-        NodeBody::Curve(_) => 6,
-        NodeBody::Lfo(_) => 7,
-        NodeBody::Env(_) => 8,
-        NodeBody::Vco(_) => 9,
-        NodeBody::Sampler(_) => 10,
-        NodeBody::Noise(_) => 11,
-        NodeBody::AudioIn(_) => 12,
-        NodeBody::Resonator(_) => 13,
-        NodeBody::Filter(_) => 14,
-        NodeBody::Drive(_) => 15,
-        NodeBody::LoFi(_) => 16,
-        NodeBody::Vca(_) => 17,
-        NodeBody::Eq(_) => 18,
-        NodeBody::Compressor(_) => 19,
-        NodeBody::Chorus(_) => 20,
-        NodeBody::Delay(_) => 21,
-        NodeBody::Reverb(_) => 22,
-        NodeBody::Limiter(_) => 23,
+        NodeBody::Split(_) => 5,
+        NodeBody::Macro(_) => 6,
+        NodeBody::Curve(_) => 7,
+        NodeBody::Lfo(_) => 8,
+        NodeBody::Env(_) => 9,
+        NodeBody::Vco(_) => 10,
+        NodeBody::Sampler(_) => 11,
+        NodeBody::Noise(_) => 12,
+        NodeBody::AudioIn(_) => 13,
+        NodeBody::Resonator(_) => 14,
+        NodeBody::Filter(_) => 15,
+        NodeBody::Drive(_) => 16,
+        NodeBody::LoFi(_) => 17,
+        NodeBody::Vca(_) => 18,
+        NodeBody::Eq(_) => 19,
+        NodeBody::Compressor(_) => 20,
+        NodeBody::Chorus(_) => 21,
+        NodeBody::Delay(_) => 22,
+        NodeBody::Reverb(_) => 23,
+        NodeBody::Limiter(_) => 24,
         NodeBody::Bus(b) => match b.role {
-            BusRole::Group => 24,
-            BusRole::Return => 25,
-            BusRole::Master => 26,
+            BusRole::Group => 25,
+            BusRole::Return => 26,
+            BusRole::Master => 27,
         },
     }
 }
@@ -584,6 +589,17 @@ fn format_wire_summary(wire: &SmartWire, bundle_len: usize) -> Option<String> {
                 WireCurve::SCurve => " · S",
             };
             format!("{mode:?} {pct:+}%{curve_lbl}")
+        }
+        WirePayload::Events(route) => {
+            let key = if route.low_midi == route.high_midi {
+                format!("M{}", route.low_midi)
+            } else {
+                format!("M{}-{}", route.low_midi, route.high_midi)
+            };
+            match route.choke_group {
+                Some(cg) => format!("{key} · C{cg}"),
+                None => key,
+            }
         }
         WirePayload::Score(edge) => match edge.transition {
             ScoreTransition::Next => "Next".into(),

@@ -84,10 +84,7 @@ pub(super) fn trace_downstream_voice(
     }
     if let Some(gid) = node.group {
         if let Some(group) = project.graph.group(gid) {
-            if matches!(
-                group.scope,
-                GroupScope::Poly { .. } | GroupScope::Kit { .. }
-            ) {
+            if matches!(group.scope, GroupScope::Poly { .. }) {
                 return ClusterSolver::primary_group_member(&project.graph, gid);
             }
         }
@@ -97,7 +94,11 @@ pub(super) fn trace_downstream_voice(
             && w.from == (nid, OutPort::Out)
             && matches!(
                 w.to.1,
-                InPort::AudioIn | InPort::MainIn | InPort::PitchCv | InPort::TrigIn
+                InPort::AudioIn
+                    | InPort::MainIn
+                    | InPort::Events
+                    | InPort::PitchCv
+                    | InPort::TrigIn
             )
         {
             if let Some(found) = trace_downstream_voice(project, w.to.0, depth + 1) {

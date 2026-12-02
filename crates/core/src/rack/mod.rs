@@ -1,6 +1,6 @@
-//! Unified Eurorack-style Modular Rack instrument domain model, 11 orthogonal
-//! DSP-backed modules, parameter metadata, topological DAG compiler, and bare
-//! neutral engine templates.
+//! Compiled backend IR for Eurorack-style Modular Rack instruments: 11 orthogonal
+//! DSP-backed modules, parameter metadata, topological DAG compiler, and neutral
+//! engine templates targeted by [`crate::eval`]. Authoring lives solely in [`crate::graph`].
 
 pub mod compile;
 pub mod modules;

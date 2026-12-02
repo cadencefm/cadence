@@ -25,21 +25,12 @@ pub(super) fn prepare_grouped_audio_audition(
     }
     unmute_and_ensure_master_path(graph, target, master_id)?;
 
-    let (zone_nodes, mut ref_midi) = match &grp.scope {
-        GroupScope::Kit { zones } if !zones.is_empty() => {
-            let chosen = zones
-                .iter()
-                .find(|z| z.nodes.contains(&target))
-                .unwrap_or(&zones[0]);
-            (chosen.nodes.clone(), chosen.root_midi)
-        }
-        _ => (grp.members.clone(), AUDITION_REFERENCE_MIDI),
-    };
+    let mut ref_midi = AUDITION_REFERENCE_MIDI;
     if let Some(NodeBody::Sampler(s)) = graph.node(target).map(|n| &n.body) {
         ref_midi = s.root_midi;
     }
 
-    let targets = pick_rig_event_ports(graph, &zone_nodes);
+    let targets = pick_rig_event_ports(graph, &grp.members);
     Ok((ref_midi, targets))
 }
 
@@ -73,10 +64,11 @@ pub(super) fn prepare_stream_or_rig_audition(
         .nodes()
         .iter()
         .filter_map(|(&nid, n)| {
-            let in_poly_or_kit = n.group.and_then(|g| graph.group(g)).is_some_and(|grp| {
-                matches!(grp.scope, GroupScope::Poly { .. } | GroupScope::Kit { .. })
-            });
-            (!in_poly_or_kit && is_modular_body(&n.body)).then_some(nid)
+            let in_poly = n
+                .group
+                .and_then(|g| graph.group(g))
+                .is_some_and(|grp| matches!(grp.scope, GroupScope::Poly { .. }));
+            (!in_poly && is_modular_body(&n.body)).then_some(nid)
         })
         .collect();
     let comps = partition_continuous_rigs(graph, &mod_candidates);
@@ -505,7 +497,9 @@ pub(super) fn collect_event_audition_chain(
             .wires()
             .values()
             .filter(|w| {
-                !w.muted && w.to.0 == cur && matches!(w.to.1, InPort::MainIn | InPort::SideIn)
+                !w.muted
+                    && w.to.0 == cur
+                    && matches!(w.to.1, InPort::MainIn | InPort::SideIn | InPort::Events)
             })
             .map(|w| w.from.0)
             .collect();
@@ -513,7 +507,10 @@ pub(super) fn collect_event_audition_chain(
             let is_ev = graph.node(p).is_some_and(|n| {
                 matches!(
                     n.body,
-                    NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_)
+                    NodeBody::Notes(_)
+                        | NodeBody::Euclidean(_)
+                        | NodeBody::Transform(_)
+                        | NodeBody::Split(_)
                 )
             });
             if is_ev && upstream_feeders.insert(p) {
@@ -536,18 +533,20 @@ pub(super) fn collect_event_audition_chain(
             .map(|w| w.to)
             .collect();
         for (dst, port) in edges {
-            if matches!(port, InPort::MainIn | InPort::SideIn)
+            if matches!(port, InPort::MainIn | InPort::SideIn | InPort::Events)
                 && graph
                     .node(dst)
-                    .is_some_and(|n| matches!(n.body, NodeBody::Transform(_)))
+                    .is_some_and(|n| matches!(n.body, NodeBody::Transform(_) | NodeBody::Split(_)))
                 && downstream_emitters.insert(dst)
             {
                 if let Some(n) = graph.nodes.get_mut(&dst) {
                     n.muted = false;
                 }
                 down_stack.push(dst);
-            } else if matches!(port, InPort::PitchCv | InPort::TrigIn)
-                && !downstream_sinks.contains(&(dst, port))
+            } else if matches!(
+                port,
+                InPort::Events | InPort::PitchCv | InPort::TrigIn | InPort::Choke
+            ) && !downstream_sinks.contains(&(dst, port))
             {
                 downstream_sinks.push((dst, port));
             }
@@ -567,11 +566,18 @@ pub(super) fn prune_non_audition_event_sinks(
         .filter_map(|(&wid, w)| {
             let is_ev_sink = matches!(
                 w.to.1,
-                InPort::PitchCv | InPort::TrigIn | InPort::SidechainTrig
+                InPort::Events
+                    | InPort::PitchCv
+                    | InPort::TrigIn
+                    | InPort::Choke
+                    | InPort::SidechainTrig
             ) && graph
                 .node(w.from.0)
                 .and_then(|n| out_port_signal(&n.body, w.from.1))
-                == Some(SignalKind::Events);
+                == Some(SignalKind::Events)
+                && !graph
+                    .node(w.to.0)
+                    .is_some_and(|n| matches!(n.body, NodeBody::Split(_)));
             (is_ev_sink && !kept_emitters.contains(&w.from.0)).then_some(wid)
         })
         .collect();
@@ -598,10 +604,11 @@ pub(super) fn mute_unrelated_sources(
         .nodes()
         .iter()
         .filter_map(|(&nid, n)| {
-            let in_poly_or_kit = n.group.and_then(|g| graph.group(g)).is_some_and(|grp| {
-                matches!(grp.scope, GroupScope::Poly { .. } | GroupScope::Kit { .. })
-            });
-            (!in_poly_or_kit && is_modular_body(&n.body)).then_some(nid)
+            let in_poly = n
+                .group
+                .and_then(|g| graph.group(g))
+                .is_some_and(|grp| matches!(grp.scope, GroupScope::Poly { .. }));
+            (!in_poly && is_modular_body(&n.body)).then_some(nid)
         })
         .collect();
     for comp in partition_continuous_rigs(graph, &ungrouped_mod) {

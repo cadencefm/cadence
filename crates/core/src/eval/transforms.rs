@@ -5,7 +5,7 @@
 use super::control::{evaluate_control_node, resolve_node_param_denorm, sample_harmony_degrees};
 use super::det_hash;
 use super::events::{
-    evaluate_node_raw, event_node_period_depth, sort_eval_events, upstream_control_source,
+    evaluate_port_input_raw, event_node_period_depth, sort_eval_events, upstream_control_source,
     upstream_event_source, EvalEvent, EventEvalEnv, MAX_EVENT_DAG_DEPTH,
 };
 use super::transforms_pitch::{apply_follow_to_pitch, eval_arp, fold_pitch, transpose_pitch};
@@ -81,9 +81,16 @@ pub(crate) fn apply_transform_op(
             && !matches!(op, TransformOp::Every { .. })
     );
 
+    let eval_main = |ws: f64, we: f64| {
+        evaluate_port_input_raw(graph, node_id, InPort::MainIn, env, ws, we, depth)
+    };
+    let eval_side = |ws: f64, we: f64| {
+        evaluate_port_input_raw(graph, node_id, InPort::SideIn, env, ws, we, depth)
+    };
+
     match op {
         TransformOp::Transpose { amount, mode } => {
-            let mut events = evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
+            let mut events = eval_main(win_start, win_end)?;
             for ev in &mut events {
                 let amt = if direct_node_op {
                     resolve_node_param_denorm(
@@ -105,7 +112,7 @@ pub(crate) fn apply_transform_op(
             low_midi,
             high_midi,
         } => {
-            let mut events = evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
+            let mut events = eval_main(win_start, win_end)?;
             for ev in &mut events {
                 let cctx = env.control_ctx(ev.step_pos);
                 let (lo, hi) = if direct_node_op {
@@ -136,7 +143,6 @@ pub(crate) fn apply_transform_op(
             *rate_div,
             *octaves,
             *gate,
-            main_id,
             env,
             win_start,
             win_end,
@@ -144,7 +150,7 @@ pub(crate) fn apply_transform_op(
         ),
 
         TransformOp::Follow { voice_lead } => {
-            let mut events = evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
+            let mut events = eval_main(win_start, win_end)?;
             let side_ctl =
                 upstream_control_source(graph, node_id, InPort::SideIn).or(env.harmony_source);
             let Some(ctl_id) = side_ctl else {
@@ -165,7 +171,7 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Velocity { scale } => {
-            let mut events = evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
+            let mut events = eval_main(win_start, win_end)?;
             for ev in &mut events {
                 let factor = if direct_node_op {
                     resolve_node_param_denorm(
@@ -186,8 +192,7 @@ pub(crate) fn apply_transform_op(
 
         TransformOp::TimeScale { num, den } => {
             let rate = f64::from((*num).max(1)) / f64::from((*den).max(1));
-            let src_events =
-                evaluate_node_raw(graph, main_id, env, win_start * rate, win_end * rate, depth)?;
+            let src_events = eval_main(win_start * rate, win_end * rate)?;
             let mut out = Vec::with_capacity(src_events.len());
             for mut ev in src_events {
                 ev.step_pos /= rate;
@@ -200,8 +205,7 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Swing { amount } => {
-            let raw =
-                evaluate_node_raw(graph, main_id, env, win_start - 0.6, win_end + 0.1, depth)?;
+            let raw = eval_main(win_start - 0.6, win_end + 0.1)?;
             let mut out = Vec::with_capacity(raw.len());
             for mut ev in raw {
                 let step_idx = ev.step_pos.floor() as i64;
@@ -238,14 +242,7 @@ pub(crate) fn apply_transform_op(
             } else {
                 f64::from(*steps)
             };
-            let mut events = evaluate_node_raw(
-                graph,
-                main_id,
-                env,
-                win_start - shift,
-                win_end - shift,
-                depth,
-            )?;
+            let mut events = eval_main(win_start - shift, win_end - shift)?;
             for ev in &mut events {
                 ev.step_pos += shift;
             }
@@ -261,7 +258,7 @@ pub(crate) fn apply_transform_op(
             for c in first_cycle..=last_cycle {
                 let c_start = (c as f64) * period;
                 let c_end = c_start + period;
-                let cycle_events = evaluate_node_raw(graph, main_id, env, c_start, c_end, depth)?;
+                let cycle_events = eval_main(c_start, c_end)?;
                 for mut ev in cycle_events {
                     let rel = (ev.step_pos - c_start).clamp(0.0, period - 1e-9);
                     let rev_rel = ((period - step_unit) - rel).rem_euclid(period);
@@ -276,7 +273,7 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Ratchet { count, decay } => {
-            let raw = evaluate_node_raw(graph, main_id, env, win_start - 1.0, win_end, depth)?;
+            let raw = eval_main(win_start - 1.0, win_end)?;
             let mut out = Vec::new();
             for ev in raw {
                 let cctx = env.control_ctx(ev.step_pos);
@@ -328,7 +325,7 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Degrade { prob, seed } => {
-            let mut raw = evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
+            let mut raw = eval_main(win_start, win_end)?;
             sort_eval_events(&mut raw);
             let mut out = Vec::with_capacity(raw.len());
             for (ord, ev) in raw.into_iter().enumerate() {
@@ -390,7 +387,7 @@ pub(crate) fn apply_transform_op(
                         depth + 1,
                     )?
                 } else {
-                    evaluate_node_raw(graph, main_id, env, c_start, c_end, depth)?
+                    eval_main(c_start, c_end)?
                 };
                 out.append(&mut slice);
             }
@@ -399,18 +396,11 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Mask => {
-            let main_events = evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
-            let Some(side_id) = upstream_event_source(graph, node_id, InPort::SideIn) else {
+            let main_events = eval_main(win_start, win_end)?;
+            if upstream_event_source(graph, node_id, InPort::SideIn).is_none() {
                 return Ok(main_events);
-            };
-            let side_events = evaluate_node_raw(
-                graph,
-                side_id,
-                env,
-                win_start - f64::from(MAX_GATE_STEPS),
-                win_end,
-                depth,
-            )?;
+            }
+            let side_events = eval_side(win_start - f64::from(MAX_GATE_STEPS), win_end)?;
             let out = main_events
                 .into_iter()
                 .filter(|m| {
@@ -424,8 +414,7 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Shape => {
-            let mut main_events =
-                evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
+            let mut main_events = eval_main(win_start, win_end)?;
             let Some(side_id) = upstream_control_source(graph, node_id, InPort::SideIn) else {
                 return Ok(main_events);
             };
@@ -449,7 +438,7 @@ pub(crate) fn apply_transform_op(
 
         TransformOp::Concat => {
             let Some(side_id) = upstream_event_source(graph, node_id, InPort::SideIn) else {
-                return evaluate_node_raw(graph, main_id, env, win_start, win_end, depth);
+                return eval_main(win_start, win_end);
             };
             let p_a = event_node_period_depth(graph, main_id, depth)?.max(1.0);
             let p_b = event_node_period_depth(graph, side_id, depth)?.max(1.0);
@@ -464,14 +453,7 @@ pub(crate) fn apply_transform_op(
                 let a_win_hi = win_end.min(base_tot + p_a);
                 if a_win_hi > a_win_lo {
                     let shift_a = (c as f64) * p_b;
-                    let evs_a = evaluate_node_raw(
-                        graph,
-                        main_id,
-                        env,
-                        a_win_lo - shift_a,
-                        a_win_hi - shift_a,
-                        depth,
-                    )?;
+                    let evs_a = eval_main(a_win_lo - shift_a, a_win_hi - shift_a)?;
                     for mut ev in evs_a {
                         ev.step_pos += shift_a;
                         out.push(ev);
@@ -483,14 +465,7 @@ pub(crate) fn apply_transform_op(
                 let b_win_hi = win_end.min(base_tot + p_tot);
                 if b_win_hi > b_win_lo {
                     let shift_b = ((c + 1) as f64) * p_a;
-                    let evs_b = evaluate_node_raw(
-                        graph,
-                        side_id,
-                        env,
-                        b_win_lo - shift_b,
-                        b_win_hi - shift_b,
-                        depth,
-                    )?;
+                    let evs_b = eval_side(b_win_lo - shift_b, b_win_hi - shift_b)?;
                     for mut ev in evs_b {
                         ev.step_pos += shift_b;
                         out.push(ev);
@@ -502,9 +477,9 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Stack => {
-            let mut out = evaluate_node_raw(graph, main_id, env, win_start, win_end, depth)?;
-            if let Some(side_id) = upstream_event_source(graph, node_id, InPort::SideIn) {
-                let mut side = evaluate_node_raw(graph, side_id, env, win_start, win_end, depth)?;
+            let mut out = eval_main(win_start, win_end)?;
+            if upstream_event_source(graph, node_id, InPort::SideIn).is_some() {
+                let mut side = eval_side(win_start, win_end)?;
                 out.append(&mut side);
                 sort_eval_events(&mut out);
             }

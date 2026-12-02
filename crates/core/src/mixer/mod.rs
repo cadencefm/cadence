@@ -1,4 +1,5 @@
-//! Portable mixer/device definitions. No UI, filesystem, or audio backend dependencies.
+//! Compiled backend IR for mixer channels, buses, sidechain ducks, and studio insert
+//! effect devices targeted by [`crate::eval`]. Authoring lives solely in [`crate::graph`].
 
 mod channel;
 mod effect_params;
@@ -32,14 +33,14 @@ use crate::score::{ValueMode, MAX_INSTRUMENTS};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-pub const MAX_AUDIO_CHANNELS: usize = 16;
-pub const MAX_GROUPS: usize = 4;
-pub const MAX_RETURNS: usize = 4;
+pub const MAX_AUDIO_CHANNELS: usize = 128;
+pub const MAX_GROUPS: usize = 16;
+pub const MAX_RETURNS: usize = 8;
 pub const MAX_MIXER_CHANNELS: usize = MAX_AUDIO_CHANNELS + MAX_GROUPS + MAX_RETURNS;
 pub const MAX_DUCKS: usize = 16;
 pub const MAX_CHANNELS: usize = MAX_INSTRUMENTS + MAX_MIXER_CHANNELS + 1;
 pub const MAX_INSERTS: usize = 4;
-pub const MAX_EFFECT_DEVICES: usize = 24;
+pub const MAX_EFFECT_DEVICES: usize = 256;
 pub const MAX_SENDS: usize = 4;
 pub const MAX_MIXER_AUTOMATIONS: usize = 256;
 pub const MAX_DELAY_SECONDS: f64 = 12.0;

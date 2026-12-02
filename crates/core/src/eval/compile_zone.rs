@@ -2,9 +2,7 @@
 
 use super::compile_rigs::is_modular_body;
 use super::control::{resolve_signal_wire_payload, resolve_target_norm, ControlEvalCtx};
-use crate::graph::{
-    InPort, KitZoneSpec, Node, NodeBody, NodeId, OutPort, ParamTarget, ProjectGraph, WireId,
-};
+use crate::graph::{InPort, Node, NodeBody, NodeId, OutPort, ParamTarget, ProjectGraph, WireId};
 use crate::mixer::{Channel, ChannelKind};
 use crate::rack::{
     cable_amount_range, cable_default_amount, InPort as RackInPort, ModuleKind, ModuleKindTag,
@@ -12,30 +10,6 @@ use crate::rack::{
 };
 use anyhow::{ensure, Result};
 use std::collections::{BTreeMap, BTreeSet};
-
-pub(super) fn build_kit_zone(
-    graph: &ProjectGraph,
-    zone_id: u16,
-    kz: &KitZoneSpec,
-    members: &BTreeSet<NodeId>,
-    init_ctx: &ControlEvalCtx<'_>,
-    node_to_module: &mut BTreeMap<NodeId, (u16, u16)>,
-    wire_to_cable: &mut BTreeMap<WireId, (u16, u16, ModuleKindTag, RackInPort)>,
-) -> Result<RackZone> {
-    build_rack_zone(
-        graph,
-        zone_id,
-        &kz.name,
-        (kz.low_midi, kz.high_midi, kz.root_midi),
-        (kz.low_vel, kz.high_vel),
-        kz.choke_group,
-        VoiceSettings::default(),
-        members,
-        init_ctx,
-        node_to_module,
-        wire_to_cable,
-    )
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_rack_zone(
@@ -45,6 +19,7 @@ pub(super) fn build_rack_zone(
     midi_bounds: (u8, u8, u8),
     vel_bounds: (f32, f32),
     choke_group: Option<u8>,
+    choke_scope_id: Option<u64>,
     voice: VoiceSettings,
     members: &BTreeSet<NodeId>,
     init_ctx: &ControlEvalCtx<'_>,
@@ -188,6 +163,7 @@ pub(super) fn build_rack_zone(
         gain_db: 0.0,
         pan: 0.0,
         choke_group,
+        choke_scope_id,
         voice,
         modules,
         cables,
@@ -346,7 +322,8 @@ fn mute_module_kind(kind: &mut ModuleKind) {
         ModuleKind::Drive(m) => m.mix = 0.0,
         ModuleKind::LoFi(m) => m.mix = 0.0,
         ModuleKind::Resonator(m) => m.mix = 0.0,
-        ModuleKind::Vca(_) | ModuleKind::Env(_) | ModuleKind::Lfo(_) | ModuleKind::Out(_) => {}
+        ModuleKind::Vca(m) => m.gain = 0.0,
+        ModuleKind::Env(_) | ModuleKind::Lfo(_) | ModuleKind::Out(_) => {}
     }
 }
 

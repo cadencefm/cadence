@@ -4,15 +4,17 @@
 //! `cadence_core::graph::Project` drum-design project), renders each pad stem via
 //! `render_graph_project_f32` / `compile_audition_score` into trimmed, click-free 16-bit
 //! WAV files with RIFF `inst`/`smpl` root-key metadata, and emits validated
-//! `SubgraphPreset` JSON (`SUBGRAPH_PRESET_VERSION = 1`, `GroupScope::Kit`).
+//! `SubgraphPreset` JSON (`SUBGRAPH_PRESET_VERSION = 1`, `NodeBody::Split` + pad chains +
+//! `Kit Bus` wrapped in `GroupScope::Visual`).
 
 mod extract;
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::dsp::{db_to_lin, hann_fade_out};
 use cadence_core::graph::{
-    save_preset, GroupScope, InPort, KitZoneSpec, NodeBody, NodeId, OutPort, ParamId, ProjectGraph,
-    SafeTag, SubgraphPreset, WirePayload, MAX_MACRO_PINS, SUBGRAPH_PRESET_VERSION,
+    save_preset, BusSpec, EventRoute, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamId,
+    ProjectGraph, SafeTag, SplitSpec, SubgraphPreset, WirePayload, MAX_MACRO_PINS,
+    SUBGRAPH_PRESET_VERSION,
 };
 use cadence_core::rack::{SamplerModule, VcaModule};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLoopMode, SampleMetadata};
@@ -191,8 +193,8 @@ fn portable_kit_locator(wav_path: &Path, preset_dir: Option<&Path>) -> Result<St
 }
 
 /// Export each active pad/voice of `opts.source_project` into any combination of:
-/// - baked 16-bit WAV stems (`out_samples`) + `GroupScope::Kit` `SubgraphPreset` (`out_preset`)
-/// - live multi-zone modular synth `GroupScope::Kit` `SubgraphPreset` (`out_synth_preset`)
+/// - baked 16-bit WAV stems (`out_samples`) + `Split` kit `SubgraphPreset` (`out_preset`)
+/// - live multi-pad modular synth `Split` kit `SubgraphPreset` (`out_synth_preset`)
 /// - individual modular drum voice `SubgraphPreset`s (`out_voices_dir`)
 pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     ensure!(
@@ -257,10 +259,15 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         let tail_threshold = db_to_lin(TAIL_THRESHOLD_DBFS);
 
         let mut baked_graph = ProjectGraph::new();
-        let mut baked_zones = Vec::with_capacity(pads.len());
-        let mut baked_members = BTreeSet::new();
-        let mut first_sampler = None;
-        let mut first_vca = None;
+        let split_id = baked_graph.insert_node(
+            truncate_printable(&format!("{kit_name} Split"), 48, "Kit Split"),
+            NodeBody::Split(SplitSpec::default()),
+        )?;
+        let bus_id = baked_graph.insert_node(
+            truncate_printable(&format!("{kit_name} Bus"), 48, "Kit Bus"),
+            NodeBody::Bus(BusSpec::group()),
+        )?;
+        let mut baked_members = BTreeSet::from([split_id, bus_id]);
         voices.reserve(pads.len());
 
         for (idx, pad) in pads.iter().enumerate() {
@@ -373,21 +380,24 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 NodeBody::Vca(VcaModule::default()),
             )?;
             baked_graph.connect_wire(
+                (split_id, OutPort::Out),
+                (sampler_id, InPort::Events),
+                WirePayload::Events(
+                    EventRoute::single_pad(pad.midi).with_choke_group(pad.choke_group),
+                ),
+            )?;
+            baked_graph.connect_wire(
                 (sampler_id, OutPort::Out),
                 (vca_id, InPort::AudioIn),
                 WirePayload::signal_default(),
             )?;
-            if first_sampler.is_none() {
-                first_sampler = Some(sampler_id);
-            }
-            if first_vca.is_none() {
-                first_vca = Some(vca_id);
-            }
-            let zone_nodes = BTreeSet::from([sampler_id, vca_id]);
-            baked_members.extend(zone_nodes.iter().copied());
-            let mut zone = KitZoneSpec::single_pad(&pad.name, pad.midi, zone_nodes);
-            zone.choke_group = pad.choke_group;
-            baked_zones.push(zone);
+            baked_graph.connect_wire(
+                (vca_id, OutPort::Out),
+                (bus_id, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )?;
+            baked_members.insert(sampler_id);
+            baked_members.insert(vca_id);
 
             voices.push(RenderedVoiceSummary {
                 index: idx + 1,
@@ -404,11 +414,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             });
         }
 
-        let kit_gid = baked_graph.create_group(
-            &kit_name,
-            GroupScope::Kit { zones: baked_zones },
-            baked_members,
-        )?;
+        let kit_gid = baked_graph.create_group(&kit_name, GroupScope::Visual, baked_members)?;
         if let Some(grp) = baked_graph.group_mut(kit_gid) {
             grp.folded = true;
         }
@@ -417,8 +423,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             name: kit_name.clone(),
             category: Some("Kit".into()),
             graph: baked_graph,
-            entry_port: first_sampler.map(|id| (id, InPort::TrigIn)),
-            exit_port: first_vca.map(|id| (id, OutPort::Out)),
+            entry_port: Some((split_id, InPort::Events)),
+            exit_port: Some((bus_id, OutPort::Out)),
         };
         baked_preset.validate()?;
         save_preset(out_preset, &baked_preset)?;
@@ -443,21 +449,20 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             })?;
         }
         let mut synth_graph = ProjectGraph::new();
-        let mut synth_zones = Vec::with_capacity(pads.len());
-        let mut all_members = BTreeSet::new();
-        let mut first_entry = None;
-        let mut first_exit = None;
+        let split_id = synth_graph.insert_node(
+            truncate_printable(&format!("{synth_kit_name} Split"), 48, "Kit Split"),
+            NodeBody::Split(SplitSpec::default()),
+        )?;
+        let bus_id = synth_graph.insert_node(
+            truncate_printable(&format!("{synth_kit_name} Bus"), 48, "Kit Bus"),
+            NodeBody::Bus(BusSpec::group()),
+        )?;
+        let mut all_members = BTreeSet::from([split_id, bus_id]);
         let mut remapped_pad_pins: Vec<Vec<(String, NodeId, ParamId)>> =
             Vec::with_capacity(pads.len());
 
         for pad in &pads {
             let ins = synth_graph.insert_preset(&pad.preset)?;
-            if first_entry.is_none() {
-                first_entry = ins.entry_port;
-            }
-            if first_exit.is_none() {
-                first_exit = ins.exit_port;
-            }
             let pad_nodes: BTreeSet<NodeId> = ins.node_map.values().copied().collect();
             for &nid in &pad_nodes {
                 if let Some(NodeBody::Sampler(smp)) = synth_graph.node_mut(nid).map(|n| &mut n.body)
@@ -465,10 +470,23 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                     smp.root_midi = pad.midi;
                 }
             }
+            if let Some((entry_nid, entry_port)) = ins.entry_port {
+                synth_graph.connect_wire(
+                    (split_id, OutPort::Out),
+                    (entry_nid, entry_port),
+                    WirePayload::Events(
+                        EventRoute::single_pad(pad.midi).with_choke_group(pad.choke_group),
+                    ),
+                )?;
+            }
+            if let Some((exit_nid, exit_port)) = ins.exit_port {
+                synth_graph.connect_wire(
+                    (exit_nid, exit_port),
+                    (bus_id, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )?;
+            }
             all_members.extend(pad_nodes.iter().copied());
-            let mut zone = KitZoneSpec::single_pad(&pad.name, pad.midi, pad_nodes);
-            zone.choke_group = pad.choke_group;
-            synth_zones.push(zone);
 
             let mapped_pins = pad
                 .pins
@@ -502,13 +520,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             }
         }
 
-        synth_zone_count = synth_zones.len();
+        synth_zone_count = pads.len();
         synth_pin_count = macro_pins.len();
-        let kit_gid = synth_graph.create_group(
-            &synth_kit_name,
-            GroupScope::Kit { zones: synth_zones },
-            all_members,
-        )?;
+        let kit_gid = synth_graph.create_group(&synth_kit_name, GroupScope::Visual, all_members)?;
         if let Some(grp) = synth_graph.group_mut(kit_gid) {
             grp.folded = true;
             grp.macro_pins = macro_pins;
@@ -518,8 +532,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             name: synth_kit_name.clone(),
             category: Some("Kit".into()),
             graph: synth_graph,
-            entry_port: first_entry,
-            exit_port: first_exit,
+            entry_port: Some((split_id, InPort::Events)),
+            exit_port: Some((bus_id, OutPort::Out)),
         };
         synth_preset.validate()?;
         save_preset(out_synth_preset, &synth_preset)?;
@@ -620,14 +634,20 @@ mod tests {
     }
 
     #[test]
-    fn render_kit_reads_subgraph_preset_and_emits_group_scope_kit_subgraph_presets() {
+    fn render_kit_reads_split_subgraph_preset_and_emits_split_kit_subgraph_presets() {
         let dir = tempfile::tempdir().unwrap();
         let src_path = dir.path().join("source-kit.json");
 
         let mut g = ProjectGraph::new();
+        let split_id = g
+            .insert_node("Electro Split", NodeBody::Split(SplitSpec::default()))
+            .unwrap();
+        let bus_id = g
+            .insert_node("Electro Bus", NodeBody::Bus(BusSpec::group()))
+            .unwrap();
         let bd_vco = g
             .insert_node(
-                "BD VCO",
+                "Kick",
                 NodeBody::Vco(VcoModule {
                     waveform: Waveform::Sine,
                     tune_semitones: -12.0,
@@ -658,6 +678,12 @@ mod tests {
             )
             .unwrap();
         g.connect_wire(
+            (split_id, OutPort::Out),
+            (bd_vco, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(36)),
+        )
+        .unwrap();
+        g.connect_wire(
             (bd_vco, OutPort::Out),
             (bd_vca, InPort::AudioIn),
             WirePayload::signal_default(),
@@ -669,10 +695,16 @@ mod tests {
             WirePayload::signal_default(),
         )
         .unwrap();
+        g.connect_wire(
+            (bd_vca, OutPort::Out),
+            (bus_id, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
 
         let ch_noise = g
             .insert_node(
-                "CH Noise",
+                "Closed Hat",
                 NodeBody::Noise(NoiseModule {
                     color: NoiseColor::White,
                     level: 0.45,
@@ -703,6 +735,12 @@ mod tests {
             )
             .unwrap();
         g.connect_wire(
+            (split_id, OutPort::Out),
+            (ch_noise, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(42).with_choke_group(Some(1))),
+        )
+        .unwrap();
+        g.connect_wire(
             (ch_noise, OutPort::Out),
             (ch_vca, InPort::AudioIn),
             WirePayload::signal_default(),
@@ -714,18 +752,18 @@ mod tests {
             WirePayload::signal_default(),
         )
         .unwrap();
+        g.connect_wire(
+            (ch_vca, OutPort::Out),
+            (bus_id, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
 
-        let bd_nodes = BTreeSet::from([bd_vco, bd_env, bd_vca]);
-        let ch_nodes = BTreeSet::from([ch_noise, ch_env, ch_vca]);
-        let mut ch_zone = KitZoneSpec::single_pad("Closed Hat", 42, ch_nodes.clone());
-        ch_zone.choke_group = Some(1);
-        let zones = vec![
-            KitZoneSpec::single_pad("Kick", 36, bd_nodes.clone()),
-            ch_zone,
-        ];
-        let members: BTreeSet<NodeId> = bd_nodes.union(&ch_nodes).copied().collect();
+        let members = BTreeSet::from([
+            split_id, bus_id, bd_vco, bd_env, bd_vca, ch_noise, ch_env, ch_vca,
+        ]);
         let gid = g
-            .create_group("Electro Kit", GroupScope::Kit { zones }, members)
+            .create_group("Electro Kit", GroupScope::Visual, members)
             .unwrap();
         g.group_mut(gid)
             .unwrap()
@@ -737,8 +775,8 @@ mod tests {
             name: "Electro Kit".into(),
             category: Some("Kit".into()),
             graph: g,
-            entry_port: Some((bd_env, InPort::TrigIn)),
-            exit_port: Some((bd_vca, OutPort::Out)),
+            entry_port: Some((split_id, InPort::Events)),
+            exit_port: Some((bus_id, OutPort::Out)),
         };
         save_preset(&src_path, &src_preset).unwrap();
 
@@ -775,13 +813,26 @@ mod tests {
         assert_eq!(baked.version, SUBGRAPH_PRESET_VERSION);
         assert_eq!(baked.category.as_deref(), Some("Kit"));
         let baked_kit = baked.graph.groups().values().next().unwrap();
-        match &baked_kit.scope {
-            GroupScope::Kit { zones } => {
-                assert_eq!(zones.len(), 2);
-                assert_eq!(zones[1].choke_group, Some(1));
-            }
-            other => panic!("expected GroupScope::Kit, got {other:?}"),
-        }
+        assert_eq!(baked_kit.scope, GroupScope::Visual);
+        let baked_split = baked
+            .graph
+            .nodes()
+            .values()
+            .find(|n| matches!(n.body, NodeBody::Split(_)))
+            .expect("baked kit must contain a Split node");
+        let baked_routes: Vec<EventRoute> = baked
+            .graph
+            .wires()
+            .values()
+            .filter_map(|w| match w.payload {
+                WirePayload::Events(r) if w.from.0 == baked_split.id => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(baked_routes.len(), 2);
+        assert!(baked_routes
+            .iter()
+            .any(|r| r.low_midi == 42 && r.choke_group == Some(1)));
 
         let synth = load_preset(&out_synth).unwrap();
         assert_eq!(synth.version, SUBGRAPH_PRESET_VERSION);
@@ -817,10 +868,13 @@ mod tests {
         .unwrap();
 
         let mut g = ProjectGraph::new();
-        let mut zones = Vec::new();
-        let mut members = BTreeSet::new();
-        let mut first_smp = None;
-        let mut first_vca = None;
+        let split_id = g
+            .insert_node("Twin Split", NodeBody::Split(SplitSpec::default()))
+            .unwrap();
+        let bus_id = g
+            .insert_node("Twin Bus", NodeBody::Bus(BusSpec::group()))
+            .unwrap();
+        let mut members = BTreeSet::from([split_id, bus_id]);
         for (pad_name, midi) in [("Perc!", 38u8), ("Perc?", 39u8)] {
             let smp = g
                 .insert_node(
@@ -840,18 +894,27 @@ mod tests {
                 )
                 .unwrap();
             g.connect_wire(
+                (split_id, OutPort::Out),
+                (smp, InPort::Events),
+                WirePayload::Events(EventRoute::single_pad(midi)),
+            )
+            .unwrap();
+            g.connect_wire(
                 (smp, OutPort::Out),
                 (vca, InPort::AudioIn),
                 WirePayload::signal_default(),
             )
             .unwrap();
-            first_smp.get_or_insert(smp);
-            first_vca.get_or_insert(vca);
-            let pad_nodes = BTreeSet::from([smp, vca]);
-            members.extend(pad_nodes.iter().copied());
-            zones.push(KitZoneSpec::single_pad(pad_name, midi, pad_nodes));
+            g.connect_wire(
+                (vca, OutPort::Out),
+                (bus_id, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+            members.insert(smp);
+            members.insert(vca);
         }
-        g.create_group("Twin Kit", GroupScope::Kit { zones }, members)
+        g.create_group("Twin Kit", GroupScope::Visual, members)
             .unwrap();
         let src_path = dir.path().join("twin-kit.json");
         save_preset(
@@ -861,8 +924,8 @@ mod tests {
                 name: "Twin Kit".into(),
                 category: Some("Kit".into()),
                 graph: g,
-                entry_port: first_smp.map(|n| (n, InPort::TrigIn)),
-                exit_port: first_vca.map(|n| (n, OutPort::Out)),
+                entry_port: Some((split_id, InPort::Events)),
+                exit_port: Some((bus_id, OutPort::Out)),
             },
         )
         .unwrap();

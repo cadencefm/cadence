@@ -4,6 +4,7 @@
 use super::shared::{AuditionKind, AuditionRequest, PREVIEW_TRACK, VOICES};
 use super::voices::{HeldNotes, Voice};
 use super::*;
+use crate::mix_engine::InstMask;
 use crate::modular_voice::{VoiceStart, ZoneTriggerSpec};
 use cadence_core::dsp::{
     db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
@@ -99,27 +100,29 @@ pub(super) struct VoiceFrameOut {
 /// Heap-boxed scratch buffers accumulating up to [`AUDIO_SUB_BLOCK_FRAMES`] stereo frames
 /// per instrument, preview bus, and track oscilloscope with zero RT stack bloat.
 pub(super) struct VoiceBlockOut {
-    pub(super) sources: [[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS],
+    pub(super) sources: Box<[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
     pub(super) preview: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
-    pub(super) track_scope: [[f32; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS],
-    pub(super) source_active_mask: u32,
+    pub(super) track_scope: Box<[[f32; AUDIO_SUB_BLOCK_FRAMES]]>,
+    pub(super) source_active_mask: InstMask,
     pub(super) preview_active: bool,
 }
 
 impl VoiceBlockOut {
     pub(super) fn new_boxed() -> Box<Self> {
+        let sources = vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS].into_boxed_slice();
+        let track_scope = vec![[0.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS].into_boxed_slice();
         Box::new(Self {
-            sources: [[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS],
+            sources,
             preview: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
-            track_scope: [[0.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS],
-            source_active_mask: 0,
+            track_scope,
+            source_active_mask: InstMask::EMPTY,
             preview_active: false,
         })
     }
 
     #[inline]
     fn clear_frames(&mut self) {
-        self.source_active_mask = 0;
+        self.source_active_mask = InstMask::EMPTY;
         self.preview_active = false;
     }
 }
@@ -566,16 +569,30 @@ impl VoicePool {
         index
     }
 
-    /// Choke all active voices on `track_id` whose `choke_group` bit is set in `choke_mask`.
-    fn choke_active(&mut self, track_id: u64, choke_mask: u16, sample_rate: f64) {
+    /// Choke all previously sounding active voices (`age > 0`) in `choke_scope_id`
+    /// whose `choke_group` bit is set in `choke_mask`, supporting cross-instrument
+    /// choke scopes (e.g. a `Split` pad routed to its own downstream FX channel).
+    fn choke_active(&mut self, choke_scope_id: u64, choke_mask: u16, sample_rate: f64) {
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let voice = &mut self.voices[slot_u16 as usize];
             if voice.active
-                && voice.track_id == track_id
+                && voice.age > 0
+                && voice.choke_scope_id == choke_scope_id
                 && voice.choke_group > 0
                 && voice.choke_group < 16
                 && (choke_mask & (1u16 << voice.choke_group)) != 0
             {
+                voice.choke(sample_rate);
+            }
+        }
+    }
+
+    /// Choke all active voices belonging to `track_id` for explicit
+    /// `InPort::Choke` (`PortMask::ChokeOnly`) wires.
+    fn choke_track(&mut self, track_id: u64, sample_rate: f64) {
+        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+            let voice = &mut self.voices[slot_u16 as usize];
+            if voice.active && voice.track != PREVIEW_TRACK && voice.track_id == track_id {
                 voice.choke(sample_rate);
             }
         }
@@ -635,6 +652,7 @@ impl VoicePool {
         voice.zone_locks = 0;
         voice.live_key = None;
         voice.choke_group = 0;
+        voice.choke_scope_id = 0;
         voice.age = 0;
         voice.gate = gate;
         self.track_active_slot(slot);
@@ -889,6 +907,12 @@ impl VoicePool {
         let inst_index = usize::from(event.inst_idx);
         let port_mask = event.port_mask();
         let slide = event.slide();
+        if port_mask == PortMask::ChokeOnly {
+            if let Some(inst) = ctx.project.instruments.get(inst_index) {
+                self.choke_track(inst.id, ctx.sample_rate);
+            }
+            return;
+        }
         if port_mask == PortMask::PitchOnly {
             self.apply_pitch_only_on_track(ctx, inst_index, event.midi, slide);
             return;
@@ -967,8 +991,8 @@ impl VoicePool {
     }
 
     /// Unified zero-allocation Rack trigger dispatching across all matching zones,
-    /// applying choke groups first so simultaneous layered zones never choke each
-    /// other, then spawning or mono-retargeting each layer.
+    /// applying `(choke_scope_id, choke_group)` chokes first so simultaneous layered zones
+    /// never choke each other, then spawning or mono-retargeting each layer.
     pub(super) fn trigger_on_track(&mut self, ctx: &ZoneTriggerCtx<'_>, req: &TriggerRequest<'_>) {
         let Some(inst) = ctx.project.instruments.get(req.inst_index) else {
             return;
@@ -978,15 +1002,32 @@ impl VoicePool {
 
         let mut matched = [0usize; MAX_MATCHED_ZONES];
         let mut match_count = 0usize;
-        let mut choke_mask: u16 = 0;
+        let mut choke_scopes = [(0_u64, 0_u16); MAX_MATCHED_ZONES];
+        let mut choke_scope_count = 0usize;
+
+        let mut push_choke = |scope: u64, group: u8| {
+            if group == 0 || group >= 16 {
+                return;
+            }
+            let bit = 1u16 << group;
+            for entry in &mut choke_scopes[..choke_scope_count] {
+                if entry.0 == scope {
+                    entry.1 |= bit;
+                    return;
+                }
+            }
+            if choke_scope_count < MAX_MATCHED_ZONES {
+                choke_scopes[choke_scope_count] = (scope, bit);
+                choke_scope_count += 1;
+            }
+        };
+
         for (z_idx, zone) in inst.rack.zones.iter().enumerate() {
             if zone.matches(req.midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
                 matched[match_count] = z_idx;
                 match_count += 1;
                 if let Some(g) = zone.choke_group {
-                    if g > 0 && g < 16 {
-                        choke_mask |= 1u16 << g;
-                    }
+                    push_choke(zone.choke_scope_id.unwrap_or(track_id), g);
                 }
             }
         }
@@ -994,8 +1035,10 @@ impl VoicePool {
             return;
         }
 
-        if choke_mask != 0 {
-            self.choke_active(track_id, choke_mask, ctx.sample_rate);
+        for &(scope_id, mask) in &choke_scopes[..choke_scope_count] {
+            if mask != 0 {
+                self.choke_active(scope_id, mask, ctx.sample_rate);
+            }
         }
 
         for (layer_idx, &zone_idx) in matched[..match_count].iter().enumerate() {
@@ -1035,6 +1078,7 @@ impl VoicePool {
         let track_id = inst.id;
         let zone_id = zone.id;
         let zone_choke = zone.choke_group.unwrap_or(0);
+        let zone_choke_scope = zone.choke_scope_id.unwrap_or(track_id);
         let raw_vel = sanitize_sample(req.velocity).clamp(0.0, 1.0);
         let auto_pos = req.mod_pos.map(|p| automation_position(ctx.project, p));
 
@@ -1201,6 +1245,7 @@ impl VoicePool {
         voice.zone_pan = zone_state.pan;
         voice.live_key = req.live_key;
         voice.choke_group = zone_choke;
+        voice.choke_scope_id = zone_choke_scope;
         voice.age = 0;
         voice.gate = gate_frames.unwrap_or(u32::MAX);
 
@@ -1249,29 +1294,29 @@ impl VoicePool {
             }
         }
 
-        let mut active_tracks_mask = 0u32;
+        let mut active_tracks_mask = InstMask::EMPTY;
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let voice = &self.voices[slot_u16 as usize];
             if voice.active && (voice.track as usize) < MAX_INSTRUMENTS {
-                active_tracks_mask |= 1u32 << voice.track;
+                active_tracks_mask.set(voice.track as usize);
             }
         }
-        if active_tracks_mask == 0 {
+        if active_tracks_mask.is_empty() {
             return;
         }
 
-        let mut mod_tracks_mask = 0u32;
+        let mut mod_tracks_mask = InstMask::EMPTY;
         for lane in &project.mod_lanes {
             if (lane.inst_idx as usize) < MAX_INSTRUMENTS {
-                mod_tracks_mask |= 1u32 << lane.inst_idx;
+                mod_tracks_mask.set(lane.inst_idx as usize);
             }
         }
-        let mut update_mask = if dirty {
+        let update_mask = if dirty {
             active_tracks_mask
         } else {
-            active_tracks_mask & mod_tracks_mask
+            active_tracks_mask.intersect(mod_tracks_mask)
         };
-        if update_mask == 0 {
+        if update_mask.is_empty() {
             return;
         }
 
@@ -1283,14 +1328,12 @@ impl VoicePool {
         let zone_gain_bit = 1u8 << (ZoneParam::Gain as u8);
         let zone_pan_bit = 1u8 << (ZoneParam::Pan as u8);
 
-        while update_mask != 0 {
-            let inst_idx = update_mask.trailing_zeros() as usize;
-            update_mask &= update_mask - 1;
+        update_mask.for_each_set(|inst_idx| {
             let Some(inst) = project.instruments.get(inst_idx) else {
-                continue;
+                return;
             };
             let idx_u8 = inst_idx as u8;
-            let has_mod = mod_tracks_mask & (1u32 << inst_idx) != 0;
+            let has_mod = mod_tracks_mask.contains(inst_idx);
             let rack = &inst.rack;
             let mut rack_bus = RackBusState::from_rack(rack);
             let mut has_rack_or_zone_mod = false;
@@ -1430,7 +1473,7 @@ impl VoicePool {
                     }
                 }
             }
-        }
+        });
     }
 
     /// Render one stereo frame across all active voices (compacting finished
@@ -1483,11 +1526,10 @@ impl VoicePool {
             }
             let track = voice.track as usize;
             if track < MAX_INSTRUMENTS {
-                let bit = 1u32 << track;
-                if out.source_active_mask & bit == 0 {
+                if !out.source_active_mask.contains(track) {
                     out.sources[track][..n].fill([0.0; 2]);
                     out.track_scope[track][..n].fill(0.0);
-                    out.source_active_mask |= bit;
+                    out.source_active_mask.set(track);
                 }
                 let voice_telemetry = rack_activity
                     .as_deref_mut()
@@ -1537,11 +1579,10 @@ impl VoicePool {
             let steps = n.min(usize::from(fade.remaining));
             let track = fade.track as usize;
             if track < MAX_INSTRUMENTS {
-                let bit = 1u32 << track;
-                if out.source_active_mask & bit == 0 {
+                if !out.source_active_mask.contains(track) {
                     out.sources[track][..n].fill([0.0; 2]);
                     out.track_scope[track][..n].fill(0.0);
-                    out.source_active_mask |= bit;
+                    out.source_active_mask.set(track);
                 }
                 for i in 0..steps {
                     let gain = f32::from(fade.remaining) * inv_total;

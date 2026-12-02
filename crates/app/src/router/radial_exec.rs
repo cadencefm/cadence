@@ -315,7 +315,7 @@ fn execute_radial_effect(
 fn collect_group_wrap_members(app: &App, scope: &GroupScope) -> BTreeSet<NodeId> {
     let seed = app.nav.focus.as_node().unwrap_or(app.nav.center_id);
     let mut members = BTreeSet::new();
-    let is_voice_scope = matches!(scope, GroupScope::Poly { .. } | GroupScope::Kit { .. });
+    let is_voice_scope = matches!(scope, GroupScope::Poly { .. });
     if !is_voice_scope {
         members.insert(app.nav.center_id);
         members.insert(seed);

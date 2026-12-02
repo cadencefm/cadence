@@ -257,11 +257,18 @@ pub fn resolve_endpoint_audition_target(
         ClusterEndpoint::FoldedGroup(gid) => {
             let grp = project.graph.group(gid)?;
             match &grp.scope {
-                GroupScope::Kit { zones } => zones
-                    .first()
-                    .and_then(|z| z.nodes.first().copied())
+                GroupScope::Visual => grp
+                    .members
+                    .iter()
+                    .copied()
+                    .find(|&nid| {
+                        project
+                            .graph
+                            .node(nid)
+                            .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
+                    })
                     .or_else(|| grp.members.first().copied()),
-                _ => grp.members.first().copied(),
+                GroupScope::Poly { .. } => grp.members.first().copied(),
             }
         }
     }

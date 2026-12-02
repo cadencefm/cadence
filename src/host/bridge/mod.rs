@@ -15,7 +15,7 @@ use cadence_app::{App, AppOutcome, HostCommand};
 use cadence_core::eval::{
     compile_audition_plan, compile_execution_plan_with_live, AuditionPlan, ExecutionPlan,
 };
-use cadence_core::graph::{GroupScope, NodeId, ParamTarget, Project};
+use cadence_core::graph::{NodeId, ParamTarget, Project};
 use cadence_core::music::EndRule;
 use cadence_core::rack::RackPatch;
 use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
@@ -569,19 +569,23 @@ fn resolve_rack_watch_target(plan: &ExecutionPlan, app: &App) -> Option<(u64, u1
             return Some((vg.inst_id, zid));
         }
     }
-    if let Some(gid) = app.nav.focus.as_group().or_else(|| {
-        app.project()
-            .graph
-            .node(probe)
-            .and_then(|n| n.group)
-            .filter(|&g| {
-                app.project().graph.group(g).is_some_and(|grp| {
-                    matches!(grp.scope, GroupScope::Poly { .. } | GroupScope::Kit { .. })
-                })
-            })
-    }) {
+    if let Some(gid) = app
+        .nav
+        .focus
+        .as_group()
+        .or_else(|| app.project().graph.node(probe).and_then(|n| n.group))
+    {
         if let Some(vg) = plan.voice_groups.iter().find(|vg| vg.group_id == Some(gid)) {
             return Some((vg.inst_id, 1));
+        }
+        if let Some(grp) = app.project().graph.group(gid) {
+            for &member in &grp.members {
+                for vg in &plan.voice_groups {
+                    if let Some(&(zid, _)) = vg.node_to_module.get(&member) {
+                        return Some((vg.inst_id, zid));
+                    }
+                }
+            }
         }
     }
     None

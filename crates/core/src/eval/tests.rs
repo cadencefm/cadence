@@ -6,9 +6,9 @@ use super::*;
 use crate::dsp::limiter_lookahead_frames;
 use crate::graph::{
     ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
-    EuclidSpec, GroupScope, InPort, KitZoneSpec, MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort,
+    EuclidSpec, EventRoute, GroupScope, InPort, MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort,
     ParamId, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge, SectionDelta, SectionSpec,
-    SegmentShape, TransformOp, TransposeMode, ValueScale, WireCurve, WirePayload,
+    SegmentShape, SplitSpec, TransformOp, TransposeMode, ValueScale, WireCurve, WirePayload,
     WIRE_PARAM_AMOUNT,
 };
 use crate::mixer::{CompressorPatch, LimiterPatch, ReverbPatch};
@@ -635,7 +635,11 @@ fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_p
         )
         .unwrap();
 
-    // 2. Kit group with choke group + Macro inverse fan-out + LFO -> WireParam + SidechainTrig!
+    // 2. Split kit with choke group + Macro inverse fan-out + LFO -> WireParam + SidechainTrig!
+    let drum_split = proj
+        .graph
+        .insert_node("Drums Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
     let ch_hat = proj
         .graph
         .insert_node("CH", NodeBody::Noise(Default::default()))
@@ -644,28 +648,31 @@ fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_p
         .graph
         .insert_node("OH", NodeBody::Noise(Default::default()))
         .unwrap();
+    let grp_bus = proj
+        .graph
+        .insert_node("Drum Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (drum_split, OutPort::Out),
+            (ch_hat, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(42).with_choke_group(Some(1))),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (drum_split, OutPort::Out),
+            (oh_hat, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(46).with_choke_group(Some(1))),
+        )
+        .unwrap();
     let _kit = proj
         .graph
         .create_group(
             "Drums",
-            GroupScope::Kit {
-                zones: vec![
-                    KitZoneSpec {
-                        choke_group: Some(1),
-                        ..KitZoneSpec::single_pad("CH", 42, BTreeSet::from([ch_hat]))
-                    },
-                    KitZoneSpec {
-                        choke_group: Some(1),
-                        ..KitZoneSpec::single_pad("OH", 46, BTreeSet::from([oh_hat]))
-                    },
-                ],
-            },
-            BTreeSet::from([ch_hat, oh_hat]),
+            GroupScope::Visual,
+            BTreeSet::from([drum_split, ch_hat, oh_hat, grp_bus]),
         )
-        .unwrap();
-    let grp_bus = proj
-        .graph
-        .insert_node("Drum Bus", NodeBody::Bus(BusSpec::group()))
         .unwrap();
     proj.graph
         .connect_wire(
@@ -902,11 +909,15 @@ fn compile_audition_score_covers_sections_unconnected_events_synths_samplers_and
 }
 
 #[test]
-fn kit_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
-    let mut proj = Project::new("Kit Multi-Zone Routing");
+fn split_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
+    let mut proj = Project::new("Split Multi-Zone Routing");
     let sec = proj.start_section;
     let master = proj.graph.master_bus_id().unwrap();
 
+    let split = proj
+        .graph
+        .insert_node("Hat Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
     let kick = proj
         .graph
         .insert_node("Kick", NodeBody::Sampler(SamplerModule::default()))
@@ -920,23 +931,19 @@ fn kit_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
         .insert_node("OH", NodeBody::Sampler(SamplerModule::default()))
         .unwrap();
 
+    // `Hat Split` routes ONLY `CH` (42) and `OH` (46), NOT `Kick` (36).
     proj.graph
-        .create_group(
-            "Kit",
-            GroupScope::Kit {
-                zones: vec![
-                    KitZoneSpec::single_pad("Kick", 36, BTreeSet::from([kick])),
-                    KitZoneSpec {
-                        choke_group: Some(1),
-                        ..KitZoneSpec::single_pad("CH", 42, BTreeSet::from([ch]))
-                    },
-                    KitZoneSpec {
-                        choke_group: Some(1),
-                        ..KitZoneSpec::single_pad("OH", 46, BTreeSet::from([oh]))
-                    },
-                ],
-            },
-            BTreeSet::from([kick, ch, oh]),
+        .connect_wire(
+            (split, OutPort::Out),
+            (ch, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(42).with_choke_group(Some(1))),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (oh, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(46).with_choke_group(Some(1))),
         )
         .unwrap();
 
@@ -950,7 +957,6 @@ fn kit_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
             .unwrap();
     }
 
-    // `Hat Pat` is wired ONLY to `CH` (42) and `OH` (46), NOT `Kick` (36).
     let hat_pat = proj
         .graph
         .insert_node(
@@ -976,15 +982,8 @@ fn kit_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
     proj.graph
         .connect_wire(
             (hat_pat, OutPort::Out),
-            (ch, InPort::PitchCv),
-            WirePayload::signal_default(),
-        )
-        .unwrap();
-    proj.graph
-        .connect_wire(
-            (hat_pat, OutPort::Out),
-            (oh, InPort::PitchCv),
-            WirePayload::signal_default(),
+            (split, InPort::Events),
+            WirePayload::events_default(),
         )
         .unwrap();
 
@@ -995,7 +994,7 @@ fn kit_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
     assert_eq!(score.step_events(4)[0].midi, 42);
     assert!(
         score.step_events(8).is_empty(),
-        "note targeting unwired Kit zone 36 must not emit a ScoreEvent"
+        "note targeting unwired Split zone 36 must not emit a ScoreEvent"
     );
 }
 
@@ -1309,4 +1308,212 @@ fn full_24_member_zone_full_range_cables_and_20khz_studio_filter_lower_cleanly()
         }
         other => panic!("expected studio Filter, got {other:?}"),
     }
+}
+
+#[test]
+fn split_event_route_validation_param_sculpting_and_audition() {
+    use crate::graph::{
+        EVENT_PARAM_CHOKE_GROUP, EVENT_PARAM_HIGH_MIDI, EVENT_PARAM_HIGH_VEL, EVENT_PARAM_LOW_MIDI,
+        EVENT_PARAM_LOW_VEL, EVENT_PARAM_TRANSPOSE,
+    };
+
+    // 1. EventRoute bounds validation: invalid key/vel/choke/transpose rejected cleanly.
+    let mut p = Project::new("Split Validation");
+    let master = p.graph.master_bus_id().unwrap();
+    let split = p
+        .graph
+        .insert_node("Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
+    let bus = p
+        .graph
+        .insert_node("Kit Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
+    let vco = p
+        .graph
+        .insert_node("Pad", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let vca = p
+        .graph
+        .insert_node("VCA", NodeBody::Vca(crate::rack::VcaModule::default()))
+        .unwrap();
+    p.graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (vca, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    p.graph
+        .connect_wire(
+            (vca, OutPort::Out),
+            (bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    p.graph
+        .connect_wire(
+            (bus, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // Non-Events port rejects WirePayload::Events.
+    assert!(p
+        .graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (bus, InPort::AudioIn),
+            WirePayload::events_default(),
+        )
+        .is_err());
+
+    // Split.Out rejects non-Events Signal payload and invalid EventRoute bounds.
+    assert!(p
+        .graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (vco, InPort::Events),
+            WirePayload::signal_default(),
+        )
+        .is_err());
+    for bad in [
+        EventRoute {
+            low_midi: 60,
+            high_midi: 48,
+            ..EventRoute::pass_through()
+        },
+        EventRoute {
+            high_midi: 128,
+            ..EventRoute::pass_through()
+        },
+        EventRoute {
+            low_vel: 0.8,
+            high_vel: 0.2,
+            ..EventRoute::pass_through()
+        },
+        EventRoute {
+            choke_group: Some(0),
+            ..EventRoute::pass_through()
+        },
+        EventRoute {
+            choke_group: Some(9),
+            ..EventRoute::pass_through()
+        },
+        EventRoute {
+            transpose: 49,
+            ..EventRoute::pass_through()
+        },
+    ] {
+        assert!(
+            p.graph
+                .connect_wire(
+                    (split, OutPort::Out),
+                    (vco, InPort::Events),
+                    WirePayload::Events(bad),
+                )
+                .is_err(),
+            "invalid EventRoute must be rejected: {bad:?}"
+        );
+    }
+
+    // 2. Valid EventRoute wire exposes 6 sculptable ParamSpecs and roundtrips normalized writes.
+    let wid = p
+        .graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (vco, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(36)),
+        )
+        .unwrap();
+    {
+        let w = p.graph.wire_mut(wid).unwrap();
+        assert_eq!(w.param_specs().len(), 6);
+        assert!(w.write_param_norm(EVENT_PARAM_LOW_MIDI, 48.0 / 127.0));
+        assert!(w.write_param_norm(EVENT_PARAM_HIGH_MIDI, 60.0 / 127.0));
+        assert!(w.write_param_norm(EVENT_PARAM_LOW_VEL, 0.25));
+        assert!(w.write_param_norm(EVENT_PARAM_HIGH_VEL, 0.90));
+        assert!(w.write_param_norm(EVENT_PARAM_CHOKE_GROUP, 2.0 / 8.0));
+        assert!(w.write_param_norm(EVENT_PARAM_TRANSPOSE, 60.0 / 96.0)); // +12 semitones
+        let WirePayload::Events(r) = w.payload else {
+            panic!("expected WirePayload::Events");
+        };
+        assert_eq!(r.low_midi, 48);
+        assert_eq!(r.high_midi, 60);
+        assert!((r.low_vel - 0.25).abs() < 1e-4);
+        assert!((r.high_vel - 0.90).abs() < 1e-4);
+        assert_eq!(r.choke_group, Some(2));
+        assert_eq!(r.transpose, 12);
+        assert!((w.read_param_norm(EVENT_PARAM_CHOKE_GROUP).unwrap() - 2.0 / 8.0).abs() < 1e-4);
+        assert!((w.read_param_norm(EVENT_PARAM_TRANSPOSE).unwrap() - 60.0 / 96.0).abs() < 1e-4);
+    }
+
+    // 3. Audition compiles cleanly on both `NodeBody::Split` and a `Visual` group wrapping it.
+    let gid = p
+        .graph
+        .create_group(
+            "Drum Kit",
+            GroupScope::Visual,
+            BTreeSet::from([split, bus, vco, vca]),
+        )
+        .unwrap();
+    let split_aud = compile_audition_score(&p, split).expect("audition Split node");
+    assert!(
+        !split_aud.events.is_empty(),
+        "auditioning Split node must schedule at least 1 preview hit"
+    );
+    let grp_aud = compile_group_audition_score(&p, gid).expect("audition Visual Split group");
+    assert!(
+        !grp_aud.events.is_empty(),
+        "auditioning Visual group wrapping Split must schedule preview hits"
+    );
+
+    // 4. EventRoute `root_override` and `transpose` apply cleanly during score compilation.
+    let sec = p.start_section;
+    let pat = p
+        .graph
+        .insert_node(
+            "Pat",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![NoteSpan {
+                    gate: 1.0,
+                    velocity: 0.7,
+                    ..NoteSpan::new(0, PitchSpec::Midi(52))
+                }],
+            }),
+        )
+        .unwrap();
+    p.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (pat, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    p.graph
+        .connect_wire(
+            (pat, OutPort::Out),
+            (split, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    if let Some(w) = p.graph.wire_mut(wid) {
+        w.payload = WirePayload::Events(EventRoute {
+            low_midi: 48,
+            high_midi: 60,
+            root_override: Some(60),
+            transpose: 7,
+            ..EventRoute::pass_through()
+        });
+    }
+    let plan =
+        compile_execution_plan(&p, 48_000).expect("compile Split with root_override+transpose");
+    let evs = plan.score.step_events(0);
+    assert_eq!(evs.len(), 1);
+    assert_eq!(
+        evs[0].midi, 67,
+        "root_override(60) + transpose(+7) = MIDI 67"
+    );
 }

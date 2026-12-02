@@ -1,10 +1,10 @@
 //! Rendered audio verification for pure `Events -> Bus.SidechainTrig` ducking
-//! (`SIDECHAIN_ONLY_INST`), `GroupScope::Kit` choke groups, and parallel `Limiter` PDC.
+//! (`SIDECHAIN_ONLY_INST`), `Split` choke groups, and parallel `Limiter` PDC.
 
 use super::*;
 use cadence_core::graph::{
-    BusSpec, CombineMode, EuclidSpec, GroupScope, InPort, KitZoneSpec, NodeBody, NoteSpan,
-    NotesSpec, OutPort, PitchSpec, Project, WireCurve, WirePayload,
+    BusSpec, CombineMode, EuclidSpec, EventRoute, GroupScope, InPort, NodeBody, NoteSpan,
+    NotesSpec, OutPort, PitchSpec, Project, SplitSpec, WireCurve, WirePayload,
 };
 use cadence_core::mixer::LimiterPatch;
 use cadence_core::music::EndRule;
@@ -158,9 +158,9 @@ fn pure_sidechain_trig_ducks_continuous_drone_and_parallel_limiter_pdc_renders_c
 }
 
 #[test]
-fn kit_group_choke_silences_open_hat_when_closed_hat_fires() {
+fn split_choke_silences_open_hat_when_closed_hat_fires() {
     let sr = 48_000_u32;
-    let mut project = Project::new("Kit Choke Audio");
+    let mut project = Project::new("Split Choke Audio");
     project.meta.bpm = 120.0;
     project.meta.end_rule = EndRule::Stop;
     let sec = project.start_section;
@@ -169,7 +169,16 @@ fn kit_group_choke_silences_open_hat_when_closed_hat_fires() {
         s.bars = 1;
     }
 
-    // Open Hat (MIDI 46): long 1.2s noise decay; Closed Hat (MIDI 42): short 25ms tick in choke_group 1.
+    // Open Hat (MIDI 46): long 1.2s noise decay; Closed Hat (MIDI 42): short 20ms tick in choke_group 1.
+    let split = project
+        .graph
+        .insert_node("Hat Split", NodeBody::Split(SplitSpec::default()))
+        .expect("split");
+    let kit_bus = project
+        .graph
+        .insert_node("Hat Bus", NodeBody::Bus(BusSpec::group()))
+        .expect("hat bus");
+
     let oh_n = project
         .graph
         .insert_node("OH Noise", NodeBody::Noise(NoiseModule::default()))
@@ -218,21 +227,10 @@ fn kit_group_choke_silences_open_hat_when_closed_hat_fires() {
         .graph
         .create_group(
             "Hats",
-            GroupScope::Kit {
-                zones: vec![
-                    KitZoneSpec {
-                        choke_group: Some(1),
-                        ..KitZoneSpec::single_pad("OH", 46, BTreeSet::from([oh_n, oh_e, oh_v]))
-                    },
-                    KitZoneSpec {
-                        choke_group: Some(1),
-                        ..KitZoneSpec::single_pad("CH", 42, BTreeSet::from([ch_n, ch_e, ch_v]))
-                    },
-                ],
-            },
-            BTreeSet::from([oh_n, oh_e, oh_v, ch_n, ch_e, ch_v]),
+            GroupScope::Visual,
+            BTreeSet::from([split, kit_bus, oh_n, oh_e, oh_v, ch_n, ch_e, ch_v]),
         )
-        .expect("kit");
+        .expect("hats visual group");
 
     for (n, e, v) in [(oh_n, oh_e, oh_v), (ch_n, ch_e, ch_v)] {
         project
@@ -255,11 +253,19 @@ fn kit_group_choke_silences_open_hat_when_closed_hat_fires() {
             .graph
             .connect_wire(
                 (v, OutPort::Out),
-                (master, InPort::AudioIn),
+                (kit_bus, InPort::AudioIn),
                 WirePayload::signal_default(),
             )
-            .expect("v->m");
+            .expect("v->bus");
     }
+    project
+        .graph
+        .connect_wire(
+            (kit_bus, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("bus->m");
 
     // OH hits at step 0; CH hits at step 4 (choking OH!). By step 6..8, both must have decayed to silence.
     let pat = project
@@ -296,29 +302,43 @@ fn kit_group_choke_silences_open_hat_when_closed_hat_fires() {
         .graph
         .connect_wire(
             (pat, OutPort::Out),
-            (oh_e, InPort::TrigIn),
-            WirePayload::signal_default(),
+            (split, InPort::Events),
+            WirePayload::events_default(),
         )
-        .expect("p->oh");
+        .expect("p->split");
     project
         .graph
         .connect_wire(
-            (pat, OutPort::Out),
-            (ch_e, InPort::TrigIn),
-            WirePayload::signal_default(),
+            (split, OutPort::Out),
+            (oh_e, InPort::Events),
+            WirePayload::Events(EventRoute {
+                choke_group: Some(1),
+                ..EventRoute::single_pad(46)
+            }),
         )
-        .expect("p->ch");
+        .expect("split->oh");
+    project
+        .graph
+        .connect_wire(
+            (split, OutPort::Out),
+            (ch_e, InPort::Events),
+            WirePayload::Events(EventRoute {
+                choke_group: Some(1),
+                ..EventRoute::single_pad(42)
+            }),
+        )
+        .expect("split->ch");
 
     let plan = cadence_core::eval::compile_execution_plan(&project, sr).expect("compile kit");
     assert_eq!(
         plan.score.step_events(0).len(),
         1,
-        "multi-zone Kit pattern must emit exactly 1 ScoreEvent at step 0"
+        "multi-zone Split kit pattern must emit exactly 1 ScoreEvent at step 0"
     );
     assert_eq!(
         plan.score.step_events(4).len(),
         1,
-        "multi-zone Kit pattern must emit exactly 1 ScoreEvent at step 4"
+        "multi-zone Split kit pattern must emit exactly 1 ScoreEvent at step 4"
     );
 
     let (_, frames) = render_graph_project_f32(&project, Vec::new(), sr).expect("render kit");

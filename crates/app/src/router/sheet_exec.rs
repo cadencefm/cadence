@@ -12,8 +12,7 @@ use crate::sheet::{
 use crate::App;
 use cadence_core::config::{ThemeId, TopBarMeterMode};
 use cadence_core::graph::{
-    out_port_signal, ClusterEndpoint, GroupScope, InPort, MacroSpec, NodeBody, NodeId, OutPort,
-    ParamTarget, SignalKind, SubgraphPreset,
+    ClusterEndpoint, InPort, MacroSpec, NodeBody, NodeId, ParamTarget, SubgraphPreset,
 };
 use cadence_core::midi_map::{MidiPadMode, MidiValueMode};
 use cadence_core::music::NAMED_SCALES;
@@ -398,25 +397,8 @@ fn infer_sheet_preset_attach_target(
     preset: &SubgraphPreset,
 ) -> Option<(NodeId, InPort)> {
     let project = app.doc.project();
-    let has_audio_exit = preset.exit_port.is_some_and(|(nid, port)| {
-        preset
-            .graph
-            .node(nid)
-            .and_then(|n| out_port_signal(&n.body, port))
-            == Some(SignalKind::Audio)
-    });
-    let has_kit_audio = preset.graph.groups().values().any(|g| {
-        matches!(&g.scope, GroupScope::Kit { zones } if zones.iter().any(|z| {
-            z.nodes.iter().any(|&nid| {
-                preset
-                    .graph
-                    .node(nid)
-                    .and_then(|n| out_port_signal(&n.body, OutPort::Out))
-                    == Some(SignalKind::Audio)
-            })
-        }))
-    });
-    if has_audio_exit || has_kit_audio {
+    let has_audio_exit = !preset.terminal_audio_outputs().is_empty();
+    if has_audio_exit {
         let focused_bus = app.nav.focus.as_node().filter(|&nid| {
             matches!(
                 project.graph.node(nid).map(|n| &n.body),

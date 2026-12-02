@@ -3,8 +3,8 @@
 
 use super::control::resolve_node_param_denorm;
 use super::det_hash;
-use super::events::{evaluate_node_raw, EvalEvent, EvalPitch, EventEvalEnv};
-use crate::graph::{ArpMode, NodeId, ParamId, ProjectGraph, ScaleSpec, TransposeMode};
+use super::events::{evaluate_port_input_raw, EvalEvent, EvalPitch, EventEvalEnv};
+use crate::graph::{ArpMode, InPort, NodeId, ParamId, ProjectGraph, ScaleSpec, TransposeMode};
 use crate::music::{midi_to_degree, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use anyhow::Result;
 
@@ -17,15 +17,15 @@ pub(super) fn eval_arp(
     base_rate_div: u8,
     base_octaves: u8,
     base_gate: f32,
-    main_id: NodeId,
     env: &EventEvalEnv<'_>,
     win_start: f64,
     win_end: f64,
     depth: usize,
 ) -> Result<Vec<EvalEvent>> {
-    let upstream = evaluate_node_raw(
+    let upstream = evaluate_port_input_raw(
         graph,
-        main_id,
+        node_id,
+        InPort::MainIn,
         env,
         win_start - f64::from(MAX_GATE_STEPS),
         win_end,

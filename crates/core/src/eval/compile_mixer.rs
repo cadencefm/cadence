@@ -45,7 +45,7 @@ pub(crate) fn lower_audio_graph(
     let mut grouped_voice_nodes = BTreeSet::new();
     let mut explicit_groups = Vec::new();
     for (&gid, grp) in graph.groups() {
-        if matches!(grp.scope, GroupScope::Poly { .. } | GroupScope::Kit { .. }) {
+        if matches!(grp.scope, GroupScope::Poly { .. }) {
             for &nid in &grp.members {
                 if graph.node(nid).is_some_and(|n| is_modular_body(&n.body)) {
                     grouped_voice_nodes.insert(nid);

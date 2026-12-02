@@ -6,8 +6,8 @@ use super::control::{resolve_node_param_denorm, sample_harmony_degrees, ControlE
 use super::det_hash;
 use super::transforms::{apply_swing_window, apply_transform_op, lcm_period};
 use crate::graph::{
-    ChordVoicing, EuclidSpec, InPort, NodeBody, NodeId, NotesSpec, ParamId, ParamTarget, PitchSpec,
-    ProjectGraph, ScaleSpec, TransformOp,
+    ChordVoicing, EuclidSpec, EventRoute, InPort, NodeBody, NodeId, NotesSpec, ParamId,
+    ParamTarget, PitchSpec, ProjectGraph, ScaleSpec, SmartWire, TransformOp, WirePayload,
 };
 use crate::music::{euclidean_hit, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use anyhow::{ensure, Context, Result};
@@ -237,6 +237,19 @@ pub(crate) fn event_node_period_depth(
                 | TransformOp::Shape => Ok(main_p),
             }
         }
+        NodeBody::Split(_) => {
+            let mut period: Option<f64> = None;
+            for w in graph.wires().values() {
+                if !w.muted && w.to == (node_id, InPort::Events) {
+                    let p = event_node_period_depth(graph, w.from.0, depth + 1)?;
+                    period = Some(match period {
+                        Some(acc) => lcm_period(acc, p),
+                        None => p,
+                    });
+                }
+            }
+            Ok(period.unwrap_or(16.0))
+        }
         _ => Ok(16.0),
     }
 }
@@ -286,6 +299,105 @@ pub fn evaluate_events_window(
     Ok(events)
 }
 
+/// Filter and transpose `events` through a [`WirePayload::Events`] ([`EventRoute`]).
+pub fn filter_events_by_route(
+    graph: &ProjectGraph,
+    events: Vec<EvalEvent>,
+    route: EventRoute,
+    env: &EventEvalEnv<'_>,
+) -> Vec<EvalEvent> {
+    let mut out = Vec::with_capacity(events.len());
+    for mut ev in events {
+        if !route.matches_velocity(ev.velocity) {
+            continue;
+        }
+        let harmony = env.harmony_at(graph, ev.step_pos);
+        match ev.pitch.resolve_tones(env.scale, harmony) {
+            None => {
+                if !route.is_full_key_range() {
+                    continue;
+                }
+                if let Some(root) = route.root_override {
+                    ev.pitch = EvalPitch::Midi(i16::from(route.apply_pitch(root)));
+                } else if route.transpose != 0 {
+                    ev.pitch = EvalPitch::Midi(i16::from(route.apply_pitch(60)));
+                }
+            }
+            Some(tones) => {
+                let matched: Vec<u8> = tones
+                    .into_iter()
+                    .filter(|&m| route.matches(m, ev.velocity))
+                    .map(|m| route.apply_pitch(m))
+                    .collect();
+                if matched.is_empty() {
+                    continue;
+                }
+                ev.pitch = if matched.len() == 1 {
+                    EvalPitch::Midi(i16::from(matched[0]))
+                } else {
+                    EvalPitch::Voices(matched)
+                };
+            }
+        }
+        out.push(ev);
+    }
+    out
+}
+
+/// Evaluate one directed event wire over `[win_start, win_end)`, applying its
+/// [`WirePayload::Events`] route filter when present.
+pub fn evaluate_event_wire_window(
+    graph: &ProjectGraph,
+    wire: &SmartWire,
+    env: &EventEvalEnv<'_>,
+    win_start: f64,
+    win_end: f64,
+) -> Result<Vec<EvalEvent>> {
+    let events = evaluate_events_window(graph, wire.from.0, env, win_start, win_end)?;
+    let WirePayload::Events(route) = wire.payload else {
+        return Ok(events);
+    };
+    let no_harmony_env = EventEvalEnv {
+        harmony_source: None,
+        ..*env
+    };
+    let mut filtered = filter_events_by_route(graph, events, route, &no_harmony_env);
+    sort_eval_events(&mut filtered);
+    Ok(filtered)
+}
+
+pub(crate) fn evaluate_port_input_raw(
+    graph: &ProjectGraph,
+    dst_node_id: NodeId,
+    port: InPort,
+    env: &EventEvalEnv<'_>,
+    win_start: f64,
+    win_end: f64,
+    depth: usize,
+) -> Result<Vec<EvalEvent>> {
+    let mut out = Vec::new();
+    let mut count = 0usize;
+    for w in graph.wires().values() {
+        if w.muted || w.to != (dst_node_id, port) {
+            continue;
+        }
+        let mut slice = evaluate_node_raw(graph, w.from.0, env, win_start, win_end, depth)?;
+        if let WirePayload::Events(route) = w.payload {
+            slice = filter_events_by_route(graph, slice, route, env);
+        }
+        count += 1;
+        if count == 1 {
+            out = slice;
+        } else {
+            out.append(&mut slice);
+        }
+    }
+    if count > 1 {
+        sort_eval_events(&mut out);
+    }
+    Ok(out)
+}
+
 pub(crate) fn sort_eval_events(events: &mut [EvalEvent]) {
     events.sort_by(|a, b| {
         a.step_pos
@@ -330,19 +442,26 @@ fn chain_has_explicit_swing(
     let Some(node) = graph.node(node_id) else {
         return false;
     };
-    if let NodeBody::Transform(op) = &node.body {
-        let muted = env.is_node_muted(node_id, node.muted);
-        if !muted && matches!(op, TransformOp::Swing { .. }) {
-            return true;
+    match &node.body {
+        NodeBody::Transform(op) => {
+            let muted = env.is_node_muted(node_id, node.muted);
+            if !muted && matches!(op, TransformOp::Swing { .. }) {
+                return true;
+            }
+            let main_has = upstream_event_source(graph, node_id, InPort::MainIn)
+                .is_some_and(|m| chain_has_explicit_swing(graph, m, env, depth + 1));
+            let side_has = matches!(op, TransformOp::Concat | TransformOp::Stack)
+                && upstream_event_source(graph, node_id, InPort::SideIn)
+                    .is_some_and(|s| chain_has_explicit_swing(graph, s, env, depth + 1));
+            main_has || side_has
         }
-        let main_has = upstream_event_source(graph, node_id, InPort::MainIn)
-            .is_some_and(|m| chain_has_explicit_swing(graph, m, env, depth + 1));
-        let side_has = matches!(op, TransformOp::Concat | TransformOp::Stack)
-            && upstream_event_source(graph, node_id, InPort::SideIn)
-                .is_some_and(|s| chain_has_explicit_swing(graph, s, env, depth + 1));
-        return main_has || side_has;
+        NodeBody::Split(_) => graph.wires().values().any(|w| {
+            !w.muted
+                && w.to == (node_id, InPort::Events)
+                && chain_has_explicit_swing(graph, w.from.0, env, depth + 1)
+        }),
+        _ => false,
     }
-    false
 }
 
 fn chain_has_explicit_follow(
@@ -357,18 +476,25 @@ fn chain_has_explicit_follow(
     let Some(node) = graph.node(node_id) else {
         return false;
     };
-    if let NodeBody::Transform(op) = &node.body {
-        let muted = env.is_node_muted(node_id, node.muted);
-        if !muted
-            && matches!(op, TransformOp::Follow { .. })
-            && upstream_control_source(graph, node_id, InPort::SideIn).is_some()
-        {
-            return true;
+    match &node.body {
+        NodeBody::Transform(op) => {
+            let muted = env.is_node_muted(node_id, node.muted);
+            if !muted
+                && matches!(op, TransformOp::Follow { .. })
+                && upstream_control_source(graph, node_id, InPort::SideIn).is_some()
+            {
+                return true;
+            }
+            upstream_event_source(graph, node_id, InPort::MainIn)
+                .is_some_and(|m| chain_has_explicit_follow(graph, m, env, depth + 1))
         }
-        return upstream_event_source(graph, node_id, InPort::MainIn)
-            .is_some_and(|m| chain_has_explicit_follow(graph, m, env, depth + 1));
+        NodeBody::Split(_) => graph.wires().values().any(|w| {
+            !w.muted
+                && w.to == (node_id, InPort::Events)
+                && chain_has_explicit_follow(graph, w.from.0, env, depth + 1)
+        }),
+        _ => false,
     }
-    false
 }
 
 pub(crate) fn evaluate_node_raw(
@@ -444,13 +570,45 @@ pub(crate) fn evaluate_node_raw(
             }
             if muted {
                 // Bypassed Transform passes `MainIn` straight through unchanged.
-                return evaluate_node_raw(graph, main_id, &sub_env, win_start, win_end, depth + 1);
+                return evaluate_port_input_raw(
+                    graph,
+                    node_id,
+                    InPort::MainIn,
+                    &sub_env,
+                    win_start,
+                    win_end,
+                    depth + 1,
+                );
             }
             apply_transform_op(
                 graph,
                 node_id,
                 op,
                 main_id,
+                &sub_env,
+                win_start,
+                win_end,
+                depth + 1,
+            )
+        }
+        NodeBody::Split(_) => {
+            if muted {
+                return Ok(Vec::new());
+            }
+            if is_bound && !is_active_here {
+                return Ok(Vec::new());
+            }
+            let mut sub_env = *env;
+            if env.active_nodes.is_some() && is_active_here {
+                sub_env.ancestor_activated = true;
+            }
+            if node.solo {
+                sub_env.solo_nodes = None;
+            }
+            evaluate_port_input_raw(
+                graph,
+                node_id,
+                InPort::Events,
                 &sub_env,
                 win_start,
                 win_end,

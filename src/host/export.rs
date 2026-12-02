@@ -9,9 +9,10 @@ use cadence_core::assets::{load_graph_samples_with, SampleIssue};
 use cadence_core::config::UserConfig;
 use cadence_core::eval::{compile_execution_plan, compile_execution_plan_with_live};
 use cadence_core::graph::{
-    CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec, EuclidSpec, GroupScope, InPort,
-    KitZoneSpec, MacroSpec, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, ParamId, PitchSpec,
-    Project, ScoreEdge, ScoreTransition, SectionSpec, SegmentShape, WireCurve, WirePayload,
+    BusSpec, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec, EuclidSpec, EventRoute,
+    GroupScope, InPort, MacroSpec, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, ParamId,
+    PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec, SegmentShape, SplitSpec,
+    WireCurve, WirePayload,
 };
 use cadence_core::mixer::CompressorPatch;
 use cadence_core::music::EndRule;
@@ -159,6 +160,24 @@ pub fn default_demo_project(config: &UserConfig) -> Project {
     ) else {
         return p;
     };
+    let (Ok(kit_split), Ok(kit_bus)) = (
+        p.graph
+            .insert_node("Kit Split", NodeBody::Split(SplitSpec::default())),
+        p.graph
+            .insert_node("Kit Bus", NodeBody::Bus(BusSpec::group())),
+    ) else {
+        return p;
+    };
+    let _ = p.graph.connect_wire(
+        (kit_split, OutPort::Out),
+        (bd_vco, InPort::Events),
+        WirePayload::Events(EventRoute::single_pad(drum_midi::BD)),
+    );
+    let _ = p.graph.connect_wire(
+        (kit_split, OutPort::Out),
+        (ch_env, InPort::Events),
+        WirePayload::Events(EventRoute::single_pad(drum_midi::CH)),
+    );
     let _ = p.graph.connect_wire(
         (bd_vco, OutPort::Out),
         (bd_vca, InPort::AudioIn),
@@ -167,6 +186,11 @@ pub fn default_demo_project(config: &UserConfig) -> Project {
     let _ = p.graph.connect_wire(
         (bd_env, OutPort::Out),
         (bd_vca, InPort::Cv),
+        WirePayload::signal_default(),
+    );
+    let _ = p.graph.connect_wire(
+        (bd_vca, OutPort::Out),
+        (kit_bus, InPort::AudioIn),
         WirePayload::signal_default(),
     );
     let _ = p.graph.connect_wire(
@@ -179,25 +203,18 @@ pub fn default_demo_project(config: &UserConfig) -> Project {
         (ch_vca, InPort::Cv),
         WirePayload::signal_default(),
     );
-    let kit_members = BTreeSet::from([bd_vco, bd_env, bd_vca, ch_ns, ch_env, ch_vca]);
-    if let Ok(kit_gid) = p.graph.create_group(
-        "Analog Kit",
-        GroupScope::Kit {
-            zones: vec![
-                KitZoneSpec::single_pad(
-                    "BD",
-                    drum_midi::BD,
-                    BTreeSet::from([bd_vco, bd_env, bd_vca]),
-                ),
-                KitZoneSpec::single_pad(
-                    "CH",
-                    drum_midi::CH,
-                    BTreeSet::from([ch_ns, ch_env, ch_vca]),
-                ),
-            ],
-        },
-        kit_members,
-    ) {
+    let _ = p.graph.connect_wire(
+        (ch_vca, OutPort::Out),
+        (kit_bus, InPort::AudioIn),
+        WirePayload::signal_default(),
+    );
+    let kit_members = BTreeSet::from([
+        kit_split, kit_bus, bd_vco, bd_env, bd_vca, ch_ns, ch_env, ch_vca,
+    ]);
+    if let Ok(kit_gid) = p
+        .graph
+        .create_group("Analog Kit", GroupScope::Visual, kit_members)
+    {
         if let Some(g) = p.graph.group_mut(kit_gid) {
             g.folded = true;
         }
@@ -207,7 +224,7 @@ pub fn default_demo_project(config: &UserConfig) -> Project {
         "Glue Comp",
         NodeBody::Compressor(CompressorPatch::default()),
     ) {
-        for src in [vca, bd_vca, ch_vca] {
+        for src in [vca, kit_bus] {
             let _ = p.graph.connect_wire(
                 (src, OutPort::Out),
                 (comp, InPort::AudioIn),
@@ -284,8 +301,8 @@ pub fn default_demo_project(config: &UserConfig) -> Project {
         );
         let _ = p.graph.connect_wire(
             (kick_euc, OutPort::Out),
-            (bd_env, InPort::TrigIn),
-            WirePayload::signal_default(),
+            (kit_split, InPort::Events),
+            WirePayload::events_default(),
         );
     }
 

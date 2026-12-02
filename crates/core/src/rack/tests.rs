@@ -116,6 +116,7 @@ fn all_templates_validate_compile_and_roundtrip_json() {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        choke_scope_id: None,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(1, "Body VCO", ModuleKind::Vco(VcoModule::default())),
@@ -356,6 +357,7 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            choke_scope_id: None,
             voice: VoiceSettings::default(),
             modules,
             cables,

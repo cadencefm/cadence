@@ -63,7 +63,7 @@ pub(crate) struct Args {
     #[arg(long)]
     pub sample_roots_only: bool,
 
-    /// Export each pad/voice of `SOURCE` into baked WAV stems + `GroupScope::Kit` `SubgraphPreset`, synth kit preset, and/or per-voice presets and exit.
+    /// Export each pad/voice of `SOURCE` into baked WAV stems + `Split` kit `SubgraphPreset`, synth kit preset, and/or per-voice presets and exit.
     #[arg(
         long = "render-kit",
         value_name = "SOURCE",
@@ -75,11 +75,11 @@ pub(crate) struct Args {
     #[arg(long = "out-samples", requires = "render_kit")]
     pub out_samples: Option<PathBuf>,
 
-    /// Output path for generated baked `GroupScope::Kit` `SubgraphPreset` JSON (with `--render-kit`; pair with `--out-samples`).
+    /// Output path for generated baked `Split` kit `SubgraphPreset` JSON (with `--render-kit`; pair with `--out-samples`).
     #[arg(long = "out-preset", requires = "render_kit")]
     pub out_preset: Option<PathBuf>,
 
-    /// Output path for generated live multi-zone modular synth `GroupScope::Kit` `SubgraphPreset` JSON (with `--render-kit`).
+    /// Output path for generated live multi-pad modular synth `Split` kit `SubgraphPreset` JSON (with `--render-kit`).
     #[arg(long = "out-synth-preset", requires = "render_kit")]
     pub out_synth_preset: Option<PathBuf>,
 

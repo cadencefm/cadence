@@ -1796,10 +1796,12 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
     mix.snap_smoothers();
 
     // 1. Muted channel receiving signal still reports live input meter peaks while outputting 0.0.
-    let mut src_block = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let mut src_block = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
     src_block[0].fill([0.6, -0.4]);
+    let mut mask0 = InstMask::EMPTY;
+    mask0.set(0);
     let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
-    mix.process_block(&src_block, 1, &[], &[], &mut out);
+    mix.process_block(&src_block, mask0, &[], &[], &mut out);
     assert!(
         out.iter().all(|&f| f == [0.0, 0.0]),
         "muted channel must output silence"
@@ -1820,7 +1822,7 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
     mix.adopt(&score, false);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
     for _ in 0..8 {
-        mix.process_block(&src_block, 1, &[], &[], &mut out);
+        mix.process_block(&src_block, mask0, &[], &[], &mut out);
     }
 
     score
@@ -1831,9 +1833,9 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
     mix.adopt(&score, false);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
     // Drain ~4s while muted (more than enough for 0.4s reverb + 0.5-fb delay).
-    let silent = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let silent = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
     for _ in 0..((RATE as usize * 4) / AUDIO_SUB_BLOCK_FRAMES) {
-        mix.process_block(&src_block, 1, &[], &[], &mut out);
+        mix.process_block(&src_block, mask0, &[], &[], &mut out);
         assert!(out.iter().all(|&f| f == [0.0, 0.0]));
     }
 
@@ -1845,7 +1847,7 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
         .unwrap();
     mix.adopt(&score, false);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
-    mix.process_block(&silent, 0, &[], &[], &mut out);
+    mix.process_block(&silent, InstMask::EMPTY, &[], &[], &mut out);
     let max_stale = out
         .iter()
         .fold(0.0_f32, |acc, &[l, r]| acc.max(l.abs()).max(r.abs()));
@@ -1899,21 +1901,23 @@ fn silent_channel_sleeping_preserves_delay_reverb_limiter_tails_and_gr_stats() {
     mix.snap_smoothers();
 
     // Feed a short loud burst on channel 1, then feed silence for 5 seconds.
-    let mut burst = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let mut burst = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
     for (i, dst) in burst[0].iter_mut().enumerate() {
         let x = (i as f32 * 0.2).sin() * 0.9;
         *dst = [x, -x];
     }
-    let silent = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let silent = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
     let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    let mut mask0 = InstMask::EMPTY;
+    mask0.set(0);
 
-    mix.process_block(&burst, 1, &[], &[], &mut out);
+    mix.process_block(&burst, mask0, &[], &[], &mut out);
 
     // Confirm delayed echoes & reverb tail remain audible well past the 62.5 ms first echo.
     let mut echo_peak = 0.0_f32;
     let total_silent_blocks = (RATE as usize * 5) / AUDIO_SUB_BLOCK_FRAMES;
     for blk in 0..total_silent_blocks {
-        mix.process_block(&silent, 0, &[], &[], &mut out);
+        mix.process_block(&silent, InstMask::EMPTY, &[], &[], &mut out);
         if (40..120).contains(&blk) {
             for &[l, r] in &out {
                 echo_peak = echo_peak.max(l.abs()).max(r.abs());
@@ -1981,13 +1985,16 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
     mix.snap_smoothers();
 
     // Excite Reverb (Ch1) and Delay (Ch2) so both carry active tails.
-    let mut burst = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let mut burst = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
     burst[0].fill([0.8, -0.8]);
     burst[1].fill([0.8, -0.8]);
-    let silent = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let silent = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
     let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    let mut mask01 = InstMask::EMPTY;
+    mask01.set(0);
+    mask01.set(1);
     for _ in 0..4 {
-        mix.process_block(&burst, 0b11, &[], &[], &mut out);
+        mix.process_block(&burst, mask01, &[], &[], &mut out);
     }
 
     // Supply a freshly prepared replacement ONLY for Reverb (902) with `boundary = false`
@@ -2033,7 +2040,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
     // continues emitting its scheduled echoes cleanly.
     let mut echo_peak = 0.0_f32;
     for _ in 0..64 {
-        mix.process_block(&silent, 0, &[], &[], &mut out);
+        mix.process_block(&silent, InstMask::EMPTY, &[], &[], &mut out);
         for &[l, r] in &out {
             echo_peak = echo_peak.max(l.abs()).max(r.abs());
         }

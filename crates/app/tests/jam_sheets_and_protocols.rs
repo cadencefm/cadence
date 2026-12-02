@@ -634,7 +634,9 @@ fn preset_discovery_supports_cadpreset_skips_filter_grooves_and_wires_rbs_import
     use cadence_app::HostIo;
     use cadence_core::config::UserConfig;
     use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
-    use cadence_core::graph::{save_preset, GroupScope, KitZoneSpec, ProjectGraph, SubgraphPreset};
+    use cadence_core::graph::{
+        save_preset, BusSpec, EventRoute, GroupScope, ProjectGraph, SplitSpec, SubgraphPreset,
+    };
     use std::collections::BTreeSet;
 
     let dir = tempfile::tempdir().unwrap();
@@ -643,18 +645,30 @@ fn preset_discovery_supports_cadpreset_skips_filter_grooves_and_wires_rbs_import
 
     let make_kit = |name: &str| -> SubgraphPreset {
         let mut g = ProjectGraph::new();
+        let split = g
+            .insert_node("Split", NodeBody::Split(SplitSpec::default()))
+            .unwrap();
         let vco = g
             .insert_node(name, NodeBody::Vco(VcoModule::default()))
             .unwrap();
-        let members = BTreeSet::from([vco]);
-        g.create_group(
-            name,
-            GroupScope::Kit {
-                zones: vec![KitZoneSpec::single_pad("BD", 36, members.clone())],
-            },
-            members.clone(),
+        let bus = g
+            .insert_node("Kit Bus", NodeBody::Bus(BusSpec::group()))
+            .unwrap();
+        g.connect_wire(
+            (split, OutPort::Out),
+            (vco, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(36)),
         )
         .unwrap();
+        g.connect_wire(
+            (vco, OutPort::Out),
+            (bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+        let members = BTreeSet::from([split, vco, bus]);
+        g.create_group(name, GroupScope::Visual, members.clone())
+            .unwrap();
         SubgraphPreset::extract(&g, name, Some("Kit".into()), &members).unwrap()
     };
 
@@ -1021,14 +1035,21 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
     use cadence_app::view::RadialAnchor;
     use cadence_app::SubgraphRef;
     use cadence_core::graph::{
-        GroupScope, KitZoneSpec, NoteSpan, NotesSpec, ProjectGraph, SubgraphPreset,
+        BusSpec, EventRoute, GroupScope, NoteSpan, NotesSpec, ProjectGraph, SplitSpec,
+        SubgraphPreset,
     };
     use cadence_core::rack::{EnvModule, NoiseModule, VcaModule};
     use std::collections::BTreeSet;
 
-    // 1. Build a 3-zone Kit preset (`Kick`: VCO -> VCA + Env, `Snare`: Noise -> VCA + Env,
-    //    `Hat`: Noise -> VCA + Env) where `exit_port` only names Zone 1's VCA.
+    // 1. Build a 3-pad open-modular Split kit preset (`Split -> [Kick, Snare, Hat] -> Kit Bus`,
+    //    wrapped in `GroupScope::Visual`) exposing a single clean `Kit Bus` exit.
     let mut g = ProjectGraph::new();
+    let split = g
+        .insert_node("KitSplit", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
+    let kit_bus = g
+        .insert_node("KitBus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
     let k_vco = g
         .insert_node("KickVco", NodeBody::Vco(VcoModule::default()))
         .unwrap();
@@ -1039,6 +1060,12 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         .insert_node("KickVca", NodeBody::Vca(VcaModule::default()))
         .unwrap();
     g.connect_wire(
+        (split, OutPort::Out),
+        (k_vco, InPort::Events),
+        WirePayload::Events(EventRoute::single_pad(36)),
+    )
+    .unwrap();
+    g.connect_wire(
         (k_vco, OutPort::Out),
         (k_vca, InPort::AudioIn),
         WirePayload::signal_default(),
@@ -1047,6 +1074,12 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
     g.connect_wire(
         (k_env, OutPort::Out),
         (k_vca, InPort::Cv),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+    g.connect_wire(
+        (k_vca, OutPort::Out),
+        (kit_bus, InPort::AudioIn),
         WirePayload::signal_default(),
     )
     .unwrap();
@@ -1061,6 +1094,12 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         .insert_node("SnareVca", NodeBody::Vca(VcaModule::default()))
         .unwrap();
     g.connect_wire(
+        (split, OutPort::Out),
+        (s_env, InPort::Events),
+        WirePayload::Events(EventRoute::single_pad(38)),
+    )
+    .unwrap();
+    g.connect_wire(
         (s_ns, OutPort::Out),
         (s_vca, InPort::AudioIn),
         WirePayload::signal_default(),
@@ -1069,6 +1108,12 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
     g.connect_wire(
         (s_env, OutPort::Out),
         (s_vca, InPort::Cv),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+    g.connect_wire(
+        (s_vca, OutPort::Out),
+        (kit_bus, InPort::AudioIn),
         WirePayload::signal_default(),
     )
     .unwrap();
@@ -1083,6 +1128,12 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         .insert_node("HatVca", NodeBody::Vca(VcaModule::default()))
         .unwrap();
     g.connect_wire(
+        (split, OutPort::Out),
+        (h_env, InPort::Events),
+        WirePayload::Events(EventRoute::single_pad(42)),
+    )
+    .unwrap();
+    g.connect_wire(
         (h_ns, OutPort::Out),
         (h_vca, InPort::AudioIn),
         WirePayload::signal_default(),
@@ -1094,28 +1145,21 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         WirePayload::signal_default(),
     )
     .unwrap();
-
-    let z1 = BTreeSet::from([k_vco, k_env, k_vca]);
-    let z2 = BTreeSet::from([s_ns, s_env, s_vca]);
-    let z3 = BTreeSet::from([h_ns, h_env, h_vca]);
-    let mut members = BTreeSet::new();
-    members.extend(&z1);
-    members.extend(&z2);
-    members.extend(&z3);
-    g.create_group(
-        "TriKit",
-        GroupScope::Kit {
-            zones: vec![
-                KitZoneSpec::single_pad("BD", 36, z1),
-                KitZoneSpec::single_pad("SD", 38, z2),
-                KitZoneSpec::single_pad("CH", 42, z3),
-            ],
-        },
-        members.clone(),
+    g.connect_wire(
+        (h_vca, OutPort::Out),
+        (kit_bus, InPort::AudioIn),
+        WirePayload::signal_default(),
     )
     .unwrap();
+
+    let members = BTreeSet::from([
+        split, kit_bus, k_vco, k_env, k_vca, s_ns, s_env, s_vca, h_ns, h_env, h_vca,
+    ]);
+    g.create_group("TriKit", GroupScope::Visual, members.clone())
+        .unwrap();
     let mut preset = SubgraphPreset::extract(&g, "TriKit", Some("Kit".into()), &members).unwrap();
-    preset.exit_port = Some((k_vca, OutPort::Out));
+    preset.entry_port = Some((split, InPort::Events));
+    preset.exit_port = Some((kit_bus, OutPort::Out));
     preset.validate().unwrap();
 
     // 2. Round-trip `Action::InsertPreset` through `serde_json::from_str` (internally tagged
@@ -1130,8 +1174,8 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
     let decoded: Action = serde_json::from_str(&encoded)
         .expect("Action::InsertPreset must deserialize cleanly via serde_json::from_str");
 
-    // 3. Apply `InsertPreset` -> `created_group` is populated AND all 3 kit zone terminal VCAs
-    //    are wired to `(master, InPort::AudioIn)`.
+    // 3. Apply `InsertPreset` -> `created_group` is populated AND `KitBus` is wired to
+    //    `(master, InPort::AudioIn)`.
     let out = app.apply(decoded).unwrap();
     let inserted_gid = out
         .created_group
@@ -1145,12 +1189,12 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         .collect();
     assert_eq!(
         master_audio_wires.len(),
-        3,
-        "all 3 Kit zone terminal VCAs must be wired to attach_to, got {}",
+        1,
+        "Split kit KitBus exit must wire cleanly to attach_to, got {}",
         master_audio_wires.len()
     );
 
-    // `CloneSubgraph` on that Kit group also populates `created_group` and wires all 3 cloned pads!
+    // `CloneSubgraph` on that Kit group also populates `created_group` and wires the cloned KitBus!
     let clone_out = app
         .apply(Action::CloneSubgraph {
             source: SubgraphRef::Group {
@@ -1168,7 +1212,7 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         .values()
         .filter(|w| w.to == (master, InPort::AudioIn))
         .count();
-    assert_eq!(master_audio_after_clone, 6);
+    assert_eq!(master_audio_after_clone, 2);
 
     // 4. Note Radial inside Piano Roll uses `RadialAnchor::Drawer` and formats Octave as `"oct"`.
     let notes_out = app
@@ -1222,7 +1266,7 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
 fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
     use cadence_app::{AssetRootKind, SubgraphPresetEntry};
     use cadence_core::graph::{
-        BusSpec, ClusterEndpoint, GroupScope, KitZoneSpec, ProjectGraph, SubgraphPreset,
+        BusSpec, ClusterEndpoint, EventRoute, GroupScope, ProjectGraph, SplitSpec, SubgraphPreset,
     };
     use cadence_core::rack::{EnvModule, VcaModule};
     use std::collections::BTreeSet;
@@ -1275,6 +1319,12 @@ fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
     lead_preset.validate().unwrap();
 
     let mut kit_g = ProjectGraph::new();
+    let k_split = kit_g
+        .insert_node("Kit Split", NodeBody::Split(SplitSpec::default()))
+        .unwrap();
+    let k_bus = kit_g
+        .insert_node("Kit Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
     let bd_smp = SamplerModule {
         path: Some("/virtual/factory/bd.wav".into()),
         ..SamplerModule::default()
@@ -1283,20 +1333,37 @@ fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
     let s_vco = kit_g
         .insert_node("SD", NodeBody::Vco(VcoModule::default()))
         .unwrap();
-    let z_bd = BTreeSet::from([b_smp]);
-    let z_sd = BTreeSet::from([s_vco]);
-    let kit_members = BTreeSet::from([b_smp, s_vco]);
-    let kit_gid = kit_g
-        .create_group(
-            "Electro Kit",
-            GroupScope::Kit {
-                zones: vec![
-                    KitZoneSpec::single_pad("BD", 36, z_bd),
-                    KitZoneSpec::single_pad("SD", 38, z_sd),
-                ],
-            },
-            kit_members.clone(),
+    kit_g
+        .connect_wire(
+            (k_split, OutPort::Out),
+            (b_smp, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(36)),
         )
+        .unwrap();
+    kit_g
+        .connect_wire(
+            (k_split, OutPort::Out),
+            (s_vco, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(38)),
+        )
+        .unwrap();
+    kit_g
+        .connect_wire(
+            (b_smp, OutPort::Out),
+            (k_bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    kit_g
+        .connect_wire(
+            (s_vco, OutPort::Out),
+            (k_bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    let kit_members = BTreeSet::from([k_split, k_bus, b_smp, s_vco]);
+    let kit_gid = kit_g
+        .create_group("Electro Kit", GroupScope::Visual, kit_members.clone())
         .unwrap();
     kit_g.group_mut(kit_gid).unwrap().folded = true;
     let kit_preset =
@@ -1379,8 +1446,8 @@ fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
         .filter(|w| kit_group.members.contains(&w.from.0) && w.to == (drums_bus, InPort::AudioIn))
         .count();
     assert_eq!(
-        drums_wires, 2,
-        "All Kit zones inserted while focused on Drums Bus must wire to Drums Bus AudioIn"
+        drums_wires, 1,
+        "Split Kit Bus inserted while focused on Drums Bus must wire to Drums Bus AudioIn"
     );
     let bd_nid = kit_group
         .members

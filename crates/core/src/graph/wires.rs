@@ -1,6 +1,7 @@
 //! Unified [`SmartWire`] connections, [`WirePayload`] variants, wire parameter specs,
 //! and the single parameter evaluation law ([`resolve_effective_param`]).
 
+use crate::graph::groups::MAX_CHOKE_GROUPS;
 use crate::graph::ids::{NodeId, ParamId, SafeTag, WireId};
 use crate::graph::params::{ParamSpec, UpdatePolicy, ValueScale};
 use crate::graph::ports::{InPort, OutPort};
@@ -12,6 +13,16 @@ pub const WIRE_PARAM_MODE: ParamId = ParamId(1);
 pub const WIRE_PARAM_CURVE: ParamId = ParamId(2);
 pub const WIRE_PARAM_RANGE_MIN: ParamId = ParamId(3);
 pub const WIRE_PARAM_RANGE_MAX: ParamId = ParamId(4);
+
+pub const EVENT_PARAM_LOW_MIDI: ParamId = ParamId(0);
+pub const EVENT_PARAM_HIGH_MIDI: ParamId = ParamId(1);
+pub const EVENT_PARAM_LOW_VEL: ParamId = ParamId(2);
+pub const EVENT_PARAM_HIGH_VEL: ParamId = ParamId(3);
+pub const EVENT_PARAM_CHOKE_GROUP: ParamId = ParamId(4);
+pub const EVENT_PARAM_TRANSPOSE: ParamId = ParamId(5);
+
+pub const EVENT_ROUTE_TRANSPOSE_MIN: i8 = -48;
+pub const EVENT_ROUTE_TRANSPOSE_MAX: i8 = 48;
 
 /// Minimum and maximum native attenuverter `amount` on a [`WirePayload::Signal`] wire,
 /// spanning `±4.0` so `scale_wire_to_cable_amount` covers the full `cable_amount_range`
@@ -173,6 +184,201 @@ impl ScoreEdge {
     }
 }
 
+fn default_high_midi() -> u8 {
+    127
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+/// Key/velocity/choke routing filter carried on [`WirePayload::Events`] cables
+/// (such as outgoing `NodeBody::Split` zone routes).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventRoute {
+    #[serde(default)]
+    pub low_midi: u8,
+    #[serde(default = "default_high_midi")]
+    pub high_midi: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_override: Option<u8>,
+    #[serde(default)]
+    pub low_vel: f32,
+    #[serde(default = "default_one")]
+    pub high_vel: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choke_group: Option<u8>,
+    #[serde(default)]
+    pub transpose: i8,
+}
+
+impl Default for EventRoute {
+    #[inline]
+    fn default() -> Self {
+        Self::pass_through()
+    }
+}
+
+/// Shared half-open `[low_vel, high_vel)` velocity window check (inclusive at `high_vel == 1.0`,
+/// point-match when `high_vel == low_vel`) used by both [`EventRoute`] and [`crate::rack::RackZone`].
+#[inline]
+pub fn velocity_in_range(velocity: f32, low_vel: f32, high_vel: f32) -> bool {
+    if !velocity.is_finite() {
+        return false;
+    }
+    let v = velocity.clamp(0.0, 1.0);
+    if (high_vel - low_vel).abs() <= 1e-6 {
+        return (v - low_vel).abs() <= 1e-5;
+    }
+    let above_low = v >= low_vel;
+    let below_high = if high_vel >= 1.0 - 1e-5 {
+        v <= 1.0
+    } else {
+        v < high_vel
+    };
+    above_low && below_high
+}
+
+impl EventRoute {
+    /// Full-range pass-through event route (`0..=127`, `0.0..=1.0`, no choke, `0 st`).
+    #[inline]
+    pub const fn pass_through() -> Self {
+        Self {
+            low_midi: 0,
+            high_midi: 127,
+            root_override: None,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            choke_group: None,
+            transpose: 0,
+        }
+    }
+
+    /// Single-key drum/percussion pad route (`midi..=midi`, full velocity).
+    #[inline]
+    pub const fn single_pad(midi: u8) -> Self {
+        let m = if midi > 127 { 127 } else { midi };
+        Self {
+            low_midi: m,
+            high_midi: m,
+            root_override: None,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            choke_group: None,
+            transpose: 0,
+        }
+    }
+
+    /// Key-range zone route (`low..=high`, full velocity).
+    #[inline]
+    pub const fn key_range(low: u8, high: u8) -> Self {
+        let lo = if low > 127 { 127 } else { low };
+        let hi = if high > 127 { 127 } else { high };
+        let (a, b) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+        Self {
+            low_midi: a,
+            high_midi: b,
+            root_override: None,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            choke_group: None,
+            transpose: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn with_vel_range(mut self, low_vel: f32, high_vel: f32) -> Self {
+        self.low_vel = low_vel;
+        self.high_vel = high_vel;
+        self
+    }
+
+    #[inline]
+    pub const fn with_choke_group(mut self, choke_group: Option<u8>) -> Self {
+        self.choke_group = choke_group;
+        self
+    }
+
+    #[inline]
+    pub const fn with_transpose(mut self, transpose: i8) -> Self {
+        self.transpose = transpose;
+        self
+    }
+
+    #[inline]
+    pub const fn with_root_override(mut self, root_override: Option<u8>) -> Self {
+        self.root_override = root_override;
+        self
+    }
+
+    /// Return true when `(midi, velocity)` satisfies this route's key and velocity windows
+    /// (half-open `[low_vel, high_vel)` except inclusive `1.0` at `high_vel == 1.0`,
+    /// matching [`crate::rack::RackZone::matches`]).
+    #[inline]
+    pub fn matches(self, midi: u8, velocity: f32) -> bool {
+        if !velocity.is_finite() || midi < self.low_midi || midi > self.high_midi {
+            return false;
+        }
+        self.matches_velocity(velocity)
+    }
+
+    #[inline]
+    pub fn matches_velocity(self, velocity: f32) -> bool {
+        velocity_in_range(velocity, self.low_vel, self.high_vel)
+    }
+
+    /// Apply `root_override` (if present) and `transpose`, clamping to `0..=127`.
+    #[inline]
+    pub fn apply_pitch(self, midi: u8) -> u8 {
+        let base = self.root_override.unwrap_or(midi).min(127);
+        (i16::from(base) + i16::from(self.transpose)).clamp(0, 127) as u8
+    }
+
+    /// Whether this route passes all MIDI keys `0..=127` unfiltered.
+    #[inline]
+    pub const fn is_full_key_range(self) -> bool {
+        self.low_midi == 0 && self.high_midi == 127
+    }
+
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            self.low_midi <= self.high_midi && self.high_midi <= 127,
+            "EventRoute MIDI bounds must satisfy 0 <= low_midi <= high_midi <= 127, got {}..={}",
+            self.low_midi,
+            self.high_midi
+        );
+        if let Some(root) = self.root_override {
+            ensure!(
+                root <= 127,
+                "EventRoute root_override must be 0..=127, got {root}"
+            );
+        }
+        ensure!(
+            self.low_vel.is_finite()
+                && self.high_vel.is_finite()
+                && 0.0 <= self.low_vel
+                && self.low_vel <= self.high_vel
+                && self.high_vel <= 1.0,
+            "EventRoute velocity bounds must satisfy 0.0 <= low_vel <= high_vel <= 1.0, got {}..={}",
+            self.low_vel,
+            self.high_vel
+        );
+        if let Some(cg) = self.choke_group {
+            ensure!(
+                (1..=MAX_CHOKE_GROUPS).contains(&cg),
+                "EventRoute choke_group must be 1..={MAX_CHOKE_GROUPS}, got {cg}"
+            );
+        }
+        ensure!(
+            (EVENT_ROUTE_TRANSPOSE_MIN..=EVENT_ROUTE_TRANSPOSE_MAX).contains(&self.transpose),
+            "EventRoute transpose must be {EVENT_ROUTE_TRANSPOSE_MIN}..={EVENT_ROUTE_TRANSPOSE_MAX}, got {}",
+            self.transpose
+        );
+        Ok(())
+    }
+}
+
 /// Domain payload carried by a [`SmartWire`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -186,6 +392,7 @@ pub enum WirePayload {
         #[serde(default)]
         curve: WireCurve,
     },
+    Events(EventRoute),
     Score(ScoreEdge),
     Activate,
 }
@@ -199,6 +406,11 @@ impl WirePayload {
             range: None,
             curve: WireCurve::Linear,
         }
+    }
+
+    #[inline]
+    pub const fn events_default() -> Self {
+        Self::Events(EventRoute::pass_through())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -220,6 +432,7 @@ impl WirePayload {
                 }
                 Ok(())
             }
+            Self::Events(route) => route.validate(),
             Self::Score(edge) => edge.validate(),
             Self::Activate => Ok(()),
         }
@@ -286,16 +499,87 @@ const WIRE_SIGNAL_SPECS: &[ParamSpec] = &[
     ),
 ];
 
+const WIRE_EVENTS_SPECS: &[ParamSpec] = &[
+    ParamSpec::new(
+        0,
+        SafeTag::O,
+        "Low MIDI",
+        ValueScale::Linear {
+            min: 0.0,
+            max: 127.0,
+            step: 1.0,
+            unit: "",
+        },
+        0.0,
+        UpdatePolicy::OnTrigger,
+    ),
+    ParamSpec::new(
+        1,
+        SafeTag::I,
+        "High MIDI",
+        ValueScale::Linear {
+            min: 0.0,
+            max: 127.0,
+            step: 1.0,
+            unit: "",
+        },
+        1.0,
+        UpdatePolicy::OnTrigger,
+    ),
+    ParamSpec::new(
+        2,
+        SafeTag::V,
+        "Low Vel",
+        ValueScale::Percent { bipolar: false },
+        0.0,
+        UpdatePolicy::OnTrigger,
+    ),
+    ParamSpec::new(
+        3,
+        SafeTag::E,
+        "High Vel",
+        ValueScale::Percent { bipolar: false },
+        1.0,
+        UpdatePolicy::OnTrigger,
+    ),
+    ParamSpec::new(
+        4,
+        SafeTag::C,
+        "Choke Group",
+        ValueScale::Choice(&["Off", "1", "2", "3", "4", "5", "6", "7", "8"]),
+        0.0,
+        UpdatePolicy::OnTrigger,
+    ),
+    ParamSpec::new(
+        5,
+        SafeTag::T,
+        "Transpose",
+        ValueScale::Semitones {
+            min: EVENT_ROUTE_TRANSPOSE_MIN as i16,
+            max: EVENT_ROUTE_TRANSPOSE_MAX as i16,
+        },
+        0.5,
+        UpdatePolicy::OnTrigger,
+    ),
+];
+
 /// Authoritative [`ParamSpec`] table for [`WirePayload::Signal`] smart wires.
 #[inline]
 pub const fn wire_param_specs() -> &'static [ParamSpec] {
     WIRE_SIGNAL_SPECS
 }
 
+/// Authoritative [`ParamSpec`] table for [`WirePayload::Events`] zone-routing wires.
+#[inline]
+pub const fn event_wire_param_specs() -> &'static [ParamSpec] {
+    WIRE_EVENTS_SPECS
+}
+
 impl SmartWire {
     pub fn param_specs(&self) -> &'static [ParamSpec] {
         match self.payload {
             WirePayload::Signal { .. } => WIRE_SIGNAL_SPECS,
+            WirePayload::Events(_) => WIRE_EVENTS_SPECS,
             WirePayload::Score(_) | WirePayload::Activate => &[],
         }
     }
@@ -308,23 +592,33 @@ impl SmartWire {
 
     pub fn read_param_norm(&self, id: ParamId) -> Option<f32> {
         let spec = self.param_spec(id)?;
-        let WirePayload::Signal {
-            mode,
-            amount,
-            range,
-            curve,
-        } = self.payload
-        else {
-            return None;
-        };
-        let (rmin, rmax) = range.unwrap_or((0.0, 1.0));
-        let native = match id.0 {
-            0 => amount,
-            1 => mode.to_index() as f32,
-            2 => curve.to_index() as f32,
-            3 => rmin,
-            4 => rmax,
-            _ => return None,
+        let native = match self.payload {
+            WirePayload::Signal {
+                mode,
+                amount,
+                range,
+                curve,
+            } => {
+                let (rmin, rmax) = range.unwrap_or((0.0, 1.0));
+                match id.0 {
+                    0 => amount,
+                    1 => mode.to_index() as f32,
+                    2 => curve.to_index() as f32,
+                    3 => rmin,
+                    4 => rmax,
+                    _ => return None,
+                }
+            }
+            WirePayload::Events(route) => match id.0 {
+                0 => f32::from(route.low_midi),
+                1 => f32::from(route.high_midi),
+                2 => route.low_vel,
+                3 => route.high_vel,
+                4 => f32::from(route.choke_group.unwrap_or(0)),
+                5 => f32::from(route.transpose),
+                _ => return None,
+            },
+            WirePayload::Score(_) | WirePayload::Activate => return None,
         };
         Some(spec.normalize(native))
     }
@@ -334,40 +628,76 @@ impl SmartWire {
             return false;
         };
         let v = spec.denormalize(norm);
-        let WirePayload::Signal {
-            mode,
-            amount,
-            range,
-            curve,
-        } = &mut self.payload
-        else {
-            return false;
-        };
-        match id.0 {
-            0 => *amount = v.clamp(WIRE_AMOUNT_MIN, WIRE_AMOUNT_MAX),
-            1 => *mode = CombineMode::from_index(v.round().max(0.0) as usize),
-            2 => *curve = WireCurve::from_index(v.round().max(0.0) as usize),
-            3 => {
-                let (_, cur_hi) = range.unwrap_or((0.0, 1.0));
-                let lo = v.clamp(0.0, 1.0);
-                let hi = cur_hi.max(lo);
-                *range = if lo <= 1e-6 && hi >= 1.0 - 1e-6 {
-                    None
-                } else {
-                    Some((lo, hi))
-                };
-            }
-            4 => {
-                let (cur_lo, _) = range.unwrap_or((0.0, 1.0));
-                let hi = v.clamp(0.0, 1.0);
-                let lo = cur_lo.min(hi);
-                *range = if lo <= 1e-6 && hi >= 1.0 - 1e-6 {
-                    None
-                } else {
-                    Some((lo, hi))
-                };
-            }
-            _ => return false,
+        match &mut self.payload {
+            WirePayload::Signal {
+                mode,
+                amount,
+                range,
+                curve,
+            } => match id.0 {
+                0 => *amount = v.clamp(WIRE_AMOUNT_MIN, WIRE_AMOUNT_MAX),
+                1 => *mode = CombineMode::from_index(v.round().max(0.0) as usize),
+                2 => *curve = WireCurve::from_index(v.round().max(0.0) as usize),
+                3 => {
+                    let (_, cur_hi) = range.unwrap_or((0.0, 1.0));
+                    let lo = v.clamp(0.0, 1.0);
+                    let hi = cur_hi.max(lo);
+                    *range = if lo <= 1e-6 && hi >= 1.0 - 1e-6 {
+                        None
+                    } else {
+                        Some((lo, hi))
+                    };
+                }
+                4 => {
+                    let (cur_lo, _) = range.unwrap_or((0.0, 1.0));
+                    let hi = v.clamp(0.0, 1.0);
+                    let lo = cur_lo.min(hi);
+                    *range = if lo <= 1e-6 && hi >= 1.0 - 1e-6 {
+                        None
+                    } else {
+                        Some((lo, hi))
+                    };
+                }
+                _ => return false,
+            },
+            WirePayload::Events(route) => match id.0 {
+                0 => {
+                    route.low_midi = v.round().clamp(0.0, 127.0) as u8;
+                    if route.high_midi < route.low_midi {
+                        route.high_midi = route.low_midi;
+                    }
+                }
+                1 => {
+                    route.high_midi = v.round().clamp(0.0, 127.0) as u8;
+                    if route.low_midi > route.high_midi {
+                        route.low_midi = route.high_midi;
+                    }
+                }
+                2 => {
+                    route.low_vel = v.clamp(0.0, 1.0);
+                    if route.high_vel < route.low_vel {
+                        route.high_vel = route.low_vel;
+                    }
+                }
+                3 => {
+                    route.high_vel = v.clamp(0.0, 1.0);
+                    if route.low_vel > route.high_vel {
+                        route.low_vel = route.high_vel;
+                    }
+                }
+                4 => {
+                    let idx = v.round().clamp(0.0, f32::from(MAX_CHOKE_GROUPS)) as u8;
+                    route.choke_group = (idx > 0).then_some(idx);
+                }
+                5 => {
+                    route.transpose = v.round().clamp(
+                        f32::from(EVENT_ROUTE_TRANSPOSE_MIN),
+                        f32::from(EVENT_ROUTE_TRANSPOSE_MAX),
+                    ) as i8;
+                }
+                _ => return false,
+            },
+            WirePayload::Score(_) | WirePayload::Activate => return false,
         }
         true
     }

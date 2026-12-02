@@ -5,13 +5,13 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::load_graph_samples;
 use cadence_core::eval::{compile_audition_score, compile_execution_plan};
 use cadence_core::graph::{
-    load_preset, load_project, GroupScope, InPort, KitZoneSpec, NodeBody, NodeId, OutPort, ParamId,
-    Project, ProjectGraph, SubgraphPreset, WirePayload, MAX_KIT_ZONES,
+    load_preset, load_project, InPort, NodeBody, NodeId, OutPort, ParamId, Project, ProjectGraph,
+    SubgraphPreset, WirePayload,
 };
-use cadence_core::rack::drum_midi;
+use cadence_core::rack::{drum_midi, MAX_ZONES};
 use cadence_core::sampler::SampleLibrary;
 use cadence_engine::audio::{render_graph_project_f32, render_schedule_f32};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// Sample-accurate onset threshold for leading silence detection.
@@ -78,6 +78,22 @@ pub(super) fn load_source_document(path: &Path) -> Result<SourceDocument> {
     }
 }
 
+fn is_modular_voice_body(body: &NodeBody) -> bool {
+    matches!(
+        body,
+        NodeBody::Vco(_)
+            | NodeBody::Sampler(_)
+            | NodeBody::Noise(_)
+            | NodeBody::Env(_)
+            | NodeBody::Lfo(_)
+            | NodeBody::Filter(_)
+            | NodeBody::Drive(_)
+            | NodeBody::LoFi(_)
+            | NodeBody::Resonator(_)
+            | NodeBody::Vca(_)
+    )
+}
+
 fn is_audio_leaf_body(body: &NodeBody) -> bool {
     matches!(
         body,
@@ -99,14 +115,20 @@ fn infer_pad_ports(graph: &ProjectGraph) -> PadBoundaryPorts {
     for (&nid, node) in graph.nodes() {
         match &node.body {
             NodeBody::Sampler(_) => {
-                entry = Some((nid, InPort::TrigIn));
+                entry = Some((nid, InPort::Events));
                 break;
             }
             NodeBody::Vco(_) if entry.is_none() => {
-                entry = Some((nid, InPort::PitchCv));
+                entry = Some((nid, InPort::Events));
+            }
+            NodeBody::Resonator(_) if entry.is_none() => {
+                entry = Some((nid, InPort::Events));
             }
             NodeBody::Env(_) if entry.is_none() => {
-                entry = Some((nid, InPort::TrigIn));
+                entry = Some((nid, InPort::Events));
+            }
+            NodeBody::Noise(_) if entry.is_none() => {
+                entry = Some((nid, InPort::Events));
             }
             _ => {}
         }
@@ -146,43 +168,112 @@ fn finalize_pad_preset(mut preset: SubgraphPreset) -> Result<SubgraphPreset> {
     Ok(preset)
 }
 
-fn extract_pads_from_kit_groups(
-    graph: &ProjectGraph,
-    from_project: bool,
-) -> Result<Vec<SourcePad>> {
-    let mut pads = Vec::new();
-    let mut used_notes = Vec::new();
-    for grp in graph.groups().values() {
-        let GroupScope::Kit { zones } = &grp.scope else {
-            continue;
-        };
-        for zone in zones {
-            if zone.nodes.is_empty() || pads.len() >= MAX_KIT_ZONES {
+fn collect_pad_component(graph: &ProjectGraph, seed: NodeId) -> BTreeSet<NodeId> {
+    let mut comp = BTreeSet::new();
+    let Some(seed_node) = graph.node(seed) else {
+        return comp;
+    };
+    if !is_modular_voice_body(&seed_node.body) {
+        return comp;
+    }
+    let mut queue = VecDeque::from([seed]);
+    comp.insert(seed);
+    while let Some(cur) = queue.pop_front() {
+        for w in graph.wires().values() {
+            if w.muted
+                || !matches!(
+                    w.to.1,
+                    InPort::AudioIn
+                        | InPort::PitchCv
+                        | InPort::TrigIn
+                        | InPort::FmIn
+                        | InPort::PwCv
+                        | InPort::Cv
+                )
+            {
                 continue;
             }
+            if w.from.0 == cur
+                && graph
+                    .node(w.to.0)
+                    .is_some_and(|n| is_modular_voice_body(&n.body))
+                && comp.insert(w.to.0)
+            {
+                queue.push_back(w.to.0);
+            } else if w.to.0 == cur
+                && graph
+                    .node(w.from.0)
+                    .is_some_and(|n| is_modular_voice_body(&n.body))
+                && comp.insert(w.from.0)
+            {
+                queue.push_back(w.from.0);
+            }
+        }
+    }
+    comp
+}
+
+fn extract_pads_from_splits(graph: &ProjectGraph, from_project: bool) -> Result<Vec<SourcePad>> {
+    let mut pads = Vec::new();
+    let mut used_notes = Vec::new();
+    let mut seen_components: Vec<BTreeSet<NodeId>> = Vec::new();
+
+    for (&split_id, split_node) in graph.nodes() {
+        if !matches!(split_node.body, NodeBody::Split(_)) {
+            continue;
+        }
+        let mut out_wires: Vec<_> = graph
+            .wires()
+            .values()
+            .filter(|w| !w.muted && w.from == (split_id, OutPort::Out))
+            .copied()
+            .collect();
+        out_wires.sort_by_key(|w| match w.payload {
+            WirePayload::Events(r) => (r.low_midi, r.high_midi, w.id.get()),
+            _ => (127, 127, w.id.get()),
+        });
+
+        for w in out_wires {
+            if pads.len() >= MAX_ZONES {
+                break;
+            }
+            let WirePayload::Events(route) = w.payload else {
+                continue;
+            };
+            let comp = collect_pad_component(graph, w.to.0);
+            if comp.is_empty() || seen_components.contains(&comp) {
+                continue;
+            }
+            seen_components.push(comp.clone());
+
+            let pad_name = graph
+                .node(w.to.0)
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| format!("Pad {}", pads.len() + 1));
             let raw_preset = SubgraphPreset::extract(
                 graph,
-                truncate_printable(&zone.name, 80, "Drum"),
+                truncate_printable(&pad_name, 80, "Drum"),
                 Some("Drum".into()),
-                &zone.nodes,
+                &comp,
             )?;
             let pad_preset = finalize_pad_preset(raw_preset)?;
-            let midi = zone.root_midi.min(127);
-            let (_, inferred_choke) = drum_midi::infer_mapping(&zone.name, &used_notes);
+            let midi = route.root_override.unwrap_or(route.low_midi).min(127);
+            let (_, inferred_choke) = drum_midi::infer_mapping(&pad_name, &used_notes);
             used_notes.push(midi);
-            let pins = grp
-                .macro_pins
-                .iter()
-                .filter(|(_, _, nid, _)| zone.nodes.contains(nid))
+            let pins = graph
+                .groups()
+                .values()
+                .flat_map(|g| g.macro_pins.iter())
+                .filter(|(_, _, nid, _)| comp.contains(nid))
                 .map(|(_, label, nid, pid)| (label.clone(), *nid, *pid))
                 .collect();
             pads.push(SourcePad {
-                name: truncate_printable(&zone.name, 32, "Pad"),
+                name: truncate_printable(&pad_name, 32, "Pad"),
                 midi,
-                choke_group: zone.choke_group.or(inferred_choke),
+                choke_group: route.choke_group.or(inferred_choke),
                 preset: pad_preset,
                 pins,
-                project_nodes: from_project.then(|| zone.nodes.clone()),
+                project_nodes: from_project.then_some(comp),
             });
         }
     }
@@ -196,9 +287,9 @@ pub(super) fn extract_source_pads(
     match doc {
         SourceDocument::Preset(preset) => {
             preset.validate()?;
-            let kit_pads = extract_pads_from_kit_groups(&preset.graph, false)?;
-            if !kit_pads.is_empty() {
-                return Ok((preset.name.clone(), kit_pads));
+            let split_pads = extract_pads_from_splits(&preset.graph, false)?;
+            if !split_pads.is_empty() {
+                return Ok((preset.name.clone(), split_pads));
             }
             let all_nodes: BTreeSet<NodeId> = preset.graph.nodes().keys().copied().collect();
             let raw = SubgraphPreset::extract(
@@ -230,16 +321,16 @@ pub(super) fn extract_source_pads(
         }
         SourceDocument::Project(project) => {
             project.validate()?;
-            let kit_pads = extract_pads_from_kit_groups(&project.graph, true)?;
-            if !kit_pads.is_empty() {
-                return Ok((project.meta.title.clone(), kit_pads));
+            let split_pads = extract_pads_from_splits(&project.graph, true)?;
+            if !split_pads.is_empty() {
+                return Ok((project.meta.title.clone(), split_pads));
             }
 
             let plan = compile_execution_plan(project, sample_rate)?;
             let mut pads = Vec::new();
             let mut used_notes = Vec::new();
             for vg in &plan.voice_groups {
-                if pads.len() >= MAX_KIT_ZONES {
+                if pads.len() >= MAX_ZONES {
                     break;
                 }
                 let members: BTreeSet<NodeId> = vg
@@ -296,7 +387,7 @@ pub(super) fn extract_source_pads(
             }
             ensure!(
                 !pads.is_empty(),
-                "Source project '{}' has no active Kit zones or voice groups to export",
+                "Source project '{}' has no active Split pads or voice groups to export",
                 project.meta.title
             );
             Ok((project.meta.title.clone(), pads))
@@ -318,15 +409,15 @@ pub(super) fn render_pad_stem(
         SampleLibrary::discover(extra_sample_dirs, Some(source_path))
     };
 
-    // When the source is a full `Project` with arranged events driving this voice's nodes,
-    // render the soloed project directly via `render_graph_project_f32`; otherwise synthesize
+    // When the source is a full `Project` without a `Split` router and has arranged events
+    // driving this voice's nodes, render the soloed project directly; otherwise synthesize
     // an isolated audition trigger via `compile_audition_score` + `render_schedule_f32`.
     if let (SourceDocument::Project(src_proj), Some(proj_nodes)) = (doc, &pad.project_nodes) {
         if src_proj
             .graph
-            .groups()
+            .nodes()
             .values()
-            .all(|g| !matches!(g.scope, GroupScope::Kit { .. }))
+            .all(|n| !matches!(n.body, NodeBody::Split(_)))
         {
             let mut solo_proj = src_proj.clone();
             let all_ids: Vec<NodeId> = solo_proj.graph.nodes().keys().copied().collect();
@@ -376,6 +467,11 @@ pub(super) fn render_pad_stem(
         .master_bus_id()
         .context("Pad render project missing Master bus")?;
     let ins = pad_proj.graph.insert_preset(&pad.preset)?;
+    for &nid in ins.node_map.values() {
+        if let Some(NodeBody::Sampler(smp)) = pad_proj.graph.node_mut(nid).map(|n| &mut n.body) {
+            smp.root_midi = pad.midi;
+        }
+    }
     let (exit_nid, exit_port) = ins
         .exit_port
         .or_else(|| {
@@ -391,14 +487,6 @@ pub(super) fn render_pad_stem(
         (exit_nid, exit_port),
         (master_id, InPort::AudioIn),
         WirePayload::signal_default(),
-    )?;
-    let pad_members: BTreeSet<NodeId> = ins.node_map.values().copied().collect();
-    let mut zone = KitZoneSpec::single_pad(&pad.name, pad.midi, pad_members.clone());
-    zone.choke_group = pad.choke_group;
-    pad_proj.graph.create_group(
-        &pad.name,
-        GroupScope::Kit { zones: vec![zone] },
-        pad_members,
     )?;
 
     let loaded = load_graph_samples(&pad_proj, &mut library);

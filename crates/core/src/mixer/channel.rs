@@ -211,8 +211,7 @@ pub enum MixerParamTarget {
         channel: ChannelRef,
         param: ChannelParam,
     },
-    /// Internal multiplicative level-shape envelope driven by a direct modulation of
-    /// `ParamAddress::Channel { param: ChannelParam::Gain, .. }`.
+    /// Internal multiplicative level-shape envelope driven by direct modulation of a Bus gain parameter.
     ChannelGainScale {
         channel: ChannelRef,
     },

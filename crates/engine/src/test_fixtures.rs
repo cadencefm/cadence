@@ -7,9 +7,9 @@ use cadence_core::eval::compile_execution_plan;
 use cadence_core::filter_patterns::CompiledFilterPattern;
 use cadence_core::graph::{
     BusRole, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
-    GroupScope, InPort, KitZoneSpec, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, ParamId,
-    ParamTarget, PitchSpec, Project, ScoreEdge, SectionSpec, SegmentShape, TransformOp, WireCurve,
-    WirePayload,
+    EventRoute, GroupScope, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, ParamId,
+    ParamTarget, PitchSpec, Project, ScoreEdge, SectionSpec, SegmentShape, SplitSpec, TransformOp,
+    WireCurve, WirePayload,
 };
 use cadence_core::mixer::{
     ChannelRef, ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, EffectKind,
@@ -379,7 +379,9 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         0.25,
     );
 
-    // 1. KickKit (`GroupScope::Kit` with BD + OH/CH choke group 1).
+    // 1. KickKit (open-modular `Split` + `KitBus` wrapped in `GroupScope::Visual` with BD + OH/CH choke group 1).
+    let kit_split = add_node(&mut p, "KitSplit", NodeBody::Split(SplitSpec::default()));
+    let kit_bus = add_node(&mut p, "KitBus", NodeBody::Bus(BusSpec::group()));
     let kick_vco = add_node(
         &mut p,
         "KickBody",
@@ -481,28 +483,39 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     wire(&mut p, (ch_noise, OutPort::Out), (ch_vca, InPort::AudioIn));
     wire(&mut p, (ch_env, OutPort::Out), (ch_vca, InPort::Cv));
 
-    let kick_zone_nodes = BTreeSet::from([kick_vco, kick_penv, kick_vca, kick_aenv]);
-    let oh_zone_nodes = BTreeSet::from([oh_noise, oh_vca, oh_env]);
-    let ch_zone_nodes = BTreeSet::from([ch_noise, ch_vca, ch_env]);
-    let mut kit_members = BTreeSet::new();
-    kit_members.extend(&kick_zone_nodes);
-    kit_members.extend(&oh_zone_nodes);
-    kit_members.extend(&ch_zone_nodes);
-    let mut oh_spec = KitZoneSpec::single_pad("OpenHat", drum_midi::OH, oh_zone_nodes);
-    oh_spec.choke_group = Some(1);
-    let mut ch_spec = KitZoneSpec::single_pad("ClosedHat", drum_midi::CH, ch_zone_nodes);
-    ch_spec.choke_group = Some(1);
+    let kit_members = BTreeSet::from([
+        kit_split, kit_bus, kick_vco, kick_penv, kick_vca, kick_aenv, oh_noise, oh_vca, oh_env,
+        ch_noise, ch_vca, ch_env,
+    ]);
     p.graph
-        .create_group(
-            "KickKit",
-            GroupScope::Kit {
-                zones: vec![
-                    KitZoneSpec::single_pad("Kick", drum_midi::BD, kick_zone_nodes),
-                    oh_spec,
-                    ch_spec,
-                ],
-            },
-            kit_members,
+        .create_group("KickKit", GroupScope::Visual, kit_members)
+        .unwrap();
+
+    p.graph
+        .connect_wire(
+            (kit_split, OutPort::Out),
+            (kick_vco, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(drum_midi::BD)),
+        )
+        .unwrap();
+    p.graph
+        .connect_wire(
+            (kit_split, OutPort::Out),
+            (oh_env, InPort::Events),
+            WirePayload::Events(EventRoute {
+                choke_group: Some(1),
+                ..EventRoute::single_pad(drum_midi::OH)
+            }),
+        )
+        .unwrap();
+    p.graph
+        .connect_wire(
+            (kit_split, OutPort::Out),
+            (ch_env, InPort::Events),
+            WirePayload::Events(EventRoute {
+                choke_group: Some(1),
+                ..EventRoute::single_pad(drum_midi::CH)
+            }),
         )
         .unwrap();
 
@@ -519,12 +532,13 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     );
     for &out_vca in &[kick_vca, oh_vca, ch_vca] {
-        wire(
-            &mut p,
-            (out_vca, OutPort::Out),
-            (kick_comp, InPort::AudioIn),
-        );
+        wire(&mut p, (out_vca, OutPort::Out), (kit_bus, InPort::AudioIn));
     }
+    wire(
+        &mut p,
+        (kit_bus, OutPort::Out),
+        (kick_comp, InPort::AudioIn),
+    );
     wire(
         &mut p,
         (kick_comp, OutPort::Out),
@@ -893,9 +907,13 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             events: kit_spans,
         }),
     );
-    wire(&mut p, (kit_pat, OutPort::Out), (kick_vco, InPort::PitchCv));
-    wire(&mut p, (kit_pat, OutPort::Out), (oh_env, InPort::TrigIn));
-    wire(&mut p, (kit_pat, OutPort::Out), (ch_env, InPort::TrigIn));
+    p.graph
+        .connect_wire(
+            (kit_pat, OutPort::Out),
+            (kit_split, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
     wire_amt(
         &mut p,
         (kit_pat, OutPort::Out),
@@ -1110,13 +1128,54 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         );
     }
 
-    for required_midi in [drum_midi::BD, drum_midi::OH, drum_midi::CH] {
+    let kick_inst = plan
+        .voice_groups
+        .iter()
+        .find(|vg| vg.node_to_module.contains_key(&kick_vca))
+        .expect("Kick voice group lowered")
+        .inst_id;
+    let oh_inst = plan
+        .voice_groups
+        .iter()
+        .find(|vg| vg.node_to_module.contains_key(&oh_vca))
+        .expect("OH voice group lowered")
+        .inst_id;
+    let ch_inst = plan
+        .voice_groups
+        .iter()
+        .find(|vg| vg.node_to_module.contains_key(&ch_vca))
+        .expect("CH voice group lowered")
+        .inst_id;
+    assert_ne!(
+        oh_inst, ch_inst,
+        "OH and CH pads must lower 1:1 onto distinct native instruments"
+    );
+    assert_ne!(
+        kick_inst, oh_inst,
+        "Kick pad must lower 1:1 onto its own native instrument"
+    );
+    assert_ne!(
+        kick_inst, ch_inst,
+        "Kick and CH pads must lower 1:1 onto distinct native instruments"
+    );
+    let inst_idx_of = |id: u64| -> u8 {
+        score
+            .instruments
+            .iter()
+            .position(|inst| inst.id == id)
+            .expect("instrument in score") as u8
+    };
+    for (expected_idx, required_midi) in [
+        (inst_idx_of(kick_inst), drum_midi::BD),
+        (inst_idx_of(oh_inst), drum_midi::OH),
+        (inst_idx_of(ch_inst), drum_midi::CH),
+    ] {
         assert!(
             score
                 .events
                 .iter()
-                .any(|ev| ev.inst_idx == 0 && ev.midi == required_midi),
-            "kitchen_sink_fixture drum kit must emit MIDI {required_midi} events"
+                .any(|ev| ev.inst_idx == expected_idx && ev.midi == required_midi),
+            "kitchen_sink_fixture drum kit must emit MIDI {required_midi} events on inst {expected_idx}"
         );
     }
 

@@ -14,9 +14,9 @@ pub mod wires;
 mod tests;
 
 pub use groups::{
-    effective_cluster_node, ClusterEndpoint, Group, GroupScope, KitZoneSpec, MAX_CHOKE_GROUPS,
-    MAX_GROUP_MEMBERS, MAX_KIT_ZONES, MAX_MACRO_PINS, MAX_MODULES_PER_ZONE,
-    MAX_POLY_VOICES_PER_GROUP, MAX_ZONE_MEMBERS,
+    effective_cluster_node, ClusterEndpoint, Group, GroupScope, MAX_CHOKE_GROUPS,
+    MAX_GROUP_MEMBERS, MAX_MACRO_PINS, MAX_MODULES_PER_ZONE, MAX_POLY_VOICES_PER_GROUP,
+    MAX_ZONE_MEMBERS,
 };
 pub use ids::{
     GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId, MAX_SAFE_ID,
@@ -28,7 +28,7 @@ pub use io::{
 pub use nodes::{
     ArpMode, AudioInSpec, BusRole, BusSpec, ChordVoicing, CurveClock, CurveDomain, CurvePoint,
     CurveSpec, EuclidSpec, MacroSpec, Node, NodeBody, NoteSpan, NotesSpec, PitchSpec,
-    ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, SegmentShape, TransformOp,
+    ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, SegmentShape, SplitSpec, TransformOp,
     TransposeMode, MAX_BARS, MAX_CHORD_TONES, MAX_RATCHET, MAX_SECTION_INHERITANCE_DEPTH,
     MAX_STEPS_PER_PATTERN,
 };
@@ -42,8 +42,11 @@ pub use project::{
     MAX_GROUPS, MAX_NODES, MAX_WIRES, SUBGRAPH_PRESET_VERSION, VERSION,
 };
 pub use wires::{
-    resolve_effective_param, wire_param_specs, CombineMode, IncomingControlWire, ScoreEdge,
-    ScoreTransition, SmartWire, WireCurve, WirePayload, WIRE_AMOUNT_DEFAULT_NORM, WIRE_AMOUNT_MAX,
-    WIRE_AMOUNT_MIN, WIRE_PARAM_AMOUNT, WIRE_PARAM_CURVE, WIRE_PARAM_MODE, WIRE_PARAM_RANGE_MAX,
+    event_wire_param_specs, resolve_effective_param, velocity_in_range, wire_param_specs,
+    CombineMode, EventRoute, IncomingControlWire, ScoreEdge, ScoreTransition, SmartWire, WireCurve,
+    WirePayload, EVENT_PARAM_CHOKE_GROUP, EVENT_PARAM_HIGH_MIDI, EVENT_PARAM_HIGH_VEL,
+    EVENT_PARAM_LOW_MIDI, EVENT_PARAM_LOW_VEL, EVENT_PARAM_TRANSPOSE, EVENT_ROUTE_TRANSPOSE_MAX,
+    EVENT_ROUTE_TRANSPOSE_MIN, WIRE_AMOUNT_DEFAULT_NORM, WIRE_AMOUNT_MAX, WIRE_AMOUNT_MIN,
+    WIRE_PARAM_AMOUNT, WIRE_PARAM_CURVE, WIRE_PARAM_MODE, WIRE_PARAM_RANGE_MAX,
     WIRE_PARAM_RANGE_MIN,
 };

@@ -20,6 +20,7 @@ pub(super) fn node_allowed_in_scope(body: &NodeBody, scope: &GroupScope) -> bool
             | NodeBody::Curve(_)
             | NodeBody::Macro(_)
             | NodeBody::Transform(_)
+            | NodeBody::Split(_)
             | NodeBody::Vco(_)
             | NodeBody::Sampler(_)
             | NodeBody::Noise(_)
@@ -38,7 +39,7 @@ pub(super) fn node_allowed_in_scope(body: &NodeBody, scope: &GroupScope) -> bool
             | NodeBody::Delay(_)
             | NodeBody::Reverb(_) => true,
         },
-        GroupScope::Poly { .. } | GroupScope::Kit { .. } => match body {
+        GroupScope::Poly { .. } => match body {
             NodeBody::Vco(_)
             | NodeBody::Sampler(_)
             | NodeBody::Noise(_)
@@ -61,6 +62,7 @@ pub(super) fn node_allowed_in_scope(body: &NodeBody, scope: &GroupScope) -> bool
             | NodeBody::Curve(_)
             | NodeBody::Macro(_)
             | NodeBody::Transform(_)
+            | NodeBody::Split(_)
             | NodeBody::AudioIn(_)
             | NodeBody::Bus(_) => false,
         },
@@ -209,7 +211,7 @@ impl ProjectGraph {
     }
 
     /// Remove `node_id` (forbidding `Master` bus deletion) and atomically prune all
-    /// incident and dependent `WireParam` wires, group memberships, macro pins, kit zones,
+    /// incident and dependent `WireParam` wires, group memberships, macro pins,
     /// section `base_section` / `SectionDelta` references, and `NoteSpan.locks`.
     pub fn remove_node(&mut self, node_id: NodeId) -> Result<Node> {
         let Some(target) = self.nodes.get(&node_id) else {
@@ -238,11 +240,6 @@ impl ProjectGraph {
         for group in self.groups.values_mut() {
             group.members.remove(&node_id);
             group.macro_pins.retain(|&(_, _, nid, _)| nid != node_id);
-            if let GroupScope::Kit { zones } = &mut group.scope {
-                for zone in zones {
-                    zone.nodes.remove(&node_id);
-                }
-            }
         }
 
         for node in self.nodes.values_mut() {
@@ -293,11 +290,6 @@ impl ProjectGraph {
                 if let Some(prev) = self.groups.get_mut(&prev_gid) {
                     prev.members.remove(&nid);
                     prev.macro_pins.retain(|&(_, _, p, _)| p != nid);
-                    if let GroupScope::Kit { zones } = &mut prev.scope {
-                        for z in zones {
-                            z.nodes.remove(&nid);
-                        }
-                    }
                 }
             }
             if let Some(node) = self.nodes.get_mut(&nid) {
