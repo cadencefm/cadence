@@ -1,13 +1,14 @@
 //! Bandlimited PolyBLEP/PolyBLAMP VCO voice node with unison and 2x oversampled through-zero FM.
 
 use super::{
-    resolve_tracked_pitch_hz, tracked_pitch_arg, tracked_pitch_arg_to_hz,
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState,
-    VoiceLocks, VoiceModule,
+    resolve_tracked_pitch_hz, smooth_f32_settled, tracked_pitch_arg, tracked_pitch_arg_to_hz,
+    write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs, ProcessCtx,
+    TrackedPitch, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    mix_seed, phase_wrap, sanitize_clamp_f64, smooth_step_f32, step_vco_bank, step_vco_bank_fm_2x,
+    flush_denormal_f64, mix_seed, oscillator_sample, phase_wrap, sanitize_clamp_f64,
+    sanitize_sample_f64, sanitize_sample_rate, step_vco_bank, step_vco_bank_fm_2x,
     unison_gain_comp, unison_offsets, Halfband2x, LogSmoother, VcoStepParams, XorShift32,
     MAX_UNISON, NYQUIST_SAFE_RATIO,
 };
@@ -29,6 +30,7 @@ pub(in crate::modular_voice) struct VcoNode {
     prev_fm_2x: f64,
     unison_ratios: [f64; MAX_UNISON],
     unison_pan: [[f64; 2]; MAX_UNISON],
+    unison_gain: f64,
     fixed_hz: LogSmoother,
     has_fm_in: bool,
     cached_unison_key: (u8, u32, u32),
@@ -47,6 +49,7 @@ impl VcoNode {
             prev_fm_2x: 0.0,
             unison_ratios: [1.0; MAX_UNISON],
             unison_pan: [[1.0; 2]; MAX_UNISON],
+            unison_gain: 1.0,
             fixed_hz: LogSmoother::new(f64::from(params.fixed_hz), 20.0),
             has_fm_in: false,
             cached_unison_key: (0, u32::MAX, u32::MAX),
@@ -108,6 +111,7 @@ impl VcoNode {
         }
         self.cached_unison_key = key;
         let count = usize::from(count_u8);
+        self.unison_gain = unison_gain_comp(count);
         let offsets = unison_offsets(
             count,
             self.current.unison_detune_cents,
@@ -117,6 +121,44 @@ impl VcoNode {
             self.unison_ratios[copy] = off.detune_ratio;
             self.unison_pan[copy] = off.pan;
         }
+    }
+
+    #[inline]
+    fn resolve_cached_base_hz(
+        &mut self,
+        vco: VcoModule,
+        sr: f64,
+        note_pitch: f64,
+        rack_tune: f64,
+        pitch_cv: f64,
+    ) -> f64 {
+        let (pitch_arg, fixed_hz_val) = tracked_pitch_arg(TrackedPitch {
+            mode: vco.pitch_tracking,
+            fixed_hz: self.fixed_hz.current(),
+            note_pitch,
+            rack_tune,
+            tune_semitones: vco.tune_semitones,
+            fine_cents: vco.fine_cents,
+            pitch_cv,
+        });
+        let pitch_key = (
+            vco.pitch_tracking,
+            pitch_arg.to_bits(),
+            fixed_hz_val.to_bits(),
+            sr.to_bits(),
+        );
+        if pitch_key != self.cached_pitch_key {
+            self.cached_pitch_key = pitch_key;
+            self.cached_base_hz = tracked_pitch_arg_to_hz(
+                vco.pitch_tracking,
+                pitch_arg,
+                fixed_hz_val,
+                VCO_MIN_HZ,
+                sr * NYQUIST_SAFE_RATIO,
+                VCO_FALLBACK_HZ,
+            );
+        }
+        self.cached_base_hz
     }
 }
 
@@ -219,27 +261,28 @@ impl VoiceModule for VcoNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(
+        let mut settled = smooth_f32_settled(
             &mut self.current.tune_semitones,
             self.target.tune_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step_f32(&mut self.current.pulse_width, self.target.pulse_width, s32);
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
-        smooth_step_f32(
+        settled &= smooth_f32_settled(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        settled &= smooth_f32_settled(&mut self.current.pulse_width, self.target.pulse_width, s32);
+        settled &= smooth_f32_settled(&mut self.current.level, self.target.level, s32);
+        settled &= smooth_f32_settled(
             &mut self.current.unison_detune_cents,
             self.target.unison_detune_cents,
             s32,
         );
-        smooth_step_f32(
+        settled &= smooth_f32_settled(
             &mut self.current.unison_width,
             self.target.unison_width,
             s32,
         );
         self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
+        settled && self.fixed_hz.is_settled()
     }
 
     #[inline]
@@ -251,36 +294,11 @@ impl VoiceModule for VcoNode {
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let vco = self.current;
         let sr = ctx.sample_rate;
-        let (pitch_arg, fixed_hz_val) = tracked_pitch_arg(TrackedPitch {
-            mode: vco.pitch_tracking,
-            fixed_hz: self.fixed_hz.current(),
-            note_pitch: ctx.note_pitch,
-            rack_tune: ctx.rack_tune,
-            tune_semitones: vco.tune_semitones,
-            fine_cents: vco.fine_cents,
-            pitch_cv: inputs.pitch_cv,
-        });
-        let pitch_key = (
-            vco.pitch_tracking,
-            pitch_arg.to_bits(),
-            fixed_hz_val.to_bits(),
-            sr.to_bits(),
-        );
-        if pitch_key != self.cached_pitch_key {
-            self.cached_pitch_key = pitch_key;
-            self.cached_base_hz = tracked_pitch_arg_to_hz(
-                vco.pitch_tracking,
-                pitch_arg,
-                fixed_hz_val,
-                VCO_MIN_HZ,
-                sr * NYQUIST_SAFE_RATIO,
-                VCO_FALLBACK_HZ,
-            );
-        }
-        let base_hz = self.cached_base_hz;
+        let base_hz =
+            self.resolve_cached_base_hz(vco, sr, ctx.note_pitch, ctx.rack_tune, inputs.pitch_cv);
         let pw = sanitize_clamp_f64(f64::from(vco.pulse_width) + inputs.pw_cv, 0.02, 0.98, 0.5);
         let unison_count = usize::from(vco.unison_voices.clamp(1, MAX_UNISON as u8));
-        let level = f64::from(vco.level) * unison_gain_comp(unison_count);
+        let level = f64::from(vco.level) * self.unison_gain;
 
         let step_params = VcoStepParams {
             waveform: vco.waveform,
@@ -307,6 +325,87 @@ impl VoiceModule for VcoNode {
                 &self.unison_ratios,
                 &self.unison_pan,
             )
+        }
+    }
+
+    #[inline]
+    fn process_block(
+        &mut self,
+        inputs: &BlockInputs<'_>,
+        ctx: &mut BlockProcessCtx<'_>,
+        out: &mut [[f64; 2]],
+    ) {
+        if !self.has_fm_in && !inputs.has_pitch_cv && !inputs.has_pw_cv {
+            let vco = self.current;
+            let sr = sanitize_sample_rate(ctx.sample_rate);
+            let base_hz = sanitize_sample_f64(self.resolve_cached_base_hz(
+                vco,
+                ctx.sample_rate,
+                ctx.note_pitch,
+                ctx.rack_tune,
+                0.0,
+            ))
+            .max(0.0);
+            let pw = sanitize_clamp_f64(f64::from(vco.pulse_width), 0.02, 0.98, 0.5);
+            let unison_count = usize::from(vco.unison_voices.clamp(1, MAX_UNISON as u8));
+            let level = sanitize_sample_f64(f64::from(vco.level) * self.unison_gain);
+            let nyq_cap = sr * NYQUIST_SAFE_RATIO;
+
+            if unison_count == 1 {
+                let dt = base_hz.min(nyq_cap) / sr;
+                let waveform = vco.waveform;
+                let mut phase = self.phases[0];
+                for dst in out.iter_mut() {
+                    let val =
+                        flush_denormal_f64(oscillator_sample(waveform, phase, dt, pw) * level);
+                    phase = phase_wrap(phase + dt);
+                    *dst = [val, val];
+                }
+                self.phases[0] = phase;
+                return;
+            }
+
+            let step_params = VcoStepParams {
+                waveform: vco.waveform,
+                unison_count,
+                base_hz,
+                sample_rate: sr,
+                pw,
+                level,
+            };
+            for dst in out.iter_mut() {
+                let y = step_vco_bank(
+                    step_params,
+                    &mut self.phases,
+                    &self.unison_ratios,
+                    &self.unison_pan,
+                );
+                *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
+            }
+            return;
+        }
+
+        let start_ctrl = ctx.start_ctrl;
+        let ctrl_mask = ctx.ctrl_mask;
+        let mut pctx = ProcessCtx {
+            sample_rate: ctx.sample_rate,
+            bpm: ctx.bpm,
+            note_pitch: ctx.note_pitch,
+            rack_tune: ctx.rack_tune,
+            velocity: ctx.velocity,
+            zone_pan: ctx.zone_pan,
+            control_tick: false,
+            use_fallback_gate: ctx.use_fallback_gate,
+            fallback_env: ctx.fallback_env,
+            bank: ctx.bank,
+            preview: ctx.preview,
+            resonator_banks: ctx.resonator_banks,
+        };
+        for (i, dst) in out.iter_mut().enumerate() {
+            pctx.control_tick = (start_ctrl.wrapping_add(i as u32) & ctrl_mask) == 0;
+            let frame_in = inputs.frame(i);
+            let y = self.process(&frame_in, &mut pctx);
+            *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
         }
     }
 }

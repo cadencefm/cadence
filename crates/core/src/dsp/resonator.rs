@@ -44,6 +44,12 @@ pub const RESONATOR_REF_SAMPLE_RATE: f64 = 44_100.0;
 /// Audible upper mode frequency ceiling (Hz), matching `0.455 * 44_100 Hz` so high sample
 /// rates (`48/96/192 kHz`) activate the exact same audible mode set without ultrasonic bloat.
 pub const RESONATOR_AUDIBLE_MAX_HZ: f64 = 20_065.5;
+const RESONATOR_NYQUIST_RATIO: f64 = 0.455;
+const RESONATOR_DEFAULT_HZ: f64 = 440.0;
+const RESONATOR_DEFAULT_STRUCTURE: f64 = 0.5;
+const RESONATOR_DEFAULT_DECAY_MS: f64 = 900.0;
+const RESONATOR_DEFAULT_BRIGHTNESS: f64 = 0.65;
+const RESONATOR_DEFAULT_POSITION: f64 = 0.35;
 
 /// Circular membrane Bessel roots `j_{m,n} / j_{0,1}` (first 32 modes, ascending).
 const MEMBRANE_RATIOS: [f64; RESONATOR_MODES] = [
@@ -74,6 +80,96 @@ pub struct ResonatorModeDescriptor {
     pub active: bool,
 }
 
+/// Shared per-mode frequency ratio and spatial excitation weight SPOT for all four
+/// acoustic bodies (consumed by both [`resonator_mode_descriptors`] and [`ModalResonator`]).
+#[inline]
+fn compute_mode_ratios_and_weights(
+    mode: ResonatorMode,
+    struc: f64,
+    pos: f64,
+) -> ([f64; RESONATOR_MODES], [f64; RESONATOR_MODES]) {
+    let mut ratios = [1.0_f64; RESONATOR_MODES];
+    let mut pos_weights = [0.0_f64; RESONATOR_MODES];
+    let golden = 0.5 * (1.0 + 5.0_f64.sqrt());
+    match mode {
+        ResonatorMode::String => {
+            let stiff = 0.00004 * 500.0_f64.powf(struc);
+            let p = 0.06 + 0.44 * pos;
+            for i in 0..RESONATOR_MODES {
+                let n = i as f64 + 1.0;
+                ratios[i] = n * (1.0 + stiff * n * n).sqrt();
+                pos_weights[i] = (n * PI * p).sin().abs();
+            }
+        }
+        ResonatorMode::Bar => {
+            let exp = 1.45 + 0.75 * struc;
+            let p = 0.08 + 0.42 * pos;
+            for i in 0..RESONATOR_MODES {
+                let k = i as f64;
+                ratios[i] = ((2.0 * k + 3.0112) / 3.0112).powf(exp);
+                pos_weights[i] = 0.25 + 0.75 * ((k + 1.0) * PI * p).sin().abs();
+            }
+        }
+        ResonatorMode::Membrane => {
+            let alpha = 0.72 + 0.56 * struc;
+            for i in 0..RESONATOR_MODES {
+                let norm_k = i as f64 / (RESONATOR_MODES as f64 - 1.0);
+                ratios[i] = MEMBRANE_RATIOS[i].powf(alpha);
+                pos_weights[i] =
+                    (1.0 - pos) * (-2.2 * norm_k).exp() + pos * (0.25 + 0.75 * norm_k.powf(0.7));
+            }
+        }
+        ResonatorMode::Plate => {
+            let alpha = 0.72 + 0.56 * struc;
+            for i in 0..RESONATOR_MODES {
+                let k = i as f64;
+                let norm_k = k / (RESONATOR_MODES as f64 - 1.0);
+                ratios[i] = PLATE_RATIOS[i].powf(alpha);
+                let nodal =
+                    0.55 + 0.45 * ((k * golden + 0.3) * PI * (0.35 + 0.9 * pos)).cos().abs();
+                let tilt_p = ((pos - 0.35) * 2.6 * (norm_k - 0.42))
+                    .exp()
+                    .clamp(0.10, 4.0);
+                pos_weights[i] = nodal * tilt_p;
+            }
+        }
+    }
+    (ratios, pos_weights)
+}
+
+#[inline]
+fn sanitize_resonator_params(
+    base_hz: f64,
+    structure: f32,
+    decay_ms: f32,
+    brightness: f32,
+    position: f32,
+    sr: f64,
+) -> (f64, f64, f64, f64, f64, f64) {
+    let max_hz = (sr * RESONATOR_NYQUIST_RATIO).min(RESONATOR_AUDIBLE_MAX_HZ);
+    let f0 = sanitize_clamp_f64(
+        base_hz,
+        f64::from(RESONATOR_MIN_HZ),
+        max_hz.min(f64::from(RESONATOR_MAX_HZ)),
+        RESONATOR_DEFAULT_HZ,
+    );
+    let struc = sanitize_clamp_f64(f64::from(structure), 0.0, 1.0, RESONATOR_DEFAULT_STRUCTURE);
+    let dec_ms = sanitize_clamp_f64(
+        f64::from(decay_ms),
+        f64::from(RESONATOR_MIN_DECAY_MS),
+        f64::from(RESONATOR_MAX_DECAY_MS),
+        RESONATOR_DEFAULT_DECAY_MS,
+    );
+    let bright = sanitize_clamp_f64(
+        f64::from(brightness),
+        0.0,
+        1.0,
+        RESONATOR_DEFAULT_BRIGHTNESS,
+    );
+    let pos = sanitize_clamp_f64(f64::from(position), 0.0, 1.0, RESONATOR_DEFAULT_POSITION);
+    (max_hz, f0, struc, dec_ms, bright, pos)
+}
+
 /// Pure SPOT computation of all 32 physical mode frequencies, RT60 decay times, and
 /// RMS-normalized excitation weights for any [`ResonatorMode`].
 #[inline]
@@ -87,68 +183,19 @@ pub fn resonator_mode_descriptors(
     sample_rate: f64,
 ) -> [ResonatorModeDescriptor; RESONATOR_MODES] {
     let sr = sanitize_sample_rate(sample_rate);
-    let max_hz = (sr * 0.455).min(RESONATOR_AUDIBLE_MAX_HZ);
-    let f0 = sanitize_clamp_f64(
-        base_hz,
-        f64::from(RESONATOR_MIN_HZ),
-        max_hz.min(f64::from(RESONATOR_MAX_HZ)),
-        440.0,
-    );
-    let struc = sanitize_clamp_f64(f64::from(structure), 0.0, 1.0, 0.5);
-    let dec_ms = sanitize_clamp_f64(
-        f64::from(decay_ms),
-        f64::from(RESONATOR_MIN_DECAY_MS),
-        f64::from(RESONATOR_MAX_DECAY_MS),
-        900.0,
-    );
-    let bright = sanitize_clamp_f64(f64::from(brightness), 0.0, 1.0, 0.65);
-    let pos = sanitize_clamp_f64(f64::from(position), 0.0, 1.0, 0.35);
+    let (max_hz, f0, struc, dec_ms, bright, pos) =
+        sanitize_resonator_params(base_hz, structure, decay_ms, brightness, position, sr);
 
+    let (ratios, pos_weights) = compute_mode_ratios_and_weights(mode, struc, pos);
     let mut out = [ResonatorModeDescriptor::default(); RESONATOR_MODES];
     let damp_slope = -2.2 + 2.45 * bright;
     let amp_exp = -1.2 + 1.65 * bright;
     let base_decay_s = dec_ms * 0.001;
-    let golden = 0.5 * (1.0 + 5.0_f64.sqrt());
 
     let mut sum_sq = 0.0_f64;
     for (i, slot) in out.iter_mut().enumerate() {
-        let k = i as f64;
-        let norm_k = k / (RESONATOR_MODES as f64 - 1.0);
-        let (ratio, pos_w) = match mode {
-            ResonatorMode::String => {
-                let stiff = 0.00004 * 500.0_f64.powf(struc);
-                let n = k + 1.0;
-                let r = n * (1.0 + stiff * n * n).sqrt();
-                let p = 0.06 + 0.44 * pos;
-                let w = (n * PI * p).sin().abs();
-                (r, w)
-            }
-            ResonatorMode::Bar => {
-                let exp = 1.45 + 0.75 * struc;
-                let r = ((2.0 * k + 3.0112) / 3.0112).powf(exp);
-                let p = 0.08 + 0.42 * pos;
-                let w = 0.25 + 0.75 * ((k + 1.0) * PI * p).sin().abs();
-                (r, w)
-            }
-            ResonatorMode::Membrane => {
-                let alpha = 0.72 + 0.56 * struc;
-                let r = MEMBRANE_RATIOS[i].powf(alpha);
-                let w =
-                    (1.0 - pos) * (-2.2 * norm_k).exp() + pos * (0.25 + 0.75 * norm_k.powf(0.7));
-                (r, w)
-            }
-            ResonatorMode::Plate => {
-                let alpha = 0.72 + 0.56 * struc;
-                let r = PLATE_RATIOS[i].powf(alpha);
-                let nodal =
-                    0.55 + 0.45 * ((k * golden + 0.3) * PI * (0.35 + 0.9 * pos)).cos().abs();
-                let tilt_p = ((pos - 0.35) * 2.6 * (norm_k - 0.42))
-                    .exp()
-                    .clamp(0.10, 4.0);
-                (r, nodal * tilt_p)
-            }
-        };
-
+        let ratio = ratios[i];
+        let pos_w = pos_weights[i];
         let raw_freq = f0 * ratio;
         let active = raw_freq < max_hz && raw_freq >= 20.0;
         let freq = raw_freq.clamp(20.0, max_hz);
@@ -176,6 +223,41 @@ pub fn resonator_mode_descriptors(
     out
 }
 
+/// Cached pitch-independent modal geometry, pole radii, input coupling, and unnormalized
+/// gains keyed on `(mode, structure, decay_ms, brightness, position, sample_rate)`.
+#[derive(Clone, Copy, Debug)]
+struct CachedTimbre {
+    mode: ResonatorMode,
+    struc_bits: u64,
+    decay_ms_bits: u64,
+    bright_bits: u64,
+    pos_bits: u64,
+    sr_bits: u64,
+    ratio: [f64; RESONATOR_MODES],
+    pole_r: [f64; RESONATOR_MODES],
+    input_b: [f64; RESONATOR_MODES],
+    unnorm_gain: [f64; RESONATOR_MODES],
+    valid: bool,
+}
+
+impl Default for CachedTimbre {
+    fn default() -> Self {
+        Self {
+            mode: ResonatorMode::String,
+            struc_bits: 0,
+            decay_ms_bits: 0,
+            bright_bits: 0,
+            pos_bits: 0,
+            sr_bits: 0,
+            ratio: [1.0; RESONATOR_MODES],
+            pole_r: [0.0; RESONATOR_MODES],
+            input_b: [0.0; RESONATOR_MODES],
+            unnorm_gain: [0.0; RESONATOR_MODES],
+            valid: false,
+        }
+    }
+}
+
 /// Zero-allocation stereo 32-mode complex damped physical resonator bank.
 ///
 /// Always heap-hosted inside `ModularVoice::resonator_banks` (`Box<[ModalResonator; _]>`)
@@ -192,6 +274,8 @@ pub struct ModalResonator {
     gain: [f64; RESONATOR_MODES],
     active_count: usize,
     stereo_diverged: bool,
+    timbre: CachedTimbre,
+    cached_f0_bits: u64,
 }
 
 impl Default for ModalResonator {
@@ -213,6 +297,8 @@ impl ModalResonator {
             gain: [0.0; RESONATOR_MODES],
             active_count: 0,
             stereo_diverged: false,
+            timbre: CachedTimbre::default(),
+            cached_f0_bits: u64::MAX,
         };
         bank.set_parameters(ResonatorMode::String, 440.0, 0.5, 900.0, 0.65, 0.35);
         bank
@@ -241,6 +327,10 @@ impl ModalResonator {
 
     /// Recompute per-mode phasor rotation (`cos_r`, `sin_r`), energy-preserving input
     /// coupling (`input_b`), and spatial/brightness weights (`gain`) from the SPOT descriptors.
+    ///
+    /// Caches pitch-independent mode ratios, pole radii, excitation couplings, and unnormalized
+    /// weights when `(mode, structure, decay_ms, brightness, position, sample_rate)` are unchanged,
+    /// so pitch-only modulation (`base_hz` LFO/glide) avoids redundant `powf`/`log2`/`exp`/`sqrt`.
     #[inline]
     pub fn set_parameters(
         &mut self,
@@ -252,12 +342,70 @@ impl ModalResonator {
         position: f32,
     ) {
         let sr = self.sample_rate;
-        let desc = resonator_mode_descriptors(
-            mode, base_hz, structure, decay_ms, brightness, position, sr,
-        );
+        let (max_hz, f0, struc, dec_ms, bright, pos) =
+            sanitize_resonator_params(base_hz, structure, decay_ms, brightness, position, sr);
+
+        let struc_bits = struc.to_bits();
+        let decay_ms_bits = dec_ms.to_bits();
+        let bright_bits = bright.to_bits();
+        let pos_bits = pos.to_bits();
+        let sr_bits = sr.to_bits();
+        let f0_bits = f0.to_bits();
+
+        let timbre_hit = self.timbre.valid
+            && self.timbre.mode == mode
+            && self.timbre.struc_bits == struc_bits
+            && self.timbre.decay_ms_bits == decay_ms_bits
+            && self.timbre.bright_bits == bright_bits
+            && self.timbre.pos_bits == pos_bits
+            && self.timbre.sr_bits == sr_bits;
+
+        if timbre_hit && self.cached_f0_bits == f0_bits {
+            return;
+        }
+
+        if !timbre_hit {
+            let (ratios, pos_weights) = compute_mode_ratios_and_weights(mode, struc, pos);
+            let damp_slope = -2.2 + 2.45 * bright;
+            let amp_exp = -1.2 + 1.65 * bright;
+            let base_decay_s = dec_ms * 0.001;
+            let sr_scale = RESONATOR_REF_SAMPLE_RATE / sr;
+            for k in 0..RESONATOR_MODES {
+                let ratio = ratios[k];
+                let freq_ratio = ratio.max(1.0);
+                let norm_f = (freq_ratio.log2() / 4.5).clamp(0.0, 1.5);
+                let decay_s = (base_decay_s * (damp_slope * norm_f).exp()).clamp(0.008, 12.0);
+                // Exact -60 dB pole radius: 10^(-3 / (decay_s * sr)) = exp(-ln(1000) / (decay_s * sr)).
+                let r = (-DECAY_LN_60DB / (decay_s * sr))
+                    .exp()
+                    .clamp(0.0, MAX_POLE_RADIUS);
+                self.timbre.ratio[k] = ratio;
+                self.timbre.pole_r[k] = r;
+                // Energy-preserving, sample-rate-invariant coupling across decay times and rates:
+                // `sqrt((1 - r^2) * (44_100 / sr))` keeps both constant-PSD noise excitation
+                // (`Var ∝ b^2 * sr / (1 - r^2)`) and coherent/feedback resonant peak gain
+                // (`|H(f_k)| = b / (1 - r)`) invariant across `24..192 kHz` and `15..8000 ms`.
+                self.timbre.input_b[k] =
+                    ((1.0 - r * r).max(MIN_POLE_ENERGY_FLOOR) * sr_scale).sqrt() * 2.4;
+                self.timbre.unnorm_gain[k] = pos_weights[k] * freq_ratio.powf(amp_exp);
+            }
+            self.timbre.mode = mode;
+            self.timbre.struc_bits = struc_bits;
+            self.timbre.decay_ms_bits = decay_ms_bits;
+            self.timbre.bright_bits = bright_bits;
+            self.timbre.pos_bits = pos_bits;
+            self.timbre.sr_bits = sr_bits;
+            self.timbre.valid = true;
+        }
+
+        let tau_over_sr = TAU / sr;
+        let mut sum_sq = 0.0_f64;
         let mut active_count = 0usize;
-        for (k, d) in desc.iter().enumerate() {
-            if !d.active || d.gain <= 0.0 {
+        for k in 0..RESONATOR_MODES {
+            let raw_freq = f0 * self.timbre.ratio[k];
+            let active = raw_freq < max_hz && raw_freq >= 20.0;
+            let ug = self.timbre.unnorm_gain[k];
+            if !active || ug <= 0.0 {
                 self.cos_r[k] = 0.0;
                 self.sin_r[k] = 0.0;
                 self.input_b[k] = 0.0;
@@ -268,26 +416,21 @@ impl ModalResonator {
                 self.im[1][k] = 0.0;
                 continue;
             }
-            // Exact -60 dB pole radius: 10^(-3 / (decay_s * sr)) = exp(-ln(1000) / (decay_s * sr)).
-            let r = (-DECAY_LN_60DB / (d.decay_s * sr))
-                .exp()
-                .clamp(0.0, MAX_POLE_RADIUS);
-            let w = TAU * d.freq_hz / sr;
-            let (sin_w, cos_w) = w.sin_cos();
+            let r = self.timbre.pole_r[k];
+            let (sin_w, cos_w) = (raw_freq * tau_over_sr).sin_cos();
             self.cos_r[k] = r * cos_w;
             self.sin_r[k] = r * sin_w;
-            // Energy-preserving, sample-rate-invariant coupling across decay times and rates:
-            // `sqrt((1 - r^2) * (44_100 / sr))` keeps both constant-PSD noise excitation
-            // (`Var ∝ b^2 * sr / (1 - r^2)`) and coherent/feedback resonant peak gain
-            // (`|H(f_k)| = b / (1 - r)`) invariant across `24..192 kHz` and `15..8000 ms`.
-            self.input_b[k] = ((1.0 - r * r).max(MIN_POLE_ENERGY_FLOOR)
-                * (RESONATOR_REF_SAMPLE_RATE / sr))
-                .sqrt()
-                * 2.4;
-            self.gain[k] = d.gain;
+            self.input_b[k] = self.timbre.input_b[k];
+            self.gain[k] = ug;
+            sum_sq += ug * ug;
             active_count = k + 1;
         }
+        let inv_norm = 1.0 / (sum_sq + 1e-12).sqrt();
+        for g in &mut self.gain[..active_count] {
+            *g *= inv_norm;
+        }
         self.active_count = active_count;
+        self.cached_f0_bits = f0_bits;
     }
 
     /// Process one stereo frame `[L, R]` with linear dry/wet `mix ∈ [0.0, 1.0]`.
@@ -714,5 +857,72 @@ mod tests {
         res.set_parameters(ResonatorMode::String, 220.0, 0.25, 1000.0, 0.6, 0.35);
         let y = res.process_stereo([0.0, 0.0], 1.0);
         assert!(y[0].is_finite() && y[1].is_finite() && y[0].abs() + y[1].abs() > 1e-4);
+    }
+
+    #[test]
+    fn resonator_pitch_only_cache_matches_full_recompute_and_handles_zero_and_hot_inputs() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            for &mode in ResonatorMode::ALL {
+                let (struc, dec_ms, bright, pos) = (0.42_f32, 650.0_f32, 0.78_f32, 0.31_f32);
+                let mut cached = ModalResonator::new(sr);
+                // Sweep base_hz up past mode Nyquist cutoffs and back down to verify cached
+                // pitch-only recompute matches fresh full recompute to < 1e-11 across all modes.
+                for &hz in &[110.0, 440.0, 2_400.0, 7_500.0, 320.0, 1_150.0, 82.4] {
+                    cached.reset(sr);
+                    cached.set_parameters(mode, hz, struc, dec_ms, bright, pos);
+
+                    let mut fresh = ModalResonator::new(sr);
+                    fresh.set_parameters(mode, hz, struc, dec_ms, bright, pos);
+
+                    assert_eq!(
+                        cached.active_count, fresh.active_count,
+                        "sr={sr} mode={mode:?} hz={hz}: active_count mismatch"
+                    );
+                    for k in 0..RESONATOR_MODES {
+                        assert!(
+                            (cached.cos_r[k] - fresh.cos_r[k]).abs() < 1e-11
+                                && (cached.sin_r[k] - fresh.sin_r[k]).abs() < 1e-11
+                                && (cached.input_b[k] - fresh.input_b[k]).abs() < 1e-11
+                                && (cached.gain[k] - fresh.gain[k]).abs() < 1e-11,
+                            "sr={sr} mode={mode:?} hz={hz} mode_k={k}: coeff mismatch"
+                        );
+                    }
+                    // Verify impulse response parity (< 1e-11).
+                    for i in 0..128 {
+                        let x = if i == 0 { [0.8, -0.5] } else { [0.0, 0.0] };
+                        let yc = cached.process_stereo(x, 1.0);
+                        let yf = fresh.process_stereo(x, 1.0);
+                        assert!(
+                            (yc[0] - yf[0]).abs() < 1e-11 && (yc[1] - yf[1]).abs() < 1e-11,
+                            "sr={sr} mode={mode:?} hz={hz} i={i}: output mismatch {yc:?} vs {yf:?}"
+                        );
+                    }
+                }
+            }
+
+            // Exact zero input -> exact zero output (zero DC drift) and hot +24 dB boundedness.
+            let mut res = ModalResonator::new(sr);
+            res.set_parameters(ResonatorMode::Plate, 330.0, 0.5, 45.0, 0.7, 0.4);
+            for _ in 0..64 {
+                assert_eq!(res.process_stereo([0.0, 0.0], 1.0), [0.0, 0.0]);
+            }
+            assert!(res.quiet());
+
+            let hot = crate::dsp::db_to_lin_f64(24.0);
+            for i in 0..256 {
+                let x = (TAU * 330.0 * i as f64 / sr).sin() * hot;
+                let y = res.process_stereo([x, -x], 1.0);
+                assert!(y[0].is_finite() && y[1].is_finite());
+            }
+            assert!(!res.quiet());
+            for _ in 0..(sr as usize) {
+                let y = res.process_stereo([0.0, 0.0], 1.0);
+                assert!(y[0].is_finite() && y[1].is_finite());
+            }
+            assert!(
+                res.quiet(),
+                "sr={sr}: resonator must decay to quiet without denormal stall"
+            );
+        }
     }
 }

@@ -1,14 +1,17 @@
 //! White/Pink noise generator voice node with independent TPT 1-pole HPF and LPF band shaping.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    mix_seed, smooth_step_f32, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
+    flush_denormal_f64, mix_seed, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
+
+const NOISE_HPF_BYPASS_HZ: f32 = 20.5;
+const NOISE_LPF_BYPASS_HZ: f32 = 19_900.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct NoiseNode {
@@ -143,11 +146,12 @@ impl VoiceModule for NoiseNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
+        let settled = smooth_f32_settled(&mut self.current.level, self.target.level, s32);
         self.current.highpass_hz = self.hp.step(s64) as f32;
         self.current.lowpass_hz = self.lp.step(s64) as f32;
+        settled && self.hp.is_settled() && self.lp.is_settled()
     }
 
     #[inline]
@@ -171,17 +175,42 @@ impl VoiceModule for NoiseNode {
     fn process(&mut self, _inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let noise = self.current;
         let colored = self.gen.next_sample(noise.color);
-        let hp = if noise.highpass_hz > 20.5 {
+        let hp = if noise.highpass_hz > NOISE_HPF_BYPASS_HZ {
             self.hpf.process_mono(colored)
         } else {
             colored
         };
-        let lp = if noise.lowpass_hz < 19_900.0 {
+        let lp = if noise.lowpass_hz < NOISE_LPF_BYPASS_HZ {
             self.lpf.process_mono(hp)
         } else {
             hp
         };
         let v = lp * f64::from(noise.level);
         [v, v]
+    }
+
+    #[inline]
+    fn process_block(
+        &mut self,
+        _inputs: &BlockInputs<'_>,
+        _ctx: &mut BlockProcessCtx<'_>,
+        out: &mut [[f64; 2]],
+    ) {
+        let noise = self.current;
+        let color = noise.color;
+        let use_hp = noise.highpass_hz > NOISE_HPF_BYPASS_HZ;
+        let use_lp = noise.lowpass_hz < NOISE_LPF_BYPASS_HZ;
+        let level = f64::from(noise.level);
+        for dst in out.iter_mut() {
+            let mut s = self.gen.next_sample(color);
+            if use_hp {
+                s = self.hpf.process_mono(s);
+            }
+            if use_lp {
+                s = self.lpf.process_mono(s);
+            }
+            let v = flush_denormal_f64(s * level);
+            *dst = [v, v];
+        }
     }
 }

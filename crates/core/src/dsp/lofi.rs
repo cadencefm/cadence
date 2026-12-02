@@ -19,6 +19,17 @@ pub const LOFI_MAX_RATE_HZ: f32 = 48_000.0;
 
 const LOFI_BYPASS_BITS_F64: f64 = 23.95;
 
+#[inline]
+fn lofi_quantize_with_levels(x: f64, half_levels: f64, inv_half_levels: f64) -> f64 {
+    let x = sanitize_sample_f64(x);
+    let q = (x * half_levels).round() * inv_half_levels;
+    if q == 0.0 {
+        0.0
+    } else {
+        q
+    }
+}
+
 /// Continuous mid-tread bit quantizer in `f64`.
 ///
 /// - Transparently bypassed when `bits >= 23.95` (or non-finite).
@@ -33,12 +44,7 @@ pub fn lofi_quantize_f64(x: f64, bits: f64) -> f64 {
     }
     let b = bits.clamp(f64::from(LOFI_MIN_BITS), f64::from(LOFI_MAX_BITS));
     let half_levels = 2.0_f64.powf(b - 1.0);
-    let q = (x * half_levels).round() / half_levels;
-    if q == 0.0 {
-        0.0
-    } else {
-        q
-    }
+    lofi_quantize_with_levels(x, half_levels, 1.0 / half_levels)
 }
 
 /// Continuous mid-tread bit quantizer (`f32` wrapper over [`lofi_quantize_f64`]).
@@ -72,6 +78,9 @@ pub struct LoFiProcessor {
     phase: f64,
     held: [f64; 2],
     primed: bool,
+    cached_bits_bits: u32,
+    cached_half_levels: f64,
+    cached_inv_half_levels: f64,
 }
 
 impl Default for LoFiProcessor {
@@ -88,6 +97,9 @@ impl LoFiProcessor {
             phase: 0.0,
             held: [0.0; 2],
             primed: false,
+            cached_bits_bits: u32::MAX,
+            cached_half_levels: 1.0,
+            cached_inv_half_levels: 1.0,
         }
     }
 
@@ -155,15 +167,30 @@ impl LoFiProcessor {
             return dry;
         }
 
-        let b = if bits.is_finite() {
-            f64::from(bits)
+        let wet = if !bits.is_finite() || f64::from(bits) >= LOFI_BYPASS_BITS_F64 {
+            decimated
         } else {
-            f64::from(LOFI_MAX_BITS)
+            let bits_key = bits.to_bits();
+            if bits_key != self.cached_bits_bits {
+                self.cached_bits_bits = bits_key;
+                let b = f64::from(bits).clamp(f64::from(LOFI_MIN_BITS), f64::from(LOFI_MAX_BITS));
+                let half_levels = 2.0_f64.powf(b - 1.0);
+                self.cached_half_levels = half_levels;
+                self.cached_inv_half_levels = 1.0 / half_levels;
+            }
+            [
+                lofi_quantize_with_levels(
+                    decimated[0],
+                    self.cached_half_levels,
+                    self.cached_inv_half_levels,
+                ),
+                lofi_quantize_with_levels(
+                    decimated[1],
+                    self.cached_half_levels,
+                    self.cached_inv_half_levels,
+                ),
+            ]
         };
-        let wet = [
-            lofi_quantize_f64(decimated[0], b),
-            lofi_quantize_f64(decimated[1], b),
-        ];
         mix_stereo_f64(dry, wet, m)
     }
 
@@ -265,6 +292,52 @@ mod tests {
                     (9..=10).contains(&transitions),
                     "sr={sr} hold_rate={hold_rate}: expected ~9-10 hold updates in 80 samples, got {transitions}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn lofi_cached_quantizer_matches_uncached_bit_for_bit_across_rates_and_extremes() {
+        let bit_depths = [2.0_f32, 3.7, 5.25, 8.0, 12.5, 16.0, 23.95, 24.0, f32::NAN];
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut proc = LoFiProcessor::new(sr);
+            // Exact zero input -> exact zero output across all bit depths.
+            for &bits in &bit_depths {
+                assert_eq!(
+                    proc.process_stereo([0.0, 0.0], bits, LOFI_MAX_RATE_HZ, 1.0),
+                    [0.0, 0.0]
+                );
+            }
+
+            // Bit-for-bit parity between cached LoFiProcessor and direct lofi_quantize_f64
+            // across integer, fractional, bypass, and NaN bit depths, including hot +24 dB inputs.
+            let hot = crate::dsp::db_to_lin_f64(24.0);
+            for &bits in &bit_depths {
+                let b64 = if bits.is_finite() {
+                    f64::from(bits)
+                } else {
+                    f64::from(LOFI_MAX_BITS)
+                };
+                for k in -16..=16 {
+                    let xl = k as f64 / 16.0;
+                    let xr = (k as f64 / 16.0) * hot;
+                    let got = proc.process_stereo([xl, xr], bits, LOFI_MAX_RATE_HZ, 1.0);
+                    let exp = [lofi_quantize_f64(xl, b64), lofi_quantize_f64(xr, b64)];
+                    assert_eq!(
+                        got[0].to_bits(),
+                        exp[0].to_bits(),
+                        "sr={sr} bits={bits} xl={xl}: cached {} != uncached {}",
+                        got[0],
+                        exp[0]
+                    );
+                    assert_eq!(
+                        got[1].to_bits(),
+                        exp[1].to_bits(),
+                        "sr={sr} bits={bits} xr={xr}: cached {} != uncached {}",
+                        got[1],
+                        exp[1]
+                    );
+                }
             }
         }
     }

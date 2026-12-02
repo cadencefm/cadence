@@ -1,11 +1,11 @@
 //! Voltage-controlled amplifier and 4-quadrant audio-rate ring modulator voice node.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{smooth_step_f32, TAIL_SILENCE_FLOOR_F64};
+use cadence_core::dsp::{flush_denormal_f64, TAIL_SILENCE_FLOOR_F64};
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, VcaModule};
 
 #[derive(Clone, Copy, Debug)]
@@ -87,10 +87,11 @@ impl VoiceModule for VcaNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.gain, self.target.gain, s32);
-        smooth_step_f32(&mut self.current.bias, self.target.bias, s32);
+        let mut settled = smooth_f32_settled(&mut self.current.gain, self.target.gain, s32);
+        settled &= smooth_f32_settled(&mut self.current.bias, self.target.bias, s32);
+        settled
     }
 
     #[inline]
@@ -104,6 +105,37 @@ impl VoiceModule for VcaNode {
             ]
         } else {
             [inputs.in_audio[0] * gain, inputs.in_audio[1] * gain]
+        }
+    }
+
+    #[inline]
+    fn process_block(
+        &mut self,
+        inputs: &BlockInputs<'_>,
+        _ctx: &mut BlockProcessCtx<'_>,
+        out: &mut [[f64; 2]],
+    ) {
+        let gain = f64::from(self.current.gain);
+        if self.has_cv {
+            let bias = f64::from(self.current.bias);
+            for ((x, cv), dst) in inputs
+                .in_audio
+                .iter()
+                .zip(inputs.cv_stereo.iter())
+                .zip(out.iter_mut())
+            {
+                *dst = [
+                    flush_denormal_f64(x[0] * gain * (bias + cv[0])),
+                    flush_denormal_f64(x[1] * gain * (bias + cv[1])),
+                ];
+            }
+        } else {
+            for (x, dst) in inputs.in_audio.iter().zip(out.iter_mut()) {
+                *dst = [
+                    flush_denormal_f64(x[0] * gain),
+                    flush_denormal_f64(x[1] * gain),
+                ];
+            }
         }
     }
 }
