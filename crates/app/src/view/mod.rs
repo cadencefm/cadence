@@ -11,7 +11,10 @@ pub mod prelude {
         ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
     };
     pub use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
-    pub use cadence_core::graph::{BusRole, ChordVoicing, PortCoercion, SegmentShape, SignalKind};
+    pub use cadence_core::graph::{
+        BusRole, ChordVoicing, ClusterEndpoint, NodeId, PortCoercion, SafeTag, SegmentShape,
+        SignalKind,
+    };
     pub use cadence_core::runtime::{AudioInputStatus, CapturePhase, MidiMessage};
     pub use cadence_core::sampler::SampleLoopMode;
 }
@@ -107,6 +110,13 @@ pub struct AudioTelemetry {
     pub audition_active: bool,
 }
 
+/// Per-petal display scale metadata aligned 1:1 with `RadialHaloView.petals`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RadialPetalMeta {
+    pub bipolar: bool,
+    pub default_norm: Option<f32>,
+}
+
 /// Top-level immutable frame snapshot consumed by `cadence-gui` (`WorkspaceView -> DisplayList -> wgpu`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceView {
@@ -121,6 +131,7 @@ pub struct WorkspaceView {
     pub drawer: Option<LeafDrawerView>,
     pub jam_hud: Option<JamHudView>,
     pub radial: Option<RadialHaloView>,
+    pub radial_petal_meta: Vec<RadialPetalMeta>,
     pub sheet: Option<SheetView>,
     pub confirm: Option<ConfirmView>,
 }
@@ -165,8 +176,11 @@ pub struct RibbonSpanView {
     pub pickup_steps: i8,
     pub has_loop_back: bool,
     pub is_active: bool,
+    pub is_focused_context: bool,
     pub is_cued: bool,
     pub is_vamped: bool,
+    /// Exact local playhead progress `[0.0, 1.0)` inside this span when active (exact on mixed meters).
+    pub playhead_local_fraction: Option<f32>,
 }
 
 /// Derived deterministic Score Ribbon across the top of the workspace.
@@ -176,6 +190,7 @@ pub struct ScoreRibbonView {
     pub total_bars: u32,
     pub total_steps: u64,
     pub playhead_fraction: f32,
+    pub playing: bool,
     pub cued_section: Option<(NodeId, Option<u8>)>,
     pub vamp_enabled: bool,
 }
@@ -188,6 +203,8 @@ pub struct ParamChipView {
     pub value_text: String,
     pub base_norm: f32,
     pub effective_norm: f32,
+    pub default_norm: f32,
+    pub bipolar: bool,
     pub modulated: bool,
 }
 
@@ -199,6 +216,8 @@ pub struct ClusterCardView {
     pub rect: LayoutRect,
     pub title: String,
     pub kind_label: String,
+    /// Curated single-line summary (inline algebraic transform chain, resolved section metrics, or primary param).
+    pub summary_line: String,
     pub domain: SignalKind,
     pub muted: bool,
     pub solo: bool,
@@ -206,6 +225,8 @@ pub struct ClusterCardView {
     pub is_hub: bool,
     pub is_focused: bool,
     pub is_active_context: bool,
+    pub is_cord_source: bool,
+    pub is_yank_source: bool,
     pub flash_tag: Option<SafeTag>,
     pub params: Vec<ParamChipView>,
     pub activity: f32,
@@ -230,6 +251,7 @@ pub struct SmartWireView {
     pub modifier_pill: Option<String>,
     pub muted: bool,
     pub is_focused: bool,
+    pub is_context_cord: bool,
     pub pulse: f32,
 }
 
@@ -253,6 +275,15 @@ pub struct ClusterGraphView {
     pub wires: Vec<SmartWireView>,
     pub ghosts: Vec<GhostSlotView>,
     pub drawer_has_focus: bool,
+    pub breadcrumb_ctx: String,
+    pub breadcrumb_hub: String,
+    pub breadcrumb_cursor: Option<String>,
+    pub hub_kind_badge: String,
+    pub flash_active: bool,
+    pub flash_two_hop: bool,
+    pub flash_outer: Vec<(SafeTag, String)>,
+    pub transport_active: bool,
+    pub beat_phase: f32,
 }
 
 /// Note cell inside `PianoRollView`.

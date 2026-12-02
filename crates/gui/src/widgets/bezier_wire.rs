@@ -120,7 +120,8 @@ fn draw_arc_dashed_polyline(
 }
 
 fn is_dashed_wire(v: &SmartWireView) -> bool {
-    v.domain == SignalKind::Control
+    v.is_context_cord
+        || v.domain == SignalKind::Control
         || matches!(
             v.coercion,
             Some(
@@ -138,6 +139,13 @@ fn is_feedback_wire(v: &SmartWireView) -> bool {
         .is_some_and(|s| s.starts_with("Loop") || s.contains("z-1"))
 }
 
+fn is_default_neutral_summary(summary: &str) -> bool {
+    matches!(
+        summary,
+        "Add +100%" | "Events" | "Activate" | "Next" | "Group" | "Δ ctx"
+    )
+}
+
 fn coercion_tag(coercion: Option<PortCoercion>) -> Option<&'static str> {
     match coercion {
         Some(PortCoercion::EventsToPitchCv) => Some("1V/Oct"),
@@ -149,11 +157,12 @@ fn coercion_tag(coercion: Option<PortCoercion>) -> Option<&'static str> {
     }
 }
 
-/// Draw all Bezier wire strokes, port terminals, directional chevrons, and animated pulse dots.
+/// Draw all Bezier wire strokes, port terminals, directional chevrons, and transport-synced pulse orbs.
 pub fn draw_cluster_wire_strokes(
     dl: &mut DisplayList,
     wires: &[ScreenWire<'_>],
-    playhead_fraction: f32,
+    transport_active: bool,
+    beat_phase: f32,
     theme: &Theme,
 ) {
     for (idx, w) in wires.iter().enumerate() {
@@ -161,6 +170,12 @@ pub fn draw_cluster_wire_strokes(
         let base_col = theme.domain_color(v.domain);
         let alpha = if v.muted {
             0.28
+        } else if v.is_context_cord {
+            if v.is_focused {
+                0.86
+            } else {
+                0.48
+            }
         } else if v.is_focused {
             0.98
         } else {
@@ -171,68 +186,82 @@ pub fn draw_cluster_wire_strokes(
         } else {
             theme.dimmed(base_col, alpha)
         };
-        let stroke_w = if v.is_focused {
+        let stroke_w = if v.is_context_cord {
+            if v.is_focused {
+                2.0
+            } else {
+                1.35
+            }
+        } else if v.is_focused {
             2.8
-        } else if v.pulse > 0.08 {
+        } else if transport_active && v.pulse > 0.08 {
             2.3
         } else {
             1.85
         };
-        let glow = if v.muted {
+        let glow = if v.muted || v.is_context_cord {
             0.0
         } else if v.is_focused {
             theme.glow.scope * 0.95
+        } else if transport_active {
+            theme.glow.scope * (0.20 + 0.55 * v.pulse.clamp(0.0, 1.0))
         } else {
-            theme.glow.scope * (0.22 + 0.55 * v.pulse.clamp(0.0, 1.0))
+            theme.glow.scope * 0.14
         };
 
         let pts = sample_bezier_pts(w);
         if is_dashed_wire(v) {
-            dl.polyline(&pts, 1.0, theme.dimmed(col, 0.22), 0.0, None);
-            draw_arc_dashed_polyline(dl, &pts, 8.5, 5.5, stroke_w, col, glow);
+            let (dash, gap) = if v.is_context_cord {
+                (5.5, 5.5)
+            } else {
+                (8.5, 5.5)
+            };
+            if !v.is_context_cord {
+                dl.polyline(&pts, 1.0, theme.dimmed(col, 0.22), 0.0, None);
+            }
+            draw_arc_dashed_polyline(dl, &pts, dash, gap, stroke_w, col, glow);
         } else {
             dl.polyline(&pts, stroke_w, col, glow, None);
         }
 
-        // Directional chevron at t = 0.76 pointing from `p0` -> `p3`.
-        let [cx, cy] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, 0.76);
-        let [px, py] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, 0.71);
-        let dx = cx - px;
-        let dy = cy - py;
-        let dlen = (dx * dx + dy * dy).sqrt();
-        if dlen > 0.5 {
-            let tx = dx / dlen;
-            let ty = dy / dlen;
-            let nx = -ty;
-            let ny = tx;
-            let arm = 5.5;
-            let wing = 3.8;
-            let chev = [
-                (cx - tx * arm + nx * wing, cy - ty * arm + ny * wing),
-                (cx, cy),
-                (cx - tx * arm - nx * wing, cy - ty * arm - ny * wing),
-            ];
-            dl.polyline(&chev, 1.8, col, glow * 0.6, None);
+        // Directional chevron at t = 0.76 pointing from `p0` -> `p3` (skip heavy chevron on quiet context cords).
+        if !v.is_context_cord || v.is_focused {
+            let [cx, cy] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, 0.76);
+            let [px, py] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, 0.71);
+            let dx = cx - px;
+            let dy = cy - py;
+            let dlen = (dx * dx + dy * dy).sqrt();
+            if dlen > 0.5 {
+                let tx = dx / dlen;
+                let ty = dy / dlen;
+                let nx = -ty;
+                let ny = tx;
+                let arm = 5.5;
+                let wing = 3.8;
+                let chev = [
+                    (cx - tx * arm + nx * wing, cy - ty * arm + ny * wing),
+                    (cx, cy),
+                    (cx - tx * arm - nx * wing, cy - ty * arm - ny * wing),
+                ];
+                dl.polyline(&chev, 1.8, col, glow * 0.6, None);
+            }
         }
 
         // Source & destination port terminal dots.
+        let dot_r = if v.is_context_cord { 2.5 } else { 3.5 };
         for &[tx, ty] in &[w.p0, w.p3] {
             dl.rounded_glow(
-                Rect::new(tx - 3.5, ty - 3.5, 7.0, 7.0),
+                Rect::new(tx - dot_r, ty - dot_r, dot_r * 2.0, dot_r * 2.0),
                 col,
-                3.5,
+                dot_r,
                 glow * 0.7,
             );
         }
 
-        // Live signal pulse orb traveling from source `p0` to destination `p3`.
-        if !v.muted && (v.pulse > 0.02 || v.is_focused) {
+        // Transport-synced signal pulse orb strictly while `playing || audition_active` (zero frozen orbs when stopped).
+        if transport_active && !v.muted && !v.is_context_cord && (v.pulse > 0.02 || v.is_focused) {
             let phase_seed = (idx as f32 * 0.23).fract();
-            let t_pulse = if playhead_fraction > 0.0 {
-                (playhead_fraction * 2.0 + phase_seed).fract()
-            } else {
-                (0.32 + phase_seed * 0.36).clamp(0.22, 0.78)
-            };
+            let t_pulse = (beat_phase + phase_seed).fract();
             let [ox, oy] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, t_pulse);
             let r = if v.is_focused { 4.5 } else { 3.8 };
             dl.rounded_glow(
@@ -271,10 +300,19 @@ pub fn draw_cluster_wire_pills(
             parts.push("z-1".to_string());
         }
         if let Some(summary) = &v.modifier_pill {
-            // Keep clean concise labels; show focused or non-trivial coercions/amounts.
-            if v.is_focused || summary != "Add +100%" || parts.is_empty() {
+            // Keep resting wires visually quiet: hide default neutral pills (`Add +100%`, etc.) unless focused.
+            if v.is_focused {
+                parts.push(summary.clone());
+            } else if summary.starts_with("Add +100% (+") {
+                if v.wire_ids.len() > 1 {
+                    parts.push(format!("×{}", v.wire_ids.len()));
+                }
+            } else if !is_default_neutral_summary(summary) {
                 parts.push(summary.clone());
             }
+        }
+        if v.is_focused && !v.is_context_cord {
+            parts.push("[w/i/x]".to_string());
         }
         if parts.is_empty() {
             continue;
