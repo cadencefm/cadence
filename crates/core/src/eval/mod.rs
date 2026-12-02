@@ -13,6 +13,7 @@ mod compile_rigs;
 mod compile_zone;
 pub mod control;
 pub mod events;
+pub mod patch;
 mod transforms;
 mod transforms_pitch;
 pub mod walk;
@@ -21,13 +22,15 @@ pub mod walk;
 mod tests;
 
 pub use audition::{
-    compile_audition_plan, compile_audition_score, compile_group_audition_score, AuditionPlan,
-    AUDITION_GATE_STEPS, AUDITION_REFERENCE_MIDI,
+    compile_audition_plan, compile_audition_plan_in, compile_audition_score,
+    compile_audition_score_in, compile_group_audition_score, compile_group_audition_score_in,
+    AuditionPlan, AUDITION_GATE_STEPS, AUDITION_REFERENCE_MIDI,
 };
 pub use bar_map::{step_seconds_at_bpm, BarMap, BarSpan};
 pub use compile::{
-    compile_execution_plan, compile_execution_plan_with_live, compile_graph_project,
-    compile_graph_project_with_live, ExecutionPlan,
+    compile_execution_plan, compile_execution_plan_with_context, compile_execution_plan_with_live,
+    compile_graph_project, compile_graph_project_in, compile_graph_project_with_live,
+    CompileContext, ExecutionPlan,
 };
 pub use compile_mixer::StreamOp;
 pub use compile_rigs::CompiledVoiceGroup;
@@ -39,6 +42,7 @@ pub use events::{
     evaluate_event_wire_window, evaluate_events_window, event_node_period_steps,
     filter_events_by_route, EvalEvent, EvalPitch, EventEvalEnv,
 };
+pub use patch::{patch_execution_plan_param, PlanPatchOutcome};
 pub use walk::{walk_score, walk_score_with_live, ScoreTimeline, SectionSpan};
 
 /// 64-bit golden-ratio Weyl sequence constant (`floor(2^64 / phi)`).

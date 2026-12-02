@@ -32,7 +32,7 @@ pub fn build_settings_sheet(
     let rows = match active_tab {
         0 => build_theme_ui_rows(config),
         1 => build_audio_io_rows(config, io),
-        2 => build_midi_rows(config, midi),
+        2 => build_midi_rows(config, midi, io),
         _ => build_defaults_rows(config),
     };
     SheetSession {
@@ -61,7 +61,7 @@ pub fn build_devices_sheet(
     let rows = if active_tab == 0 {
         build_audio_io_rows(config, io)
     } else {
-        build_midi_rows(config, midi)
+        build_midi_rows(config, midi, io)
     };
     SheetSession {
         kind: SheetKind::Devices,
@@ -261,7 +261,45 @@ fn build_audio_io_rows(config: &UserConfig, io: &dyn HostIo) -> Vec<FormRow> {
     ]
 }
 
-fn build_midi_rows(config: &UserConfig, midi: &MidiState) -> Vec<FormRow> {
+fn build_midi_rows(config: &UserConfig, midi: &MidiState, io: &dyn HostIo) -> Vec<FormRow> {
+    let mut midi_in_opts = vec!["Auto / Any".to_string()];
+    midi_in_opts.extend(io.midi_input_ports());
+    if let Some(saved) = config
+        .midi_in_port
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !midi_in_opts.iter().any(|o| o == saved) {
+            midi_in_opts.push(saved.to_string());
+        }
+    }
+    let midi_in_sel = config
+        .midi_in_port
+        .as_deref()
+        .map(str::trim)
+        .and_then(|s| midi_in_opts.iter().position(|o| o == s))
+        .unwrap_or(0);
+
+    let mut midi_out_opts = vec!["Auto / Any".to_string()];
+    midi_out_opts.extend(io.midi_output_ports());
+    if let Some(saved) = config
+        .midi_out_port
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !midi_out_opts.iter().any(|o| o == saved) {
+            midi_out_opts.push(saved.to_string());
+        }
+    }
+    let midi_out_sel = config
+        .midi_out_port
+        .as_deref()
+        .map(str::trim)
+        .and_then(|s| midi_out_opts.iter().position(|o| o == s))
+        .unwrap_or(0);
+
     let profiles = ["generic", "standard_cc", "minilab3_daw"];
     let prof_sel = profiles
         .iter()
@@ -282,16 +320,18 @@ fn build_midi_rows(config: &UserConfig, midi: &MidiState) -> Vec<FormRow> {
             tag: SafeTag::I,
             field: FormFieldId::MidiInPort,
             label: "MIDI Input Port".into(),
-            control: FormControl::TextPath {
-                text: config.midi_in_port.clone().unwrap_or_default(),
+            control: FormControl::PopupList {
+                options: midi_in_opts,
+                selected: midi_in_sel,
             },
         },
         FormRow {
             tag: SafeTag::O,
             field: FormFieldId::MidiOutPort,
             label: "MIDI Output Port".into(),
-            control: FormControl::TextPath {
-                text: config.midi_out_port.clone().unwrap_or_default(),
+            control: FormControl::PopupList {
+                options: midi_out_opts,
+                selected: midi_out_sel,
             },
         },
         FormRow {

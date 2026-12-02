@@ -52,6 +52,13 @@ pub fn resolve_param_spec(project: &Project, target: ParamTarget) -> Result<&'st
     }
 }
 
+pub(crate) fn read_target_norm_in_project(p: &Project, target: ParamTarget) -> Option<f32> {
+    match target {
+        ParamTarget::Node { node, param } => p.graph.node(node)?.body.read_param_norm(param),
+        ParamTarget::Wire { wire, param } => p.graph.wire(wire)?.read_param_norm(param),
+    }
+}
+
 pub(crate) fn write_target_in_project(
     p: &mut Project,
     target: ParamTarget,
@@ -70,6 +77,16 @@ pub(crate) fn write_target_in_project(
     };
     ensure!(ok, "Failed to write parameter target {target:?}");
     Ok(())
+}
+
+fn write_target_if_changed(p: &mut Project, target: ParamTarget, norm: f32) -> Result<bool> {
+    let before = read_target_norm_in_project(p, target);
+    write_target_in_project(p, target, norm)?;
+    let after = read_target_norm_in_project(p, target);
+    Ok(match (before, after) {
+        (Some(a), Some(b)) => a.to_bits() != b.to_bits(),
+        _ => true,
+    })
 }
 
 fn target_in_port(p: &Project, target: ParamTarget) -> Result<(NodeId, InPort)> {
@@ -100,16 +117,27 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
             if let ParamTarget::Node { node, param } = target {
                 app.nav.last_sculpted_param = Some((node, param));
             }
-            app.doc
-                .commit("Set Parameter", Some(CoalesceKey::Param(target)), |p, _| {
-                    write_target_in_project(p, target, norm)
-                })?;
+            let changed = app.doc.commit_param_fast(
+                "Set Parameter",
+                Some(CoalesceKey::Param(target)),
+                |p| write_target_if_changed(p, target, norm),
+            )?;
+            if changed {
+                let effective = read_target_norm_in_project(app.doc.project(), target)
+                    .unwrap_or(norm.clamp(0.0, 1.0));
+                out.mutated_param = Some((target, effective, spec.policy));
+            }
         }
         Action::ResetParam { target } => {
             let spec = resolve_param_spec(app.doc.project(), target)?;
-            app.doc.commit("Reset Parameter", None, |p, _| {
-                write_target_in_project(p, target, spec.default_norm)
+            let changed = app.doc.commit_param_fast("Reset Parameter", None, |p| {
+                write_target_if_changed(p, target, spec.default_norm)
             })?;
+            if changed {
+                let effective = read_target_norm_in_project(app.doc.project(), target)
+                    .unwrap_or(spec.default_norm);
+                out.mutated_param = Some((target, effective, spec.policy));
+            }
         }
         Action::BindParamToMacro {
             target,
@@ -291,6 +319,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 samples.insert(node, sample);
                 Ok(())
             })?;
+            out.samples_changed = true;
         }
         Action::SetSamplerRegion {
             node,
@@ -333,6 +362,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
         }
         Action::ProcessSample { node, operation } => {
             apply_sample_buffer_op(app, node, operation)?;
+            out.samples_changed = true;
         }
         _ => unreachable!(),
     }

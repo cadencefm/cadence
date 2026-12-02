@@ -11,9 +11,10 @@ use super::compile_rigs::CompiledVoiceGroup;
 use super::control::{resolve_node_param_denorm, resolve_signal_wire_payload, ControlEvalCtx};
 use super::events::{evaluate_events_window, filter_events_by_route, EvalEvent, EventEvalEnv};
 use super::walk::{walk_score_with_live, ScoreTimeline, SectionSpan};
+use crate::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use crate::graph::{
     out_port_signal, EventRoute, InPort, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project,
-    ProjectGraph, SectionDelta, SignalKind, WirePayload,
+    ProjectGraph, SectionDelta, SignalKind, WireId, WirePayload,
 };
 use crate::mixer::{ChannelRef, Duck, DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS, MAX_DUCKS};
 use crate::music::{MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS};
@@ -22,19 +23,50 @@ use crate::score::{
 };
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const MAX_LOCKS_PER_HIT: usize = 32;
 const SIDECHAIN_WIRE_LANE_BIT: u64 = 1_u64 << 48;
 
+/// Explicit non-global compilation context threaded through graph compilation, audition,
+/// offline rendering, stem export, and take replay (eliminating process-global state).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompileContext<'a> {
+    pub filter_grooves: Option<&'a FilterGrooveCatalog>,
+}
+
+impl<'a> CompileContext<'a> {
+    #[inline]
+    pub const fn empty() -> Self {
+        Self {
+            filter_grooves: None,
+        }
+    }
+
+    #[inline]
+    pub const fn with_filter_grooves(filter_grooves: &'a FilterGrooveCatalog) -> Self {
+        Self {
+            filter_grooves: Some(filter_grooves),
+        }
+    }
+
+    #[inline]
+    pub fn compiled_filter_grooves(&self) -> Arc<[CompiledFilterPattern]> {
+        self.filter_grooves
+            .map_or_else(|| Arc::from([]), FilterGrooveCatalog::compiled_bank)
+    }
+}
+
 /// Complete compiled execution plan for a [`Project`], combining the unrolled [`ScoreTimeline`],
 /// executable [`ScoreWindow`], lowered [`CompiledVoiceGroup`]s, topologically ordered [`StreamOp`]s,
-/// and total output Plugin Delay Compensation (`master_pdc_frames`).
+/// auxiliary send wire mappings, and total output Plugin Delay Compensation (`master_pdc_frames`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExecutionPlan {
     pub timeline: ScoreTimeline,
     pub score: ScoreWindow,
     pub voice_groups: Vec<CompiledVoiceGroup>,
     pub stream_ops: Vec<StreamOp>,
+    pub send_wires: BTreeMap<WireId, (ChannelRef, u64)>,
     pub master_pdc_frames: usize,
 }
 
@@ -43,17 +75,33 @@ pub fn compile_graph_project(project: &Project) -> Result<ScoreWindow> {
     compile_graph_project_with_live(project, None)
 }
 
+/// Compile a [`Project`] into a [`ScoreWindow`] using an explicit [`CompileContext`].
+pub fn compile_graph_project_in(
+    project: &Project,
+    ctx: &CompileContext<'_>,
+) -> Result<ScoreWindow> {
+    Ok(compile_execution_plan_with_context(project, None, 48_000, ctx)?.score)
+}
+
 /// Compile a [`Project`] with optional live performance overrides (`live_values`) into a [`ScoreWindow`].
 pub fn compile_graph_project_with_live(
     project: &Project,
     live_values: Option<&BTreeMap<ParamTarget, f32>>,
 ) -> Result<ScoreWindow> {
-    Ok(compile_execution_plan_with_live(project, live_values, 48_000)?.score)
+    Ok(
+        compile_execution_plan_with_context(
+            project,
+            live_values,
+            48_000,
+            &CompileContext::empty(),
+        )?
+        .score,
+    )
 }
 
 /// Compile a [`Project`] into a full [`ExecutionPlan`] at `sample_rate` Hz.
 pub fn compile_execution_plan(project: &Project, sample_rate: u32) -> Result<ExecutionPlan> {
-    compile_execution_plan_with_live(project, None, sample_rate)
+    compile_execution_plan_with_context(project, None, sample_rate, &CompileContext::empty())
 }
 
 /// Compile a [`Project`] with optional `live_values` into a full [`ExecutionPlan`] at `sample_rate` Hz.
@@ -61,6 +109,17 @@ pub fn compile_execution_plan_with_live(
     project: &Project,
     live_values: Option<&BTreeMap<ParamTarget, f32>>,
     sample_rate: u32,
+) -> Result<ExecutionPlan> {
+    compile_execution_plan_with_context(project, live_values, sample_rate, &CompileContext::empty())
+}
+
+/// Compile a [`Project`] with optional `live_values` and an explicit [`CompileContext`]
+/// into a full [`ExecutionPlan`] at `sample_rate` Hz.
+pub fn compile_execution_plan_with_context(
+    project: &Project,
+    live_values: Option<&BTreeMap<ParamTarget, f32>>,
+    sample_rate: u32,
+    compile_ctx: &CompileContext<'_>,
 ) -> Result<ExecutionPlan> {
     let timeline = walk_score_with_live(project, live_values)?;
     let total_steps = (timeline.total_steps as usize).max(1);
@@ -79,7 +138,12 @@ pub fn compile_execution_plan_with_live(
         section_bound_nodes: Some(&bound_nodes),
     };
 
-    let mut lowered = lower_audio_graph(project, &init_ctx, sample_rate)?;
+    let mut lowered = lower_audio_graph(
+        project,
+        &init_ctx,
+        sample_rate,
+        compile_ctx.compiled_filter_grooves(),
+    )?;
 
     let mut step_buckets: Vec<Vec<(u8, ScoreEvent)>> = vec![Vec::new(); total_steps];
     let mut locks_pool: Vec<ParamLock> = Vec::new();
@@ -250,6 +314,7 @@ pub fn compile_execution_plan_with_live(
         score,
         voice_groups: lowered.voice_groups,
         stream_ops: lowered.stream_ops,
+        send_wires: lowered.send_wires,
         master_pdc_frames: lowered.master_pdc_frames,
     })
 }

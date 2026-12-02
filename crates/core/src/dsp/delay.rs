@@ -13,7 +13,7 @@ use crate::dsp::math::{
     sanitize_frame, sanitize_sample_rate, BypassFader, BypassStep, Smoother,
     TAIL_SILENCE_FLOOR_F32,
 };
-use crate::mixer::{DelayMode, DelayPatch, MAX_DELAY_SECONDS};
+use crate::mixer::{DelayMode, DelayPatch, EffectParam, MAX_DELAY_SECONDS};
 
 /// Heap-allocated stereo circular delay buffer with O(1) validity reset and
 /// integer / linear / cubic Hermite interpolation reads. Zero RT allocations.
@@ -233,21 +233,34 @@ impl Delay {
 
     pub fn set_parameters(&mut self, patch: DelayPatch, bpm: f64) {
         let def = DelayPatch::default();
+        let (time_lo, time_hi) = EffectParam::Time.range();
+        let (fb_lo, fb_hi) = EffectParam::Feedback.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
         let safe_bpm = if bpm.is_finite() {
             bpm.max(20.0)
         } else {
             120.0
         };
         let max_d = self.line.capacity().max(1) as f64;
-        let steps = sanitize_clamp_f64(f64::from(patch.steps), 0.0625, 32.0, f64::from(def.steps));
+        let steps = sanitize_clamp_f64(
+            f64::from(patch.steps),
+            f64::from(time_lo),
+            f64::from(time_hi),
+            f64::from(def.steps),
+        );
         let target_time = (self.sample_rate * 15.0 / safe_bpm * steps).clamp(1.0, max_d);
         let fb = sanitize_clamp_f64(
             f64::from(patch.feedback),
-            0.0,
-            0.95,
+            f64::from(fb_lo),
+            f64::from(fb_hi),
             f64::from(def.feedback),
         );
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let sanitized = DelayPatch {
             mode: patch.mode,
             steps: steps as f32,

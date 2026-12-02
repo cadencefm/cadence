@@ -15,7 +15,7 @@ use crate::dsp::math::{
     sanitize_sample_rate, BypassFader, BypassStep, LogSmoother, Smoother, NYQUIST_SAFE_RATIO,
     TAIL_SILENCE_FLOOR_F32,
 };
-use crate::mixer::ReverbPatch;
+use crate::mixer::{EffectParam, ReverbPatch};
 
 const LINES: usize = 8;
 const BASE_FDN_48K: [f64; LINES] = [
@@ -226,12 +226,14 @@ impl Reverb {
         let diff_cap = (sr * 0.008).ceil() as usize;
         let diffuser_lengths = coprime_scaled_lengths(BASE_DIFFUSER_48K, 1.0, sr, diff_cap);
         let default = ReverbPatch::default();
+        let (damp_lo, damp_hi) = EffectParam::Damping.range();
         let init_damp = clamp_freq_hz(
             f64::from(default.damping_hz),
-            200.0,
+            f64::from(damp_lo),
             sr,
             f64::from(default.damping_hz),
-        );
+        )
+        .min(f64::from(damp_hi));
         let initial_lengths = coprime_scaled_lengths(
             BASE_FDN_48K,
             0.65 + 1.35 * f64::from(default.size),
@@ -252,7 +254,11 @@ impl Reverb {
             size_xfade: 1.0,
             size_xfade_step: 1.0 / xfade_frames,
             feedback: std::array::from_fn(|_| Smoother::new(0.0, 5.0, sr)),
-            damping_hz: LogSmoother::new_clamped(init_damp, 200.0, sr * NYQUIST_SAFE_RATIO),
+            damping_hz: LogSmoother::new_clamped(
+                init_damp,
+                f64::from(damp_lo),
+                (sr * NYQUIST_SAFE_RATIO).min(f64::from(damp_hi)),
+            ),
             damping_coeff: one_pole_coeff_ms(5.0, sr),
             cached_damping_bits: init_damp.to_bits(),
             predelay_frames: Smoother::new(0.0, 5.0, sr),
@@ -329,27 +335,49 @@ impl Reverb {
 
     pub fn set_parameters(&mut self, patch: ReverbPatch) {
         let def = ReverbPatch::default();
-        let size = sanitize_clamp_f64(f64::from(patch.size), 0.0, 1.0, f64::from(def.size));
+        let (size_lo, size_hi) = EffectParam::Size.range();
+        let (dec_lo, dec_hi) = EffectParam::Decay.range();
+        let (damp_lo, damp_hi) = EffectParam::Damping.range();
+        let (pre_lo, pre_hi) = EffectParam::Predelay.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
+        let (wid_lo, wid_hi) = EffectParam::Width.range();
+        let size = sanitize_clamp_f64(
+            f64::from(patch.size),
+            f64::from(size_lo),
+            f64::from(size_hi),
+            f64::from(def.size),
+        );
         let decay = sanitize_clamp_f64(
             f64::from(patch.decay_seconds),
-            0.1,
-            30.0,
+            f64::from(dec_lo),
+            f64::from(dec_hi),
             f64::from(def.decay_seconds),
         );
         let damp_hz = clamp_freq_hz(
             f64::from(patch.damping_hz),
-            200.0,
+            f64::from(damp_lo),
             self.sample_rate,
             f64::from(def.damping_hz),
-        );
+        )
+        .min(f64::from(damp_hi));
         let predelay_ms = sanitize_clamp_f64(
             f64::from(patch.predelay_ms),
-            0.0,
-            120.0,
+            f64::from(pre_lo),
+            f64::from(pre_hi),
             f64::from(def.predelay_ms),
         );
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
-        let width = sanitize_clamp_f64(f64::from(patch.width), 0.0, 1.0, f64::from(def.width));
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
+        let width = sanitize_clamp_f64(
+            f64::from(patch.width),
+            f64::from(wid_lo),
+            f64::from(wid_hi),
+            f64::from(def.width),
+        );
 
         let sanitized = ReverbPatch {
             size: size as f32,
@@ -839,8 +867,8 @@ mod tests {
         for sr in [44_100u32, 48_000, 96_000, 192_000] {
             let sr_f = f64::from(sr);
             let mut verb = Reverb::new(sr);
-            let start_hz = 400.0_f32;
-            let target_hz = 10_000.0_f32;
+            let start_hz = 500.0_f32;
+            let target_hz = 12_500.0_f32;
             verb.set_parameters(ReverbPatch {
                 damping_hz: start_hz,
                 mix: 1.0,
@@ -855,7 +883,7 @@ mod tests {
                 ..ReverbPatch::default()
             });
 
-            // At t = tau * ln(2) (tau = 5 ms), LogSmoother reaches geometric mean sqrt(400 * 10000) = 2000 Hz.
+            // At t = tau * ln(2) (tau = 5 ms), LogSmoother reaches geometric mean sqrt(500 * 12500) = 2500 Hz.
             let half_frames = (0.005 * 2.0_f64.ln() * sr_f).round() as usize;
             let mut prev = verb.damping_hz_current();
             for _ in 0..half_frames {

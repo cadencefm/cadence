@@ -1,14 +1,14 @@
 //! Lock-free shared audio state, command mailboxes, and atomic score publication.
 use super::*;
 use crate::mix_engine::{score_effect_specs, ActiveEffect, PreparedEffect};
-use cadence_core::mixer::{EffectKindTag, MAX_EFFECT_DEVICES};
+use cadence_core::mixer::{EffectKindTag, EffectParam, MAX_EFFECT_DEVICES};
 use cadence_core::rack::{
-    CompiledZoneGraph, RackPatch, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    CompiledZoneGraph, ModuleParam, RackPatch, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
 };
 use cadence_core::runtime::{
     AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus, AudioInputTelemetry,
-    AudioStreamStatus, CapturePhase, EffectMeter, InputMonitorMode, RackActivityTelemetry,
-    MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE,
+    AudioStreamStatus, CapturePhase, EffectMeter, InputMonitorMode, LiveParamPatch,
+    RackActivityTelemetry, MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE,
 };
 use std::ptr;
 use std::sync::atomic::{
@@ -44,6 +44,127 @@ pub(super) const AUDIO_CAPTURE_MASK: usize = AUDIO_CAPTURE_CAPACITY - 1;
 /// `85 ms @ 384 kHz`, 256 KiB heap-boxed).
 pub(super) const AUDIO_MONITOR_CAPACITY: usize = 1 << 15;
 pub(super) const AUDIO_MONITOR_MASK: usize = AUDIO_MONITOR_CAPACITY - 1;
+/// Power-of-two lock-free SPSC ring capacity for Tier-0 (`Continuous`) RT parameter pushes.
+pub(super) const LIVE_PARAM_CAPACITY: usize = 128;
+pub(super) const LIVE_PARAM_MASK: usize = LIVE_PARAM_CAPACITY - 1;
+
+fn pack_live_param(patch: LiveParamPatch) -> [u64; 3] {
+    match patch {
+        LiveParamPatch::MixerGain { channel, gain } => {
+            let (is_ch, id) = match channel {
+                ChannelRef::Master => (0u64, 0u64),
+                ChannelRef::Channel(cid) => (1u64, cid),
+            };
+            [1 | (is_ch << 3), id, u64::from(gain.to_bits())]
+        }
+        LiveParamPatch::MixerPan { channel, pan } => {
+            let (is_ch, id) = match channel {
+                ChannelRef::Master => (0u64, 0u64),
+                ChannelRef::Channel(cid) => (1u64, cid),
+            };
+            [2 | (is_ch << 3), id, u64::from(pan.to_bits())]
+        }
+        LiveParamPatch::MixerSend {
+            channel,
+            target,
+            amount,
+        } => {
+            let (is_ch, id) = match channel {
+                ChannelRef::Master => (0u64, 0u64),
+                ChannelRef::Channel(cid) => (1u64, cid),
+            };
+            [
+                3 | (is_ch << 3) | (u64::from(amount.to_bits()) << 32),
+                id,
+                target,
+            ]
+        }
+        LiveParamPatch::EffectParam {
+            device_id,
+            param,
+            norm,
+        } => [
+            4 | (u64::from(param as u8) << 8) | (u64::from(norm.to_bits()) << 32),
+            device_id,
+            0,
+        ],
+        LiveParamPatch::VoiceModuleParam {
+            inst_id,
+            zone_id,
+            module_id,
+            param,
+            norm,
+        } => [
+            5 | (u64::from(param as u8) << 8) | (u64::from(norm.to_bits()) << 32),
+            inst_id,
+            u64::from(zone_id) | (u64::from(module_id) << 16),
+        ],
+        LiveParamPatch::VoiceCableAmount {
+            inst_id,
+            zone_id,
+            cable_id,
+            norm,
+        } => [
+            6 | (u64::from(norm.to_bits()) << 32),
+            inst_id,
+            u64::from(zone_id) | (u64::from(cable_id) << 16),
+        ],
+    }
+}
+
+fn unpack_live_param(words: [u64; 3]) -> Option<LiveParamPatch> {
+    let w0 = words[0];
+    let tag = w0 & 0b111;
+    let decode_ch = |bits: u64, id: u64| -> ChannelRef {
+        if (bits & (1 << 3)) != 0 {
+            ChannelRef::Channel(id)
+        } else {
+            ChannelRef::Master
+        }
+    };
+    match tag {
+        1 => Some(LiveParamPatch::MixerGain {
+            channel: decode_ch(w0, words[1]),
+            gain: f32::from_bits(words[2] as u32),
+        }),
+        2 => Some(LiveParamPatch::MixerPan {
+            channel: decode_ch(w0, words[1]),
+            pan: f32::from_bits(words[2] as u32),
+        }),
+        3 => Some(LiveParamPatch::MixerSend {
+            channel: decode_ch(w0, words[1]),
+            target: words[2],
+            amount: f32::from_bits((w0 >> 32) as u32),
+        }),
+        4 => {
+            let param_idx = ((w0 >> 8) & 0xFF) as usize;
+            let param = *EffectParam::ALL.get(param_idx)?;
+            Some(LiveParamPatch::EffectParam {
+                device_id: words[1],
+                param,
+                norm: f32::from_bits((w0 >> 32) as u32),
+            })
+        }
+        5 => {
+            let param_idx = ((w0 >> 8) & 0xFF) as usize;
+            let param = *ModuleParam::ALL.get(param_idx)?;
+            Some(LiveParamPatch::VoiceModuleParam {
+                inst_id: words[1],
+                zone_id: (words[2] & 0xFFFF) as u16,
+                module_id: ((words[2] >> 16) & 0xFFFF) as u16,
+                param,
+                norm: f32::from_bits((w0 >> 32) as u32),
+            })
+        }
+        6 => Some(LiveParamPatch::VoiceCableAmount {
+            inst_id: words[1],
+            zone_id: (words[2] & 0xFFFF) as u16,
+            cable_id: ((words[2] >> 16) & 0xFFFF) as u16,
+            norm: f32::from_bits((w0 >> 32) as u32),
+        }),
+        _ => None,
+    }
+}
 
 pub(super) fn pack_step_position(step: u64, frac: f64) -> u64 {
     let frac_u16 = (frac.clamp(0.0, 0.99998) * 65_536.0) as u64;
@@ -191,6 +312,7 @@ pub(super) struct AuditionRequest {
     pub(super) kind: AuditionKind,
     pub(super) sequence: u64,
     pub(super) project_generation: u64,
+    pub(super) audition_generation: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -215,6 +337,10 @@ pub(super) struct ProjectPublication {
     /// with evicted [`ActiveEffect`] instances and dropped off-RT via `AtomicBoxSlot::reclaim`.
     pub(super) retired_effects: Vec<ActiveEffect>,
     pub(super) generation: u64,
+    /// Optional audition-mode switch traveling atomically with the published score.
+    pub(super) audition_mode: Option<bool>,
+    /// Optional monotonic audition generation echoed onto `AudioSnapshot` once committed.
+    pub(super) audition_generation: Option<u64>,
 }
 
 impl ProjectPublication {
@@ -223,6 +349,12 @@ impl ProjectPublication {
     pub(super) fn merge_from_previous(&mut self, previous: &mut Self) {
         if self.samples.is_none() && self.generation == previous.generation {
             self.samples = previous.samples.take();
+        }
+        if self.audition_mode.is_none() {
+            self.audition_mode = previous.audition_mode;
+        }
+        if self.audition_generation.is_none() {
+            self.audition_generation = previous.audition_generation;
         }
         if !previous.prepared_effects.is_empty() {
             if let Some(score) = self.project.as_deref() {
@@ -438,9 +570,9 @@ const CACHE_LINE_BYTES: usize = 128;
 #[repr(align(128))]
 pub(super) struct CacheLineAlign;
 
-#[repr(C)]
-pub(super) struct Shared {
-    // ── Control-thread written & cold configuration / heap pointers ──
+/// Control-thread written flags, mailboxes, stream configuration, and heap-boxed rings.
+#[repr(C, align(128))]
+pub(super) struct ControlShared {
     pub(super) playing: AtomicBool,
     pub(super) alive: AtomicBool,
     pub(super) failed: AtomicBool,
@@ -463,6 +595,7 @@ pub(super) struct Shared {
     pub(super) capture_punch_in_step: AtomicU64,
     pub(super) capture_punch_out_step: AtomicU64,
     pub(super) input_generation: AtomicU64,
+    pub(super) audition_request_generation: AtomicU64,
     pub(super) event_sequence: AtomicU64,
     pub(super) transport_pending: AtomicUsize,
     pub(super) input_track_count: AtomicUsize,
@@ -471,9 +604,13 @@ pub(super) struct Shared {
     pub(super) transport_sequences: [AtomicU64; TRANSPORT_MAILBOXES],
     pub(super) transport_generations: [AtomicU64; TRANSPORT_MAILBOXES],
     /// Packed live event mailboxes:
-    /// tag 1 = finite one-shot audition
-    /// tag 2 = live Jam Key NoteOn (sustains until NoteOff)
-    /// tag 3 = live Jam Key NoteOff
+    /// tag 1 = finite one-shot audition (`VoiceOrigin::Audition`)
+    /// tag 2 = live Jam/MIDI NoteOn (`VoiceOrigin::LiveHeld`, sustains until NoteOff)
+    /// tag 3 = live Jam/MIDI NoteOff
+    /// tag 4 = clear channel meters
+    /// tag 5 = transport intent
+    /// tag 6 = audition slot request (`VoiceOrigin::Preview`)
+    /// tag 7 = non-sustained live trigger (`VoiceOrigin::LiveOneShot`)
     pub(super) events: [AtomicU64; MAILBOXES],
     pub(super) event_track_ids: [AtomicU64; MAILBOXES],
     pub(super) event_bindings: [AtomicU64; MAILBOXES],
@@ -491,22 +628,18 @@ pub(super) struct Shared {
     pub(super) audio_tap: Box<[[AtomicU32; 2]]>,
     pub(super) capture_ring: Box<[[AtomicU32; 2]]>,
     pub(super) monitor_ring: Box<[[AtomicU32; 2]]>,
+    pub(super) live_param_ring: Box<[[AtomicU64; 3]]>,
     pub(super) project_slot: AtomicBoxSlot<ProjectPublication>,
     pub(super) audition_slot: AtomicBoxSlot<Option<AuditionRequest>>,
-    /// Off-RT-only diagnostic message (CPAL error callback or open/restart error).
-    /// NEVER touched from the audio render callback thread.
-    pub(super) last_error: Mutex<Option<String>>,
-    /// Off-RT-only diagnostic message for the audio input stream.
-    pub(super) input_last_error: Mutex<Option<String>>,
-    /// Off-RT-only mirror of `(sample_rate, [(device_id, tag)])` currently prepared for
-    /// the live `MixerEngine`. NEVER touched from the audio render callback thread.
-    pub(super) prepared_effects_state: Mutex<(u32, Vec<(u64, EffectKindTag)>)>,
+}
 
-    // ── Output-RT written telemetry & transport counters ──
-    _pad_output_rt: CacheLineAlign,
+/// Output audio-thread written telemetry, transport clock, meters, and overload state.
+#[repr(C, align(128))]
+pub(super) struct OutputTelemetryShared {
     pub(super) step_position: AtomicU64,
     pub(super) next_step: AtomicU64,
     pub(super) active_bpm_bits: AtomicU64,
+    pub(super) audition_generation: AtomicU64,
     pub(super) wave_write: AtomicUsize,
     pub(super) peak: AtomicU32,
     pub(super) peak_left: AtomicU32,
@@ -525,16 +658,11 @@ pub(super) struct Shared {
     pub(super) pdc_latency_frames: AtomicU32,
     pub(super) capture_start_step: AtomicU64,
     pub(super) capture_end_step: AtomicU64,
+}
 
-    // ── Audio Tap SPSC producer (Output-RT) vs consumer (Tap thread) ──
-    _pad_tap_write: CacheLineAlign,
-    pub(super) tap_write: AtomicU64,
-    pub(super) tap_dropped: AtomicU64,
-    _pad_tap_read: CacheLineAlign,
-    pub(super) tap_read: AtomicU64,
-
-    // ── Input-RT written status & live input metering ──
-    _pad_input_rt: CacheLineAlign,
+/// Input audio-thread written status and live input metering.
+#[repr(C, align(128))]
+pub(super) struct InputRtShared {
     pub(super) input_status: AtomicU8,
     pub(super) input_monitoring_active: AtomicBool,
     pub(super) input_clipped: AtomicBool,
@@ -547,56 +675,100 @@ pub(super) struct Shared {
     pub(super) input_peak_hold: [AtomicU32; 2],
     pub(super) input_wave_write: AtomicUsize,
     pub(super) input_frames_seen: AtomicU64,
+}
 
-    // ── Capture SPSC producer (Input-RT) vs consumer (Capture writer thread) ──
+/// Cache-line-isolated SPSC ring producer/consumer cursor pairs (tap, capture, monitor, live params).
+#[repr(C, align(128))]
+pub(super) struct SpscCursors {
+    pub(super) tap_write: AtomicU64,
+    pub(super) tap_dropped: AtomicU64,
+    _pad_tap_read: CacheLineAlign,
+    pub(super) tap_read: AtomicU64,
     _pad_capture_write: CacheLineAlign,
     pub(super) capture_write: AtomicU64,
     pub(super) capture_dropped: AtomicU64,
     pub(super) capture_frames_written: AtomicU64,
     _pad_capture_read: CacheLineAlign,
     pub(super) capture_read: AtomicU64,
-
-    // ── Monitor SPSC producer (Input-RT) vs consumer (Output-RT) ──
     _pad_monitor_write: CacheLineAlign,
     pub(super) monitor_write: AtomicU64,
     _pad_monitor_read: CacheLineAlign,
     pub(super) monitor_read: AtomicU64,
-    _pad_tail: CacheLineAlign,
+    _pad_live_param_write: CacheLineAlign,
+    pub(super) live_param_write: AtomicU64,
+    _pad_live_param_read: CacheLineAlign,
+    pub(super) live_param_read: AtomicU64,
+}
+
+/// Strictly off-RT synchronization state (NEVER touched from audio callback threads).
+#[repr(C, align(128))]
+pub(super) struct OffRtShared {
+    /// Off-RT-only diagnostic message (CPAL error callback or open/restart error).
+    pub(super) last_error: Mutex<Option<String>>,
+    /// Off-RT-only diagnostic message for the audio input stream.
+    pub(super) input_last_error: Mutex<Option<String>>,
+    /// Off-RT-only mirror of `(sample_rate, [(device_id, tag)])` currently prepared for
+    /// the live `MixerEngine`.
+    pub(super) prepared_effects_state: Mutex<(u32, Vec<(u64, EffectKindTag)>)>,
+}
+
+/// Partitioned cache-line-isolated shared state between control, output-RT, input-RT,
+/// SPSC ring threads, and off-RT management.
+#[repr(C)]
+pub(super) struct Shared {
+    pub(super) ctrl: ControlShared,
+    pub(super) out: OutputTelemetryShared,
+    pub(super) inp: InputRtShared,
+    pub(super) spsc: SpscCursors,
+    pub(super) off_rt: OffRtShared,
 }
 
 const _: () = {
     assert!(std::mem::align_of::<Shared>() >= CACHE_LINE_BYTES);
+    assert!(std::mem::align_of::<ControlShared>() >= CACHE_LINE_BYTES);
+    assert!(std::mem::align_of::<OutputTelemetryShared>() >= CACHE_LINE_BYTES);
+    assert!(std::mem::align_of::<InputRtShared>() >= CACHE_LINE_BYTES);
+    assert!(std::mem::align_of::<SpscCursors>() >= CACHE_LINE_BYTES);
+    assert!(std::mem::align_of::<OffRtShared>() >= CACHE_LINE_BYTES);
+
+    // Distinct ownership domains must occupy distinct 128-byte cache lines.
     assert!(
-        std::mem::offset_of!(Shared, step_position) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, playing) / CACHE_LINE_BYTES
+        std::mem::offset_of!(Shared, out) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(Shared, ctrl) / CACHE_LINE_BYTES
     );
     assert!(
-        std::mem::offset_of!(Shared, tap_write) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, tap_read) / CACHE_LINE_BYTES
+        std::mem::offset_of!(Shared, inp) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(Shared, out) / CACHE_LINE_BYTES
     );
     assert!(
-        std::mem::offset_of!(Shared, capture_write) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, capture_read) / CACHE_LINE_BYTES
+        std::mem::offset_of!(Shared, inp) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(Shared, ctrl) / CACHE_LINE_BYTES
     );
     assert!(
-        std::mem::offset_of!(Shared, monitor_write) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, monitor_read) / CACHE_LINE_BYTES
+        std::mem::offset_of!(Shared, spsc) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(Shared, inp) / CACHE_LINE_BYTES
     );
     assert!(
-        std::mem::offset_of!(Shared, input_status) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, step_position) / CACHE_LINE_BYTES
+        std::mem::offset_of!(Shared, off_rt) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(Shared, spsc) / CACHE_LINE_BYTES
+    );
+
+    // Producer and consumer cursors of every SPSC ring must occupy distinct cache lines.
+    assert!(
+        std::mem::offset_of!(SpscCursors, tap_write) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(SpscCursors, tap_read) / CACHE_LINE_BYTES
     );
     assert!(
-        std::mem::offset_of!(Shared, input_monitoring_active) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, playing) / CACHE_LINE_BYTES
+        std::mem::offset_of!(SpscCursors, capture_write) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(SpscCursors, capture_read) / CACHE_LINE_BYTES
     );
     assert!(
-        std::mem::offset_of!(Shared, input_status) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, monitor_write) / CACHE_LINE_BYTES
+        std::mem::offset_of!(SpscCursors, monitor_write) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(SpscCursors, monitor_read) / CACHE_LINE_BYTES
     );
     assert!(
-        std::mem::offset_of!(Shared, monitor_read) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(Shared, step_position) / CACHE_LINE_BYTES
+        std::mem::offset_of!(SpscCursors, live_param_write) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(SpscCursors, live_param_read) / CACHE_LINE_BYTES
     );
 };
 
@@ -645,117 +817,185 @@ impl Shared {
             .map(|_| [AtomicU32::new(0), AtomicU32::new(0)])
             .collect::<Vec<_>>()
             .into_boxed_slice();
+        let live_param_ring = (0..LIVE_PARAM_CAPACITY)
+            .map(|_| [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)])
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
 
         Arc::new(Self {
-            playing: AtomicBool::new(false),
-            alive: AtomicBool::new(true),
-            failed: AtomicBool::new(false),
-            is_silent: AtomicBool::new(false),
-            clear_all_meters: AtomicBool::new(false),
-            release_all_requested: AtomicBool::new(false),
-            tap_enabled: AtomicBool::new(false),
-            rack_watch_inst_id: AtomicU64::new(0),
-            rack_watch_zone_id: AtomicU16::new(0),
-            sample_format_is_float: AtomicBool::new(false),
-            channels: AtomicU16::new(0),
-            bit_depth: AtomicU16::new(0),
-            sample_rate: AtomicU32::new(SILENT_RATE),
-            input_mode: AtomicU8::new(AudioInputMode::Stereo.to_u8()),
-            input_monitor_mode: AtomicU8::new(InputMonitorMode::Off.to_u8()),
-            capture_phase: AtomicU8::new(CapturePhase::Idle as u8),
-            capture_quantized: AtomicBool::new(true),
-            capture_has_punch_out: AtomicBool::new(false),
-            capture_tail_frames: AtomicU32::new(0),
-            capture_punch_in_step: AtomicU64::new(0),
-            capture_punch_out_step: AtomicU64::new(0),
-            input_generation: AtomicU64::new(0),
-            event_sequence: AtomicU64::new(0),
-            transport_pending: AtomicUsize::new(0),
-            input_track_count: AtomicUsize::new(0),
-            input_track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
-            transport_events: std::array::from_fn(|_| AtomicU64::new(0)),
-            transport_sequences: std::array::from_fn(|_| AtomicU64::new(0)),
-            transport_generations: std::array::from_fn(|_| AtomicU64::new(0)),
-            events: std::array::from_fn(|_| AtomicU64::new(0)),
-            event_track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
-            event_bindings: std::array::from_fn(|_| AtomicU64::new(0)),
-            event_sequences: std::array::from_fn(|_| AtomicU64::new(0)),
-            event_generations: std::array::from_fn(|_| AtomicU64::new(0)),
-            track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
-            mixer_meters,
-            effect_meters,
-            rack_activity,
-            track_waveform,
-            note_owners,
-            note_owned,
-            waveform,
-            input_waveform,
-            audio_tap,
-            capture_ring,
-            monitor_ring,
-            project_slot: AtomicBoxSlot::new(),
-            audition_slot: AtomicBoxSlot::new(),
-            last_error: Mutex::new(None),
-            input_last_error: Mutex::new(None),
-            prepared_effects_state: Mutex::new((0, Vec::new())),
-            _pad_output_rt: CacheLineAlign,
-            step_position: AtomicU64::new(0),
-            next_step: AtomicU64::new(0),
-            active_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
-            wave_write: AtomicUsize::new(0),
-            peak: AtomicU32::new(0.0_f32.to_bits()),
-            peak_left: AtomicU32::new(0.0_f32.to_bits()),
-            peak_right: AtomicU32::new(0.0_f32.to_bits()),
-            mixer_meter_generation: AtomicU64::new(0),
-            track_count: AtomicUsize::new(0),
-            scope_generation: AtomicU64::new(0),
-            track_wave_write: AtomicUsize::new(0),
-            event_overflows: AtomicU64::new(0),
-            cpu_load_permille: AtomicU32::new(0),
-            peak_cpu_permille: AtomicU32::new(0),
-            xrun_count: AtomicU64::new(0),
-            overload_tripped: AtomicBool::new(false),
-            error_code: AtomicU8::new(AudioErrorCode::None as u8),
-            buffer_frames: AtomicU32::new(0),
-            pdc_latency_frames: AtomicU32::new(0),
-            capture_start_step: AtomicU64::new(0),
-            capture_end_step: AtomicU64::new(0),
-            _pad_tap_write: CacheLineAlign,
-            tap_write: AtomicU64::new(0),
-            tap_dropped: AtomicU64::new(0),
-            _pad_tap_read: CacheLineAlign,
-            tap_read: AtomicU64::new(0),
-            _pad_input_rt: CacheLineAlign,
-            input_status: AtomicU8::new(AudioInputStatus::Inactive as u8),
-            input_monitoring_active: AtomicBool::new(false),
-            input_clipped: AtomicBool::new(false),
-            input_clear_meters: AtomicBool::new(false),
-            input_nonzero_seen: AtomicBool::new(false),
-            input_channels: AtomicU16::new(0),
-            input_sample_rate: AtomicU32::new(0),
-            input_buffer_frames: AtomicU32::new(0),
-            input_peak: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
-            input_peak_hold: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
-            input_wave_write: AtomicUsize::new(0),
-            input_frames_seen: AtomicU64::new(0),
-            _pad_capture_write: CacheLineAlign,
-            capture_write: AtomicU64::new(0),
-            capture_dropped: AtomicU64::new(0),
-            capture_frames_written: AtomicU64::new(0),
-            _pad_capture_read: CacheLineAlign,
-            capture_read: AtomicU64::new(0),
-            _pad_monitor_write: CacheLineAlign,
-            monitor_write: AtomicU64::new(0),
-            _pad_monitor_read: CacheLineAlign,
-            monitor_read: AtomicU64::new(0),
-            _pad_tail: CacheLineAlign,
+            ctrl: ControlShared {
+                playing: AtomicBool::new(false),
+                alive: AtomicBool::new(true),
+                failed: AtomicBool::new(false),
+                is_silent: AtomicBool::new(false),
+                clear_all_meters: AtomicBool::new(false),
+                release_all_requested: AtomicBool::new(false),
+                tap_enabled: AtomicBool::new(false),
+                rack_watch_inst_id: AtomicU64::new(0),
+                rack_watch_zone_id: AtomicU16::new(0),
+                sample_format_is_float: AtomicBool::new(false),
+                channels: AtomicU16::new(0),
+                bit_depth: AtomicU16::new(0),
+                sample_rate: AtomicU32::new(SILENT_RATE),
+                input_mode: AtomicU8::new(AudioInputMode::Stereo.to_u8()),
+                input_monitor_mode: AtomicU8::new(InputMonitorMode::Off.to_u8()),
+                capture_phase: AtomicU8::new(CapturePhase::Idle as u8),
+                capture_quantized: AtomicBool::new(true),
+                capture_has_punch_out: AtomicBool::new(false),
+                capture_tail_frames: AtomicU32::new(0),
+                capture_punch_in_step: AtomicU64::new(0),
+                capture_punch_out_step: AtomicU64::new(0),
+                input_generation: AtomicU64::new(0),
+                audition_request_generation: AtomicU64::new(0),
+                event_sequence: AtomicU64::new(0),
+                transport_pending: AtomicUsize::new(0),
+                input_track_count: AtomicUsize::new(0),
+                input_track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
+                transport_events: std::array::from_fn(|_| AtomicU64::new(0)),
+                transport_sequences: std::array::from_fn(|_| AtomicU64::new(0)),
+                transport_generations: std::array::from_fn(|_| AtomicU64::new(0)),
+                events: std::array::from_fn(|_| AtomicU64::new(0)),
+                event_track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
+                event_bindings: std::array::from_fn(|_| AtomicU64::new(0)),
+                event_sequences: std::array::from_fn(|_| AtomicU64::new(0)),
+                event_generations: std::array::from_fn(|_| AtomicU64::new(0)),
+                track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
+                mixer_meters,
+                effect_meters,
+                rack_activity,
+                track_waveform,
+                note_owners,
+                note_owned,
+                waveform,
+                input_waveform,
+                audio_tap,
+                capture_ring,
+                monitor_ring,
+                live_param_ring,
+                project_slot: AtomicBoxSlot::new(),
+                audition_slot: AtomicBoxSlot::new(),
+            },
+            out: OutputTelemetryShared {
+                step_position: AtomicU64::new(0),
+                next_step: AtomicU64::new(0),
+                active_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
+                audition_generation: AtomicU64::new(0),
+                wave_write: AtomicUsize::new(0),
+                peak: AtomicU32::new(0.0_f32.to_bits()),
+                peak_left: AtomicU32::new(0.0_f32.to_bits()),
+                peak_right: AtomicU32::new(0.0_f32.to_bits()),
+                mixer_meter_generation: AtomicU64::new(0),
+                track_count: AtomicUsize::new(0),
+                scope_generation: AtomicU64::new(0),
+                track_wave_write: AtomicUsize::new(0),
+                event_overflows: AtomicU64::new(0),
+                cpu_load_permille: AtomicU32::new(0),
+                peak_cpu_permille: AtomicU32::new(0),
+                xrun_count: AtomicU64::new(0),
+                overload_tripped: AtomicBool::new(false),
+                error_code: AtomicU8::new(AudioErrorCode::None as u8),
+                buffer_frames: AtomicU32::new(0),
+                pdc_latency_frames: AtomicU32::new(0),
+                capture_start_step: AtomicU64::new(0),
+                capture_end_step: AtomicU64::new(0),
+            },
+            inp: InputRtShared {
+                input_status: AtomicU8::new(AudioInputStatus::Inactive as u8),
+                input_monitoring_active: AtomicBool::new(false),
+                input_clipped: AtomicBool::new(false),
+                input_clear_meters: AtomicBool::new(false),
+                input_nonzero_seen: AtomicBool::new(false),
+                input_channels: AtomicU16::new(0),
+                input_sample_rate: AtomicU32::new(0),
+                input_buffer_frames: AtomicU32::new(0),
+                input_peak: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+                input_peak_hold: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+                input_wave_write: AtomicUsize::new(0),
+                input_frames_seen: AtomicU64::new(0),
+            },
+            spsc: SpscCursors {
+                tap_write: AtomicU64::new(0),
+                tap_dropped: AtomicU64::new(0),
+                _pad_tap_read: CacheLineAlign,
+                tap_read: AtomicU64::new(0),
+                _pad_capture_write: CacheLineAlign,
+                capture_write: AtomicU64::new(0),
+                capture_dropped: AtomicU64::new(0),
+                capture_frames_written: AtomicU64::new(0),
+                _pad_capture_read: CacheLineAlign,
+                capture_read: AtomicU64::new(0),
+                _pad_monitor_write: CacheLineAlign,
+                monitor_write: AtomicU64::new(0),
+                _pad_monitor_read: CacheLineAlign,
+                monitor_read: AtomicU64::new(0),
+                _pad_live_param_write: CacheLineAlign,
+                live_param_write: AtomicU64::new(0),
+                _pad_live_param_read: CacheLineAlign,
+                live_param_read: AtomicU64::new(0),
+            },
+            off_rt: OffRtShared {
+                last_error: Mutex::new(None),
+                input_last_error: Mutex::new(None),
+                prepared_effects_state: Mutex::new((0, Vec::new())),
+            },
         })
+    }
+
+    /// Lock-free Tier-0 parameter push from control thread to audio thread (zero heap allocations).
+    pub(super) fn push_live_param(&self, patch: LiveParamPatch) -> bool {
+        if !self.ctrl.alive.load(Ordering::Acquire) {
+            return false;
+        }
+        let write = self.spsc.live_param_write.load(Ordering::Relaxed);
+        let read = self.spsc.live_param_read.load(Ordering::Acquire);
+        if write.wrapping_sub(read) >= LIVE_PARAM_CAPACITY as u64 {
+            return false;
+        }
+        let slot = (write as usize) & LIVE_PARAM_MASK;
+        let words = pack_live_param(patch);
+        self.ctrl.live_param_ring[slot][0].store(words[0], Ordering::Relaxed);
+        self.ctrl.live_param_ring[slot][1].store(words[1], Ordering::Relaxed);
+        self.ctrl.live_param_ring[slot][2].store(words[2], Ordering::Relaxed);
+        self.spsc
+            .live_param_write
+            .store(write.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// Strictly RT-safe SPSC drain of one queued Tier-0 parameter patch.
+    #[inline]
+    pub(super) fn pop_live_param(&self) -> Option<LiveParamPatch> {
+        let read = self.spsc.live_param_read.load(Ordering::Relaxed);
+        let write = self.spsc.live_param_write.load(Ordering::Acquire);
+        if read == write {
+            return None;
+        }
+        let slot = (read as usize) & LIVE_PARAM_MASK;
+        let words = [
+            self.ctrl.live_param_ring[slot][0].load(Ordering::Relaxed),
+            self.ctrl.live_param_ring[slot][1].load(Ordering::Relaxed),
+            self.ctrl.live_param_ring[slot][2].load(Ordering::Relaxed),
+        ];
+        self.spsc
+            .live_param_read
+            .store(read.wrapping_add(1), Ordering::Release);
+        unpack_live_param(words)
+    }
+
+    /// Allocate the next monotonic audition generation token on the control thread.
+    #[inline]
+    pub(super) fn next_audition_generation(&self) -> u64 {
+        self.ctrl
+            .audition_request_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     /// Off-RT only: record or clear the human-readable stream/device diagnostic.
     #[cfg_attr(not(feature = "audio"), allow(dead_code))]
     pub(super) fn set_last_error(&self, message: Option<String>) {
         let mut guard = self
+            .off_rt
             .last_error
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -764,7 +1004,8 @@ impl Shared {
 
     /// Off-RT only: clone the last recorded stream/device diagnostic, if any.
     pub(super) fn last_error(&self) -> Option<String> {
-        self.last_error
+        self.off_rt
+            .last_error
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -773,6 +1014,7 @@ impl Shared {
     /// Off-RT only: record or clear the human-readable audio input stream diagnostic.
     pub(super) fn set_input_last_error(&self, message: Option<String>) {
         let mut guard = self
+            .off_rt
             .input_last_error
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -781,7 +1023,8 @@ impl Shared {
 
     /// Off-RT only: clone the last recorded audio input stream diagnostic, if any.
     pub(super) fn input_last_error(&self) -> Option<String> {
-        self.input_last_error
+        self.off_rt
+            .input_last_error
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -790,61 +1033,64 @@ impl Shared {
     /// Lock-free atomic snapshot of live hardware audio input metering, monitoring,
     /// and capture gate state.
     pub(super) fn read_input_telemetry(&self) -> AudioInputTelemetry {
-        let status = AudioInputStatus::from_u8(self.input_status.load(Ordering::Acquire));
-        let sample_rate = self.input_sample_rate.load(Ordering::Relaxed);
+        let status = AudioInputStatus::from_u8(self.inp.input_status.load(Ordering::Acquire));
+        let sample_rate = self.inp.input_sample_rate.load(Ordering::Relaxed);
         let silence_threshold_frames = (f64::from(sample_rate) * INPUT_DIGITAL_SILENCE_SEC)
             .round()
             .max(1.0) as u64;
         AudioInputTelemetry {
             status,
             sample_rate,
-            channels: self.input_channels.load(Ordering::Relaxed),
-            buffer_frames: self.input_buffer_frames.load(Ordering::Relaxed),
+            channels: self.inp.input_channels.load(Ordering::Relaxed),
+            buffer_frames: self.inp.input_buffer_frames.load(Ordering::Relaxed),
             peak: [
-                f32::from_bits(self.input_peak[0].load(Ordering::Relaxed)),
-                f32::from_bits(self.input_peak[1].load(Ordering::Relaxed)),
+                f32::from_bits(self.inp.input_peak[0].load(Ordering::Relaxed)),
+                f32::from_bits(self.inp.input_peak[1].load(Ordering::Relaxed)),
             ],
             peak_hold: [
-                f32::from_bits(self.input_peak_hold[0].load(Ordering::Relaxed)),
-                f32::from_bits(self.input_peak_hold[1].load(Ordering::Relaxed)),
+                f32::from_bits(self.inp.input_peak_hold[0].load(Ordering::Relaxed)),
+                f32::from_bits(self.inp.input_peak_hold[1].load(Ordering::Relaxed)),
             ],
-            clipped: self.input_clipped.load(Ordering::Relaxed),
+            clipped: self.inp.input_clipped.load(Ordering::Relaxed),
             digital_silence: status == AudioInputStatus::Running
                 && sample_rate > 0
-                && self.input_frames_seen.load(Ordering::Relaxed) >= silence_threshold_frames
-                && !self.input_nonzero_seen.load(Ordering::Relaxed),
-            mode: AudioInputMode::from_u8(self.input_mode.load(Ordering::Relaxed)),
+                && self.inp.input_frames_seen.load(Ordering::Relaxed) >= silence_threshold_frames
+                && !self.inp.input_nonzero_seen.load(Ordering::Relaxed),
+            mode: AudioInputMode::from_u8(self.ctrl.input_mode.load(Ordering::Relaxed)),
             monitor_mode: InputMonitorMode::from_u8(
-                self.input_monitor_mode.load(Ordering::Relaxed),
+                self.ctrl.input_monitor_mode.load(Ordering::Relaxed),
             ),
-            monitoring: self.input_monitoring_active.load(Ordering::Acquire),
-            capture_phase: CapturePhase::from_u8(self.capture_phase.load(Ordering::Acquire)),
-            capture_start_step: self.capture_start_step.load(Ordering::Acquire),
-            capture_end_step: self.capture_end_step.load(Ordering::Acquire),
-            captured_frames: self.capture_frames_written.load(Ordering::Acquire),
-            dropped_frames: self.capture_dropped.load(Ordering::Relaxed),
+            monitoring: self.inp.input_monitoring_active.load(Ordering::Acquire),
+            capture_phase: CapturePhase::from_u8(self.ctrl.capture_phase.load(Ordering::Acquire)),
+            capture_start_step: self.out.capture_start_step.load(Ordering::Acquire),
+            capture_end_step: self.out.capture_end_step.load(Ordering::Acquire),
+            captured_frames: self.spsc.capture_frames_written.load(Ordering::Acquire),
+            dropped_frames: self.spsc.capture_dropped.load(Ordering::Relaxed),
         }
     }
 
     /// Off-RT only: clear live audio input metering & status when closing the input stream.
     pub(super) fn reset_input_stream_state(&self) {
-        self.input_status
+        self.inp
+            .input_status
             .store(AudioInputStatus::Inactive as u8, Ordering::Release);
-        self.input_sample_rate.store(0, Ordering::Relaxed);
-        self.input_channels.store(0, Ordering::Relaxed);
-        self.input_buffer_frames.store(0, Ordering::Relaxed);
-        self.input_monitoring_active.store(false, Ordering::Release);
-        for slot in &self.input_peak {
+        self.inp.input_sample_rate.store(0, Ordering::Relaxed);
+        self.inp.input_channels.store(0, Ordering::Relaxed);
+        self.inp.input_buffer_frames.store(0, Ordering::Relaxed);
+        self.inp
+            .input_monitoring_active
+            .store(false, Ordering::Release);
+        for slot in &self.inp.input_peak {
             slot.store(0.0_f32.to_bits(), Ordering::Relaxed);
         }
-        for slot in &self.input_peak_hold {
+        for slot in &self.inp.input_peak_hold {
             slot.store(0.0_f32.to_bits(), Ordering::Relaxed);
         }
-        self.input_clipped.store(false, Ordering::Relaxed);
-        self.input_frames_seen.store(0, Ordering::Relaxed);
-        self.input_nonzero_seen.store(false, Ordering::Relaxed);
-        self.input_wave_write.store(0, Ordering::Release);
-        for slot in self.input_waveform.iter() {
+        self.inp.input_clipped.store(false, Ordering::Relaxed);
+        self.inp.input_frames_seen.store(0, Ordering::Relaxed);
+        self.inp.input_nonzero_seen.store(false, Ordering::Relaxed);
+        self.inp.input_wave_write.store(0, Ordering::Release);
+        for slot in self.ctrl.input_waveform.iter() {
             slot.store(0.0_f32.to_bits(), Ordering::Relaxed);
         }
     }
@@ -869,24 +1115,26 @@ impl Shared {
             return Vec::new();
         }
         let mut out = vec![0.0_f32; WAVE_SAMPLES];
-        let end = self.input_wave_write.load(Ordering::Acquire);
-        Self::read_wave_ring(&self.input_waveform, end, &mut out);
+        let end = self.inp.input_wave_write.load(Ordering::Acquire);
+        Self::read_wave_ring(&self.ctrl.input_waveform, end, &mut out);
         out
     }
 
     /// Recompute `input_monitoring_active` from current monitor policy, stream status, and capture phase.
     #[inline]
     pub(super) fn refresh_monitoring_active(&self) -> bool {
-        let status = AudioInputStatus::from_u8(self.input_status.load(Ordering::Acquire));
+        let status = AudioInputStatus::from_u8(self.inp.input_status.load(Ordering::Acquire));
         let active = if status != AudioInputStatus::Running {
             false
         } else {
-            let mode = InputMonitorMode::from_u8(self.input_monitor_mode.load(Ordering::Acquire));
+            let mode =
+                InputMonitorMode::from_u8(self.ctrl.input_monitor_mode.load(Ordering::Acquire));
             match mode {
                 InputMonitorMode::Off => false,
                 InputMonitorMode::On => true,
                 InputMonitorMode::Auto => {
-                    let phase = CapturePhase::from_u8(self.capture_phase.load(Ordering::Acquire));
+                    let phase =
+                        CapturePhase::from_u8(self.ctrl.capture_phase.load(Ordering::Acquire));
                     matches!(
                         phase,
                         CapturePhase::Armed | CapturePhase::Recording | CapturePhase::Finishing
@@ -894,16 +1142,17 @@ impl Shared {
                 }
             }
         };
-        self.input_monitoring_active
+        self.inp
+            .input_monitoring_active
             .store(active, Ordering::Release);
         active
     }
 
     /// Lock-free atomic snapshot of live stream health & callback budget telemetry.
     pub(super) fn read_health(&self) -> AudioHealth {
-        let failed = self.failed.load(Ordering::Acquire);
-        let overloaded = self.overload_tripped.load(Ordering::Acquire);
-        let is_silent = self.is_silent.load(Ordering::Acquire);
+        let failed = self.ctrl.failed.load(Ordering::Acquire);
+        let overloaded = self.out.overload_tripped.load(Ordering::Acquire);
+        let is_silent = self.ctrl.is_silent.load(Ordering::Acquire);
         let status = if failed {
             AudioStreamStatus::Failed
         } else if overloaded {
@@ -913,17 +1162,17 @@ impl Shared {
         } else {
             AudioStreamStatus::Running
         };
-        let error_code = AudioErrorCode::from_u8(self.error_code.load(Ordering::Acquire));
+        let error_code = AudioErrorCode::from_u8(self.out.error_code.load(Ordering::Acquire));
         AudioHealth {
             status,
-            cpu_load: self.cpu_load_permille.load(Ordering::Relaxed) as f32 / 1000.0,
-            peak_cpu_load: self.peak_cpu_permille.load(Ordering::Relaxed) as f32 / 1000.0,
-            xrun_count: self.xrun_count.load(Ordering::Relaxed),
-            buffer_frames: self.buffer_frames.load(Ordering::Relaxed),
-            pdc_latency_frames: self.pdc_latency_frames.load(Ordering::Relaxed),
-            channels: self.channels.load(Ordering::Relaxed),
-            bit_depth: self.bit_depth.load(Ordering::Relaxed),
-            sample_format_is_float: self.sample_format_is_float.load(Ordering::Relaxed),
+            cpu_load: self.out.cpu_load_permille.load(Ordering::Relaxed) as f32 / 1000.0,
+            peak_cpu_load: self.out.peak_cpu_permille.load(Ordering::Relaxed) as f32 / 1000.0,
+            xrun_count: self.out.xrun_count.load(Ordering::Relaxed),
+            buffer_frames: self.out.buffer_frames.load(Ordering::Relaxed),
+            pdc_latency_frames: self.out.pdc_latency_frames.load(Ordering::Relaxed),
+            channels: self.ctrl.channels.load(Ordering::Relaxed),
+            bit_depth: self.ctrl.bit_depth.load(Ordering::Relaxed),
+            sample_format_is_float: self.ctrl.sample_format_is_float.load(Ordering::Relaxed),
             overloaded,
             failed,
             error_code,
@@ -933,8 +1182,8 @@ impl Shared {
     /// Strictly RT-safe: clear a latched overload circuit breaker and its matching error code.
     #[inline]
     pub(super) fn clear_overload_latch(&self) {
-        if self.overload_tripped.swap(false, Ordering::AcqRel) {
-            let _ = self.error_code.compare_exchange(
+        if self.out.overload_tripped.swap(false, Ordering::AcqRel) {
+            let _ = self.out.error_code.compare_exchange(
                 AudioErrorCode::OverloadCircuitBreaker as u8,
                 AudioErrorCode::None as u8,
                 Ordering::AcqRel,
@@ -947,63 +1196,75 @@ impl Shared {
     /// preserving the resolved transport step across stream rebuilds and failed retries.
     #[cfg(any(feature = "audio", test))]
     pub(super) fn reset_for_reconfigure(&self, start_step: u64) {
-        for slot in &self.events {
+        for slot in &self.ctrl.events {
             slot.store(0, Ordering::Release);
         }
-        for slot in &self.transport_events {
+        for slot in &self.ctrl.transport_events {
             slot.store(0, Ordering::Release);
         }
-        self.transport_pending.store(0, Ordering::Release);
-        self.release_all_requested.store(false, Ordering::Release);
-        self.clear_all_meters.store(false, Ordering::Release);
-        for track in self.note_owned.iter() {
+        self.ctrl.transport_pending.store(0, Ordering::Release);
+        self.ctrl
+            .release_all_requested
+            .store(false, Ordering::Release);
+        self.ctrl.clear_all_meters.store(false, Ordering::Release);
+        for track in self.ctrl.note_owned.iter() {
             for owned in track {
                 owned.store(false, Ordering::Release);
             }
         }
-        self.project_slot.clear();
-        self.audition_slot.clear();
+        self.spsc.live_param_write.store(0, Ordering::Release);
+        self.spsc.live_param_read.store(0, Ordering::Release);
+        self.ctrl.project_slot.clear();
+        self.ctrl.audition_slot.clear();
         {
             let mut guard = self
+                .off_rt
                 .prepared_effects_state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.0 = 0;
             guard.1.clear();
         }
-        self.cpu_load_permille.store(0, Ordering::Relaxed);
-        self.peak_cpu_permille.store(0, Ordering::Relaxed);
-        self.xrun_count.store(0, Ordering::Relaxed);
-        self.pdc_latency_frames.store(0, Ordering::Relaxed);
-        self.peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
-        self.peak_left.store(0.0_f32.to_bits(), Ordering::Relaxed);
-        self.peak_right.store(0.0_f32.to_bits(), Ordering::Relaxed);
-        self.rack_activity.clear();
-        self.wave_write.store(0, Ordering::Release);
-        self.track_wave_write.store(0, Ordering::Release);
-        for sample in self.waveform.iter() {
+        self.out.cpu_load_permille.store(0, Ordering::Relaxed);
+        self.out.peak_cpu_permille.store(0, Ordering::Relaxed);
+        self.out.xrun_count.store(0, Ordering::Relaxed);
+        self.out.pdc_latency_frames.store(0, Ordering::Relaxed);
+        self.out.peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.out
+            .peak_left
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.out
+            .peak_right
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.ctrl.rack_activity.clear();
+        self.out.wave_write.store(0, Ordering::Release);
+        self.out.track_wave_write.store(0, Ordering::Release);
+        for sample in self.ctrl.waveform.iter() {
             sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
         }
-        for track in self.track_waveform.iter() {
+        for track in self.ctrl.track_waveform.iter() {
             for sample in track {
                 sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
             }
         }
-        self.step_position
+        self.out
+            .step_position
             .store(pack_step_position(start_step, 0.0), Ordering::Release);
-        self.next_step.store(start_step, Ordering::Release);
-        self.overload_tripped.store(false, Ordering::Release);
-        self.failed.store(false, Ordering::Release);
-        self.error_code
+        self.out.next_step.store(start_step, Ordering::Release);
+        self.out.overload_tripped.store(false, Ordering::Release);
+        self.ctrl.failed.store(false, Ordering::Release);
+        self.out
+            .error_code
             .store(AudioErrorCode::None as u8, Ordering::Release);
-        self.playing.store(false, Ordering::Release);
-        self.alive.store(true, Ordering::Release);
+        self.ctrl.playing.store(false, Ordering::Release);
+        self.ctrl.alive.store(true, Ordering::Release);
         self.set_last_error(None);
     }
 
     /// Off-RT helper: record the initial `(sample_rate, effect_specs)` installed by `Engine::new`.
     pub(super) fn sync_prepared_effects(&self, project: &ScoreWindow, sample_rate: u32) {
         let mut guard = self
+            .off_rt
             .prepared_effects_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1019,11 +1280,13 @@ impl Shared {
         boundary: bool,
     ) -> Vec<PreparedEffect> {
         let sr = self
+            .ctrl
             .sample_rate
             .load(Ordering::Acquire)
             .clamp(MIN_AUDIO_SAMPLE_RATE, MAX_AUDIO_SAMPLE_RATE);
         let wanted = score_effect_specs(project);
         let mut guard = self
+            .off_rt
             .prepared_effects_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1039,30 +1302,32 @@ impl Shared {
     }
 
     pub(super) fn reclaim_all(&self) {
-        self.project_slot.reclaim();
-        self.audition_slot.reclaim();
+        self.ctrl.project_slot.reclaim();
+        self.ctrl.audition_slot.reclaim();
     }
 
     pub(super) fn publish_input_tracks(&self, project: &ScoreWindow) {
         // The control thread publishes desired identities before its score. Live
         // events can then target an existing instrument across a queued reordering.
-        for (index, slot) in self.input_track_ids.iter().enumerate() {
+        for (index, slot) in self.ctrl.input_track_ids.iter().enumerate() {
             slot.store(
                 project.instruments.get(index).map_or(0, |t| t.id),
                 Ordering::Relaxed,
             );
         }
-        self.input_track_count
+        self.ctrl
+            .input_track_count
             .store(project.instruments.len(), Ordering::Release);
     }
 
     pub(super) fn input_track_id(&self, track: usize) -> Option<u64> {
         (track
             < self
+                .ctrl
                 .input_track_count
                 .load(Ordering::Acquire)
                 .min(MAX_INSTRUMENTS))
-        .then(|| self.input_track_ids[track].load(Ordering::Relaxed))
+        .then(|| self.ctrl.input_track_ids[track].load(Ordering::Relaxed))
     }
 
     pub(super) fn push_event_for_id(&self, packed: u64, track_id: u64) -> bool {
@@ -1081,36 +1346,39 @@ impl Shared {
             } else {
                 0
             };
-        if packed == 0 || !self.alive.load(Ordering::Acquire) {
+        if packed == 0 || !self.ctrl.alive.load(Ordering::Acquire) {
             return false;
         }
-        for (index, slot) in self.events.iter().enumerate() {
+        for (index, slot) in self.ctrl.events.iter().enumerate() {
             if slot
                 .compare_exchange(0, EVENT_RESERVED, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
-                self.event_track_ids[index].store(track_id, Ordering::Relaxed);
-                self.event_bindings[index].store(binding.unwrap_or(0), Ordering::Relaxed);
-                self.event_generations[index].store(
-                    self.input_generation.load(Ordering::Acquire),
+                self.ctrl.event_track_ids[index].store(track_id, Ordering::Relaxed);
+                self.ctrl.event_bindings[index].store(binding.unwrap_or(0), Ordering::Relaxed);
+                self.ctrl.event_generations[index].store(
+                    self.ctrl.input_generation.load(Ordering::Acquire),
                     Ordering::Relaxed,
                 );
                 let sequence = self
+                    .ctrl
                     .event_sequence
                     .fetch_add(1, Ordering::AcqRel)
                     .wrapping_add(1);
-                self.event_sequences[index].store(sequence, Ordering::Relaxed);
+                self.ctrl.event_sequences[index].store(sequence, Ordering::Relaxed);
                 slot.store(packed, Ordering::Release);
                 return true;
             }
         }
-        self.event_overflows.fetch_add(1, Ordering::Relaxed);
+        self.out.event_overflows.fetch_add(1, Ordering::Relaxed);
         false
     }
 
     pub(super) fn request_release_all(&self) {
-        self.release_all_requested.store(true, Ordering::Release);
-        for track in self.note_owned.iter() {
+        self.ctrl
+            .release_all_requested
+            .store(true, Ordering::Release);
+        for track in self.ctrl.note_owned.iter() {
             for owned in track {
                 owned.store(false, Ordering::Release);
             }
@@ -1118,24 +1386,25 @@ impl Shared {
     }
 
     pub(super) fn push_transport(&self, intent: TransportIntent) -> bool {
-        if !self.alive.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire) {
+        if !self.ctrl.alive.load(Ordering::Acquire) || self.ctrl.failed.load(Ordering::Acquire) {
             return false;
         }
-        for (index, slot) in self.transport_events.iter().enumerate() {
+        for (index, slot) in self.ctrl.transport_events.iter().enumerate() {
             if slot
                 .compare_exchange(0, EVENT_RESERVED, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
                 let sequence = self
+                    .ctrl
                     .event_sequence
                     .fetch_add(1, Ordering::AcqRel)
                     .wrapping_add(1);
-                self.transport_sequences[index].store(sequence, Ordering::Relaxed);
-                self.transport_generations[index].store(
-                    self.input_generation.load(Ordering::Acquire),
+                self.ctrl.transport_sequences[index].store(sequence, Ordering::Relaxed);
+                self.ctrl.transport_generations[index].store(
+                    self.ctrl.input_generation.load(Ordering::Acquire),
                     Ordering::Relaxed,
                 );
-                self.transport_pending.fetch_add(1, Ordering::AcqRel);
+                self.ctrl.transport_pending.fetch_add(1, Ordering::AcqRel);
                 slot.store(5 | (pack_transport_intent(intent) << 3), Ordering::Release);
                 return true;
             }

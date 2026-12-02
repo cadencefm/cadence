@@ -189,29 +189,36 @@ pub(super) fn process_input_slice<T: InputSample>(
 
     state.configure(sample_rate);
     shared
+        .inp
         .input_buffer_frames
         .store(frames as u32, Ordering::Relaxed);
     shared
+        .inp
         .input_sample_rate
         .store(sample_rate, Ordering::Relaxed);
     shared
+        .inp
         .input_channels
         .store(channels.min(u16::MAX as usize) as u16, Ordering::Relaxed);
     shared
+        .inp
         .input_status
         .store(AudioInputStatus::Running as u8, Ordering::Release);
 
-    if shared.input_clear_meters.swap(false, Ordering::AcqRel) {
+    if shared.inp.input_clear_meters.swap(false, Ordering::AcqRel) {
         state.clear();
-        shared.input_clipped.store(false, Ordering::Relaxed);
+        shared.inp.input_clipped.store(false, Ordering::Relaxed);
     }
 
-    let mode = AudioInputMode::from_u8(shared.input_mode.load(Ordering::Relaxed));
-    let monitor_mode = InputMonitorMode::from_u8(shared.input_monitor_mode.load(Ordering::Relaxed));
-    let mut phase = CapturePhase::from_u8(shared.capture_phase.load(Ordering::Acquire));
+    let mode = AudioInputMode::from_u8(shared.ctrl.input_mode.load(Ordering::Relaxed));
+    let monitor_mode =
+        InputMonitorMode::from_u8(shared.ctrl.input_monitor_mode.load(Ordering::Relaxed));
+    let mut phase = CapturePhase::from_u8(shared.ctrl.capture_phase.load(Ordering::Acquire));
 
-    if phase == CapturePhase::Finishing && shared.capture_tail_frames.load(Ordering::Acquire) == 0 {
-        let _ = shared.capture_phase.compare_exchange(
+    if phase == CapturePhase::Finishing
+        && shared.ctrl.capture_tail_frames.load(Ordering::Acquire) == 0
+    {
+        let _ = shared.ctrl.capture_phase.compare_exchange(
             CapturePhase::Finishing as u8,
             CapturePhase::Idle as u8,
             Ordering::AcqRel,
@@ -228,25 +235,26 @@ pub(super) fn process_input_slice<T: InputSample>(
             CapturePhase::Armed | CapturePhase::Recording | CapturePhase::Finishing
         ),
     };
-    if shared.input_monitoring_active.load(Ordering::Relaxed) != monitoring {
+    if shared.inp.input_monitoring_active.load(Ordering::Relaxed) != monitoring {
         shared
+            .inp
             .input_monitoring_active
             .store(monitoring, Ordering::Release);
     }
 
-    let mut cap_write = shared.capture_write.load(Ordering::Relaxed);
-    let cap_read = shared.capture_read.load(Ordering::Acquire);
+    let mut cap_write = shared.spsc.capture_write.load(Ordering::Relaxed);
+    let cap_read = shared.spsc.capture_read.load(Ordering::Acquire);
     let mut cap_written_delta = 0_u64;
     let mut cap_dropped_delta = 0_u64;
     let mut tail_remaining = if phase == CapturePhase::Finishing {
-        shared.capture_tail_frames.load(Ordering::Acquire)
+        shared.ctrl.capture_tail_frames.load(Ordering::Acquire)
     } else {
         0
     };
 
-    let mut mon_write = shared.monitor_write.load(Ordering::Relaxed);
-    let mon_read = shared.monitor_read.load(Ordering::Acquire);
-    let mut wave_write = shared.input_wave_write.load(Ordering::Relaxed) % WAVE_SAMPLES;
+    let mut mon_write = shared.spsc.monitor_write.load(Ordering::Relaxed);
+    let mon_read = shared.spsc.monitor_read.load(Ordering::Acquire);
+    let mut wave_write = shared.inp.input_wave_write.load(Ordering::Relaxed) % WAVE_SAMPLES;
     let mut wave_dirty = false;
     let mut any_nonzero = false;
 
@@ -264,7 +272,8 @@ pub(super) fn process_input_slice<T: InputSample>(
         }
         state.wave_counter = state.wave_counter.wrapping_add(1) & state.wave_mask;
         if state.wave_counter == 0 {
-            shared.input_waveform[wave_write].store(state.wave_peak.to_bits(), Ordering::Relaxed);
+            shared.ctrl.input_waveform[wave_write]
+                .store(state.wave_peak.to_bits(), Ordering::Relaxed);
             wave_write = (wave_write + 1) % WAVE_SAMPLES;
             wave_dirty = true;
             state.wave_peak = 0.0;
@@ -285,8 +294,8 @@ pub(super) fn process_input_slice<T: InputSample>(
         if should_capture {
             if cap_write.wrapping_sub(cap_read) < AUDIO_CAPTURE_CAPACITY as u64 {
                 let slot = (cap_write as usize) & AUDIO_CAPTURE_MASK;
-                shared.capture_ring[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
-                shared.capture_ring[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
+                shared.ctrl.capture_ring[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
+                shared.ctrl.capture_ring[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
                 cap_write = cap_write.wrapping_add(1);
                 cap_written_delta += 1;
             } else {
@@ -296,29 +305,35 @@ pub(super) fn process_input_slice<T: InputSample>(
 
         if monitoring && mon_write.wrapping_sub(mon_read) < AUDIO_MONITOR_CAPACITY as u64 {
             let slot = (mon_write as usize) & AUDIO_MONITOR_MASK;
-            shared.monitor_ring[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
-            shared.monitor_ring[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
+            shared.ctrl.monitor_ring[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
+            shared.ctrl.monitor_ring[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
             mon_write = mon_write.wrapping_add(1);
         }
     }
 
     if cap_written_delta > 0 {
-        shared.capture_write.store(cap_write, Ordering::Release);
         shared
+            .spsc
+            .capture_write
+            .store(cap_write, Ordering::Release);
+        shared
+            .spsc
             .capture_frames_written
             .fetch_add(cap_written_delta, Ordering::Release);
     }
     if cap_dropped_delta > 0 {
         shared
+            .spsc
             .capture_dropped
             .fetch_add(cap_dropped_delta, Ordering::Relaxed);
     }
     if phase == CapturePhase::Finishing {
         shared
+            .ctrl
             .capture_tail_frames
             .store(tail_remaining, Ordering::Release);
         if tail_remaining == 0 {
-            let _ = shared.capture_phase.compare_exchange(
+            let _ = shared.ctrl.capture_phase.compare_exchange(
                 CapturePhase::Finishing as u8,
                 CapturePhase::Idle as u8,
                 Ordering::AcqRel,
@@ -327,24 +342,31 @@ pub(super) fn process_input_slice<T: InputSample>(
         }
     }
     if monitoring {
-        shared.monitor_write.store(mon_write, Ordering::Release);
+        shared
+            .spsc
+            .monitor_write
+            .store(mon_write, Ordering::Release);
     }
     if wave_dirty {
-        shared.input_wave_write.store(wave_write, Ordering::Release);
+        shared
+            .inp
+            .input_wave_write
+            .store(wave_write, Ordering::Release);
     }
 
-    shared.input_peak[0].store(state.peak[0].to_bits(), Ordering::Relaxed);
-    shared.input_peak[1].store(state.peak[1].to_bits(), Ordering::Relaxed);
-    shared.input_peak_hold[0].store(state.peak_hold[0].value().to_bits(), Ordering::Relaxed);
-    shared.input_peak_hold[1].store(state.peak_hold[1].value().to_bits(), Ordering::Relaxed);
+    shared.inp.input_peak[0].store(state.peak[0].to_bits(), Ordering::Relaxed);
+    shared.inp.input_peak[1].store(state.peak[1].to_bits(), Ordering::Relaxed);
+    shared.inp.input_peak_hold[0].store(state.peak_hold[0].value().to_bits(), Ordering::Relaxed);
+    shared.inp.input_peak_hold[1].store(state.peak_hold[1].value().to_bits(), Ordering::Relaxed);
     if state.clipped {
-        shared.input_clipped.store(true, Ordering::Relaxed);
+        shared.inp.input_clipped.store(true, Ordering::Relaxed);
     }
     shared
+        .inp
         .input_frames_seen
         .fetch_add(frames as u64, Ordering::Relaxed);
     if any_nonzero {
-        shared.input_nonzero_seen.store(true, Ordering::Relaxed);
+        shared.inp.input_nonzero_seen.store(true, Ordering::Relaxed);
     }
 }
 
@@ -384,8 +406,8 @@ impl InputMonitorDrain {
             return None;
         }
         let slot = (*read as usize) & AUDIO_MONITOR_MASK;
-        let l = f32::from_bits(shared.monitor_ring[slot][0].load(Ordering::Relaxed));
-        let r = f32::from_bits(shared.monitor_ring[slot][1].load(Ordering::Relaxed));
+        let l = f32::from_bits(shared.ctrl.monitor_ring[slot][0].load(Ordering::Relaxed));
+        let r = f32::from_bits(shared.ctrl.monitor_ring[slot][1].load(Ordering::Relaxed));
         *read = read.wrapping_add(1);
         Some([l, r])
     }
@@ -412,11 +434,11 @@ impl InputMonitorDrain {
         if out.is_empty() {
             return false;
         }
-        let want_monitor = shared.input_monitoring_active.load(Ordering::Acquire);
+        let want_monitor = shared.inp.input_monitoring_active.load(Ordering::Acquire);
         if !want_monitor && self.active_gain <= 0.0 {
-            let write = shared.monitor_write.load(Ordering::Acquire);
-            if shared.monitor_read.load(Ordering::Relaxed) != write {
-                shared.monitor_read.store(write, Ordering::Release);
+            let write = shared.spsc.monitor_write.load(Ordering::Acquire);
+            if shared.spsc.monitor_read.load(Ordering::Relaxed) != write {
+                shared.spsc.monitor_read.store(write, Ordering::Release);
             }
             self.primed = false;
             out.fill([0.0, 0.0]);
@@ -425,7 +447,7 @@ impl InputMonitorDrain {
 
         let out_sr = sanitize_sample_rate(output_sample_rate);
         let ramp_step = (1.0 / (out_sr * MONITOR_RAMP_SEC).round().max(1.0)) as f32;
-        let in_sr_raw = shared.input_sample_rate.load(Ordering::Relaxed);
+        let in_sr_raw = shared.inp.input_sample_rate.load(Ordering::Relaxed);
         let in_sr_f = if in_sr_raw >= MIN_AUDIO_SAMPLE_RATE {
             f64::from(in_sr_raw.min(MAX_AUDIO_SAMPLE_RATE))
         } else {
@@ -436,13 +458,13 @@ impl InputMonitorDrain {
         } else {
             1.0
         };
-        let in_buf = u64::from(shared.input_buffer_frames.load(Ordering::Relaxed));
+        let in_buf = u64::from(shared.inp.input_buffer_frames.load(Ordering::Relaxed));
         let out_buf_in =
-            (f64::from(shared.buffer_frames.load(Ordering::Relaxed)) * step).ceil() as u64;
+            (f64::from(shared.out.buffer_frames.load(Ordering::Relaxed)) * step).ceil() as u64;
         let (high_water, target_depth) = monitor_watermarks(in_sr_f, in_buf.max(out_buf_in));
 
-        let mut read = shared.monitor_read.load(Ordering::Relaxed);
-        let write = shared.monitor_write.load(Ordering::Acquire);
+        let mut read = shared.spsc.monitor_read.load(Ordering::Relaxed);
+        let write = shared.spsc.monitor_write.load(Ordering::Acquire);
 
         // Guard against clock drift between separate input & output audio hardware once per sub-block.
         if write.wrapping_sub(read) > high_water {
@@ -515,7 +537,7 @@ impl InputMonitorDrain {
             ];
         }
 
-        shared.monitor_read.store(read, Ordering::Release);
+        shared.spsc.monitor_read.store(read, Ordering::Release);
         true
     }
 }
@@ -678,9 +700,11 @@ pub(super) fn build_input_stream_for_format(
                 },
                 move |err| {
                     err_shared
+                        .inp
                         .input_status
                         .store(AudioInputStatus::Failed as u8, Ordering::Release);
                     err_shared
+                        .inp
                         .input_monitoring_active
                         .store(false, Ordering::Release);
                     err_shared.set_input_last_error(Some(format!("Audio input error: {err}")));

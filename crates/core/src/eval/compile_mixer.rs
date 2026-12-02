@@ -38,6 +38,7 @@ pub(crate) fn lower_audio_graph(
     project: &Project,
     init_ctx: &ControlEvalCtx<'_>,
     sample_rate: u32,
+    filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
 ) -> Result<LoweredAudioGraph> {
     let graph = &project.graph;
     let lookahead = limiter_lookahead_frames(f64::from(sample_rate.max(8_000)));
@@ -295,7 +296,7 @@ pub(crate) fn lower_audio_graph(
         ducks: Vec::new(),
         flags,
         filter_env_triggers: Vec::new(),
-        filter_grooves: std::sync::Arc::from([]),
+        filter_grooves,
     };
 
     let (stream_ops, master_pdc_frames) = build_stream_dag_and_pdc(

@@ -228,7 +228,7 @@ fn cross_port_pitch_and_trig_resonator_renders_pitch_shifts_without_false_retrig
     // Real-time zero-allocation proof across `PitchAndTrig`, `PitchOnly`, and `TrigOnly` steps.
     let plan = compile_execution_plan(&project, sr).expect("compile plan");
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(plan.score, Vec::new(), sr, Arc::clone(&shared));
     let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
     engine.render_block(&mut block);

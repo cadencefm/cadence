@@ -4,13 +4,12 @@
 
 use super::ctl::CtlServer;
 use super::protocol::{CapturedScreenshot, ScreenshotCapture};
-use super::{
-    project_telemetry_from_snapshot, EngineRuntimeState, OutcomeHooks, RecoverySync,
-    TelemetrySnapshot,
-};
+use super::session::HostSession;
+use super::{project_telemetry_from_snapshot, OutcomeHooks, RecoverySync, TelemetrySnapshot};
 use anyhow::Result;
 use cadence_app::view::AudioTelemetry;
-use cadence_app::{Action, App, AppOutcome, HostCommand};
+use cadence_app::{Action, App, AppOutcome, ConfirmAction, HostCommand};
+use cadence_core::filter_patterns::FilterGrooveCatalog;
 #[cfg(feature = "midi")]
 use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback, MidiProfile, TransportLedKind};
 use cadence_core::runtime::{AudioStreamRequest, MidiMessage};
@@ -120,10 +119,9 @@ impl OutcomeHooks for GuiOutcomeHooks {
 
 struct GuiHostBridge<'a> {
     engine: &'a mut AudioRuntime,
-    runtime_state: EngineRuntimeState,
+    session: HostSession,
     telemetry_ctx: TelemetrySnapshot,
     hooks: GuiOutcomeHooks,
-    ctl: Option<CtlServer>,
     last_device_poll: Instant,
     device_poll_interval: Duration,
     last_device_change_notice: Option<String>,
@@ -143,7 +141,8 @@ impl GuiHostBridge<'_> {
             _ => active_req.clone(),
         };
         let mut result =
-            self.runtime_state
+            self.session
+                .runtime_state
                 .reconfigure_stream(app, self.engine, primary_req.clone());
         if result.is_err() && primary_req.output_device.is_some() {
             let fallback = AudioStreamRequest {
@@ -151,6 +150,7 @@ impl GuiHostBridge<'_> {
                 ..primary_req
             };
             result = self
+                .session
                 .runtime_state
                 .reconfigure_stream(app, self.engine, fallback);
         }
@@ -188,40 +188,105 @@ impl HostBridge for GuiHostBridge<'_> {
         project_telemetry_from_snapshot(
             &self.telemetry_ctx,
             &snap,
-            self.runtime_state.cached_plan(),
-            self.runtime_state.active_audition_plan(),
+            self.session.runtime_state.cached_plan(),
+            self.session.runtime_state.active_audition_plan(),
         )
     }
 
     fn apply_outcome(&mut self, app: &mut App, outcome: &AppOutcome) -> Result<()> {
-        if outcome
-            .commands
-            .iter()
-            .any(|c| matches!(c, HostCommand::PromptSaveProject))
-            && std::env::var_os("CADENCE_NO_FILE_DIALOG").is_none()
-        {
-            let default_name = format!(
-                "{}.cadence.json",
-                app.project()
-                    .meta
-                    .title
+        if std::env::var_os("CADENCE_NO_FILE_DIALOG").is_none() {
+            let slug = |title: &str| {
+                let raw = title
                     .trim()
                     .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-")
-                    .to_ascii_lowercase()
-            );
-            if let Some(chosen) = pick_save_project_dialog(&default_name) {
-                let save_out = app.apply(Action::Save { path: Some(chosen) })?;
-                self.hooks.sync_midi_ports(app);
-                let res = self.runtime_state.apply_outcome(
-                    app,
-                    Some(self.engine),
-                    &save_out,
-                    &mut self.hooks,
-                );
-                self.telemetry_ctx.sync_from_app(app);
-                return res;
+                    .to_ascii_lowercase();
+                if raw.is_empty() {
+                    "untitled".to_string()
+                } else {
+                    raw
+                }
+            };
+            for cmd in &outcome.commands {
+                let follow_up: Option<AppOutcome> = match cmd {
+                    HostCommand::PromptOpenProject => {
+                        if let Some(chosen) = pick_open_project_dialog() {
+                            let is_native = chosen.is_dir()
+                                || chosen
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .is_some_and(|ext| {
+                                        ext.eq_ignore_ascii_case("json")
+                                            || ext.eq_ignore_ascii_case("cadence")
+                                            || ext.eq_ignore_ascii_case(
+                                                cadence_core::bundle::BUNDLE_EXTENSION,
+                                            )
+                                    });
+                            let action = if is_native {
+                                ConfirmAction::LoadProject { path: chosen }
+                            } else {
+                                ConfirmAction::ImportExternal { path: chosen }
+                            };
+                            Some(app.request_destructive(action))
+                        } else {
+                            app.set_status("Open cancelled");
+                            None
+                        }
+                    }
+                    HostCommand::PromptSaveProject | HostCommand::PromptSaveProjectAs => {
+                        let default_name =
+                            format!("{}.cadence.json", slug(&app.project().meta.title));
+                        if let Some(chosen) = pick_save_project_dialog(&default_name) {
+                            Some(app.apply(Action::Save { path: Some(chosen) })?)
+                        } else {
+                            app.set_status("Save cancelled");
+                            None
+                        }
+                    }
+                    HostCommand::PromptExportWav { stems } => {
+                        let default_name = format!("{}.wav", slug(&app.project().meta.title));
+                        if let Some(chosen) = pick_export_wav_dialog(&default_name) {
+                            Some(app.apply(Action::Export {
+                                path: chosen,
+                                bars: None,
+                                stems: *stems,
+                            })?)
+                        } else {
+                            app.set_status("Export cancelled");
+                            None
+                        }
+                    }
+                    HostCommand::PromptImportExternal => {
+                        if let Some(chosen) = pick_import_external_dialog() {
+                            Some(app.request_destructive(ConfirmAction::ImportExternal {
+                                path: chosen,
+                            }))
+                        } else {
+                            app.set_status("Import cancelled");
+                            None
+                        }
+                    }
+                    HostCommand::PromptPickFolder => {
+                        if let Some(chosen) = pick_bundle_dir_dialog() {
+                            Some(app.apply(Action::SaveBundle { dir: chosen })?)
+                        } else {
+                            app.set_status("Bundle folder selection cancelled");
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(next_out) = follow_up {
+                    self.hooks.sync_midi_ports(app);
+                    let res = self.session.runtime_state.apply_outcome(
+                        app,
+                        Some(self.engine),
+                        &next_out,
+                        &mut self.hooks,
+                    );
+                    self.telemetry_ctx.sync_from_app(app);
+                    return res;
+                }
             }
-            app.set_status("Save cancelled");
         }
 
         if outcome
@@ -234,9 +299,12 @@ impl HostBridge for GuiHostBridge<'_> {
             self.last_device_change_notice = None;
         }
         self.hooks.sync_midi_ports(app);
-        let res =
-            self.runtime_state
-                .apply_outcome(app, Some(self.engine), outcome, &mut self.hooks);
+        let res = self.session.runtime_state.apply_outcome(
+            app,
+            Some(self.engine),
+            outcome,
+            &mut self.hooks,
+        );
         self.telemetry_ctx.sync_from_app(app);
         res
     }
@@ -250,7 +318,7 @@ impl HostBridge for GuiHostBridge<'_> {
     }
 
     fn set_wake_callback(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
-        if let Some(ctl) = &self.ctl {
+        if let Some(ctl) = &self.session.ctl {
             ctl.set_wake(wake);
         }
     }
@@ -291,6 +359,7 @@ impl HostBridge for GuiHostBridge<'_> {
         let mut quit = false;
 
         match self
+            .session
             .runtime_state
             .observe_live_engine(app, self.engine, &mut self.hooks)
         {
@@ -301,12 +370,12 @@ impl HostBridge for GuiHostBridge<'_> {
             }
         }
 
-        if let Some(ctl) = &self.ctl {
+        if let Some(ctl) = &self.session.ctl {
             let mut live_capture = LiveCapture { capture };
             let summary = ctl.poll_and_dispatch(
                 app,
                 self.engine,
-                &mut self.runtime_state,
+                &mut self.session.runtime_state,
                 &mut self.hooks,
                 Some(&mut live_capture),
             );
@@ -314,7 +383,7 @@ impl HostBridge for GuiHostBridge<'_> {
             quit |= summary.quit;
         }
 
-        if (!self.runtime_state.recorder.is_active() || self.engine.is_failed())
+        if (!self.session.runtime_state.recorder.is_active() || self.engine.is_failed())
             && self.last_device_poll.elapsed() >= self.device_poll_interval
         {
             self.last_device_poll = Instant::now();
@@ -341,6 +410,20 @@ pub fn run_gui(
     session: Option<SessionDir>,
     record_take: Option<&Path>,
     ctl: Option<CtlServer>,
+) -> Result<()> {
+    let host_session = HostSession::new(session, FilterGrooveCatalog::empty(), None, ctl);
+    run_gui_with_session(app, engine, midi_in, midi_out, record_take, host_session)
+}
+
+/// Launch the interactive GPU window using a pre-constructed [`HostSession`] carrying
+/// explicit `FilterGrooveCatalog`, `InstanceLock`, `RecoverySync`, and optional `CtlServer`.
+pub fn run_gui_with_session(
+    app: &mut App,
+    engine: &mut AudioRuntime,
+    midi_in: Option<&str>,
+    midi_out: Option<&str>,
+    record_take: Option<&Path>,
+    mut host_session: HostSession,
 ) -> Result<()> {
     #[cfg(feature = "midi")]
     let (midi_in_conn, midi_in_filter, midi_out_conn, midi_out_filter) = {
@@ -396,14 +479,14 @@ pub fn run_gui(
         anyhow::bail!("This build has no MIDI support; build with the midi feature");
     }
 
-    let mut runtime_state = EngineRuntimeState::with_session(session.clone());
-    let _ = runtime_state.ensure_plan(app, engine.sample_rate().max(8_000));
+    let _ = host_session
+        .runtime_state
+        .ensure_plan(app, engine.sample_rate().max(8_000));
     if let Some(take_path) = record_take {
-        runtime_state
-            .take_recorder
-            .start_explicit_path(take_path.to_path_buf(), app)?;
+        host_session.start_take(take_path.to_path_buf(), app)?;
     }
 
+    let recovery_dir = host_session.recovery.session_dir().cloned();
     let hooks = GuiOutcomeHooks {
         #[cfg(feature = "midi")]
         midi_in: midi_in_conn,
@@ -413,15 +496,14 @@ pub fn run_gui(
         midi_out: midi_out_conn,
         #[cfg(feature = "midi")]
         midi_out_filter,
-        recovery: RecoverySync::new(session),
+        recovery: RecoverySync::new(recovery_dir),
     };
 
     let mut bridge = GuiHostBridge {
         telemetry_ctx: TelemetrySnapshot::from_app(app),
         engine,
-        runtime_state,
+        session: host_session,
         hooks,
-        ctl,
         last_device_poll: Instant::now(),
         device_poll_interval: AUDIO_HOTPLUG_POLL_INTERVAL,
         last_device_change_notice: None,
@@ -429,12 +511,11 @@ pub fn run_gui(
     let options = GuiOptions {
         title: format!("Cadence — {}", app.project().meta.title),
     };
-    let res = cadence_gui::run_gui(app, &mut bridge, &options);
+    let gui_res = cadence_gui::run_gui(app, &mut bridge, &options);
+    if let Err(err) = gui_res {
+        bridge.session.record_error(err);
+    }
 
-    let _ = bridge
-        .runtime_state
-        .take_recorder
-        .seal_all(app.transport().step);
     #[cfg(feature = "midi")]
     if let Some(out) = &mut bridge.hooks.midi_out {
         out.send_feedback(
@@ -442,9 +523,7 @@ pub fn run_gui(
             &[MidiFeedback::InitDawMode(false)],
         );
     }
-    bridge.hooks.recovery.flush_on_exit(app);
-    drop(bridge.ctl);
-    res
+    bridge.session.shutdown(app, Some(bridge.engine))
 }
 
 /// Native OS Save Project dialog (`rfd`).
@@ -486,4 +565,12 @@ pub fn pick_export_wav_dialog(default_name: &str) -> Option<PathBuf> {
         .set_file_name(default_name)
         .add_filter("WAV Audio", &["wav"])
         .save_file()
+}
+
+/// Native OS External Song Import dialog (`rfd`).
+pub fn pick_import_external_dialog() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Import External Song")
+        .add_filter("External Songs", &["rbs", "mid", "midi"])
+        .pick_file()
 }

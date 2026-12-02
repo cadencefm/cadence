@@ -2,15 +2,15 @@
 //! non-Ex Action Palette, and derived categorized `Help`).
 
 use super::{
-    FilterItem, FilterItemPayload, FormControl, FormFieldId, FormRow, SheetBody, SheetKind,
-    SheetSession,
+    FilePromptKind, FilterItem, FilterItemPayload, FormControl, FormFieldId, FormRow, SheetBody,
+    SheetKind, SheetSession,
 };
 use crate::action::Action;
 use crate::commands::{self, CommandCategory};
 use crate::host_io::HostIo;
 use cadence_core::config::UserConfig;
 use cadence_core::graph::{NodeBody, NodeId, Project, SafeTag, SafeTagAllocator, ValueScale};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn is_native_project_path(path: &Path) -> bool {
     path.is_dir()
@@ -132,44 +132,70 @@ pub fn build_macros_sheet(project: &Project) -> SheetSession {
 
 /// Build `g -> o` Project Open / Save / Bundle / Export Sheet.
 pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) -> SheetSession {
-    let save_path = project_path
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("project.cadence.json"));
+    let save_subtitle = project_path
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Choose save destination…".into());
     let mut all_items = vec![
         FilterItem {
+            title: "Open Project…".into(),
+            subtitle: "Choose a .cadence, .json, or .cadpkg file".into(),
+            badge: "OPEN".into(),
+            root: None,
+            category: None,
+            payload: FilterItemPayload::FilePrompt(FilePromptKind::OpenProject),
+        },
+        FilterItem {
             title: "Save Project".into(),
-            subtitle: save_path.to_string_lossy().into_owned(),
+            subtitle: save_subtitle,
             badge: "SAVE".into(),
             root: None,
             category: None,
             payload: FilterItemPayload::FileAction(Action::Save {
-                path: Some(save_path),
+                path: project_path.map(Path::to_path_buf),
             }),
         },
         FilterItem {
-            title: "Save Portable Bundle".into(),
-            subtitle: format!("project.{}/", cadence_core::bundle::BUNDLE_EXTENSION),
+            title: "Save Project As…".into(),
+            subtitle: "Choose a new .cadence.json path".into(),
+            badge: "SAVE AS".into(),
+            root: None,
+            category: None,
+            payload: FilterItemPayload::FilePrompt(FilePromptKind::SaveProjectAs),
+        },
+        FilterItem {
+            title: "Save Portable Bundle…".into(),
+            subtitle: format!(
+                "Choose folder for .{}/",
+                cadence_core::bundle::BUNDLE_EXTENSION
+            ),
             badge: "BUNDLE".into(),
             root: None,
             category: None,
-            payload: FilterItemPayload::FileAction(Action::SaveBundle {
-                dir: PathBuf::from(format!(
-                    "project.{}",
-                    cadence_core::bundle::BUNDLE_EXTENSION
-                )),
-            }),
+            payload: FilterItemPayload::FilePrompt(FilePromptKind::SaveBundleFolder),
         },
         FilterItem {
-            title: "Export Master WAV".into(),
-            subtitle: "render.wav".into(),
+            title: "Export Master WAV…".into(),
+            subtitle: "Choose stereo WAV output path".into(),
             badge: "EXPORT".into(),
             root: None,
             category: None,
-            payload: FilterItemPayload::FileAction(Action::Export {
-                path: PathBuf::from("render.wav"),
-                bars: None,
-                stems: false,
-            }),
+            payload: FilterItemPayload::FilePrompt(FilePromptKind::ExportWav { stems: false }),
+        },
+        FilterItem {
+            title: "Export Stems WAV…".into(),
+            subtitle: "Choose base path for per-bus WAV stems".into(),
+            badge: "STEMS".into(),
+            root: None,
+            category: None,
+            payload: FilterItemPayload::FilePrompt(FilePromptKind::ExportWav { stems: true }),
+        },
+        FilterItem {
+            title: "Import External Song…".into(),
+            subtitle: "Import supported external song format".into(),
+            badge: "IMPORT".into(),
+            root: None,
+            category: None,
+            payload: FilterItemPayload::FilePrompt(FilePromptKind::ImportExternal),
         },
         FilterItem {
             title: "New Empty Project".into(),

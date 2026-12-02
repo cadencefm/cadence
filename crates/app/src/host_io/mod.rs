@@ -81,6 +81,12 @@ pub trait HostIo: Send + Sync {
     fn config_path(&self) -> PathBuf;
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf>;
     fn audio_inventory(&self) -> AudioInventory;
+    fn midi_input_ports(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn midi_output_ports(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     fn discover_samples(
         &self,

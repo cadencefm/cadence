@@ -15,6 +15,7 @@ use cadence_core::graph::{
 use cadence_core::runtime::TransportIntent;
 
 pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
+    let before_rev = app.doc.revision();
     let mut out = match action {
         Action::GetState { .. }
         | Action::Transaction { .. }
@@ -56,11 +57,18 @@ pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
         other => leaf_ops::apply_leaf_or_live(app, other)?,
     };
 
-    app.nav.sanitize(app.doc.project());
-    app.authoring.sanitize(app.doc.project());
-    if app.midi.prune_deleted_targets(app.doc.project()) {
-        app.config.midi_mappings = app.midi.bindings.clone();
-        let _ = app.host_io.save_user_config(&app.config);
+    // Fast path: single-parameter mutations never alter graph topology, so skip
+    // full-graph `nav`/`authoring`/`midi` pruning scans when `mutated_param` is set.
+    if out.mutated_param.is_none() {
+        app.nav.sanitize(app.doc.project());
+        app.authoring.sanitize(app.doc.project());
+        if app.midi.prune_deleted_targets(app.doc.project()) {
+            app.config.midi_mappings = app.midi.bindings.clone();
+            let _ = app.host_io.save_user_config(&app.config);
+        }
+        if app.doc.revision() != before_rev {
+            out.non_param_mutation = true;
+        }
     }
     out.revision = app.doc.revision();
     out.dirty = app.doc.dirty();
@@ -110,10 +118,12 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
         Action::Undo => {
             let lbl = app.doc.undo()?;
             app.status = Some(format!("Undo: {lbl}"));
+            out.samples_changed = true;
         }
         Action::Redo => {
             let lbl = app.doc.redo()?;
             app.status = Some(format!("Redo: {lbl}"));
+            out.samples_changed = true;
         }
         Action::New { title } => {
             let mut proj = Project::new(title.unwrap_or_else(|| "Untitled".into()));
@@ -129,6 +139,7 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             let start = proj.start_section;
             app.doc.replace_clean(proj, None, true)?;
             app.reset_transient_for_new_project(start);
+            out.samples_changed = true;
             out.commands
                 .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
         }
@@ -184,6 +195,7 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             app.reset_transient_for_new_project(start);
             app.hydrate_project_samples();
             app.config.record_recent_project_canonical(path);
+            out.samples_changed = true;
             out.commands
                 .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
         }
@@ -201,6 +213,7 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             app.hydrate_project_samples();
             app.config.record_recent_project_canonical(path.clone());
             app.status = import_status.or_else(|| Some(format!("Imported {}", path.display())));
+            out.samples_changed = true;
             out.commands
                 .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
         }
@@ -264,6 +277,7 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
     let mut out = AppOutcome::default();
     match action {
         Action::CreateNode { name, body, group } => {
+            let is_sampler = matches!(&body, NodeBody::Sampler(_));
             let preloaded_sample = match &body {
                 NodeBody::Sampler(sm) => sm
                     .path
@@ -286,6 +300,7 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
                 Ok(id)
             })?;
             out.created_node = Some(nid);
+            out.samples_changed = is_sampler;
         }
         Action::RenameNode { node, name } => {
             app.doc.commit("Rename Node", None, |p, _| {
@@ -295,18 +310,29 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
             })?;
         }
         Action::DeleteNode { node } => {
+            let is_sampler = matches!(
+                app.doc.project().graph.node(node).map(|n| &n.body),
+                Some(NodeBody::Sampler(_))
+            );
             app.doc.commit("Delete Node", None, |p, _| {
                 p.remove_node(node)?;
                 Ok(())
             })?;
+            out.samples_changed = is_sampler;
         }
         Action::DissolveNode { node } => {
+            let is_sampler = matches!(
+                app.doc.project().graph.node(node).map(|n| &n.body),
+                Some(NodeBody::Sampler(_))
+            );
             let healed = app
                 .doc
                 .commit("Dissolve Node", None, |p, _| p.dissolve_node(node))?;
             out.created_wire = healed.first().copied();
+            out.samples_changed = is_sampler;
         }
         Action::SpliceNode { wire, name, body } => {
+            let is_sampler = matches!(&body, NodeBody::Sampler(_));
             let preloaded_sample = match &body {
                 NodeBody::Sampler(sm) => sm
                     .path
@@ -323,6 +349,7 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
             })?;
             out.created_node = Some(nid);
             out.created_wire = Some(w2);
+            out.samples_changed = is_sampler;
         }
         Action::CloneSubgraph { source, attach_to } => {
             let preset = extract_subgraph_from_ref(&app.doc.project().graph, &source)?;
@@ -597,10 +624,16 @@ fn insert_preset_into_app(
             let primary_group = ins.group_map.values().next().copied();
             Ok((primary, primary_group, attached_wire))
         })?;
+    let has_samplers = preset
+        .graph
+        .nodes()
+        .values()
+        .any(|n| matches!(n.body, NodeBody::Sampler(_)));
     Ok(AppOutcome {
         created_node: first_node,
         created_group: first_group,
         created_wire: wired,
+        samples_changed: has_samplers,
         ..AppOutcome::default()
     })
 }

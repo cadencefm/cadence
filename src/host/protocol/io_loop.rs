@@ -4,9 +4,10 @@ use super::{
     error_response, execute_host_request_bytes, HostRequestContext, HostRequestOutcome,
     MAX_REQUEST_BYTES,
 };
-use crate::host::{EngineRuntimeState, HeadlessOutcomeHooks};
-use anyhow::{bail, Context, Result};
+use crate::host::{HeadlessOutcomeHooks, HostSession};
+use anyhow::{Context, Result};
 use cadence_app::App;
+use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_engine::audio::AudioRuntime;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -56,10 +57,24 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
 /// Variant of [`process_requests`] supporting an explicit `--record-take <path>` journal.
 pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
     app: &mut App,
+    input: R,
+    stdout: W,
+    engine: Option<&mut AudioRuntime>,
+    record_take: Option<&Path>,
+) -> Result<()> {
+    let mut session = HostSession::headless(FilterGrooveCatalog::empty());
+    process_requests_with_session(app, input, stdout, engine, record_take, &mut session)
+}
+
+/// Variant of [`process_requests`] driven by an explicit error-accumulating [`HostSession`]
+/// so teardown always runs audition stop, live notes off, take sealing, and recovery flush.
+pub fn process_requests_with_session<R: BufRead + Send + 'static, W: Write>(
+    app: &mut App,
     mut input: R,
     mut stdout: W,
     engine: Option<&mut AudioRuntime>,
     record_take: Option<&Path>,
+    session: &mut HostSession,
 ) -> Result<()> {
     let temp_guard = HeadlessTempGuard {
         ear_path: default_headless_ear_path(),
@@ -68,11 +83,8 @@ pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
     let default_ear = temp_guard.ear_path.clone();
     let default_eye = temp_guard.eye_path.clone();
     let tap_busy = Arc::new(AtomicBool::new(false));
-    let mut runtime_state = EngineRuntimeState::default();
     if let Some(take_path) = record_take {
-        runtime_state
-            .take_recorder
-            .start_explicit_path(take_path.to_path_buf(), app)?;
+        session.start_take(take_path.to_path_buf(), app)?;
     }
     let mut hooks = HeadlessOutcomeHooks;
 
@@ -110,35 +122,100 @@ pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
             })
             .context("Spawning stdio reader thread")?;
         let mut failed = false;
-        loop {
-            runtime_state.observe_live_engine(app, audio, &mut hooks)?;
-            match rx.recv_timeout(IDLE_TICK) {
-                Ok(Ok(OwnedRequestLine::Eof)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Ok(Err(err)) => return Err(err.into()),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Ok(Ok(OwnedRequestLine::Oversized)) => {
-                    failed = true;
-                    let response =
-                        error_response(None, app.revision(), "JSONL request exceeds 64 KiB");
-                    serde_json::to_writer(&mut stdout, &response)?;
-                    writeln!(stdout)?;
-                    stdout.flush()?;
-                }
-                Ok(Ok(OwnedRequestLine::Complete(bytes))) => {
-                    if bytes.iter().all(u8::is_ascii_whitespace) {
-                        continue;
+        let loop_res: Result<()> = (|| {
+            loop {
+                session
+                    .runtime_state
+                    .observe_live_engine(app, audio, &mut hooks)?;
+                match rx.recv_timeout(IDLE_TICK) {
+                    Ok(Ok(OwnedRequestLine::Eof)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        break
                     }
-                    runtime_state.observe_live_engine(app, audio, &mut hooks)?;
+                    Ok(Err(err)) => return Err(err.into()),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Ok(Ok(OwnedRequestLine::Oversized)) => {
+                        failed = true;
+                        let response =
+                            error_response(None, app.revision(), "JSONL request exceeds 64 KiB");
+                        serde_json::to_writer(&mut stdout, &response)?;
+                        writeln!(stdout)?;
+                        stdout.flush()?;
+                    }
+                    Ok(Ok(OwnedRequestLine::Complete(bytes))) => {
+                        if bytes.iter().all(u8::is_ascii_whitespace) {
+                            continue;
+                        }
+                        session
+                            .runtime_state
+                            .observe_live_engine(app, audio, &mut hooks)?;
+                        let mut ctx = HostRequestContext {
+                            audio: Some(&mut *audio),
+                            runtime_state: &mut session.runtime_state,
+                            default_ear_path: default_ear.clone(),
+                            default_eye_path: default_eye.clone(),
+                            live_tap_busy: Some(&tap_busy),
+                            capture_screenshot: None,
+                        };
+                        let (response, req_failed, quit) =
+                            match execute_host_request_bytes(app, &bytes, &mut ctx, &mut hooks) {
+                                HostRequestOutcome::Immediate {
+                                    response,
+                                    failed,
+                                    quit,
+                                    ..
+                                } => (response, failed, quit),
+                                HostRequestOutcome::DeferredLiveListen(job) => {
+                                    let (resp, err) = job.execute();
+                                    (resp, err, false)
+                                }
+                            };
+                        failed |= req_failed;
+                        session.sync_recovery(app);
+                        serde_json::to_writer(&mut stdout, &response)?;
+                        writeln!(stdout)?;
+                        stdout.flush()?;
+                        if quit {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if let Err(err) = loop_res {
+            session.record_error(err);
+        }
+        if failed {
+            session.record_error(anyhow::anyhow!(
+                "one or more JSONL requests failed; successful requests remain applied"
+            ));
+        }
+        return session.shutdown(app, Some(audio));
+    }
+
+    let mut line = Vec::with_capacity(MAX_REQUEST_BYTES);
+    let mut failed = false;
+    let loop_res: Result<()> = (|| {
+        loop {
+            let mut quit = false;
+            let response = match read_request_line(&mut input, &mut line)? {
+                RequestLine::Eof => break,
+                RequestLine::Oversized => {
+                    failed = true;
+                    error_response(None, app.revision(), "JSONL request exceeds 64 KiB")
+                }
+                RequestLine::Complete if line.iter().all(u8::is_ascii_whitespace) => continue,
+                RequestLine::Complete => {
                     let mut ctx = HostRequestContext {
-                        audio: Some(&mut *audio),
-                        runtime_state: &mut runtime_state,
+                        audio: None,
+                        runtime_state: &mut session.runtime_state,
                         default_ear_path: default_ear.clone(),
                         default_eye_path: default_eye.clone(),
                         live_tap_busy: Some(&tap_busy),
                         capture_screenshot: None,
                     };
-                    let (response, req_failed, quit) =
-                        match execute_host_request_bytes(app, &bytes, &mut ctx, &mut hooks) {
+                    let (response, req_failed, req_quit) =
+                        match execute_host_request_bytes(app, &line, &mut ctx, &mut hooks) {
                             HostRequestOutcome::Immediate {
                                 response,
                                 failed,
@@ -151,72 +228,28 @@ pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
                             }
                         };
                     failed |= req_failed;
-                    serde_json::to_writer(&mut stdout, &response)?;
-                    writeln!(stdout)?;
-                    stdout.flush()?;
-                    if quit {
-                        break;
-                    }
+                    quit = req_quit;
+                    response
                 }
+            };
+            serde_json::to_writer(&mut stdout, &response)?;
+            writeln!(stdout)?;
+            stdout.flush()?;
+            if quit {
+                break;
             }
         }
-        let _ = runtime_state.take_recorder.seal_all(app.transport().step);
-        if failed {
-            bail!("one or more JSONL requests failed; successful requests remain applied");
-        }
-        return Ok(());
+        Ok(())
+    })();
+    if let Err(err) = loop_res {
+        session.record_error(err);
     }
-
-    let mut line = Vec::with_capacity(MAX_REQUEST_BYTES);
-    let mut failed = false;
-    loop {
-        let mut quit = false;
-        let response = match read_request_line(&mut input, &mut line)? {
-            RequestLine::Eof => break,
-            RequestLine::Oversized => {
-                failed = true;
-                error_response(None, app.revision(), "JSONL request exceeds 64 KiB")
-            }
-            RequestLine::Complete if line.iter().all(u8::is_ascii_whitespace) => continue,
-            RequestLine::Complete => {
-                let mut ctx = HostRequestContext {
-                    audio: None,
-                    runtime_state: &mut runtime_state,
-                    default_ear_path: default_ear.clone(),
-                    default_eye_path: default_eye.clone(),
-                    live_tap_busy: Some(&tap_busy),
-                    capture_screenshot: None,
-                };
-                let (response, req_failed, req_quit) =
-                    match execute_host_request_bytes(app, &line, &mut ctx, &mut hooks) {
-                        HostRequestOutcome::Immediate {
-                            response,
-                            failed,
-                            quit,
-                            ..
-                        } => (response, failed, quit),
-                        HostRequestOutcome::DeferredLiveListen(job) => {
-                            let (resp, err) = job.execute();
-                            (resp, err, false)
-                        }
-                    };
-                failed |= req_failed;
-                quit = req_quit;
-                response
-            }
-        };
-        serde_json::to_writer(&mut stdout, &response)?;
-        writeln!(stdout)?;
-        stdout.flush()?;
-        if quit {
-            break;
-        }
-    }
-    let _ = runtime_state.take_recorder.seal_all(app.transport().step);
     if failed {
-        bail!("one or more JSONL requests failed; successful requests remain applied");
+        session.record_error(anyhow::anyhow!(
+            "one or more JSONL requests failed; successful requests remain applied"
+        ));
     }
-    Ok(())
+    session.shutdown(app, None)
 }
 
 pub enum RequestLine {

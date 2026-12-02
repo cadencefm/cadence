@@ -2,7 +2,7 @@
 //! audio device reconfiguration, and unified `SculptTarget` normalized writer.
 
 use super::leaf_ops::{resolve_param_spec, write_target_in_project};
-use crate::action::{Action, AppOutcome, HostCommand, ParamValueInput};
+use crate::action::{Action, AppOutcome, AuditionCommand, HostCommand, ParamValueInput};
 use crate::document::CoalesceKey;
 use crate::radial::{CurvePointSculptField, NoteSculptField, SculptTarget, SliceSculptField};
 use crate::score_walk::walk_score;
@@ -55,9 +55,10 @@ pub fn apply_live_and_transport(app: &mut App, action: Action) -> Result<AppOutc
         Action::AuditionNode { node } => {
             if let Some(nid) = node {
                 cadence_core::eval::compile_audition_plan(app.doc.project(), nid)?;
+                out.merge(app.start_audition(AuditionCommand::Node(nid)));
+            } else {
+                out.merge(app.stop_audition());
             }
-            app.transport.audition_node = node;
-            out.commands.push(HostCommand::AuditionNode(node));
         }
         Action::LiveValue { target, norm } => {
             resolve_param_spec(app.doc.project(), target)?;

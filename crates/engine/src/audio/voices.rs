@@ -16,6 +16,18 @@ use std::sync::Arc;
 /// `8` frames @ 44.1/48 kHz, `16` @ 96 kHz, `32` @ 192 kHz).
 const RACK_SVF_CTRL_TARGET_HZ: f64 = 6_000.0;
 
+/// Origin classification for an active voice slot, governing post-mute Cue bus
+/// routing and audition lifetime semantics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoiceOrigin {
+    #[default]
+    Sequencer,
+    LiveHeld,
+    LiveOneShot,
+    Audition,
+    Preview,
+}
+
 /// Unified polyphonic/monophonic Rack voice slot.
 ///
 /// Pre-allocates its `Box<ModularVoice>` once at `Engine::new` and reuses it
@@ -23,6 +35,7 @@ const RACK_SVF_CTRL_TARGET_HZ: f64 = 6_000.0;
 /// zero heap operations and keep debug stacks compact.
 pub(super) struct Voice {
     pub(super) active: bool,
+    pub(super) origin: VoiceOrigin,
     pub(super) track: u8,
     pub(super) track_id: u64,
     pub(super) zone_id: u16,
@@ -72,6 +85,7 @@ impl Voice {
         let sr = sanitize_sample_rate(sample_rate);
         Self {
             active: false,
+            origin: VoiceOrigin::Sequencer,
             track: u8::MAX,
             track_id: 0,
             zone_id: 0,
@@ -113,6 +127,7 @@ impl Voice {
     #[inline]
     pub(super) fn deactivate(&mut self) {
         self.active = false;
+        self.origin = VoiceOrigin::Sequencer;
         self.track = u8::MAX;
         self.track_id = 0;
         self.zone_id = 0;

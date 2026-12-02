@@ -38,6 +38,9 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
     }
 
     if key.is_space() && !app.modals.blocks_space_transport() {
+        if app.audition.is_active() {
+            return app.stop_audition();
+        }
         let next = !app.transport.playing;
         return app.run_or_banner(Action::SetPlay { playing: next });
     }

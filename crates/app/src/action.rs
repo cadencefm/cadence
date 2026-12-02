@@ -3,8 +3,8 @@
 
 use cadence_core::graph::{
     CurvePoint, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, OutPort, ParamId,
-    ParamTarget, PitchSpec, Project, SafeTag, ScaleSpec, SectionDelta, SubgraphPreset, WireId,
-    WirePayload,
+    ParamTarget, PitchSpec, Project, SafeTag, ScaleSpec, SectionDelta, SubgraphPreset,
+    UpdatePolicy, WireId, WirePayload,
 };
 use cadence_core::midi_map::{MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::music::{EndRule, TimeSignature};
@@ -386,12 +386,20 @@ fn default_half() -> f32 {
     0.5
 }
 
+/// Unified last-write-wins audition/preview request executed by the host audio bridge.
+#[derive(Clone, Debug)]
+pub enum AuditionCommand {
+    Stop,
+    Node(NodeId),
+    Sample(SamplePreview),
+    TestTone,
+}
+
 /// Host/engine side-effect command emitted by [`crate::App`] in response to actions or keys.
 #[derive(Clone, Debug)]
 pub enum HostCommand {
     Transport(TransportIntent),
-    AuditionNode(Option<NodeId>),
-    AuditionSample(SamplePreview),
+    Audition(AuditionCommand),
     LiveNoteOn {
         target: NodeId,
         midi_note: u8,
@@ -413,8 +421,14 @@ pub enum HostCommand {
         latency_trim_ms: f32,
     },
     SetCaptureArmed(bool),
-    TriggerTestTone,
+    PromptOpenProject,
     PromptSaveProject,
+    PromptSaveProjectAs,
+    PromptExportWav {
+        stems: bool,
+    },
+    PromptImportExternal,
+    PromptPickFolder,
     Quit,
 }
 
@@ -451,10 +465,20 @@ pub struct AppOutcome {
     pub created_node: Option<NodeId>,
     pub created_wire: Option<WireId>,
     pub created_group: Option<GroupId>,
+    /// True when sample paths/buffers or whole-project loads require rebuilding `SampleBank`.
+    pub samples_changed: bool,
+    /// Present when this outcome mutated strictly a single parameter (`SetParam` / `ResetParam`),
+    /// enabling Tier-0 (`Continuous`) / Tier-1 (`OnTrigger`) fast paths and lightweight take logs.
+    pub mutated_param: Option<(ParamTarget, f32, UpdatePolicy)>,
+    /// Flag set when any non-parameter mutation occurred so `merge` never
+    /// misclassifies a mixed batch as a single-parameter fast path.
+    pub non_param_mutation: bool,
 }
 
 impl AppOutcome {
     pub fn merge(&mut self, other: Self) {
+        let self_had_non_param = self.non_param_mutation;
+        let other_had_non_param = other.non_param_mutation;
         self.revision = other.revision;
         self.dirty = other.dirty;
         self.quit |= other.quit;
@@ -470,6 +494,27 @@ impl AppOutcome {
         }
         if other.created_group.is_some() {
             self.created_group = other.created_group;
+        }
+        self.samples_changed |= other.samples_changed;
+        self.non_param_mutation |= other_had_non_param
+            || other.created_node.is_some()
+            || other.created_wire.is_some()
+            || other.created_group.is_some()
+            || self.samples_changed;
+        if self.non_param_mutation {
+            self.mutated_param = None;
+        } else {
+            match (self.mutated_param, other.mutated_param) {
+                (None, Some(m)) if !self_had_non_param => self.mutated_param = Some(m),
+                (Some((t1, _, _)), Some((t2, n2, p2))) if t1 == t2 && !other_had_non_param => {
+                    self.mutated_param = Some((t2, n2, p2));
+                }
+                (Some(_), Some(_)) => {
+                    self.mutated_param = None;
+                    self.non_param_mutation = true;
+                }
+                _ => {}
+            }
         }
     }
 }

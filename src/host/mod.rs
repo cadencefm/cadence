@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod protocol;
 pub mod recording;
 mod script;
+pub mod session;
 
 pub use bridge::{
     apply_outcome, apply_outcome_with_hooks, project_snapshot_telemetry,
@@ -18,31 +19,35 @@ pub use bridge::{
     OutcomeHooks, TelemetrySnapshot,
 };
 pub use export::{
-    default_demo_project, execute_export_wav, render_graph_stems, render_take_wav,
+    default_demo_project, execute_export_wav, execute_export_wav_with_context, render_graph_stems,
+    render_graph_stems_with_context, render_take_wav, render_take_wav_with_context,
     GraphStemExportSummary,
 };
 #[cfg(feature = "gui")]
-pub use gui::run_gui;
+pub use gui::{run_gui, run_gui_with_session};
 pub use kit_render::{
     render_kit, ExportedVoicePreset, KitRenderOptions, KitRenderSummary, RenderedVoiceSummary,
 };
 pub use protocol::{
-    execute_host_request, execute_host_request_bytes, process_requests, process_requests_with_take,
-    CapturedScreenshot, HostRequest, HostRequestContext, HostRequestOutcome, ListenRequest,
-    LiveListenJob, ScreenshotCapture, ScreenshotRequest,
+    execute_host_request, execute_host_request_bytes, process_requests,
+    process_requests_with_session, process_requests_with_take, CapturedScreenshot, HostRequest,
+    HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob, ScreenshotCapture,
+    ScreenshotRequest,
 };
 pub use recording::{replay_take_into_app, HostRecorder, HostTakeRecorder};
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
+pub use session::{HostOsIo, HostSession};
 
 use anyhow::Result;
 use cadence_app::App;
 use cadence_core::assets::{load_graph_samples_with, SampleIssue, SampleLoadReport};
 use cadence_core::bundle::{load_bundle, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE};
-use cadence_core::eval::{compile_execution_plan_with_live, ExecutionPlan};
+use cadence_core::eval::{compile_execution_plan_with_context, CompileContext, ExecutionPlan};
+use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::graph::{load_project, NodeBody, Project};
 use cadence_core::rack::module_sample_key;
 use cadence_core::runtime::{sort_sample_bank, AudioStreamRequest};
-use cadence_core::sampler::SampleData;
+use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
@@ -70,6 +75,10 @@ impl RecoverySync {
         }
     }
 
+    pub fn session_dir(&self) -> Option<&SessionDir> {
+        self.session.as_ref()
+    }
+
     pub fn sync(&mut self, app: &App) {
         let Some(session) = &self.session else {
             return;
@@ -91,14 +100,26 @@ impl RecoverySync {
         }
     }
 
-    pub fn flush_on_exit(&mut self, app: &App) {
+    /// Force an immediate recovery flush on exit: persists dirty edits unconditionally
+    /// (bypassing the 2-second live throttle) or removes any stale snapshot when clean.
+    pub fn flush_on_exit(&mut self, app: &App) -> Result<()> {
         let Some(session) = &self.session else {
-            return;
+            return Ok(());
         };
-        if !app.dirty() {
+        if app.dirty() {
+            let rev = app.revision();
+            if self.last_revision != Some(rev) || !self.has_written {
+                session.write_recovery(app.project())?;
+                self.last_revision = Some(rev);
+                self.last_write = Instant::now();
+                self.has_written = true;
+            }
+        } else {
             session.clear_recovery();
+            self.last_revision = None;
             self.has_written = false;
         }
+        Ok(())
     }
 }
 
@@ -138,6 +159,20 @@ pub fn build_sample_bank_for_score(
     score: &ScoreWindow,
     plan: Option<&ExecutionPlan>,
 ) -> SampleLoadReport {
+    let mut lib = app
+        .host_io()
+        .discover_samples(&[], app.project_path(), app.config());
+    build_sample_bank_for_score_with_lib(app, score, plan, &mut lib)
+}
+
+/// Build a sorted [`SampleBank`] reusing a caller-cached [`SampleLibrary`] so repeated
+/// compilations avoid redundant filesystem rescans.
+pub fn build_sample_bank_for_score_with_lib(
+    app: &App,
+    score: &ScoreWindow,
+    plan: Option<&ExecutionPlan>,
+    lib: &mut SampleLibrary,
+) -> SampleLoadReport {
     let mut by_path: BTreeMap<String, Arc<SampleData>> = BTreeMap::new();
     for (&nid, sample) in app.sample_buffers() {
         if let Some(NodeBody::Sampler(sm)) = app.project().graph.node(nid).map(|n| &n.body) {
@@ -147,12 +182,9 @@ pub fn build_sample_bank_for_score(
         }
     }
 
-    let mut lib = app
-        .host_io()
-        .discover_samples(&[], app.project_path(), app.config());
     let mut base = load_graph_samples_with(
         app.project(),
-        &mut lib,
+        lib,
         |p| app.host_io().is_file(p),
         |p| app.host_io().canonicalize(p),
         |p, lbl| app.host_io().load_sample_file(p, lbl),
@@ -236,7 +268,19 @@ pub fn build_sample_bank_for_score(
 
 /// Inspect sample readiness across the current `App` project without starting audio.
 pub fn inspect_app_samples(app: &App) -> Result<(ExecutionPlan, SampleLoadReport)> {
-    let plan = compile_execution_plan_with_live(app.project(), Some(app.live_values()), 48_000)?;
+    inspect_app_samples_with_grooves(app, None)
+}
+
+/// Inspect sample readiness using an optional explicit [`FilterGrooveCatalog`].
+pub fn inspect_app_samples_with_grooves(
+    app: &App,
+    grooves: Option<&FilterGrooveCatalog>,
+) -> Result<(ExecutionPlan, SampleLoadReport)> {
+    let ctx = CompileContext {
+        filter_grooves: grooves,
+    };
+    let plan =
+        compile_execution_plan_with_context(app.project(), Some(app.live_values()), 48_000, &ctx)?;
     let report = build_sample_bank_for_plan(app, &plan);
     Ok((plan, report))
 }
@@ -253,18 +297,38 @@ pub fn start_audio_with_config(
     silent: bool,
     request: AudioStreamRequest,
 ) -> Result<(AudioRuntime, Option<String>)> {
+    start_audio_with_config_and_grooves(app, silent, request, None)
+}
+
+/// Start the live audio engine with explicit [`AudioStreamRequest`] and optional
+/// [`FilterGrooveCatalog`] threaded through [`CompileContext`].
+pub fn start_audio_with_config_and_grooves(
+    app: &App,
+    silent: bool,
+    request: AudioStreamRequest,
+    grooves: Option<&FilterGrooveCatalog>,
+) -> Result<(AudioRuntime, Option<String>)> {
+    let ctx = CompileContext {
+        filter_grooves: grooves,
+    };
     let target_sr = request.sample_rate.unwrap_or(48_000);
-    let plan = compile_execution_plan_with_live(app.project(), Some(app.live_values()), target_sr)?;
+    let plan = compile_execution_plan_with_context(
+        app.project(),
+        Some(app.live_values()),
+        target_sr,
+        &ctx,
+    )?;
     let bank = build_sample_bank_for_plan(app, &plan).bank;
 
     match AudioRuntime::start_with_config(plan.score.clone(), bank.clone(), silent, request.clone())
     {
         Ok(mut engine) => {
             if engine.sample_rate() != target_sr {
-                if let Ok(recompiled) = compile_execution_plan_with_live(
+                if let Ok(recompiled) = compile_execution_plan_with_context(
                     app.project(),
                     Some(app.live_values()),
                     engine.sample_rate(),
+                    &ctx,
                 ) {
                     let _ = engine.replace_project(recompiled.score);
                 }

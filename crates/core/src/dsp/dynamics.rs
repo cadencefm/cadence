@@ -10,7 +10,7 @@ use crate::dsp::math::{
     sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate, BypassFader,
     BypassStep, Smoother, LN_100, TAIL_SILENCE_FLOOR_F32,
 };
-use crate::mixer::{CompressorPatch, LimiterPatch};
+use crate::mixer::{CompressorPatch, EffectParam, LimiterPatch};
 
 /// Soft knee width of Cadence's studio `Compressor` (6.0 dB).
 pub const COMPRESSOR_KNEE_DB: f32 = 6.0;
@@ -145,22 +145,38 @@ impl Compressor {
 
     pub fn set_parameters(&mut self, patch: CompressorPatch) {
         let def = CompressorPatch::default();
+        let (thr_lo, thr_hi) = EffectParam::Threshold.range();
+        let (rat_lo, rat_hi) = EffectParam::Ratio.range();
+        let (att_lo, att_hi) = EffectParam::Attack.range();
+        let (rel_lo, rel_hi) = EffectParam::Release.range();
+        let (mk_lo, mk_hi) = EffectParam::Makeup.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
         let threshold_db = sanitize_clamp_f64(
             f64::from(patch.threshold_db),
-            -48.0,
-            0.0,
+            f64::from(thr_lo),
+            f64::from(thr_hi),
             f64::from(def.threshold_db),
         );
-        let ratio = sanitize_clamp_f64(f64::from(patch.ratio), 1.0, 20.0, f64::from(def.ratio));
-        let att_ms = sanitize_clamp_f32(patch.attack_ms, 0.5, 100.0, def.attack_ms);
-        let rel_ms = sanitize_clamp_f32(patch.release_ms, 10.0, 1000.0, def.release_ms);
+        let ratio = sanitize_clamp_f64(
+            f64::from(patch.ratio),
+            f64::from(rat_lo),
+            f64::from(rat_hi),
+            f64::from(def.ratio),
+        );
+        let att_ms = sanitize_clamp_f32(patch.attack_ms, att_lo, att_hi, def.attack_ms);
+        let rel_ms = sanitize_clamp_f32(patch.release_ms, rel_lo, rel_hi, def.release_ms);
         let makeup_db = sanitize_clamp_f64(
             f64::from(patch.makeup_db),
-            -6.0,
-            24.0,
+            f64::from(mk_lo),
+            f64::from(mk_hi),
             f64::from(def.makeup_db),
         );
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let sanitized = CompressorPatch {
             threshold_db: threshold_db as f32,
             ratio: ratio as f32,
@@ -444,20 +460,29 @@ impl Limiter {
 
     pub fn set_parameters(&mut self, patch: LimiterPatch) {
         let def = LimiterPatch::default();
+        let (ceil_lo, ceil_hi) = EffectParam::Ceiling.range();
+        let (drv_lo, drv_hi) = EffectParam::InputDrive.range();
+        let (rel_lo, rel_hi) = EffectParam::Release.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
         let ceil = sanitize_clamp_f64(
             f64::from(patch.ceiling_db),
-            -18.0,
-            -0.1,
+            f64::from(ceil_lo),
+            f64::from(ceil_hi),
             f64::from(def.ceiling_db),
         );
         let drive = sanitize_clamp_f64(
             f64::from(patch.input_drive_db),
-            0.0,
-            24.0,
+            f64::from(drv_lo),
+            f64::from(drv_hi),
             f64::from(def.input_drive_db),
         );
-        let rel_ms = sanitize_clamp_f32(patch.release_ms, 10.0, 1000.0, def.release_ms);
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let rel_ms = sanitize_clamp_f32(patch.release_ms, rel_lo, rel_hi, def.release_ms);
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let sanitized = LimiterPatch {
             ceiling_db: ceil as f32,
             input_drive_db: drive as f32,

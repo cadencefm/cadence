@@ -21,6 +21,7 @@ pub use render::{
 };
 pub use runtime::{AudioDeviceChange, AudioRuntime, AudioTapHandle};
 pub use shared::{AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY};
+pub use voices::VoiceOrigin;
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::mixer::{ChannelRef, MAX_CHANNELS};

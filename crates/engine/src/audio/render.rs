@@ -229,9 +229,13 @@ pub fn render_rack_activity_snapshot(
     let schedule = [(0u64, project)];
     let frames = validate_render_schedule(&schedule, start_step, steps, &samples, sample_rate)?;
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
-    shared.rack_watch_zone_id.store(zone_id, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     shared
+        .ctrl
+        .rack_watch_zone_id
+        .store(zone_id, Ordering::Release);
+    shared
+        .ctrl
         .rack_watch_inst_id
         .store(instrument_id, Ordering::Release);
     let mut engine = Engine::new(project.clone(), samples, sample_rate, Arc::clone(&shared));
@@ -548,7 +552,7 @@ fn render_schedule_validated(
 ) -> Result<RenderReport> {
     let (_, project) = *schedule.first().context("Render needs a score")?;
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(project.clone(), samples, sample_rate, Arc::clone(&shared));
     if start_step > 0 {
         engine.seek_to_step(start_step);

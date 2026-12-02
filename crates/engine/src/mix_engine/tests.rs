@@ -2055,3 +2055,56 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
         "untouched Delay must still emit echoes after sibling replacement (peak={echo_peak})"
     );
 }
+
+#[test]
+fn muted_insert_chain_latches_clipped_on_non_finite_sample() {
+    let mut score = stereo_score();
+    score
+        .mixer
+        .flags
+        .set_channel_muted(ChannelRef::Channel(1), true)
+        .unwrap();
+    let ch = score.mixer.channel_mut(1).unwrap();
+    ch.inserts.push(EffectDevice {
+        id: 701,
+        name: "Drive".into(),
+        bypassed: false,
+        kind: EffectKind::Drive(DrivePatch::default()),
+    });
+
+    let mut mix = MixerEngine::new(&score, RATE);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
+    mix.snap_smoothers();
+
+    // Direct `run_inserts_block` must report `any_non_finite = true` and sanitize output.
+    let mut block = [[f32::NAN, 0.25]; 8];
+    let mut gr_scratch = [0.0_f32; AUDIO_SUB_BLOCK_FRAMES];
+    let inserts = mix.channels[MAX_INSTRUMENTS].inserts;
+    let non_finite = run_inserts_block(
+        inserts,
+        &mut mix.effects,
+        &mut block,
+        1024,
+        0.999,
+        &mut gr_scratch,
+    );
+    assert!(
+        non_finite,
+        "run_inserts_block must report non-finite samples"
+    );
+    assert!(
+        block.iter().all(|f| f[0].is_finite() && f[1].is_finite()),
+        "run_inserts_block must sanitize non-finite frames"
+    );
+
+    // Full muted channel processing with a non-finite source must latch `meter.clipped`.
+    let mut src = [[0.0; 2]; MAX_INSTRUMENTS];
+    src[0] = [f32::NAN, 0.0];
+    let out = mix.process(&src, [0.0; 2], [0.0; 2]);
+    assert!(out[0].is_finite() && out[1].is_finite());
+    let m = meter(&mix, ChannelRef::Channel(1));
+    assert!(
+        m.clipped,
+        "muted channel receiving non-finite sample must latch clipped"
+    );
+}

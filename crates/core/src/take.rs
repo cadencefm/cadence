@@ -92,6 +92,8 @@ impl TakeHeader {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TakeChange {
+    /// Lightweight authored parameter mutation (`SetParam` / `ResetParam`) without full project dump.
+    Param { target: ParamTarget, norm: f32 },
     /// Set or release (`None`) a normalized live parameter override on a node or smart wire.
     LiveValue {
         target: ParamTarget,
@@ -120,6 +122,12 @@ pub enum TakeChange {
 impl TakeChange {
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::Param { norm, .. } => {
+                ensure!(
+                    norm.is_finite() && (0.0..=1.0).contains(norm),
+                    "TakeChange Param {norm} must be finite within 0.0..=1.0"
+                );
+            }
             Self::LiveValue {
                 value: Some(val), ..
             } => {
@@ -207,6 +215,25 @@ impl TakeState {
     pub fn apply(&mut self, change: &TakeChange) -> Result<()> {
         change.validate()?;
         match change {
+            TakeChange::Param { target, norm } => {
+                ensure!(
+                    param_target_exists(&self.project, *target),
+                    "Take Param references missing target {target:?}"
+                );
+                let proj = Arc::make_mut(&mut self.project);
+                let clamped = norm.clamp(0.0, 1.0);
+                let ok = match *target {
+                    ParamTarget::Node { node, param } => proj
+                        .graph
+                        .node_mut(node)
+                        .is_some_and(|n| n.body.write_param_norm(param, clamped)),
+                    ParamTarget::Wire { wire, param } => proj
+                        .graph
+                        .wire_mut(wire)
+                        .is_some_and(|w| w.write_param_norm(param, clamped)),
+                };
+                ensure!(ok, "Take Param failed to write target {target:?}");
+            }
             TakeChange::LiveValue { target, value } => {
                 ensure!(
                     param_target_exists(&self.project, *target),

@@ -21,6 +21,9 @@ use cadence_engine::audio::AudioRuntime;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Maximum number of concurrent `--ctl` Unix socket client handler threads.
+pub const MAX_CTL_CONNECTIONS: usize = 16;
+
 /// Summary of `--ctl` requests serviced during one host poll cycle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CtlPollSummary {
@@ -78,7 +81,7 @@ mod unix_impl {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
         Mutex,
     };
@@ -91,6 +94,14 @@ mod unix_impl {
     /// Upper bound on a single `--ctl` JSON response line (16 MiB — accommodates full
     /// non-compact `ctl state` project snapshots up to `MAX_DOCUMENT_BYTES` without OOM).
     const MAX_CTL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+    struct ActiveConnectionGuard(Arc<AtomicUsize>);
+
+    impl Drop for ActiveConnectionGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 
     struct PendingCtlRequest {
         bytes: Vec<u8>,
@@ -181,15 +192,35 @@ mod unix_impl {
             let shutdown = Arc::new(AtomicBool::new(false));
             let wake: WakeSlot = Arc::new(Mutex::new(None));
             let live_tap_busy = Arc::new(AtomicBool::new(false));
+            let active_conns = Arc::new(AtomicUsize::new(0));
 
             let accept_shutdown = Arc::clone(&shutdown);
             let accept_wake = Arc::clone(&wake);
+            let accept_conns = Arc::clone(&active_conns);
             let accept_thread = thread::Builder::new()
                 .name("cadence-ctl-accept".into())
                 .spawn(move || {
                     while !accept_shutdown.load(Ordering::Acquire) {
                         match listener.accept() {
-                            Ok((stream, _)) => {
+                            Ok((mut stream, _)) => {
+                                let slot_acquired = accept_conns
+                                    .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                                        (cur < MAX_CTL_CONNECTIONS).then_some(cur + 1)
+                                    })
+                                    .is_ok();
+                                if !slot_acquired {
+                                    let _ = stream.set_nonblocking(false);
+                                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                                    let resp = serde_json::json!({
+                                        "ok": false,
+                                        "error": format!(
+                                            "Control socket connection limit reached ({MAX_CTL_CONNECTIONS} active)"
+                                        ),
+                                    });
+                                    let _ = write_json_line(&mut stream, &resp);
+                                    continue;
+                                }
+                                let guard = ActiveConnectionGuard(Arc::clone(&accept_conns));
                                 let conn_tx = tx.clone();
                                 let conn_wake = Arc::clone(&accept_wake);
                                 let conn_shutdown = Arc::clone(&accept_shutdown);
@@ -197,6 +228,7 @@ mod unix_impl {
                                 if let Err(err) = thread::Builder::new()
                                     .name("cadence-ctl-conn".into())
                                     .spawn(move || {
+                                        let _guard = guard;
                                         handle_client_stream(
                                             stream,
                                             conn_tx,
@@ -403,7 +435,8 @@ mod unix_impl {
     }
 
     /// Resolve the Unix control socket path from explicit `--sock`, `--session-dir`,
-    /// `CADENCE_CTL_SOCK`, or live sockets under Cadence's platform sessions directory.
+    /// `CADENCE_CTL_SOCK`, the current workspace's live session socket, or the newest
+    /// live socket under Cadence's platform sessions directory.
     pub fn resolve_ctl_socket(
         explicit_sock: Option<&Path>,
         explicit_session_dir: Option<&Path>,
@@ -418,6 +451,20 @@ mod unix_impl {
             let trimmed = env_sock.trim();
             if !trimmed.is_empty() {
                 return Ok(PathBuf::from(trimmed));
+            }
+        }
+        // Prefer the current workspace's own live session socket when multiple Cadence
+        // instances run concurrently across different directories.
+        if let Ok(cwd) = std::env::current_dir() {
+            let workspace_anchor = cwd.join("cadence-project.json");
+            if let Ok(ws_session) = cadence_core::store::SessionDir::for_project(&workspace_anchor)
+            {
+                let ws_sock = ws_session.ctl_socket_path();
+                if fs::symlink_metadata(&ws_sock).is_ok_and(|m| m.file_type().is_socket())
+                    && UnixStream::connect(&ws_sock).is_ok()
+                {
+                    return Ok(ws_sock);
+                }
             }
         }
         if let Ok(sessions_dir) = cadence_core::store::SessionDir::sessions_dir() {
@@ -597,5 +644,46 @@ mod tests {
             "unexpected oversized response error: {resp_err:#}"
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn ctl_server_enforces_max_concurrent_connections_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("cap-ctl.sock");
+        let server = CtlServer::bind(
+            sock_path.clone(),
+            dir.path().join("ear.wav"),
+            dir.path().join("eye.png"),
+        )
+        .unwrap();
+
+        // Hold MAX_CTL_CONNECTIONS idle sockets open without sending a newline so worker threads
+        // remain active up to the cap.
+        let mut held = Vec::with_capacity(MAX_CTL_CONNECTIONS);
+        for _ in 0..MAX_CTL_CONNECTIONS {
+            held.push(std::os::unix::net::UnixStream::connect(&sock_path).unwrap());
+        }
+        // Wait briefly until the accept loop has registered all active connections.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+
+        // The 17th concurrent connection must be rejected promptly with a structured JSON error.
+        let resp = send_ctl_request(
+            &sock_path,
+            &HostRequest {
+                meters: true,
+                ..HostRequest::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(resp.get("ok").and_then(|v| v.as_bool()), Some(false));
+        assert!(
+            resp.get("error")
+                .and_then(|v| v.as_str())
+                .is_some_and(|msg| msg.contains("connection limit reached")),
+            "expected connection-cap rejection JSON, got {resp}"
+        );
+
+        drop(held);
+        drop(server);
     }
 }

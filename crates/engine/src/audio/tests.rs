@@ -476,14 +476,14 @@ fn live_window_stop_at_halts_engine_and_mono_legato_retargets_single_voice() {
         stop_at: Some(4),
     });
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), 16_000, Arc::clone(&shared));
     // 4 steps at 120 BPM @ 16 kHz = 8000 frames; run 10000 frames.
     for _ in 0..10_000 {
         engine.next_frame();
     }
     assert!(
-        !shared.playing.load(Ordering::Acquire),
+        !shared.ctrl.playing.load(Ordering::Acquire),
         "live_window.stop_at must stop transport cleanly"
     );
     assert_eq!(engine.play_step(), 4);
@@ -976,7 +976,7 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
         (module_sample_key(10, 2, 1), Arc::clone(&sample)),
     ];
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score.clone(), bank, sr, Arc::clone(&shared));
 
     // Render 400 frames -> LayerL (L) and LayerR (R) ring together and LayerR (+6 dB) is ~2x LayerL.
@@ -1060,16 +1060,16 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     p.end = EndRule::Stop;
     let score = p.compile().unwrap();
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     // 16 steps * 2000 frames = 32000 frames -> stops right at frame 32000.
     for _ in 0..32_005 {
         engine.next_frame();
     }
-    assert!(!shared.playing.load(Ordering::Acquire));
+    assert!(!shared.ctrl.playing.load(Ordering::Acquire));
     assert_eq!(engine.play_step(), 0);
     // Resume playing -> step 0 fires on the first resumed frame.
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     engine.next_frame();
     assert_eq!(
         engine.play_step(),
@@ -1099,7 +1099,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     s_order.step_ranges[0] = (0, 1);
     s_order.step_ranges[1] = (1, 2);
     let sh2 = Shared::new_arc();
-    sh2.playing.store(true, Ordering::Release);
+    sh2.ctrl.playing.store(true, Ordering::Release);
     let mut eng2 = Engine::new(s_order, Vec::new(), sr, Arc::clone(&sh2));
     // Step 0 at frame 0 queues offset=0.9999 for frame 1999; step 1 downbeat fires at frame 2000.
     for _ in 0..2002 {
@@ -1666,7 +1666,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     ];
     score.validate().unwrap();
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let key = module_sample_key(1, 1, 1);
     let bank = vec![(key, synthetic_sample(24_000, 24_000, 220.0))];
     let mut engine = Engine::new(score, bank, 24_000, shared);
@@ -1784,7 +1784,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
     let score = p.compile().unwrap();
 
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     let mut watchdog = CallbackWatchdog::new();
     let mut buf = vec![0.0_f32; frames * channels];
@@ -1884,7 +1884,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
     assert!(!tripped.failed);
     assert_eq!(tripped.error_code, AudioErrorCode::OverloadCircuitBreaker);
     assert_eq!(tripped.xrun_count, 9);
-    assert!(!shared.playing.load(Ordering::Acquire));
+    assert!(!shared.ctrl.playing.load(Ordering::Acquire));
     assert!(
         engine.voices().iter().all(|v| !v.active),
         "overload silence_in_place must clear all active voices"
@@ -1925,7 +1925,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
     assert_eq!(resumed.status, AudioStreamStatus::Running);
     assert!(!resumed.overloaded);
     assert_eq!(resumed.error_code, AudioErrorCode::None);
-    assert!(shared.playing.load(Ordering::Acquire));
+    assert!(shared.ctrl.playing.load(Ordering::Acquire));
     assert!(
         resumed_peak > 0.05,
         "resumed playback after overload must be audible: {resumed_peak}"
@@ -1960,7 +1960,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
     assert_eq!(after_reset.status, AudioStreamStatus::Running);
     assert!(!after_reset.overloaded);
     assert_eq!(after_reset.error_code, AudioErrorCode::None);
-    assert!(!shared.playing.load(Ordering::Acquire));
+    assert!(!shared.ctrl.playing.load(Ordering::Acquire));
 
     // A single >4x stall while stopped and completely silent must NOT false-trip (sleep/wake safety).
     for _ in 0..2 {
@@ -2000,7 +2000,7 @@ fn render_output_slice_handles_odd_block_sizes_mono_downmix_and_multichannel_zer
 
     // 1. Variable & odd block sizes (32, 64, 137, 512, 2048) stay finite and track buffer_frames.
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
     let mut watchdog = CallbackWatchdog::new();
     let mut total_energy = 0.0_f64;
@@ -2046,7 +2046,7 @@ fn render_output_slice_handles_odd_block_sizes_mono_downmix_and_multichannel_zer
     // 2. Mono downmix (1 ch) equals exact (L + R) * 0.5 of stereo render; 8 ch zero-pads channels 2..8.
     let make_pair = |score: ScoreWindow| {
         let sh = Shared::new_arc();
-        sh.playing.store(true, Ordering::Release);
+        sh.ctrl.playing.store(true, Ordering::Release);
         let eng = Engine::new(score, Vec::new(), sr, Arc::clone(&sh));
         (sh, eng, CallbackWatchdog::new())
     };
@@ -2220,7 +2220,7 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
         let decoy = synthetic_sample(256, 48_000, 110.0);
         let bank = vec![(999_999, decoy), (key, sample)];
         let shared = Shared::new_arc();
-        shared.playing.store(true, Ordering::Release);
+        shared.ctrl.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(score.clone(), bank, sr, Arc::clone(&shared));
 
         let mut peak = 0.0_f32;
@@ -2321,7 +2321,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
         );
     }
     assert!(!shared.push_event_for_id(packed_audition, inst_id));
-    assert_eq!(shared.event_overflows.load(Ordering::Relaxed), 1);
+    assert_eq!(shared.out.event_overflows.load(Ordering::Relaxed), 1);
 
     // 2. When mailboxes are saturated, `live_note_off_instrument` triggers `release_all_requested`
     // fallback so a live Jam voice can NEVER stay permanently stuck.
@@ -2383,7 +2383,7 @@ fn audio_tap_handle_overflow_tracks_dropped_frames_and_recovers() {
         .compile()
         .unwrap();
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), 48_000, Arc::clone(&shared));
     let tap = AudioTapHandle::from_shared(Arc::clone(&shared));
     tap.start();
@@ -2392,7 +2392,10 @@ fn audio_tap_handle_overflow_tracks_dropped_frames_and_recovers() {
     // Pre-advance the tap write cursor near capacity so we exercise real `next_frame`
     // publishing across the overflow boundary without synthesizing 262k redundant frames.
     let prefill = AUDIO_TAP_CAPACITY - 16;
-    shared.tap_write.store(prefill as u64, Ordering::Release);
+    shared
+        .spsc
+        .tap_write
+        .store(prefill as u64, Ordering::Release);
     for _ in 0..(16 + extra_dropped) {
         let _ = engine.next_frame();
     }
@@ -2647,9 +2650,11 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
 
     // 1. Stereo routing + non-finite sanitization + peak/hold/clip metering.
     shared
+        .ctrl
         .input_mode
         .store(AudioInputMode::Stereo.to_u8(), Ordering::Release);
     shared
+        .ctrl
         .capture_phase
         .store(CapturePhase::Recording as u8, Ordering::Release);
     let stereo_in: Vec<f32> = vec![0.25, -0.5, f32::NAN, 0.75, 1.0, -0.1, f32::INFINITY, 0.4];
@@ -2667,17 +2672,17 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
 
     // Verify captured stereo frames match sanitized input exactly.
     let mut drained = Vec::new();
-    let read = shared.capture_read.load(Ordering::Relaxed);
-    let write = shared.capture_write.load(Ordering::Acquire);
+    let read = shared.spsc.capture_read.load(Ordering::Relaxed);
+    let write = shared.spsc.capture_write.load(Ordering::Acquire);
     assert_eq!(write.wrapping_sub(read), 4);
     for i in 0..4 {
         let slot = ((read + i) as usize) & crate::audio::shared::AUDIO_CAPTURE_MASK;
         drained.push([
-            f32::from_bits(shared.capture_ring[slot][0].load(Ordering::Relaxed)),
-            f32::from_bits(shared.capture_ring[slot][1].load(Ordering::Relaxed)),
+            f32::from_bits(shared.ctrl.capture_ring[slot][0].load(Ordering::Relaxed)),
+            f32::from_bits(shared.ctrl.capture_ring[slot][1].load(Ordering::Relaxed)),
         ]);
     }
-    shared.capture_read.store(write, Ordering::Release);
+    shared.spsc.capture_read.store(write, Ordering::Release);
     assert_eq!(
         drained,
         vec![[0.25, -0.5], [0.0, 0.75], [1.0, -0.1], [0.0, 0.4]]
@@ -2685,42 +2690,44 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
 
     // 2. MonoLeft and MonoRight duplicate the chosen channel onto both L and R.
     shared
+        .ctrl
         .input_mode
         .store(AudioInputMode::MonoLeft.to_u8(), Ordering::Release);
     let interleaved = vec![0.3_f32, -0.8_f32, 0.6, -0.2];
     process_input_slice(&mut state, &shared, &interleaved, 2, 48_000);
-    let r = shared.capture_read.load(Ordering::Relaxed);
-    let w = shared.capture_write.load(Ordering::Acquire);
+    let r = shared.spsc.capture_read.load(Ordering::Relaxed);
+    let w = shared.spsc.capture_write.load(Ordering::Acquire);
     assert_eq!(w.wrapping_sub(r), 2);
     let slot0 = (r as usize) & crate::audio::shared::AUDIO_CAPTURE_MASK;
     assert_eq!(
         [
-            f32::from_bits(shared.capture_ring[slot0][0].load(Ordering::Relaxed)),
-            f32::from_bits(shared.capture_ring[slot0][1].load(Ordering::Relaxed)),
+            f32::from_bits(shared.ctrl.capture_ring[slot0][0].load(Ordering::Relaxed)),
+            f32::from_bits(shared.ctrl.capture_ring[slot0][1].load(Ordering::Relaxed)),
         ],
         [0.3, 0.3]
     );
-    shared.capture_read.store(w, Ordering::Release);
+    shared.spsc.capture_read.store(w, Ordering::Release);
 
     shared
+        .ctrl
         .input_mode
         .store(AudioInputMode::MonoRight.to_u8(), Ordering::Release);
     process_input_slice(&mut state, &shared, &interleaved, 2, 48_000);
-    let r = shared.capture_read.load(Ordering::Relaxed);
-    let w = shared.capture_write.load(Ordering::Acquire);
+    let r = shared.spsc.capture_read.load(Ordering::Relaxed);
+    let w = shared.spsc.capture_write.load(Ordering::Acquire);
     let slot0 = (r as usize) & crate::audio::shared::AUDIO_CAPTURE_MASK;
     assert_eq!(
         [
-            f32::from_bits(shared.capture_ring[slot0][0].load(Ordering::Relaxed)),
-            f32::from_bits(shared.capture_ring[slot0][1].load(Ordering::Relaxed)),
+            f32::from_bits(shared.ctrl.capture_ring[slot0][0].load(Ordering::Relaxed)),
+            f32::from_bits(shared.ctrl.capture_ring[slot0][1].load(Ordering::Relaxed)),
         ],
         [-0.8, -0.8]
     );
-    shared.capture_read.store(w, Ordering::Release);
+    shared.spsc.capture_read.store(w, Ordering::Release);
 
     // 3. Clearing input meters resets clip latch and peak holds on next callback.
-    shared.input_clear_meters.store(true, Ordering::Release);
-    shared.input_clipped.store(false, Ordering::Relaxed);
+    shared.inp.input_clear_meters.store(true, Ordering::Release);
+    shared.inp.input_clipped.store(false, Ordering::Relaxed);
     let quiet = vec![0.05_f32, 0.05_f32];
     process_input_slice(&mut state, &shared, &quiet, 2, 48_000);
     let cleared = shared.read_input_telemetry();
@@ -2728,14 +2735,14 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
     assert!(cleared.peak_hold[0] < 0.1);
 
     // 4. Overflowing the capture ring without draining increments dropped counter instead of panicking.
-    let head = shared.capture_write.load(Ordering::Acquire);
-    shared.capture_read.store(
+    let head = shared.spsc.capture_write.load(Ordering::Acquire);
+    shared.spsc.capture_read.store(
         head.wrapping_sub(AUDIO_CAPTURE_CAPACITY as u64 - 2),
         Ordering::Release,
     );
     let burst = vec![0.1_f32; 16]; // 8 stereo frames -> 2 fit, 6 dropped
     process_input_slice(&mut state, &shared, &burst, 2, 48_000);
-    assert_eq!(shared.capture_dropped.load(Ordering::Relaxed), 6);
+    assert_eq!(shared.spsc.capture_dropped.load(Ordering::Relaxed), 6);
 
     // 5. Sustained bit-for-bit 0.0 audio triggers `digital_silence` after 0.25 s across sample
     //    rates and callback sizes, and a single non-zero sample clears it immediately.
@@ -2767,6 +2774,7 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
             "sr={sr} block={block_frames}: must flag digital_silence once >= 0.25 s of zeros arrive"
         );
         shared
+            .ctrl
             .input_mode
             .store(AudioInputMode::Stereo.to_u8(), Ordering::Release);
         let noise_floor = vec![1e-5_f32, 0.0];
@@ -2814,6 +2822,7 @@ fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
 
     // 1. InputMonitorMode::Off keeps monitoring silent.
     shared
+        .ctrl
         .input_monitor_mode
         .store(InputMonitorMode::Off.to_u8(), Ordering::Release);
     let tone_44k: Vec<f32> = (0..1024)
@@ -2830,15 +2839,18 @@ fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
 
     // 2. InputMonitorMode::Auto stays silent while Idle, activates when Armed/Recording.
     shared
+        .ctrl
         .input_monitor_mode
         .store(InputMonitorMode::Auto.to_u8(), Ordering::Release);
     shared
+        .ctrl
         .capture_phase
         .store(CapturePhase::Idle as u8, Ordering::Release);
     process_input_slice(&mut in_state, &shared, &tone_44k[..128], 2, 44_100);
     assert!(!shared.read_input_telemetry().monitoring);
 
     shared
+        .ctrl
         .capture_phase
         .store(CapturePhase::Armed as u8, Ordering::Release);
     process_input_slice(&mut in_state, &shared, &tone_44k, 2, 44_100);
@@ -2859,6 +2871,7 @@ fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
     // 3. Clock-drift guard trims excess buffered monitor frames when depth exceeds high-water mark,
     //    preserving at least one input callback buffer (`target_depth`) to prevent immediate underrun.
     shared
+        .ctrl
         .input_monitor_mode
         .store(InputMonitorMode::On.to_u8(), Ordering::Release);
     for _ in 0..4 {
@@ -2866,15 +2879,17 @@ fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
     }
     let (high_water, target_depth) = crate::audio::input::monitor_watermarks(44_100.0, 1024);
     let queued_before = shared
+        .spsc
         .monitor_write
         .load(Ordering::Acquire)
-        .wrapping_sub(shared.monitor_read.load(Ordering::Relaxed));
+        .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed));
     assert!(queued_before > high_water);
     let _ = drain.next_frame(&shared, 48_000.0);
     let queued_after = shared
+        .spsc
         .monitor_write
         .load(Ordering::Acquire)
-        .wrapping_sub(shared.monitor_read.load(Ordering::Relaxed));
+        .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed));
     assert!(
         queued_after <= target_depth && queued_after + 4 >= target_depth,
         "drift guard must trim excess monitor latency back to target depth ({target_depth}): got {queued_after}"
@@ -2882,6 +2897,7 @@ fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
 
     // 4. Switching monitoring Off ramps smoothly down to zero (no instant click).
     shared
+        .ctrl
         .input_monitor_mode
         .store(InputMonitorMode::Off.to_u8(), Ordering::Release);
     shared.refresh_monitoring_active();
@@ -2923,6 +2939,7 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
     ] {
         let shared = Shared::new_arc();
         shared
+            .ctrl
             .input_monitor_mode
             .store(InputMonitorMode::On.to_u8(), Ordering::Release);
         let mut in_state = InputMeterState::new(sr);
@@ -2948,9 +2965,9 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
         // Push 2 callbacks of jitter (2 * buf_frames <= high_water): must NOT trim or drop frames.
         process_input_slice(&mut in_state, &shared, &chunk, 2, sr);
         process_input_slice(&mut in_state, &shared, &chunk, 2, sr);
-        let write_before = shared.monitor_write.load(Ordering::Acquire);
+        let write_before = shared.spsc.monitor_write.load(Ordering::Acquire);
         let _ = drain.next_frame(&shared, f64::from(sr));
-        let queued = write_before.wrapping_sub(shared.monitor_read.load(Ordering::Relaxed));
+        let queued = write_before.wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed));
         assert!(
             queued >= (buf_frames * 2 - 4) as u64,
             "sr={sr} buf={buf_frames}: normal 2-buffer jitter falsely triggered drift trim (queued={queued})"
@@ -2958,9 +2975,10 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
 
         // Overflow past high_water -> drift guard trims cleanly to target_depth and sustains one full callback.
         while shared
+            .spsc
             .monitor_write
             .load(Ordering::Acquire)
-            .wrapping_sub(shared.monitor_read.load(Ordering::Relaxed))
+            .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed))
             <= high_water
         {
             process_input_slice(&mut in_state, &shared, &chunk, 2, sr);
@@ -2987,9 +3005,11 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
     ] {
         let shared = Shared::new_arc();
         shared
+            .out
             .buffer_frames
             .store(out_buf as u32, Ordering::Release);
         shared
+            .ctrl
             .input_monitor_mode
             .store(InputMonitorMode::On.to_u8(), Ordering::Release);
         let mut in_state = InputMeterState::new(in_sr);
@@ -3008,9 +3028,10 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
             })
             .collect();
         while shared
+            .spsc
             .monitor_write
             .load(Ordering::Acquire)
-            .wrapping_sub(shared.monitor_read.load(Ordering::Relaxed))
+            .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed))
             <= high_water
         {
             process_input_slice(&mut in_state, &shared, &chunk, 2, in_sr);
@@ -3043,7 +3064,7 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
         .compile()
         .unwrap();
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     let mut in_state = InputMeterState::new(sr);
 
@@ -3055,21 +3076,27 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
         tail_frames: 64,
     };
     shared
+        .ctrl
         .capture_quantized
         .store(spec.quantized, Ordering::Relaxed);
     shared
+        .ctrl
         .capture_punch_in_step
         .store(spec.punch_in_step, Ordering::Release);
     shared
+        .ctrl
         .capture_has_punch_out
         .store(spec.punch_out_step.is_some(), Ordering::Release);
     shared
+        .ctrl
         .capture_punch_out_step
         .store(spec.punch_out_step.unwrap_or(0), Ordering::Release);
     shared
+        .ctrl
         .capture_tail_frames
         .store(spec.tail_frames, Ordering::Release);
     shared
+        .ctrl
         .capture_phase
         .store(CapturePhase::Armed as u8, Ordering::Release);
 
@@ -3244,7 +3271,7 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
             p.lanes[0].length_steps = 16;
             let score = p.compile().unwrap();
             let shared = Shared::new_arc();
-            shared.playing.store(true, Ordering::Release);
+            shared.ctrl.playing.store(true, Ordering::Release);
             let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
             let warmup = (sr as usize) / 50; // 20 ms (well inside 125 ms step gate)
             let measure = (sr as usize) / 20; // 50 ms
@@ -3305,7 +3332,7 @@ fn mono_portamento_glides_across_detached_rests_after_voice_retirement_and_clear
     let n2 = note(8, 8).with_gate(0.75); // +1 octave above degree 1
     let score = rack_project(16, vec![n1, n2], rack).compile().unwrap();
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
 
     // Frame 0 triggers step 0 (very first note after init): must start cleanly at target pitch.
@@ -3447,7 +3474,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
     amp_env_mut(&mut rack).sustain = 1.0;
     let score_192 = rack_project(16, all_notes(16, 1), rack).compile().unwrap();
     let shared_192 = Shared::new_arc();
-    shared_192.playing.store(true, Ordering::Release);
+    shared_192.ctrl.playing.store(true, Ordering::Release);
     let mut eng_192 = Engine::new(
         score_192.clone(),
         Vec::new(),
@@ -3490,7 +3517,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
 
     // Verify 192 kHz large-block overload fade uses SR-scaled ~512-frame Hann ramp with zero heap ops.
     let shared_fade = Shared::new_arc();
-    shared_fade.playing.store(true, Ordering::Release);
+    shared_fade.ctrl.playing.store(true, Ordering::Release);
     let mut eng_fade = Engine::new(score_192, Vec::new(), 192_000, Arc::clone(&shared_fade));
     let mut wd_fade = CallbackWatchdog::new();
     let fade_frames = overload_fade_frames(192_000);
@@ -3541,7 +3568,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
         let mut p = rack_project(16, Vec::new(), RackPatch::default_synth());
         let dry_score = p.compile().unwrap();
         let sh = Shared::new_arc();
-        sh.buffer_frames.store(512, Ordering::Release);
+        sh.out.buffer_frames.store(512, Ordering::Release);
         let mut eng = Engine::new(dry_score, Vec::new(), sr, Arc::clone(&sh));
         assert_eq!(sh.read_health().pdc_latency_frames, 0, "sr={sr}");
 
@@ -3590,18 +3617,18 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
             expected_svf_mask,
             "sr={sr}: rack_svf_mask mismatch"
         );
-        let gen_start = sh.mixer_meter_generation.load(Ordering::Acquire);
+        let gen_start = sh.out.mixer_meter_generation.load(Ordering::Acquire);
         for _ in 0..(expected_meter_stride - 1) {
             let _ = eng.next_frame();
         }
         assert_eq!(
-            sh.mixer_meter_generation.load(Ordering::Acquire),
+            sh.out.mixer_meter_generation.load(Ordering::Acquire),
             gen_start,
             "sr={sr}: meter must not publish before stride {expected_meter_stride}"
         );
         let _ = eng.next_frame();
         assert_eq!(
-            sh.mixer_meter_generation.load(Ordering::Acquire),
+            sh.out.mixer_meter_generation.load(Ordering::Acquire),
             gen_start + 2,
             "sr={sr}: meter must publish on exact stride {expected_meter_stride}"
         );
@@ -3625,9 +3652,11 @@ fn mono_dac_downmix_sums_before_clamping_and_master_meters_live_monitor() {
     let make_monitored_engine = || {
         let shared = Shared::new_arc();
         shared
+            .ctrl
             .input_mode
             .store(AudioInputMode::Stereo.to_u8(), Ordering::Release);
         shared
+            .ctrl
             .input_monitor_mode
             .store(InputMonitorMode::On.to_u8(), Ordering::Release);
         let engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
@@ -3678,6 +3707,7 @@ fn mono_dac_downmix_sums_before_clamping_and_master_meters_live_monitor() {
     }
 
     let master_meter = sh_mo
+        .ctrl
         .mixer_meters
         .iter()
         .filter_map(SharedChannelMeter::read)
@@ -3827,6 +3857,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
     pool.trigger_on_track(
         &ctx,
         &TriggerRequest {
+            origin: super::voices::VoiceOrigin::Sequencer,
             inst_index: 0,
             live_key: None,
             midi: 60,
@@ -3861,6 +3892,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         pool.trigger_on_track(
             &ctx,
             &TriggerRequest {
+                origin: super::voices::VoiceOrigin::Sequencer,
                 inst_index: 1,
                 live_key: None,
                 midi: 60,
@@ -3919,6 +3951,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
     pool.trigger_on_track(
         &ctx,
         &TriggerRequest {
+            origin: super::voices::VoiceOrigin::Sequencer,
             inst_index: 0,
             live_key: None,
             midi: 60,
@@ -3940,6 +3973,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         pool.trigger_on_track(
             &ctx,
             &TriggerRequest {
+                origin: super::voices::VoiceOrigin::Sequencer,
                 inst_index: 1,
                 live_key: None,
                 midi: 60,
@@ -3982,7 +4016,7 @@ fn kitchen_sink_render_block_matches_next_frame_bit_exact_and_is_zero_alloc() {
     let mut reference = vec![[0.0_f32; 2]; total_frames];
     {
         let shared = Shared::new_arc();
-        shared.playing.store(true, Ordering::Release);
+        shared.ctrl.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(fx.score.clone(), fx.samples.clone(), sr, shared);
         crate::mix_engine::tests::assert_no_heap_operations(|| {
             for dst in &mut reference {
@@ -4002,7 +4036,7 @@ fn kitchen_sink_render_block_matches_next_frame_bit_exact_and_is_zero_alloc() {
 
     for &block_size in &[1usize, 7, 31, 64, 128, 256, 512] {
         let shared = Shared::new_arc();
-        shared.playing.store(true, Ordering::Release);
+        shared.ctrl.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(fx.score.clone(), fx.samples.clone(), sr, shared);
         let mut rendered = vec![[0.0_f32; 2]; total_frames];
         crate::mix_engine::tests::assert_no_heap_operations(|| {
@@ -4032,7 +4066,7 @@ fn kitchen_sink_sleeping_matches_always_awake_across_audio_meters_and_gr() {
 
     let run_engine = |disable_sleep: bool| {
         let shared = Shared::new_arc();
-        shared.playing.store(true, Ordering::Release);
+        shared.ctrl.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(fx.score.clone(), fx.samples.clone(), sr, shared);
         engine.set_disable_sleep(disable_sleep);
 
@@ -4317,16 +4351,16 @@ fn reconfigure_preserves_transport_step_inside_live_window_and_resumes_audible_p
 
     // Simulate a 48 kHz -> 44.1 kHz output device switch while paused at `paused_step`.
     let shared = Shared::new_arc();
-    shared.sample_rate.store(48_000, Ordering::Release);
-    shared.next_step.store(paused_step, Ordering::Release);
-    let preserved = shared.next_step.load(Ordering::Acquire);
+    shared.ctrl.sample_rate.store(48_000, Ordering::Release);
+    shared.out.next_step.store(paused_step, Ordering::Release);
+    let preserved = shared.out.next_step.load(Ordering::Acquire);
     let start_step = resolve_reconfigure_start_step(&live_score, preserved);
     assert_eq!(start_step, paused_step);
 
     shared.reset_for_reconfigure(start_step);
-    assert_eq!(shared.next_step.load(Ordering::Acquire), paused_step);
+    assert_eq!(shared.out.next_step.load(Ordering::Acquire), paused_step);
     assert_eq!(
-        unpack_step_position(shared.step_position.load(Ordering::Acquire)),
+        unpack_step_position(shared.out.step_position.load(Ordering::Acquire)),
         (paused_step, 0.0)
     );
 
@@ -4405,9 +4439,15 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
 
     let sr = 48_000u32;
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
-    shared.rack_watch_zone_id.store(zone_id, Ordering::Release);
-    shared.rack_watch_inst_id.store(inst_id, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
+    shared
+        .ctrl
+        .rack_watch_zone_id
+        .store(zone_id, Ordering::Release);
+    shared
+        .ctrl
+        .rack_watch_inst_id
+        .store(inst_id, Ordering::Release);
     let mut engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
 
     // Render 24 blocks (~32 ms) strictly with zero heap operations while telemetry is active.
@@ -4436,12 +4476,12 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     );
 
     // Also verify Shared seqlock publication & reading matches.
-    let published = shared.rack_activity.read();
+    let published = shared.ctrl.rack_activity.read();
     assert!(published.is_for(inst_id, zone_id));
     assert!(published.module_count > 0);
 
     // Pause and release voices: peaks must decay smoothly toward zero without allocations.
-    shared.playing.store(false, Ordering::Release);
+    shared.ctrl.playing.store(false, Ordering::Release);
     engine.voice_pool_release_all_for_test();
     for _ in 0..800 {
         crate::mix_engine::tests::assert_no_heap_operations(|| {
@@ -4458,12 +4498,12 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     );
 
     // Clearing watch target stops telemetry cleanly.
-    shared.rack_watch_inst_id.store(0, Ordering::Release);
+    shared.ctrl.rack_watch_inst_id.store(0, Ordering::Release);
     for _ in 0..8 {
         engine.render_block(&mut buf);
     }
     assert!(!engine.rack_activity_snapshot().is_active());
-    assert!(!shared.rack_activity.read().is_active());
+    assert!(!shared.ctrl.rack_activity.read().is_active());
 
     // Offline render helper produces authentic live telemetry for the same zone.
     let offline = render_rack_activity_snapshot(&score, Vec::new(), sr, 0, 2, inst_id, zone_id)
@@ -4515,13 +4555,13 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     //    prolonged gated rest (>200 ms) while the channel meter hold stays active.
     let sr = 48_000u32;
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
 
     let read_chronological_track = |track_idx: usize| -> Vec<f32> {
-        let end = shared.track_wave_write.load(Ordering::Acquire);
+        let end = shared.out.track_wave_write.load(Ordering::Acquire);
         let mut out = vec![0.0_f32; crate::audio::shared::WAVE_SAMPLES];
-        Shared::read_wave_ring(&shared.track_waveform[track_idx], end, &mut out);
+        Shared::read_wave_ring(&shared.ctrl.track_waveform[track_idx], end, &mut out);
         out
     };
 
@@ -4532,9 +4572,9 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
             engine.render_block(&mut buf);
         });
     }
-    assert_eq!(shared.track_count.load(Ordering::Acquire), 2);
-    assert_eq!(shared.track_ids[0].load(Ordering::Relaxed), bass_id);
-    assert_eq!(shared.track_ids[1].load(Ordering::Relaxed), idle_id);
+    assert_eq!(shared.out.track_count.load(Ordering::Acquire), 2);
+    assert_eq!(shared.ctrl.track_ids[0].load(Ordering::Relaxed), bass_id);
+    assert_eq!(shared.ctrl.track_ids[1].load(Ordering::Relaxed), idle_id);
     let active_bass = read_chronological_track(0);
     let active_idle = read_chronological_track(1);
     let bass_peak = active_bass.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
@@ -4616,6 +4656,7 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
         rest_bass.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()))
     );
     let ch_meter = shared
+        .ctrl
         .mixer_meters
         .iter()
         .filter_map(crate::audio::shared::SharedChannelMeter::read)
@@ -4770,7 +4811,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
     let delay_score = delay_proj.compile().unwrap();
 
     let shared_delay = Shared::new_arc();
-    shared_delay.playing.store(true, Ordering::Release);
+    shared_delay.ctrl.playing.store(true, Ordering::Release);
     let mut delay_engine = Engine::new(delay_score, Vec::new(), sr, Arc::clone(&shared_delay));
     let mut delay_out = vec![[0.0_f32; 2]; 57_600];
     let mut bpm_at_bar1 = 0.0_f64;
@@ -4781,10 +4822,12 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             let chunk = (delay_out.len() - pos).min(64);
             delay_engine.render_block(&mut delay_out[pos..pos + chunk]);
             if pos == 1_024 {
-                bpm_at_bar1 = f64::from_bits(shared_delay.active_bpm_bits.load(Ordering::Acquire));
+                bpm_at_bar1 =
+                    f64::from_bits(shared_delay.out.active_bpm_bits.load(Ordering::Acquire));
             }
             if pos == 33_024 {
-                bpm_at_bar2 = f64::from_bits(shared_delay.active_bpm_bits.load(Ordering::Acquire));
+                bpm_at_bar2 =
+                    f64::from_bits(shared_delay.out.active_bpm_bits.load(Ordering::Acquire));
             }
             pos += chunk;
         }
@@ -4885,7 +4928,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
     let lfo_score = lfo_proj.compile().unwrap();
 
     let shared_lfo = Shared::new_arc();
-    shared_lfo.playing.store(true, Ordering::Release);
+    shared_lfo.ctrl.playing.store(true, Ordering::Release);
     let mut lfo_engine = Engine::new(lfo_score, Vec::new(), sr, Arc::clone(&shared_lfo));
     let mut lfo_out = vec![[0.0_f32; 2]; 57_600];
     crate::mix_engine::tests::assert_no_heap_operations(|| {
@@ -5064,7 +5107,7 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
         .any(|e| e.inst_idx == 0 && e.lane_id == Some(1) && (e.offset - 0.5).abs() < 1e-4));
 
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
+    shared.ctrl.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     let mut out = vec![[0.0_f32; 2]; 32_000];
     crate::mix_engine::tests::assert_no_heap_operations(|| {
@@ -5121,4 +5164,147 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
         after_sub < steady * 0.35,
         "sub-step KickLane hit at step 14.5 must duck Pad: after={after_sub}, steady={steady}"
     );
+}
+
+#[test]
+fn audition_routes_post_mute_cue_bus_with_dry_scope_while_live_one_shot_respects_mute() {
+    let sr = 16_000;
+    let mut p = TestProject::empty();
+    p.bpm = 120.0;
+    p.bars = 1;
+    p.mixer.master.strip.gain = 1.0;
+    let ch = Channel::new(1, ChannelKind::Audio, "MutedLead");
+    p.mixer.channels.push(ch);
+    p.mixer
+        .flags
+        .set_channel_muted(ChannelRef::Channel(1), true)
+        .unwrap();
+    let mut rack = RackPatch::default_synth();
+    for m in &mut rack.zones[0].modules {
+        if let ModuleKind::Env(env) = &mut m.kind {
+            env.attack_ms = 1.0;
+            env.decay_ms = 200.0;
+            env.sustain = 0.8;
+            env.release_ms = 50.0;
+        }
+    }
+    p.instruments.push(TestInstrument {
+        id: 1,
+        name: "Lead".into(),
+        rack,
+        channel: 1,
+    });
+    let score = p.compile().unwrap();
+    let pack = |tag: u64, midi: u8| -> u64 { tag | ((midi as u64) << 11) | (65_535u64 << 18) };
+
+    // 1. LiveOneShot (`tag = 7`) on muted channel stays silent on Master output.
+    let shared_one_shot = Shared::new_arc();
+    let mut engine_one_shot =
+        Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared_one_shot));
+    shared_one_shot.push_event_for_id(pack(7, 69), 1);
+    engine_one_shot.poll_controls();
+    let mut out = vec![[0.0_f32; 2]; 1024];
+    for chunk in out.chunks_mut(64) {
+        engine_one_shot.render_block(chunk);
+    }
+    let one_shot_peak = out
+        .iter()
+        .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()));
+    assert!(
+        one_shot_peak < 1e-5,
+        "LiveOneShot (tag=7) must respect channel mute and NOT route onto Cue bus: peak={one_shot_peak}"
+    );
+
+    // 2. Audition (`tag = 1`) on the same muted channel IS audible via post-mute Cue bus
+    //    AND populates dry `track_waveform` scope!
+    let shared_aud = Shared::new_arc();
+    let mut engine_aud = Engine::new(score, Vec::new(), sr, Arc::clone(&shared_aud));
+    shared_aud.push_event_for_id(pack(1, 69), 1);
+    engine_aud.poll_controls();
+    let mut aud_out = vec![[0.0_f32; 2]; 1024];
+    for chunk in aud_out.chunks_mut(64) {
+        engine_aud.render_block(chunk);
+    }
+    let aud_peak = aud_out
+        .iter()
+        .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()));
+    assert!(
+        aud_peak > 0.05,
+        "Audition (tag=1) on muted channel must be audible via post-mute Cue bus: peak={aud_peak}"
+    );
+    let track_scope_peak = (0..super::shared::WAVE_SAMPLES).fold(0.0_f32, |acc, i| {
+        let bits = shared_aud.ctrl.track_waveform[0][i].load(Ordering::Relaxed);
+        acc.max(f32::from_bits(bits).abs())
+    });
+    assert!(
+        track_scope_peak > 0.05,
+        "Audition via post-mute Cue bus must still feed dry per-voice track_waveform scope: peak={track_scope_peak}"
+    );
+}
+
+#[test]
+fn slow_attack_audition_uses_attack_aware_gate_and_silence_zeroes_waveform_rings() {
+    let sr = 16_000;
+    let mut p = TestProject::empty();
+    p.bpm = 120.0;
+    p.bars = 1;
+    p.mixer.master.strip.gain = 1.0;
+    p.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "Pad"));
+    let mut rack = RackPatch::default_synth();
+    for m in &mut rack.zones[0].modules {
+        if let ModuleKind::Env(env) = &mut m.kind {
+            env.attack_ms = 500.0;
+            env.decay_ms = 200.0;
+            env.sustain = 0.9;
+            env.release_ms = 100.0;
+        }
+    }
+    p.instruments.push(TestInstrument {
+        id: 1,
+        name: "SlowPad".into(),
+        rack,
+        channel: 1,
+    });
+    let score = p.compile().unwrap();
+    let shared = Shared::new_arc();
+    let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
+
+    let packed = 1u64 | (60u64 << 11) | (65_535u64 << 18);
+    shared.push_event_for_id(packed, 1);
+    engine.poll_controls();
+    // Render 0.60 s (9_600 frames): well past the old hardcoded 0.22 s gate.
+    // Attack-aware gating keeps the note gated past its 500 ms attack peak.
+    let mut out = vec![[0.0_f32; 2]; 9_600];
+    for chunk in out.chunks_mut(64) {
+        engine.render_block(chunk);
+    }
+    let early_peak = out[0..3_200]
+        .iter()
+        .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()));
+    let late_peak = out[7_200..9_600]
+        .iter()
+        .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()));
+    assert!(
+        late_peak > early_peak * 1.4 && late_peak > 0.1,
+        "slow-attack audition must stay gated through attack ramp: early={early_peak}, late={late_peak}"
+    );
+    assert!(
+        shared.out.wave_write.load(Ordering::Relaxed) > 0,
+        "waveform ring should have received samples before silence_in_place"
+    );
+
+    // Silence must zero both Master and per-track waveform rings cleanly.
+    engine.silence_in_place();
+    assert_eq!(shared.out.wave_write.load(Ordering::Relaxed), 0);
+    assert_eq!(shared.out.track_wave_write.load(Ordering::Relaxed), 0);
+    let residual_master = (0..super::shared::WAVE_SAMPLES).fold(0.0_f32, |acc, i| {
+        acc.max(f32::from_bits(shared.ctrl.waveform[i].load(Ordering::Relaxed)).abs())
+    });
+    let residual_track = (0..super::shared::WAVE_SAMPLES).fold(0.0_f32, |acc, i| {
+        acc.max(f32::from_bits(shared.ctrl.track_waveform[0][i].load(Ordering::Relaxed)).abs())
+    });
+    assert_eq!(residual_master, 0.0);
+    assert_eq!(residual_track, 0.0);
 }

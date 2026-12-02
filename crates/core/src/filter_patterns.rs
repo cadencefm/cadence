@@ -18,7 +18,7 @@ use crate::store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// Maximum addressable groove bank slots (`0..=127`, aligned with 7-bit MIDI and
 /// stable normalized `EffectParam::EnvPattern` modulation coordinates).
@@ -221,10 +221,13 @@ impl FilterEnvPreset {
     }
 
     pub fn compile(&self) -> CompiledFilterPattern {
-        let mut steps = [0u8; MAX_FILTER_ENV_STEPS];
         let len = usize::from(self.length)
             .min(self.steps.len())
-            .clamp(1, MAX_FILTER_ENV_STEPS);
+            .min(MAX_FILTER_ENV_STEPS);
+        if len == 0 {
+            return CompiledFilterPattern::neutral();
+        }
+        let mut steps = [0u8; MAX_FILTER_ENV_STEPS];
         steps[..len].copy_from_slice(&self.steps[..len]);
         CompiledFilterPattern {
             resolution: match self.resolution {
@@ -513,17 +516,6 @@ impl CompiledFilterPattern {
         }
     }
 
-    /// Resolve a groove (`0..=127`) from the process-default [`FilterGrooveCatalog`]
-    /// (falling back gracefully to [`Self::neutral`] when `filter_grooves.json` is absent
-    /// or the ID is missing).
-    ///
-    /// Non-real-time convenience helper for stateless `cadence-core` callers; `cadence-app`
-    /// owns an explicit `HostIo`-loaded [`FilterGrooveCatalog`] per session, and the audio
-    /// thread resolves lock-free from `Mixer::filter_grooves`.
-    pub fn from_preset(id: u8) -> Self {
-        with_active_catalog(|cat| cat.compiled(id))
-    }
-
     /// Number of pattern steps per 16th-note transport step (`0.5`, `1.0`, or `2.0`).
     #[inline]
     pub fn steps_per_sixteenth(self) -> f64 {
@@ -534,7 +526,7 @@ impl CompiledFilterPattern {
         }
     }
 
-    /// Active slice of step velocities (`len == self.length`).
+    /// Active slice of step velocities (`1..=MAX_FILTER_ENV_STEPS`).
     #[inline]
     pub fn active_steps(&self) -> &[u8] {
         let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
@@ -556,75 +548,6 @@ impl CompiledFilterPattern {
     pub fn preview_envelope(&self, song_step_16th: f64, bpm: f64, decay_ms: f32) -> (usize, f32) {
         crate::dsp::env::RhythmicEnv::eval_at(self, song_step_16th, bpm, decay_ms)
     }
-}
-
-/// Process-default catalog fallback used strictly by stateless `cadence-core` helpers
-/// (`CompiledFilterPattern::from_preset`, `filter_env_preset`, and CLI `--render`).
-///
-/// Interactive sessions in `cadence-app` own an isolated `FilterGrooveCatalog` loaded through
-/// `HostIo` so tests (including `MemoryHostIo`) never race on or pollute global state.
-static ACTIVE_GROOVES: RwLock<Option<Arc<FilterGrooveCatalog>>> = RwLock::new(None);
-
-fn with_active_catalog<R>(f: impl FnOnce(&FilterGrooveCatalog) -> R) -> R {
-    if let Ok(guard) = ACTIVE_GROOVES.read() {
-        if let Some(cat) = guard.as_ref() {
-            return f(cat);
-        }
-    }
-    let discovered = Arc::new(FilterGrooveCatalog::discover(
-        None,
-        &UserConfig::load_default(),
-    ));
-    let out = f(&discovered);
-    if let Ok(mut guard) = ACTIVE_GROOVES.write() {
-        if guard.is_none() {
-            *guard = Some(discovered);
-        }
-    }
-    out
-}
-
-/// Load external `filter_grooves.json` from `roots` and install it as the process-default catalog.
-/// Returns the number of loaded grooves (`0` if absent — never fails).
-pub fn load_filter_grooves(roots: &[PathBuf]) -> usize {
-    let cat = FilterGrooveCatalog::load_from_roots(roots);
-    let count = cat.len();
-    set_filter_grooves(cat);
-    count
-}
-
-/// Install an explicit [`FilterGrooveCatalog`] as the process-default non-RT catalog.
-pub fn set_filter_grooves(catalog: FilterGrooveCatalog) {
-    if let Ok(mut guard) = ACTIVE_GROOVES.write() {
-        *guard = Some(Arc::new(catalog));
-    }
-}
-
-/// Cheap `Arc` snapshot of compiled grooves from the process-default catalog
-/// (attached onto `Mixer::filter_grooves` during standalone `Project::compile`).
-pub fn current_compiled_filter_grooves() -> Arc<[CompiledFilterPattern]> {
-    with_active_catalog(FilterGrooveCatalog::compiled_bank)
-}
-
-/// Look up an external rhythmic filter groove (`0..=127`), falling back cleanly to a
-/// neutral 1-step pulse if `presets/filter_grooves.json` is absent or the ID is missing.
-pub fn filter_env_preset(id: u8) -> FilterEnvPreset {
-    with_active_catalog(|cat| cat.preset(id))
-}
-
-/// Display name for a rhythmic filter groove slot (`0..=127`).
-pub fn filter_env_preset_name(id: u8) -> String {
-    filter_env_preset(id).name
-}
-
-/// Search loaded external filter grooves by case-insensitive name substring.
-pub fn find_filter_groove_index(query: &str) -> Option<u8> {
-    with_active_catalog(|cat| cat.find_by_name(query))
-}
-
-/// Step `current_id` by `delta` across loaded IDs in the process-default catalog.
-pub fn step_filter_groove_id(current_id: u8, delta: isize) -> u8 {
-    with_active_catalog(|cat| cat.step_id(current_id, delta))
 }
 
 #[cfg(test)]
@@ -813,5 +736,58 @@ mod tests {
                     .unwrap();
             assert_eq!(rebuilt, *groove);
         }
+    }
+
+    #[test]
+    fn empty_steps_preset_compiles_to_neutral_without_panicking() {
+        let empty = FilterEnvPreset {
+            id: 7,
+            name: "Empty".into(),
+            category: "Custom".into(),
+            resolution: 16,
+            length: 4,
+            smooth_attack: false,
+            steps: Vec::new(),
+        };
+        assert_eq!(empty.compile(), CompiledFilterPattern::neutral());
+    }
+
+    #[test]
+    fn compile_context_resolves_custom_filter_grooves_without_global_state() {
+        use crate::eval::{compile_execution_plan_with_context, CompileContext};
+        use crate::graph::Project;
+
+        let custom = FilterGrooveCatalog::from_grooves(vec![FilterEnvPreset {
+            id: 9,
+            name: "Custom Sweep".into(),
+            category: "Custom".into(),
+            resolution: 16,
+            length: 4,
+            smooth_attack: true,
+            steps: vec![10, 50, 90, 127],
+        }])
+        .unwrap();
+
+        let proj = Project::new("Groove Context");
+        let default_plan =
+            compile_execution_plan_with_context(&proj, None, 48_000, &CompileContext::default())
+                .unwrap();
+        let ctx = CompileContext::with_filter_grooves(&custom);
+        let custom_plan = compile_execution_plan_with_context(&proj, None, 48_000, &ctx).unwrap();
+
+        assert_eq!(
+            default_plan.score.mixer.filter_grooves.get(9).copied(),
+            None
+        );
+        let resolved = custom_plan
+            .score
+            .mixer
+            .filter_grooves
+            .get(9)
+            .copied()
+            .expect("slot 9 populated from explicit CompileContext");
+        assert_eq!(resolved.active_steps(), &[10, 50, 90, 127]);
+        assert!(resolved.smooth_attack);
+        assert_eq!(resolved.resolution, 16);
     }
 }

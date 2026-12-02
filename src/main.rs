@@ -2,9 +2,10 @@ mod cli;
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence::host;
-use cadence_app::{Action, App, CoreHostIo};
+use cadence_app::{Action, App, HostIo};
 use cadence_core::{
     config::{ThemeId, UserConfig},
+    eval::{compile_execution_plan_with_context, CompileContext},
     graph::{save_project, NodeBody},
     take::Take,
 };
@@ -32,22 +33,28 @@ fn write_render_report(
     })
 }
 
-fn is_rbs_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("rbs"))
+fn is_native_project_path(path: &Path) -> bool {
+    path.is_dir()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("json")
+                    || ext.eq_ignore_ascii_case("cadence")
+                    || ext.eq_ignore_ascii_case(cadence_core::bundle::BUNDLE_EXTENSION)
+            })
 }
 
-fn import_rbs_file(
-    rbs_path: &Path,
+fn import_external_song(
+    io: &dyn HostIo,
+    path: &Path,
     extra_preset_dirs: &[PathBuf],
     user_config: &UserConfig,
 ) -> Result<(cadence_core::graph::Project, String)> {
-    let _ = (extra_preset_dirs, user_config);
-    bail!(
-        "External song format importers are not enabled in this standalone build for {}",
-        rbs_path.display()
-    )
+    let (project, status) =
+        io.import_external_with_context(path, extra_preset_dirs, user_config)?;
+    let status = status.unwrap_or_else(|| format!("Imported {}", path.display()));
+    Ok((project, status))
 }
 
 fn main() {
@@ -84,18 +91,20 @@ fn run() -> Result<()> {
     validate_args(&args)?;
 
     let chosen_project_path = args.project.clone().or_else(|| args.path.clone());
-    let project_is_import = chosen_project_path.as_deref().is_some_and(is_rbs_path);
+    let project_is_import = chosen_project_path
+        .as_deref()
+        .is_some_and(|p| !is_native_project_path(p));
     let has_output_producer = args.script.is_some()
         || args.key_script.is_some()
         || args.replay_take.is_some()
         || args.render.is_some()
         || args.stems.is_some()
         || args.check
-        || args.import_rbs.is_some()
+        || args.import_path.is_some()
         || project_is_import;
     if args.output.is_some() && !has_output_producer {
         bail!(
-            "--output requires a batch operation (--script, --key-script, --replay-take, --check, --render, --stems, --import-rbs, or <file.rbs>); use --write-demo to export the built-in demo"
+            "--output requires a batch operation (--script, --key-script, --replay-take, --check, --render, --stems, --import, or an external song path); use --write-demo to export the built-in demo"
         );
     }
 
@@ -231,14 +240,21 @@ fn run() -> Result<()> {
         }
     }
 
+    let host_io: Arc<dyn HostIo> = Arc::new(host::HostOsIo);
+    let default_anchor = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("cadence-project.json");
+
     let (project, doc_path, session_anchor_path, import_status) =
-        if let Some(path) = &args.import_rbs {
-            let (proj, status) = import_rbs_file(path, &args.preset_dir, &user_config)?;
+        if let Some(path) = &args.import_path {
+            let (proj, status) =
+                import_external_song(host_io.as_ref(), path, &args.preset_dir, &user_config)?;
             let target = path.with_extension("cadence.json");
             (proj, None, target, Some(status))
         } else if let Some(path) = &chosen_project_path {
-            if is_rbs_path(path) {
-                let (proj, status) = import_rbs_file(path, &args.preset_dir, &user_config)?;
+            if !is_native_project_path(path) {
+                let (proj, status) =
+                    import_external_song(host_io.as_ref(), path, &args.preset_dir, &user_config)?;
                 let target = path.with_extension("cadence.json");
                 (proj, None, target, Some(status))
             } else {
@@ -249,14 +265,14 @@ fn run() -> Result<()> {
             (
                 user_config.new_graph_project("Untitled"),
                 None,
-                PathBuf::from("cadence-project.json"),
+                default_anchor,
                 None,
             )
         } else {
             (
                 host::default_demo_project(&user_config),
                 None,
-                PathBuf::from("cadence-project.json"),
+                default_anchor,
                 None,
             )
         };
@@ -265,10 +281,9 @@ fn run() -> Result<()> {
         Some(&session_anchor_path),
         &user_config,
     );
-    cadence_core::filter_patterns::set_filter_grooves(grooves);
 
     let mut app =
-        App::from_project_with_config(project.clone(), user_config.clone(), Arc::new(CoreHostIo));
+        App::from_project_with_config(project.clone(), user_config.clone(), Arc::clone(&host_io));
     if let Some(saved_path) = doc_path {
         let _ = app.replace_project_clean(project, Some(saved_path), true);
     }
@@ -295,7 +310,7 @@ fn run() -> Result<()> {
     if args.render.is_none() {
         if let Some(replay_path) = &args.replay_take {
             let take = Take::load(replay_path)?;
-            app = host::replay_take_into_app(&take, app.config().clone(), Arc::new(CoreHostIo))?;
+            app = host::replay_take_into_app(&take, app.config().clone(), Arc::clone(&host_io))?;
         }
     }
 
@@ -325,7 +340,7 @@ fn run() -> Result<()> {
 
     let interactive = !batch_mode && !args.stdio;
     if interactive {
-        if let Some(opened) = chosen_project_path.as_ref().or(args.import_rbs.as_ref()) {
+        if let Some(opened) = chosen_project_path.as_ref().or(args.import_path.as_ref()) {
             let mut persisted = config_load.config;
             persisted.record_recent_project(opened);
             app.config_mut().recent_projects = persisted.recent_projects.clone();
@@ -364,13 +379,25 @@ fn run() -> Result<()> {
     if let Some(warning) = startup_warning.take() {
         app.prepend_status(warning);
     }
-    let _session_lock = session_lock;
+
+    let groove_opt = (!grooves.is_empty()).then_some(&grooves);
+    let compile_ctx = CompileContext {
+        filter_grooves: groove_opt,
+    };
 
     if let Some(path) = &args.script {
         let reader = BufReader::new(
             File::open(path).with_context(|| format!("opening script {}", path.display()))?,
         );
-        host::process_requests(&mut app, reader, io::stdout().lock(), None)?;
+        let mut script_session = host::HostSession::headless(grooves.clone());
+        host::process_requests_with_session(
+            &mut app,
+            reader,
+            io::stdout().lock(),
+            None,
+            None,
+            &mut script_session,
+        )?;
     }
     if let Some(path) = &args.key_script {
         let summary = host::replay_key_script(&mut app, path)?;
@@ -378,7 +405,7 @@ fn run() -> Result<()> {
     }
     if args.check {
         app.project().validate()?;
-        let (plan, sample_report) = host::inspect_app_samples(&app)?;
+        let (plan, sample_report) = host::inspect_app_samples_with_grooves(&app, groove_opt)?;
         let sections = app
             .project()
             .graph
@@ -418,8 +445,14 @@ fn run() -> Result<()> {
 
     if let (Some(path), Some(take_path)) = (&args.render, take_for_render) {
         let take = Take::load(take_path)?;
-        let report =
-            host::render_take_wav(&take, args.take_tail_bars, &app, path, args.sample_rate)?;
+        let report = host::render_take_wav_with_context(
+            &take,
+            args.take_tail_bars,
+            &app,
+            path,
+            args.sample_rate,
+            &compile_ctx,
+        )?;
         if let Some(report_path) = &args.render_report {
             write_render_report(report_path, &report)?;
         }
@@ -430,7 +463,7 @@ fn run() -> Result<()> {
             path.display()
         );
     } else if let Some(path) = &args.render {
-        let (plan, sample_report) = host::inspect_app_samples(&app)?;
+        let (plan, sample_report) = host::inspect_app_samples_with_grooves(&app, groove_opt)?;
         if let Some(first) = sample_report.issues.first() {
             bail!(
                 "Sample unavailable on '{}': {}",
@@ -438,25 +471,25 @@ fn run() -> Result<()> {
                 first.message
             );
         }
-        let report = if let Some(bars) = args.bars {
-            let render_plan = cadence_core::eval::compile_execution_plan_with_live(
-                app.project(),
-                Some(app.live_values()),
-                args.sample_rate,
-            )?;
-            let bank = host::build_sample_bank_for_plan(&app, &render_plan).bank;
-            let steps = render_plan.timeline.bar_map.bar_start(bars as usize);
-            audio::render_schedule_report(
-                &[(0, &render_plan.score)],
-                0,
-                steps,
-                bank,
-                path,
-                args.sample_rate,
-            )?
-        } else {
-            audio::render_graph_project(app.project(), sample_report.bank, path, args.sample_rate)?
+        let render_plan = compile_execution_plan_with_context(
+            app.project(),
+            Some(app.live_values()),
+            args.sample_rate,
+            &compile_ctx,
+        )?;
+        let bank = host::build_sample_bank_for_plan(&app, &render_plan).bank;
+        let steps = match args.bars {
+            Some(bars) => render_plan.timeline.bar_map.bar_start(bars as usize),
+            None => render_plan.timeline.total_steps.max(1),
         };
+        let report = audio::render_schedule_report(
+            &[(0, &render_plan.score)],
+            0,
+            steps,
+            bank,
+            path,
+            args.sample_rate,
+        )?;
         if let Some(report_path) = &args.render_report {
             write_render_report(report_path, &report)?;
         }
@@ -470,7 +503,7 @@ fn run() -> Result<()> {
     }
 
     if let Some(stems_dir) = &args.stems {
-        let (plan, sample_report) = host::inspect_app_samples(&app)?;
+        let (plan, sample_report) = host::inspect_app_samples_with_grooves(&app, groove_opt)?;
         if let Some(first) = sample_report.issues.first() {
             bail!(
                 "Sample unavailable on '{}': {}",
@@ -484,7 +517,14 @@ fn run() -> Result<()> {
         } else {
             plan.timeline.total_steps.max(1)
         };
-        let summary = host::render_graph_stems(&app, stems_dir, 0, stem_steps, args.sample_rate)?;
+        let summary = host::render_graph_stems_with_context(
+            &app,
+            stems_dir,
+            0,
+            stem_steps,
+            args.sample_rate,
+            &compile_ctx,
+        )?;
         eprintln!(
             "Rendered Master + {} channel stems ({} bars @ {} Hz) to {}",
             summary.stem_paths.len(),
@@ -498,7 +538,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    if let Ok((_, sample_report)) = host::inspect_app_samples(&app) {
+    if let Ok((_, sample_report)) = host::inspect_app_samples_with_grooves(&app, groove_opt) {
         if !sample_report.issues.is_empty() {
             eprintln!(
                 "{} sampler node(s) unavailable; affected samplers are silent until repaired.",
@@ -507,18 +547,21 @@ fn run() -> Result<()> {
         }
     }
 
-    let (mut engine, warning) = host::start_audio_with_config(&app, args.silent, stream_request)?;
+    let (mut engine, warning) =
+        host::start_audio_with_config_and_grooves(&app, args.silent, stream_request, groove_opt)?;
     if args.stdio {
         if let Some(warning) = warning {
             eprintln!("{warning}");
         }
         eprintln!("Cadence JSONL engine: {}", engine.description());
-        let result = host::process_requests_with_take(
+        let mut stdio_session = host::HostSession::new(session_dir, grooves, session_lock, None);
+        let result = host::process_requests_with_session(
             &mut app,
             io::BufReader::new(io::stdin()),
             io::stdout().lock(),
             Some(&mut engine),
             args.record_take.as_deref(),
+            &mut stdio_session,
         );
         engine.shutdown();
         return result;
@@ -563,14 +606,14 @@ fn run() -> Result<()> {
         } else {
             None
         };
-        let result = host::run_gui(
+        let gui_session = host::HostSession::new(session_dir, grooves, session_lock, ctl_server);
+        let result = host::run_gui_with_session(
             &mut app,
             &mut engine,
             args.midi_in.as_deref(),
             args.midi_out.as_deref(),
-            session_dir,
             args.record_take.as_deref(),
-            ctl_server,
+            gui_session,
         );
         engine.shutdown();
         result
@@ -579,6 +622,8 @@ fn run() -> Result<()> {
     {
         let _ = (
             session_dir,
+            session_lock,
+            grooves,
             args.ctl,
             args.record_take,
             args.midi_in,

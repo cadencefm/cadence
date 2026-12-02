@@ -15,19 +15,21 @@ use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLoopMode;
 use cadence_core::score::ScoreWindow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Synced slice of [`App`] model state needed to project [`AudioSnapshot`] into [`AudioTelemetry`]
 /// inside `&self` GUI callbacks (`cadence_gui::HostBridge::telemetry`).
 #[derive(Clone)]
 pub struct TelemetrySnapshot {
     pub revision: u64,
-    pub project: Project,
+    pub project: Arc<Project>,
     pub live_values: BTreeMap<ParamTarget, f32>,
     pub active_section: NodeId,
     pub transport_playing: bool,
     pub transport_step: u64,
     pub step_fraction: f32,
     pub audition_node: Option<NodeId>,
+    pub audition_active: bool,
     /// `(frames, sample_rate)` per loaded `Sampler` node buffer.
     pub sampler_meta: BTreeMap<NodeId, (usize, u32)>,
 }
@@ -41,13 +43,14 @@ impl TelemetrySnapshot {
             .collect();
         Self {
             revision: app.revision(),
-            project: app.project().clone(),
+            project: app.project_arc(),
             live_values: app.live_values().clone(),
             active_section: app.nav().active_section,
             transport_playing: app.transport().playing,
             transport_step: app.transport().step,
             step_fraction: app.transport().step_fraction,
             audition_node: app.transport().audition_node,
+            audition_active: app.audition().is_active(),
             sampler_meta,
         }
     }
@@ -56,7 +59,7 @@ impl TelemetrySnapshot {
         if self.revision != app.revision() || self.sampler_meta.len() != app.sample_buffers().len()
         {
             self.revision = app.revision();
-            self.project = app.project().clone();
+            self.project = app.project_arc();
             self.sampler_meta = app
                 .sample_buffers()
                 .iter()
@@ -71,6 +74,7 @@ impl TelemetrySnapshot {
         self.transport_step = app.transport().step;
         self.step_fraction = app.transport().step_fraction;
         self.audition_node = app.transport().audition_node;
+        self.audition_active = app.audition().is_active();
     }
 }
 
@@ -179,8 +183,8 @@ pub fn project_telemetry_from_snapshot(
 
     populate_control_telemetry(ctx, snap, plan, &mut node_activity, &mut wire_activity);
     let sampler_playheads = compute_sampler_playheads(ctx, snap, plan, audition_plan);
-    let audition_active = ctx.audition_node.is_some()
-        && (snap.playing || snap.pending || master_peak[0] > 1e-4 || master_peak[1] > 1e-4);
+    let audition_active =
+        (ctx.audition_node.is_some() || ctx.audition_active) && snap.has_visual_activity();
     let effective_playing = if snap.pending {
         ctx.transport_playing && ctx.audition_node.is_none()
     } else {

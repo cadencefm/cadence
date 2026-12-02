@@ -20,8 +20,8 @@ pub mod sheet;
 pub mod view;
 
 pub use action::{
-    Action, AppOutcome, AudioInputConfig, AudioStreamConfig, HostCommand, ParamValueInput,
-    SampleBufferOp, StateReport, SubgraphRef,
+    Action, AppOutcome, AudioInputConfig, AudioStreamConfig, AuditionCommand, HostCommand,
+    ParamValueInput, SampleBufferOp, StateReport, SubgraphRef,
 };
 pub use authoring::AuthoringRegisters;
 pub use cluster::{
@@ -70,6 +70,51 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Active audition kind managed by [`AuditionSession`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveAudition {
+    Node(NodeId),
+    Sample,
+    TestTone,
+}
+
+/// Cohesive audition/preview lifecycle state owned by [`App`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuditionSession {
+    active: Option<ActiveAudition>,
+    generation: u64,
+}
+
+impl AuditionSession {
+    #[inline]
+    pub const fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    #[inline]
+    pub const fn active(&self) -> Option<ActiveAudition> {
+        self.active
+    }
+
+    #[inline]
+    pub const fn active_node(&self) -> Option<NodeId> {
+        match self.active {
+            Some(ActiveAudition::Node(nid)) => Some(nid),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn set_active(&mut self, next: Option<ActiveAudition>) {
+        self.active = next;
+        self.generation = self.generation.saturating_add(1);
+    }
+}
+
 /// Live transport & audition controller state owned by [`App`].
 #[derive(Clone, Debug, Default)]
 pub struct TransportState {
@@ -87,8 +132,8 @@ pub struct TransportState {
 ///
 /// Composes focused single-responsibility controllers (`Document`, `NavState`,
 /// `ModalStack`, `LeafController`, `JamController`, `AuthoringRegisters`,
-/// `TransportState`, and `MidiState`) with zero shadow fields duplicating
-/// [`cadence_core::graph::ProjectGraph`] state. All internal fields are
+/// `TransportState`, `AuditionSession`, and `MidiState`) with zero shadow fields
+/// duplicating [`cadence_core::graph::ProjectGraph`] state. All internal fields are
 /// `pub(crate)` behind invariant-preserving host getters and setters.
 pub struct App {
     pub(crate) doc: Document,
@@ -98,6 +143,7 @@ pub struct App {
     pub(crate) jam: JamController,
     pub(crate) authoring: AuthoringRegisters,
     pub(crate) transport: TransportState,
+    pub(crate) audition: AuditionSession,
     pub(crate) midi: MidiState,
     pub(crate) live_values: BTreeMap<ParamTarget, f32>,
     pub(crate) config: UserConfig,
@@ -139,6 +185,7 @@ impl App {
             jam: JamController::new(),
             authoring: AuthoringRegisters::default(),
             transport: TransportState::default(),
+            audition: AuditionSession::default(),
             midi,
             live_values: BTreeMap::new(),
             config,
@@ -154,8 +201,13 @@ impl App {
     // -------------------------------------------------------------------------
 
     #[inline]
-    pub const fn project(&self) -> &Project {
+    pub fn project(&self) -> &Project {
         self.doc.project()
+    }
+
+    #[inline]
+    pub fn project_arc(&self) -> Arc<Project> {
+        self.doc.project_arc()
     }
 
     #[inline]
@@ -224,6 +276,11 @@ impl App {
     }
 
     #[inline]
+    pub const fn audition(&self) -> &AuditionSession {
+        &self.audition
+    }
+
+    #[inline]
     pub const fn midi(&self) -> &MidiState {
         &self.midi
     }
@@ -251,7 +308,25 @@ impl App {
     /// True when pre-RT audition or held Jam notes require active frame pacing.
     #[inline]
     pub fn has_live_activity(&self) -> bool {
-        self.transport.audition_node.is_some() || !self.jam.held.is_empty()
+        self.audition.is_active() || !self.jam.held.is_empty()
+    }
+
+    /// Start or replace the active audition session and emit a unified `HostCommand::Audition`.
+    pub fn start_audition(&mut self, cmd: AuditionCommand) -> AppOutcome {
+        let next = match &cmd {
+            AuditionCommand::Stop => None,
+            AuditionCommand::Node(nid) => Some(ActiveAudition::Node(*nid)),
+            AuditionCommand::Sample(_) => Some(ActiveAudition::Sample),
+            AuditionCommand::TestTone => Some(ActiveAudition::TestTone),
+        };
+        self.audition.set_active(next);
+        self.transport.audition_node = self.audition.active_node();
+        self.outcome_with_commands(vec![HostCommand::Audition(cmd)])
+    }
+
+    /// Stop any active node/sample/test-tone audition cleanly without starting song playback.
+    pub fn stop_audition(&mut self) -> AppOutcome {
+        self.start_audition(AuditionCommand::Stop)
     }
 
     // -------------------------------------------------------------------------
@@ -419,7 +494,14 @@ impl App {
 
     #[inline]
     pub fn set_audition_node_from_host(&mut self, node: Option<NodeId>) {
+        self.audition.set_active(node.map(ActiveAudition::Node));
         self.transport.audition_node = node;
+    }
+
+    #[inline]
+    pub fn clear_audition_from_host(&mut self) {
+        self.audition.set_active(None);
+        self.transport.audition_node = None;
     }
 
     #[inline]
@@ -876,6 +958,7 @@ impl App {
         self.jam.held.clear();
         self.live_values.clear();
         self.transport = TransportState::default();
+        self.audition = AuditionSession::default();
     }
 
     pub(crate) fn empty_outcome(&self) -> AppOutcome {

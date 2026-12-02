@@ -210,15 +210,20 @@ pub struct SessionDir {
     root: PathBuf,
 }
 
-/// Exclusive process lock guarding a [`SessionDir`]. Removed on drop.
+/// Exclusive process lock guarding a [`SessionDir`]. Removed on drop only if this holder still owns it.
 #[derive(Debug)]
 pub struct InstanceLock {
     path: PathBuf,
+    token: String,
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if let Ok(bytes) = read_bounded(&self.path, 64) {
+            if bytes == self.token.as_bytes() {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
     }
 }
 
@@ -313,47 +318,117 @@ impl SessionDir {
         Ok(platform_state_dir()?.join("sessions"))
     }
 
-    /// Acquire the exclusive session lock, clearing any stale lock left by a dead PID.
+    /// Acquire the exclusive session lock, clearing any stale lock left by a dead PID
+    /// without a TOCTOU unlink race or zero-byte window.
     pub fn acquire_lock(&self) -> Result<InstanceLock> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("Creating session directory {}", self.root.display()))?;
         let lock_path = self.lock_path();
         let pid = std::process::id();
-        for attempt in 0..2 {
-            match OpenOptions::new()
+        let seq = ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let token = format!("{pid}:{seq}\n");
+        let tmp_path = self.root.join(format!("lock.tmp.{pid}.{seq}"));
+
+        // Populate the temp file completely before publishing so `lock_path` is never observed empty.
+        {
+            let mut tmp = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&lock_path)
-            {
-                Ok(mut file) => {
-                    writeln!(file, "{pid}")?;
-                    file.sync_all()?;
-                    sync_directory(&self.root);
-                    return Ok(InstanceLock { path: lock_path });
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let holder = read_lock_pid(&lock_path);
-                    if let Some(holder_pid) = holder {
-                        if is_pid_alive(holder_pid) {
-                            bail!(
-                                "Another Cadence instance (pid {holder_pid}) holds the session lock at {}",
-                                lock_path.display()
-                            );
+                .open(&tmp_path)
+                .with_context(|| format!("Creating temp session lock {}", tmp_path.display()))?;
+            tmp.write_all(token.as_bytes())?;
+            tmp.sync_all()?;
+        }
+
+        let reclaim_path = self.root.join("lock.reclaim");
+        let acquire_result = (|| -> Result<InstanceLock> {
+            for attempt in 0..8 {
+                let link_res = match fs::hard_link(&tmp_path, &lock_path) {
+                    Ok(()) => Ok(()),
+                    Err(err) if err.kind() == std::io::ErrorKind::Unsupported => OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&lock_path)
+                        .and_then(|mut file| {
+                            file.write_all(token.as_bytes())?;
+                            file.sync_all()
+                        }),
+                    Err(err) => Err(err),
+                };
+                match link_res {
+                    Ok(()) => {
+                        sync_directory(&self.root);
+                        return Ok(InstanceLock {
+                            path: lock_path,
+                            token: token.clone(),
+                        });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let holder = read_lock_pid(&lock_path);
+                        if let Some(holder_pid) = holder {
+                            if is_pid_alive(holder_pid) {
+                                bail!(
+                                    "Another Cadence instance (pid {holder_pid}) holds the session lock at {}",
+                                    lock_path.display()
+                                );
+                            }
                         }
+                        if attempt < 7 {
+                            // Serialize stale-lock cleanup through an atomic `lock.reclaim`
+                            // guard so no contender can ever move or unlink another winner's
+                            // freshly linked live lock.
+                            match fs::hard_link(&tmp_path, &reclaim_path) {
+                                Ok(()) => {
+                                    // Re-check inside the critical section before unlinking.
+                                    let still_live =
+                                        read_lock_pid(&lock_path).is_some_and(is_pid_alive);
+                                    if !still_live {
+                                        let _ = fs::remove_file(&lock_path);
+                                        let won = fs::hard_link(&tmp_path, &lock_path).is_ok();
+                                        let _ = fs::remove_file(&reclaim_path);
+                                        if won {
+                                            sync_directory(&self.root);
+                                            return Ok(InstanceLock {
+                                                path: lock_path,
+                                                token: token.clone(),
+                                            });
+                                        }
+                                    } else {
+                                        let _ = fs::remove_file(&reclaim_path);
+                                    }
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                                    // If a prior process died mid-reclaim, clear its stale guard.
+                                    if let Some(reclaim_pid) = read_lock_pid(&reclaim_path) {
+                                        if !is_pid_alive(reclaim_pid) {
+                                            let _ = fs::remove_file(&reclaim_path);
+                                        }
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(2));
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                                    let _ = fs::remove_file(&lock_path);
+                                }
+                                Err(_) => {
+                                    std::thread::sleep(std::time::Duration::from_millis(2));
+                                }
+                            }
+                            continue;
+                        }
+                        bail!("Could not acquire session lock at {}", lock_path.display());
                     }
-                    if attempt == 0 {
-                        let _ = fs::remove_file(&lock_path);
-                        continue;
+                    Err(err) => {
+                        return Err(err).with_context(|| {
+                            format!("Creating session lock {}", lock_path.display())
+                        });
                     }
-                    bail!("Could not acquire session lock at {}", lock_path.display());
-                }
-                Err(err) => {
-                    return Err(err)
-                        .with_context(|| format!("Creating session lock {}", lock_path.display()));
                 }
             }
-        }
-        bail!("Could not acquire session lock at {}", lock_path.display())
+            bail!("Could not acquire session lock at {}", lock_path.display())
+        })();
+
+        let _ = fs::remove_file(&tmp_path);
+        acquire_result
     }
 
     /// Atomically write a crash-recovery snapshot without touching the user's saved project.
@@ -479,8 +554,9 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 fn read_lock_pid(path: &Path) -> Option<u32> {
     let bytes = read_bounded(path, 64).ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    text.trim().parse::<u32>().ok()
+    let text = std::str::from_utf8(&bytes).ok()?.trim();
+    let pid_part = text.split(':').next().unwrap_or(text).trim();
+    pid_part.parse::<u32>().ok()
 }
 
 #[cfg(unix)]
@@ -499,9 +575,33 @@ fn is_pid_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn is_pid_alive(pid: u32) -> bool {
-    pid == std::process::id()
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    let filter = format!("PID eq {pid}");
+    let Ok(output) = std::process::Command::new("tasklist")
+        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .output()
+    else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let quoted = format!(",\"{pid}\"");
+    stdout.contains(&quoted)
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn is_pid_alive(pid: u32) -> bool {
+    // Conservatively treat non-zero foreign PIDs as live when OS process probing is unavailable.
+    pid != 0
 }
 
 #[cfg(test)]
@@ -548,6 +648,41 @@ mod tests {
             Some(std::process::id())
         );
         drop(lock2);
+    }
+
+    #[test]
+    fn instance_lock_concurrent_stale_steal_allows_exactly_one_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_root = dir.path().join("contended-session");
+        fs::create_dir_all(&session_root).unwrap();
+        let session = SessionDir::at(session_root.clone());
+        fs::write(session.lock_path(), "99999999\n").unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let root = session_root.clone();
+            let b = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let s = SessionDir::at(root);
+                b.wait();
+                s.acquire_lock()
+            }));
+        }
+        let mut locks = Vec::new();
+        for h in handles {
+            if let Ok(lock) = h.join().unwrap() {
+                locks.push(lock);
+            }
+        }
+        assert_eq!(
+            locks.len(),
+            1,
+            "exactly one contender may win a stale lock steal"
+        );
+        assert!(session.lock_path().is_file());
+        drop(locks);
+        assert!(!session.lock_path().exists());
     }
 
     #[test]

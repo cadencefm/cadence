@@ -17,7 +17,7 @@ use super::audition_routing::{
     unmute_and_ensure_master_path,
 };
 use super::bar_map::step_seconds_at_bpm;
-use super::compile::compile_graph_project;
+use super::compile::{compile_graph_project_in, CompileContext};
 use super::events::event_node_period_steps;
 use crate::graph::{
     CombineMode, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort,
@@ -43,11 +43,29 @@ pub struct AuditionPlan {
 
 /// Compile an isolated preview [`ScoreWindow`] for `target` in `project`.
 pub fn compile_audition_score(project: &Project, target: NodeId) -> Result<ScoreWindow> {
-    Ok(compile_audition_plan(project, target)?.score)
+    compile_audition_score_in(project, target, &CompileContext::empty())
+}
+
+/// Compile an isolated preview [`ScoreWindow`] for `target` using an explicit [`CompileContext`].
+pub fn compile_audition_score_in(
+    project: &Project,
+    target: NodeId,
+    ctx: &CompileContext<'_>,
+) -> Result<ScoreWindow> {
+    Ok(compile_audition_plan_in(project, target, ctx)?.score)
 }
 
 /// Compile an isolated preview [`ScoreWindow`] for a [`GroupId`] (`Poly` or `Visual`).
 pub fn compile_group_audition_score(project: &Project, group_id: GroupId) -> Result<ScoreWindow> {
+    compile_group_audition_score_in(project, group_id, &CompileContext::empty())
+}
+
+/// Compile an isolated preview [`ScoreWindow`] for a [`GroupId`] using an explicit [`CompileContext`].
+pub fn compile_group_audition_score_in(
+    project: &Project,
+    group_id: GroupId,
+    ctx: &CompileContext<'_>,
+) -> Result<ScoreWindow> {
     let grp = project
         .graph
         .group(group_id)
@@ -72,35 +90,48 @@ pub fn compile_group_audition_score(project: &Project, group_id: GroupId) -> Res
             grp.name
         )
     })?;
-    compile_audition_score(project, target)
+    compile_audition_score_in(project, target, ctx)
 }
 
 /// Compile an [`AuditionPlan`] (including `gate_steps` and `release_tail_steps`) for `target`.
 pub fn compile_audition_plan(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+    compile_audition_plan_in(project, target, &CompileContext::empty())
+}
+
+/// Compile an [`AuditionPlan`] for `target` using an explicit [`CompileContext`].
+pub fn compile_audition_plan_in(
+    project: &Project,
+    target: NodeId,
+    ctx: &CompileContext<'_>,
+) -> Result<AuditionPlan> {
     let node = project
         .graph
         .node(target)
         .with_context(|| format!("Audition target node {target} does not exist"))?;
 
     match &node.body {
-        NodeBody::Section(_) => compile_section_audition(project, target),
+        NodeBody::Section(_) => compile_section_audition(project, target, ctx),
         NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_) => {
-            compile_events_audition(project, target)
+            compile_events_audition(project, target, ctx)
         }
-        NodeBody::Split(_) => compile_split_audition(project, target),
-        NodeBody::Curve(_) | NodeBody::Macro(_) => compile_control_audition(project, target),
-        _ => compile_audio_node_audition(project, target),
+        NodeBody::Split(_) => compile_split_audition(project, target, ctx),
+        NodeBody::Curve(_) | NodeBody::Macro(_) => compile_control_audition(project, target, ctx),
+        _ => compile_audio_node_audition(project, target, ctx),
     }
 }
 
-fn compile_split_audition(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+fn compile_split_audition(
+    project: &Project,
+    target: NodeId,
+    ctx: &CompileContext<'_>,
+) -> Result<AuditionPlan> {
     let has_upstream = project
         .graph
         .wires()
         .values()
         .any(|w| !w.muted && w.to == (target, InPort::Events));
     if has_upstream {
-        return compile_events_audition(project, target);
+        return compile_events_audition(project, target, ctx);
     }
 
     let mut aud = project.clone();
@@ -203,7 +234,7 @@ fn compile_split_audition(project: &Project, target: NodeId) -> Result<AuditionP
         WirePayload::events_default(),
     )?;
 
-    let score = compile_graph_project(&aud)?;
+    let score = compile_graph_project_in(&aud, ctx)?;
     Ok(AuditionPlan {
         target,
         score,
@@ -212,7 +243,11 @@ fn compile_split_audition(project: &Project, target: NodeId) -> Result<AuditionP
     })
 }
 
-fn compile_section_audition(project: &Project, section_id: NodeId) -> Result<AuditionPlan> {
+fn compile_section_audition(
+    project: &Project,
+    section_id: NodeId,
+    ctx: &CompileContext<'_>,
+) -> Result<AuditionPlan> {
     let mut aud = project.clone();
     aud.start_section = section_id;
     aud.meta.end_rule = EndRule::Loop;
@@ -230,7 +265,7 @@ fn compile_section_audition(project: &Project, section_id: NodeId) -> Result<Aud
     for wid in score_wires {
         aud.graph.disconnect_wire(wid);
     }
-    let score = compile_graph_project(&aud)?;
+    let score = compile_graph_project_in(&aud, ctx)?;
     Ok(AuditionPlan {
         target: section_id,
         score,
@@ -239,7 +274,11 @@ fn compile_section_audition(project: &Project, section_id: NodeId) -> Result<Aud
     })
 }
 
-fn compile_events_audition(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+fn compile_events_audition(
+    project: &Project,
+    target: NodeId,
+    ctx: &CompileContext<'_>,
+) -> Result<AuditionPlan> {
     let mut aud = project.clone();
     clear_all_solos(&mut aud.graph);
     if let Some(n) = aud.graph.nodes.get_mut(&target) {
@@ -301,7 +340,7 @@ fn compile_events_audition(project: &Project, target: NodeId) -> Result<Audition
         mute_unrelated_sources(&mut aud.graph, target, &downstream_sinks);
     }
 
-    let score = compile_graph_project(&aud)?;
+    let score = compile_graph_project_in(&aud, ctx)?;
     Ok(AuditionPlan {
         target,
         score,
@@ -310,7 +349,11 @@ fn compile_events_audition(project: &Project, target: NodeId) -> Result<Audition
     })
 }
 
-fn compile_control_audition(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+fn compile_control_audition(
+    project: &Project,
+    target: NodeId,
+    ctx: &CompileContext<'_>,
+) -> Result<AuditionPlan> {
     let mut aud = project.clone();
     clear_all_solos(&mut aud.graph);
     if let Some(n) = aud.graph.nodes.get_mut(&target) {
@@ -385,7 +428,7 @@ fn compile_control_audition(project: &Project, target: NodeId) -> Result<Auditio
     }
     activate_all_control_modulators(&mut aud.graph, aud.start_section)?;
 
-    let score = compile_graph_project(&aud)?;
+    let score = compile_graph_project_in(&aud, ctx)?;
     Ok(AuditionPlan {
         target,
         score,
@@ -394,7 +437,11 @@ fn compile_control_audition(project: &Project, target: NodeId) -> Result<Auditio
     })
 }
 
-fn compile_audio_node_audition(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+fn compile_audio_node_audition(
+    project: &Project,
+    target: NodeId,
+    ctx: &CompileContext<'_>,
+) -> Result<AuditionPlan> {
     let mut aud = project.clone();
     clear_all_solos(&mut aud.graph);
     strip_all_event_routes(&mut aud.graph);
@@ -471,7 +518,7 @@ fn compile_audio_node_audition(project: &Project, target: NodeId) -> Result<Audi
         }
     }
 
-    let score = compile_graph_project(&aud)?;
+    let score = compile_graph_project_in(&aud, ctx)?;
     Ok(AuditionPlan {
         target,
         score,

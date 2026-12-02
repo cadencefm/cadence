@@ -2,7 +2,7 @@
 //! stealing, active-voice index compaction, choke groups, monophonic/legato
 //! retargeting, held live notes, and per-voice continuous modulation updates.
 use super::shared::{AuditionKind, AuditionRequest, PREVIEW_TRACK, VOICES};
-use super::voices::{HeldNotes, Voice};
+use super::voices::{HeldNotes, Voice, VoiceOrigin};
 use super::*;
 use crate::mix_engine::InstMask;
 use crate::modular_voice::{VoiceStart, ZoneTriggerSpec};
@@ -13,7 +13,7 @@ use cadence_core::rack::{
     module_sample_key, InstrumentParam, ModuleKind, ModuleParam, PitchTracking, RackParam,
     RackPatch, RackZone, VoiceMode, VoiceSettings, ZoneParam,
 };
-use cadence_core::runtime::{lookup_sample_in_bank, RackActivityTelemetry};
+use cadence_core::runtime::{lookup_sample_in_bank, LiveParamPatch, RackActivityTelemetry};
 use cadence_core::score::{ParamLock, PortMask, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS};
 use std::sync::Arc;
 
@@ -42,6 +42,7 @@ struct MonoPitchSlot {
 struct StealFade {
     track: u8,
     track_id: u64,
+    origin: VoiceOrigin,
     sample: [f32; 2],
     remaining: u16,
     total: u16,
@@ -68,6 +69,7 @@ impl ZoneTriggerCtx<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct TriggerRequest<'a> {
     pub(super) inst_index: usize,
+    pub(super) origin: VoiceOrigin,
     pub(super) live_key: Option<u8>,
     pub(super) midi: u8,
     pub(super) velocity: f32,
@@ -104,6 +106,7 @@ pub(super) struct VoiceBlockOut {
     pub(super) preview: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
     pub(super) track_scope: Box<[[f32; AUDIO_SUB_BLOCK_FRAMES]]>,
     pub(super) source_active_mask: InstMask,
+    pub(super) scope_active_mask: InstMask,
     pub(super) preview_active: bool,
 }
 
@@ -116,6 +119,7 @@ impl VoiceBlockOut {
             preview: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
             track_scope,
             source_active_mask: InstMask::EMPTY,
+            scope_active_mask: InstMask::EMPTY,
             preview_active: false,
         })
     }
@@ -123,6 +127,7 @@ impl VoiceBlockOut {
     #[inline]
     fn clear_frames(&mut self) {
         self.source_active_mask = InstMask::EMPTY;
+        self.scope_active_mask = InstMask::EMPTY;
         self.preview_active = false;
     }
 }
@@ -441,9 +446,15 @@ impl VoicePool {
     }
 
     fn record_steal_fade_at(&mut self, slot: usize, sample_rate: f64) {
-        let (active, sample, track, track_id) = {
+        let (active, sample, track, track_id, origin) = {
             let voice = &self.voices[slot];
-            (voice.active, voice.last_output, voice.track, voice.track_id)
+            (
+                voice.active,
+                voice.last_output,
+                voice.track,
+                voice.track_id,
+                voice.origin,
+            )
         };
         if !active {
             return;
@@ -457,6 +468,7 @@ impl VoicePool {
         self.steal_fades[idx] = StealFade {
             track,
             track_id,
+            origin,
             sample,
             remaining: fade_frames,
             total: fade_frames,
@@ -645,6 +657,7 @@ impl VoicePool {
     fn activate_preview_voice(&mut self, slot: usize, zone_id: u16, gate: u32) {
         let voice = &mut self.voices[slot];
         voice.active = true;
+        voice.origin = VoiceOrigin::Preview;
         voice.track = PREVIEW_TRACK;
         voice.track_id = 0;
         voice.zone_id = zone_id;
@@ -813,6 +826,7 @@ impl VoicePool {
             ctx,
             &TriggerRequest {
                 inst_index: note.track_idx,
+                origin: VoiceOrigin::LiveHeld,
                 live_key: Some(note.midi),
                 midi: note.midi,
                 velocity: note.velocity * 0.90,
@@ -879,6 +893,7 @@ impl VoicePool {
                 z_idx,
                 &TriggerRequest {
                     inst_index: note.track_idx,
+                    origin: VoiceOrigin::LiveHeld,
                     live_key: Some(hk),
                     midi: hk,
                     velocity: hv * 0.90,
@@ -903,6 +918,7 @@ impl VoicePool {
         locks: &[ParamLock],
         seed_base: u32,
         mod_pos: f64,
+        origin: VoiceOrigin,
     ) {
         let inst_index = usize::from(event.inst_idx);
         let port_mask = event.port_mask();
@@ -924,6 +940,7 @@ impl VoicePool {
             ctx,
             &TriggerRequest {
                 inst_index,
+                origin,
                 live_key: None,
                 midi: event.midi,
                 velocity: event.velocity,
@@ -945,6 +962,7 @@ impl VoicePool {
                 ctx,
                 &TriggerRequest {
                     inst_index,
+                    origin,
                     live_key: None,
                     midi: tone.midi,
                     velocity: tone.velocity,
@@ -1231,6 +1249,7 @@ impl VoicePool {
             .finalize_trigger(start, is_retarget && same_topology, legato);
         let mono_target_pitch = is_mono_zone.then(|| voice.modular.target_note_pitch());
         voice.active = true;
+        voice.origin = req.origin;
         voice.track = idx_u8;
         voice.track_id = track_id;
         voice.zone_id = zone_id;
@@ -1476,6 +1495,43 @@ impl VoicePool {
         });
     }
 
+    /// Zero-allocation Tier-0 (`Continuous`) live parameter patch applied directly
+    /// to currently active voices matching `(inst_id, zone_id)`.
+    pub(super) fn apply_live_param(&mut self, patch: LiveParamPatch) {
+        match patch {
+            LiveParamPatch::VoiceModuleParam {
+                inst_id,
+                zone_id,
+                module_id,
+                param,
+                norm,
+            } => {
+                for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+                    let voice = &mut self.voices[slot_u16 as usize];
+                    if voice.active && voice.track_id == inst_id && voice.zone_id == zone_id {
+                        voice
+                            .modular
+                            .apply_continuous_module_param(module_id, param, norm);
+                    }
+                }
+            }
+            LiveParamPatch::VoiceCableAmount {
+                inst_id,
+                zone_id,
+                cable_id,
+                norm,
+            } => {
+                for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+                    let voice = &mut self.voices[slot_u16 as usize];
+                    if voice.active && voice.track_id == inst_id && voice.zone_id == zone_id {
+                        voice.modular.apply_continuous_cable_norm(cable_id, norm);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Render one stereo frame across all active voices (compacting finished
     /// slots in O(1)) and sum any active voice-steal micro-fade tails.
     #[cfg(test)]
@@ -1485,7 +1541,7 @@ impl VoicePool {
         preview_ref: Option<&Arc<SampleData>>,
     ) -> VoiceFrameOut {
         let mut block = VoiceBlockOut::new_boxed();
-        self.render_block(samples, preview_ref, 1, &mut block, None);
+        self.render_block(samples, preview_ref, 1, InstMask::EMPTY, &mut block, None);
         let mut sources = [[0.0_f32; 2]; MAX_INSTRUMENTS];
         let mut track_scope = [0.0_f32; MAX_INSTRUMENTS];
         for track in 0..MAX_INSTRUMENTS {
@@ -1501,11 +1557,17 @@ impl VoicePool {
     /// Render an event-free sub-block (`1..=AUDIO_SUB_BLOCK_FRAMES`) across all active
     /// voices (one full sub-block per voice for L1D cache locality) and sum any active
     /// voice-steal micro-fade tails into `out`.
+    ///
+    /// Voices with `origin == VoiceOrigin::Audition` whose track bit is set in
+    /// `audition_cue_mask` (i.e. muted or suppressed by another channel's solo) route
+    /// audio to the post-mute Cue/Preview bus (`out.preview`) while still feeding
+    /// their dry per-track oscilloscope (`out.track_scope[track]`).
     pub(super) fn render_block(
         &mut self,
         samples: &SampleBank,
         preview_ref: Option<&Arc<SampleData>>,
         frames: usize,
+        audition_cue_mask: InstMask,
         out: &mut VoiceBlockOut,
         mut rack_activity: Option<&mut RackActivityTelemetry>,
     ) {
@@ -1526,21 +1588,40 @@ impl VoicePool {
             }
             let track = voice.track as usize;
             if track < MAX_INSTRUMENTS {
-                if !out.source_active_mask.contains(track) {
-                    out.sources[track][..n].fill([0.0; 2]);
+                let route_to_cue =
+                    voice.origin == VoiceOrigin::Audition && audition_cue_mask.contains(track);
+                if !out.scope_active_mask.contains(track) {
                     out.track_scope[track][..n].fill(0.0);
-                    out.source_active_mask.set(track);
+                    out.scope_active_mask.set(track);
                 }
                 let voice_telemetry = rack_activity
                     .as_deref_mut()
                     .filter(|tel| tel.is_for(voice.track_id, voice.zone_id));
-                voice.render_block(
-                    samples,
-                    preview_ref,
-                    &mut out.sources[track][..n],
-                    Some(&mut out.track_scope[track][..n]),
-                    voice_telemetry,
-                );
+                if route_to_cue {
+                    if !out.preview_active {
+                        out.preview[..n].fill([0.0; 2]);
+                        out.preview_active = true;
+                    }
+                    voice.render_block(
+                        samples,
+                        preview_ref,
+                        &mut out.preview[..n],
+                        Some(&mut out.track_scope[track][..n]),
+                        voice_telemetry,
+                    );
+                } else {
+                    if !out.source_active_mask.contains(track) {
+                        out.sources[track][..n].fill([0.0; 2]);
+                        out.source_active_mask.set(track);
+                    }
+                    voice.render_block(
+                        samples,
+                        preview_ref,
+                        &mut out.sources[track][..n],
+                        Some(&mut out.track_scope[track][..n]),
+                        voice_telemetry,
+                    );
+                }
             } else {
                 if !out.preview_active {
                     out.preview[..n].fill([0.0; 2]);
@@ -1578,11 +1659,17 @@ impl VoicePool {
             let inv_total = 1.0 / f32::from(fade.total.max(1));
             let steps = n.min(usize::from(fade.remaining));
             let track = fade.track as usize;
-            if track < MAX_INSTRUMENTS {
+            let route_to_cue = track < MAX_INSTRUMENTS
+                && fade.origin == VoiceOrigin::Audition
+                && audition_cue_mask.contains(track);
+            if track < MAX_INSTRUMENTS && !route_to_cue {
                 if !out.source_active_mask.contains(track) {
                     out.sources[track][..n].fill([0.0; 2]);
-                    out.track_scope[track][..n].fill(0.0);
                     out.source_active_mask.set(track);
+                }
+                if !out.scope_active_mask.contains(track) {
+                    out.track_scope[track][..n].fill(0.0);
+                    out.scope_active_mask.set(track);
                 }
                 for i in 0..steps {
                     let gain = f32::from(fade.remaining) * inv_total;
@@ -1598,10 +1685,19 @@ impl VoicePool {
                     out.preview[..n].fill([0.0; 2]);
                     out.preview_active = true;
                 }
-                for dst in &mut out.preview[..steps] {
+                if route_to_cue && !out.scope_active_mask.contains(track) {
+                    out.track_scope[track][..n].fill(0.0);
+                    out.scope_active_mask.set(track);
+                }
+                for (i, dst) in out.preview[..steps].iter_mut().enumerate() {
                     let gain = f32::from(fade.remaining) * inv_total;
-                    dst[0] += fade.sample[0] * gain;
-                    dst[1] += fade.sample[1] * gain;
+                    let l = fade.sample[0] * gain;
+                    let r = fade.sample[1] * gain;
+                    dst[0] += l;
+                    dst[1] += r;
+                    if route_to_cue {
+                        out.track_scope[track][i] += stereo_mid_f32([l, r]);
+                    }
                     fade.remaining -= 1;
                 }
             }

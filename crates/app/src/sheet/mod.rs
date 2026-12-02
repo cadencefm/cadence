@@ -102,6 +102,16 @@ impl FormRow {
     }
 }
 
+/// Native OS file dialog action requested from the File Hub sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilePromptKind {
+    OpenProject,
+    SaveProjectAs,
+    SaveBundleFolder,
+    ExportWav { stems: bool },
+    ImportExternal,
+}
+
 /// Executable payload carried by an item in `SheetBody::FilterList`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FilterItemPayload {
@@ -111,6 +121,7 @@ pub enum FilterItemPayload {
     },
     SubgraphPreset(SubgraphPreset),
     FileAction(Action),
+    FilePrompt(FilePromptKind),
     Command(CommandIntent),
     HelpEntry {
         chord: String,

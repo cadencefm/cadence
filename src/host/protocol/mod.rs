@@ -11,7 +11,8 @@ mod io_loop;
 
 pub use capture::LiveListenJob;
 pub use io_loop::{
-    process_requests, process_requests_with_take, read_bounded_line, read_request_line, RequestLine,
+    process_requests, process_requests_with_session, process_requests_with_take, read_bounded_line,
+    read_request_line, RequestLine,
 };
 
 use super::{EngineRuntimeState, OutcomeHooks};

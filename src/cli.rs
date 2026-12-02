@@ -20,34 +20,35 @@ pub(crate) struct Args {
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Positional project, `.cadpkg` bundle, or ReBirth `.rbs` song path to open.
+    /// Positional project, `.cadpkg` bundle, or external song path to open/import.
     #[arg(
         value_name = "PATH",
-        conflicts_with_all = ["project", "import_rbs", "empty", "write_demo", "render_kit", "list_midi"]
+        conflicts_with_all = ["project", "import_path", "empty", "write_demo", "render_kit", "list_midi"]
     )]
     pub path: Option<PathBuf>,
 
-    /// Open a Cadence graph project, `.cadpkg` bundle, or ReBirth `.rbs` song.
+    /// Open a Cadence graph project, `.cadpkg` bundle, or supported external song file.
     #[arg(
         short,
         long,
         value_name = "PATH",
-        conflicts_with_all = ["path", "import_rbs", "empty", "write_demo", "render_kit", "list_midi"]
+        conflicts_with_all = ["path", "import_path", "empty", "write_demo", "render_kit", "list_midi"]
     )]
     pub project: Option<PathBuf>,
 
-    /// Import a ReBirth RB-338 `.rbs` song directly into Cadence.
+    /// Import an external song file (e.g., `.rbs` when enabled) directly into Cadence.
     #[arg(
-        long = "import-rbs",
+        long = "import",
+        visible_alias = "import-rbs",
         value_name = "PATH",
         conflicts_with_all = ["path", "project", "empty", "write_demo", "render_kit", "list_midi"]
     )]
-    pub import_rbs: Option<PathBuf>,
+    pub import_path: Option<PathBuf>,
 
     /// Start an empty Unified Musical Graph workspace.
     #[arg(
         long,
-        conflicts_with_all = ["path", "project", "import_rbs", "write_demo", "render_kit", "list_midi"]
+        conflicts_with_all = ["path", "project", "import_path", "write_demo", "render_kit", "list_midi"]
     )]
     pub empty: bool,
 
@@ -67,7 +68,7 @@ pub(crate) struct Args {
     #[arg(
         long = "render-kit",
         value_name = "SOURCE",
-        conflicts_with_all = ["path", "project", "import_rbs", "empty", "write_demo", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "replay_take", "record_take", "midi_in", "midi_out"]
+        conflicts_with_all = ["path", "project", "import_path", "empty", "write_demo", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "replay_take", "record_take", "midi_in", "midi_out"]
     )]
     pub render_kit: Option<PathBuf>,
 
@@ -183,7 +184,7 @@ pub(crate) struct Args {
     #[arg(
         long = "write-demo",
         value_name = "PATH",
-        conflicts_with_all = ["path", "project", "import_rbs", "empty", "render_kit", "script", "key_script", "stdio", "output", "render", "stems", "check", "recover", "ctl", "list_midi", "bars", "take", "replay_take", "record_take", "midi_in", "midi_out"]
+        conflicts_with_all = ["path", "project", "import_path", "empty", "render_kit", "script", "key_script", "stdio", "output", "render", "stems", "check", "recover", "ctl", "list_midi", "bars", "take", "replay_take", "record_take", "midi_in", "midi_out"]
     )]
     pub write_demo: Option<PathBuf>,
 
@@ -264,7 +265,7 @@ pub(crate) struct Args {
     /// List hardware MIDI input and output ports and exit.
     #[arg(
         long = "list-midi",
-        conflicts_with_all = ["path", "project", "import_rbs", "empty", "write_demo", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "replay_take", "record_take", "midi_in", "midi_out", "silent"]
+        conflicts_with_all = ["path", "project", "import_path", "empty", "write_demo", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "replay_take", "record_take", "midi_in", "midi_out", "silent"]
     )]
     pub list_midi: bool,
 }
@@ -376,7 +377,7 @@ pub(crate) enum CtlCommand {
 pub(crate) fn has_top_level_session_flags(args: &Args) -> bool {
     args.path.is_some()
         || args.project.is_some()
-        || args.import_rbs.is_some()
+        || args.import_path.is_some()
         || args.empty
         || !args.sample_dir.is_empty()
         || !args.preset_dir.is_empty()

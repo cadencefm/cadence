@@ -29,6 +29,8 @@ struct MemoryFs {
     external_fixtures: HashMap<PathBuf, Project>,
     saved_config: Option<UserConfig>,
     inventory: AudioInventory,
+    midi_in_ports: Vec<String>,
+    midi_out_ports: Vec<String>,
 }
 
 /// Pure in-memory [`HostIo`] implementation for fast, hermetic unit and integration tests.
@@ -104,6 +106,12 @@ impl MemoryHostIo {
 
     pub fn set_audio_inventory(&self, inventory: AudioInventory) {
         self.state.write().expect("MemoryHostIo lock").inventory = inventory;
+    }
+
+    pub fn set_midi_ports(&self, inputs: Vec<String>, outputs: Vec<String>) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        fs.midi_in_ports = inputs;
+        fs.midi_out_ports = outputs;
     }
 
     pub fn saved_config(&self) -> Option<UserConfig> {
@@ -248,6 +256,20 @@ impl HostIo for MemoryHostIo {
             .read()
             .expect("MemoryHostIo lock")
             .inventory
+            .clone()
+    }
+    fn midi_input_ports(&self) -> Vec<String> {
+        self.state
+            .read()
+            .expect("MemoryHostIo lock")
+            .midi_in_ports
+            .clone()
+    }
+    fn midi_output_ports(&self) -> Vec<String> {
+        self.state
+            .read()
+            .expect("MemoryHostIo lock")
+            .midi_out_ports
             .clone()
     }
     fn discover_samples(

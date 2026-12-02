@@ -1594,6 +1594,89 @@ impl MixerEngine {
         }
     }
 
+    /// True when audio routed from instrument slot `inst_idx` reaches `Master` audibly
+    /// (neither `Master`, the instrument's audio channel, nor any intermediate `Group` bus
+    /// is muted, non-soloed, or fader-zeroed, and mixer is not in Return-only solo mode).
+    pub(crate) fn is_instrument_audible(&self, inst_idx: usize) -> bool {
+        if self.wet_only || self.channels[MASTER].muted || self.channels[MASTER].target_gain <= 1e-6
+        {
+            return false;
+        }
+        if inst_idx >= MAX_INSTRUMENTS {
+            return false;
+        }
+        let mut cur = self.channels[inst_idx].output;
+        for _ in 0..MAX_CHANNELS {
+            let Some(slot_u16) = cur else {
+                return false;
+            };
+            let slot = usize::from(slot_u16);
+            if slot == MASTER {
+                return true;
+            }
+            let Some(plan) = self.channels.get(slot) else {
+                return false;
+            };
+            if !plan.source_enabled || plan.muted || plan.target_gain <= 1e-6 {
+                return false;
+            }
+            cur = plan.output;
+        }
+        false
+    }
+
+    /// Apply a zero-allocation Tier-0 (`UpdatePolicy::Continuous`) mixer parameter patch
+    /// directly onto live channel/send/effect targets.
+    pub(crate) fn apply_live_param(&mut self, patch: cadence_core::runtime::LiveParamPatch) {
+        use cadence_core::dsp::MAX_CHANNEL_GAIN;
+        use cadence_core::runtime::LiveParamPatch;
+        match patch {
+            LiveParamPatch::MixerGain { channel, gain } => {
+                if let Some(plan) = self
+                    .channels
+                    .iter_mut()
+                    .find(|p| p.channel == Some(channel))
+                {
+                    plan.target_gain = sanitize_sample(gain).clamp(0.0, MAX_CHANNEL_GAIN);
+                }
+            }
+            LiveParamPatch::MixerPan { channel, pan } => {
+                if let Some(plan) = self
+                    .channels
+                    .iter_mut()
+                    .find(|p| p.channel == Some(channel))
+                {
+                    plan.target_pan = sanitize_sample(pan).clamp(-1.0, 1.0);
+                }
+            }
+            LiveParamPatch::MixerSend {
+                channel,
+                target,
+                amount,
+            } => {
+                if let Some(plan) = self
+                    .channels
+                    .iter_mut()
+                    .find(|p| p.channel == Some(channel))
+                {
+                    for send in &mut plan.sends {
+                        if send.target.is_none() {
+                            break;
+                        }
+                        if send.target_channel_id == target {
+                            send.target_amount = sanitize_sample(amount).clamp(0.0, 1.0);
+                            break;
+                        }
+                    }
+                }
+            }
+            LiveParamPatch::EffectParam { .. } => {
+                self.controls_dirty = true;
+            }
+            LiveParamPatch::VoiceModuleParam { .. } | LiveParamPatch::VoiceCableAmount { .. } => {}
+        }
+    }
+
     pub(crate) fn reset(&mut self) {
         for effect in self.effects.iter_mut() {
             effect.reset();
@@ -1826,6 +1909,9 @@ fn route_output_block(
     }
 }
 
+/// Run all insert effects on `buf`, returning `true` if any input or insert output frame
+/// was non-finite (`NaN`/`±Inf`) so callers latch the channel `clipped` safety invariant
+/// even on muted chains.
 fn run_inserts_block(
     inserts: [Option<u16>; MAX_INSERTS],
     effects: &mut [EffectSlot],
@@ -1833,12 +1919,26 @@ fn run_inserts_block(
     hold_frames: u32,
     hold_decay: f32,
     gr_scratch: &mut [f32; AUDIO_SUB_BLOCK_FRAMES],
-) {
+) -> bool {
+    let mut any_non_finite = false;
+    for frame in buf.iter_mut() {
+        if !frame[0].is_finite() || !frame[1].is_finite() {
+            any_non_finite = true;
+            *frame = sanitize_frame(*frame);
+        }
+    }
     for &slot in inserts.iter().flatten() {
         if let Some(effect) = effects.get_mut(usize::from(slot)) {
             effect.process_block(buf, hold_frames, hold_decay, gr_scratch);
+            for frame in buf.iter_mut() {
+                if !frame[0].is_finite() || !frame[1].is_finite() {
+                    any_non_finite = true;
+                    *frame = sanitize_frame(*frame);
+                }
+            }
         }
     }
+    any_non_finite
 }
 
 #[inline]
@@ -1867,16 +1967,17 @@ fn process_channel_inserts_block(
     hold_frames: u32,
     hold_decay: f32,
     gr_scratch: &mut [f32; AUDIO_SUB_BLOCK_FRAMES],
-) {
+) -> bool {
     if let Some(src) = input {
         work.copy_from_slice(src);
-        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch);
+        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch)
     } else if !inserts_quiet {
         work.fill([0.0; 2]);
-        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch);
+        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch)
     } else {
         work.fill([0.0; 2]);
         observe_silent_inserts(inserts, effects, work.len(), hold_frames, hold_decay);
+        false
     }
 }
 
@@ -1961,14 +2062,16 @@ impl MixerEngine {
                 observe_silent_inserts(inserts, &mut self.effects, frames, hold_frames, hold_decay);
             } else {
                 scratch.work[..frames].fill([0.0; 2]);
-                run_inserts_block(
+                if run_inserts_block(
                     inserts,
                     &mut self.effects,
                     &mut scratch.work[..frames],
                     hold_frames,
                     hold_decay,
                     &mut scratch.gr_scratch,
-                );
+                ) {
+                    self.channels[slot].meter.clipped = true;
+                }
             }
             if !was_pdc_active {
                 step_channel_smoothers_silent(&mut self.channels[slot], sm, frames);
@@ -2046,7 +2149,7 @@ impl MixerEngine {
             &mut scratch.send_amt_buf,
         );
         let plan = self.channels[slot];
-        process_channel_inserts_block(
+        let mut inserts_non_finite = process_channel_inserts_block(
             plan.inserts,
             &mut self.effects,
             has_input.then_some(&scratch.buses[index][..frames]),
@@ -2058,7 +2161,6 @@ impl MixerEngine {
         );
 
         let has_duck = duck_dirty[slot];
-        let mut inserts_non_finite = false;
         let mut post_has_audio = false;
         let meter = &mut self.channels[slot].meter;
         let const_gain = plan.gain;
@@ -2407,14 +2509,16 @@ impl MixerEngine {
                     );
                 } else {
                     scratch.work[..frames].fill([0.0; 2]);
-                    run_inserts_block(
+                    if run_inserts_block(
                         inserts,
                         &mut self.effects,
                         &mut scratch.work[..frames],
                         hold_frames,
                         hold_decay,
                         &mut scratch.gr_scratch,
-                    );
+                    ) {
+                        self.channels[slot].meter.clipped = true;
+                    }
                 }
                 if was_pdc_active {
                     let pdc_delay = self.channels[slot].pdc_delay;
@@ -2451,7 +2555,7 @@ impl MixerEngine {
                 &mut scratch.send_amt_buf,
             );
             let plan = self.channels[slot];
-            process_channel_inserts_block(
+            let mut inserts_non_finite = process_channel_inserts_block(
                 plan.inserts,
                 &mut self.effects,
                 has_input.then_some(&scratch.returns[ret_slot][..frames]),
@@ -2463,7 +2567,6 @@ impl MixerEngine {
             );
 
             let has_duck = duck_dirty[slot];
-            let mut inserts_non_finite = false;
             let mut post_has_audio = false;
             let meter = &mut self.channels[slot].meter;
             let const_gain = plan.gain;
@@ -2569,11 +2672,12 @@ impl MixerEngine {
         if master_muted {
             step_channel_smoothers_silent(&mut self.channels[MASTER], sm, frames);
             let inserts = self.channels[MASTER].inserts;
+            let mut master_non_finite = false;
             if master_inserts_quiet {
                 observe_silent_inserts(inserts, &mut self.effects, frames, hold_frames, hold_decay);
             } else {
                 scratch.work[..frames].fill([0.0; 2]);
-                run_inserts_block(
+                master_non_finite = run_inserts_block(
                     inserts,
                     &mut self.effects,
                     &mut scratch.work[..frames],
@@ -2583,12 +2687,14 @@ impl MixerEngine {
                 );
             }
             let meter = &mut self.channels[MASTER].meter;
+            if master_non_finite {
+                meter.clipped = true;
+            }
             if !master_active && !has_preview && !has_monitor {
                 meter.observe_silent_block(frames, decay, hold_frames, hold_decay);
                 out[..frames].fill([0.0; 2]);
                 return;
             }
-            let mut master_non_finite = false;
             for (i, dst) in out[..frames].iter_mut().enumerate() {
                 let prev = preview.get(i).copied().unwrap_or([0.0; 2]);
                 let mon = monitor.get(i).copied().unwrap_or([0.0; 2]);
@@ -2627,7 +2733,7 @@ impl MixerEngine {
             &mut scratch.send_amt_buf,
         );
         let master_plan = self.channels[MASTER];
-        process_channel_inserts_block(
+        let mut master_non_finite = process_channel_inserts_block(
             master_plan.inserts,
             &mut self.effects,
             master_active.then_some(&scratch.master[..frames]),
@@ -2639,7 +2745,6 @@ impl MixerEngine {
         );
 
         let has_duck = duck_dirty[MASTER];
-        let mut master_non_finite = false;
         let meter = &mut self.channels[MASTER].meter;
         let const_gain = master_plan.gain;
         let const_scale = master_plan.scale;

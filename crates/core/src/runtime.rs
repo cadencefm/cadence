@@ -3,8 +3,8 @@
 //! Pure data structures shared across `core`, `engine`, `app`, `gui`,
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
-use crate::mixer::{ChannelRef, MAX_EFFECT_DEVICES};
-use crate::rack::{MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
+use crate::mixer::{ChannelRef, EffectParam, MAX_EFFECT_DEVICES};
+use crate::rack::{ModuleParam, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
 use crate::score::MAX_INSTRUMENTS;
 use serde::Serialize;
@@ -484,6 +484,44 @@ pub enum TransportIntent {
     },
 }
 
+/// Zero-allocation Tier-0 (`UpdatePolicy::Continuous`) parameter update pushed lock-free
+/// from the control thread to the audio thread (`AudioRuntime::set_live_param`), bypassing
+/// score recompilation, heap allocation, and disk scans.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LiveParamPatch {
+    MixerGain {
+        channel: ChannelRef,
+        gain: f32,
+    },
+    MixerPan {
+        channel: ChannelRef,
+        pan: f32,
+    },
+    MixerSend {
+        channel: ChannelRef,
+        target: u64,
+        amount: f32,
+    },
+    EffectParam {
+        device_id: u64,
+        param: EffectParam,
+        norm: f32,
+    },
+    VoiceModuleParam {
+        inst_id: u64,
+        zone_id: u16,
+        module_id: u16,
+        param: ModuleParam,
+        norm: f32,
+    },
+    VoiceCableAmount {
+        inst_id: u64,
+        zone_id: u16,
+        cable_id: u16,
+        norm: f32,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChannelMeter {
     pub channel: ChannelRef,
@@ -759,6 +797,9 @@ pub struct AudioSnapshot {
     pub input: AudioInputTelemetry,
     /// Live hardware audio input oscilloscope trace (populated when input stream is running).
     pub input_waveform: Vec<f32>,
+    /// Monotonic generation echoed by the audio thread after committing an audition/preview
+    /// transition, preventing frame-0 `observe_live_engine` observation races.
+    pub audition_generation: u64,
 }
 
 impl Default for AudioSnapshot {
@@ -785,11 +826,39 @@ impl Default for AudioSnapshot {
             health: AudioHealth::default(),
             input: AudioInputTelemetry::default(),
             input_waveform: Vec::new(),
+            audition_generation: 0,
         }
     }
 }
 
 impl AudioSnapshot {
+    /// True whenever live playback, audio/meter energy, watched rack telemetry, or active
+    /// audio input requires continuous visualizer/meter frame pacing.
+    pub fn has_visual_activity(&self) -> bool {
+        const VISUAL_FLOOR: f32 = 1e-4;
+        if self.playing
+            || self.pending
+            || self.peak > VISUAL_FLOOR
+            || self.peak_left > VISUAL_FLOOR
+            || self.peak_right > VISUAL_FLOOR
+            || self.rack_activity.is_active()
+        {
+            return true;
+        }
+        if self.input.status == AudioInputStatus::Running
+            && (self.input.peak[0] > VISUAL_FLOOR
+                || self.input.peak[1] > VISUAL_FLOOR
+                || self.input.capture_phase != CapturePhase::Idle)
+        {
+            return true;
+        }
+        self.channel_meters.iter().any(|m| {
+            m.output_peak[0] > VISUAL_FLOOR
+                || m.output_peak[1] > VISUAL_FLOOR
+                || m.input_peak[0] > VISUAL_FLOOR
+                || m.input_peak[1] > VISUAL_FLOOR
+        })
+    }
     pub fn channel_meter(&self, channel: ChannelRef) -> Option<&ChannelMeter> {
         self.channel_meters
             .iter()

@@ -19,6 +19,7 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
     let Some(mut rad) = app.modals.take_radial() else {
         return app.empty_outcome();
     };
+    let is_press = key.kind == crate::keys::KeyEventKind::Press;
     let anchor = rad.anchor;
     let outcome = rad.handle_key(key);
     sync_last_sculpted_param(app, &rad);
@@ -28,7 +29,9 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             app.empty_outcome()
         }
         RadialStepOutcome::Close => {
-            app.doc.break_coalesce();
+            if is_press {
+                app.doc.break_coalesce();
+            }
             app.empty_outcome()
         }
         RadialStepOutcome::ExpandFlashTwoHop => {
@@ -39,7 +42,9 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             app.empty_outcome()
         }
         RadialStepOutcome::OpenParamBind(target) => {
-            app.doc.break_coalesce();
+            if is_press {
+                app.doc.break_coalesce();
+            }
             app.modals.open_radial(menus::build_param_bind_radial(
                 app.doc.project(),
                 target,
@@ -77,7 +82,9 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                 })
                 .unwrap_or(ValueScale::Bool);
             app.modals.open_radial(rad);
-            app.doc.break_coalesce();
+            if is_press {
+                app.doc.break_coalesce();
+            }
             match live_ops::write_sculpt_norm(app, target, scale, default_norm) {
                 Ok(out) => out,
                 Err(e) => {
@@ -92,7 +99,9 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             text,
         } => {
             app.modals.open_radial(rad);
-            app.doc.break_coalesce();
+            if is_press {
+                app.doc.break_coalesce();
+            }
             match scale
                 .parse(&text)
                 .and_then(|norm| live_ops::write_sculpt_norm(app, target, scale, norm))
@@ -105,7 +114,9 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             }
         }
         RadialStepOutcome::ExecuteAction(effect) => {
-            app.doc.break_coalesce();
+            if is_press {
+                app.doc.break_coalesce();
+            }
             execute_radial_effect(app, effect, anchor)
         }
     }

@@ -7,7 +7,7 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_app::App;
 use cadence_core::assets::{load_graph_samples_with, SampleIssue};
 use cadence_core::config::UserConfig;
-use cadence_core::eval::{compile_execution_plan, compile_execution_plan_with_live};
+use cadence_core::eval::{compile_execution_plan_with_context, CompileContext};
 use cadence_core::graph::{
     BusSpec, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec, EuclidSpec, EventRoute,
     GroupScope, InPort, MacroSpec, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, ParamId,
@@ -23,7 +23,7 @@ use cadence_core::rack::{
 use cadence_core::runtime::{sort_sample_bank, SampleBank};
 use cadence_core::score::ScoreWindow;
 use cadence_core::take::Take;
-use cadence_engine::audio::{render_graph_project, render_schedule_report, RenderReport};
+use cadence_engine::audio::{render_schedule_report, RenderReport};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -393,10 +393,34 @@ pub fn render_graph_stems(
     steps: u64,
     sample_rate: u32,
 ) -> Result<GraphStemExportSummary> {
+    render_graph_stems_with_context(
+        app,
+        out_dir,
+        start_step,
+        steps,
+        sample_rate,
+        &CompileContext::default(),
+    )
+}
+
+/// Export `00-Master.wav` plus one isolated stereo WAV per active voice group in `app`
+/// using an explicit [`CompileContext`].
+pub fn render_graph_stems_with_context(
+    app: &App,
+    out_dir: &Path,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+    ctx: &CompileContext<'_>,
+) -> Result<GraphStemExportSummary> {
     std::fs::create_dir_all(out_dir)
         .with_context(|| format!("Creating stems directory {}", out_dir.display()))?;
-    let plan =
-        compile_execution_plan_with_live(app.project(), Some(app.live_values()), sample_rate)?;
+    let plan = compile_execution_plan_with_context(
+        app.project(),
+        Some(app.live_values()),
+        sample_rate,
+        ctx,
+    )?;
     let samples = build_sample_bank_for_plan(app, &plan);
     samples.ensure_ready()?;
 
@@ -435,8 +459,12 @@ pub fn render_graph_stems(
             n.solo = true;
             n.muted = false;
         }
-        let stem_plan =
-            compile_execution_plan_with_live(&solo_proj, Some(app.live_values()), sample_rate)?;
+        let stem_plan = compile_execution_plan_with_context(
+            &solo_proj,
+            Some(app.live_values()),
+            sample_rate,
+            ctx,
+        )?;
         let stem_bank = build_sample_bank_for_score(app, &stem_plan.score, Some(&stem_plan)).bank;
         let inst_name = plan
             .score
@@ -474,8 +502,31 @@ pub fn execute_export_wav(
     stems: bool,
     sample_rate: u32,
 ) -> Result<ExportWavSummary> {
-    let plan =
-        compile_execution_plan_with_live(app.project(), Some(app.live_values()), sample_rate)?;
+    execute_export_wav_with_context(
+        app,
+        path,
+        bars,
+        stems,
+        sample_rate,
+        &CompileContext::default(),
+    )
+}
+
+/// Execute `Action::Export` / `HostCommand::ExportWav` using an explicit [`CompileContext`].
+pub fn execute_export_wav_with_context(
+    app: &App,
+    path: &Path,
+    bars: Option<(u32, u32)>,
+    stems: bool,
+    sample_rate: u32,
+    ctx: &CompileContext<'_>,
+) -> Result<ExportWavSummary> {
+    let plan = compile_execution_plan_with_context(
+        app.project(),
+        Some(app.live_values()),
+        sample_rate,
+        ctx,
+    )?;
     let (start_step, steps) = if let Some((start_bar, end_bar)) = bars {
         ensure!(
             start_bar >= 1 && end_bar > start_bar,
@@ -489,13 +540,8 @@ pub fn execute_export_wav(
     };
 
     let (report, files_written) = if stems {
-        let out = render_graph_stems(app, path, start_step, steps, sample_rate)?;
+        let out = render_graph_stems_with_context(app, path, start_step, steps, sample_rate, ctx)?;
         (out.master_report, 1 + out.stem_paths.len())
-    } else if bars.is_none() && app.live_values().is_empty() {
-        let samples = build_sample_bank_for_plan(app, &plan);
-        samples.ensure_ready()?;
-        let rep = render_graph_project(app.project(), samples.bank, path, sample_rate)?;
-        (rep, 1)
     } else {
         let samples = build_sample_bank_for_plan(app, &plan);
         samples.ensure_ready()?;
@@ -536,6 +582,25 @@ pub fn render_take_wav(
     app_context: &App,
     dest_wav: &Path,
     sample_rate: u32,
+) -> Result<RenderReport> {
+    render_take_wav_with_context(
+        take,
+        tail_bars,
+        app_context,
+        dest_wav,
+        sample_rate,
+        &CompileContext::default(),
+    )
+}
+
+/// Replay and render a recorded `.take.jsonl` [`Take`] using an explicit [`CompileContext`].
+pub fn render_take_wav_with_context(
+    take: &Take,
+    tail_bars: u32,
+    app_context: &App,
+    dest_wav: &Path,
+    sample_rate: u32,
+    ctx: &CompileContext<'_>,
 ) -> Result<RenderReport> {
     let states = take.replay_states()?;
     if states.is_empty() {
@@ -578,9 +643,13 @@ pub fn render_take_wav(
                 seg_proj.graph.disconnect_wire(wid);
             }
         }
-        let plan =
-            compile_execution_plan_with_live(&seg_proj, Some(&state.live_values), sample_rate)
-                .or_else(|_| compile_execution_plan(&seg_proj, sample_rate))?;
+        let plan = compile_execution_plan_with_context(
+            &seg_proj,
+            Some(&state.live_values),
+            sample_rate,
+            ctx,
+        )
+        .or_else(|_| compile_execution_plan_with_context(&seg_proj, None, sample_rate, ctx))?;
         let seg_samples = load_graph_samples_with(
             &seg_proj,
             &mut lib,

@@ -23,7 +23,7 @@ pub enum CoalesceKey {
 
 #[derive(Clone, Debug)]
 struct HistoryEntry {
-    project: Project,
+    project: Arc<Project>,
     samples: BTreeMap<NodeId, Arc<SampleData>>,
     label: &'static str,
     token: u64,
@@ -32,7 +32,7 @@ struct HistoryEntry {
 /// Authoritative project document with bounded undo/redo, revision counter, and dirty tracking.
 #[derive(Clone, Debug)]
 pub struct Document {
-    project: Project,
+    project: Arc<Project>,
     project_path: Option<PathBuf>,
     samples: BTreeMap<NodeId, Arc<SampleData>>,
     undo_stack: VecDeque<HistoryEntry>,
@@ -53,7 +53,7 @@ impl Default for Document {
 impl Document {
     pub fn new(project: Project) -> Self {
         Self {
-            project,
+            project: Arc::new(project),
             project_path: None,
             samples: BTreeMap::new(),
             undo_stack: VecDeque::with_capacity(MAX_UNDO_HISTORY),
@@ -67,8 +67,14 @@ impl Document {
     }
 
     #[inline]
-    pub const fn project(&self) -> &Project {
+    pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// O(1) shared handle to the current [`Project`] for lock-free telemetry and take snapshots.
+    #[inline]
+    pub fn project_arc(&self) -> Arc<Project> {
+        Arc::clone(&self.project)
     }
 
     #[inline]
@@ -109,8 +115,8 @@ impl Document {
     ) -> Result<()> {
         bundled.validate()?;
         bundled.graph.bump_watermarks_from(&self.project.graph);
-        if bundled != self.project {
-            self.project = bundled;
+        if bundled != *self.project {
+            self.project = Arc::new(bundled);
             self.revision = self.revision.saturating_add(1);
         }
         self.project_path = Some(project_path);
@@ -173,7 +179,7 @@ impl Document {
     ) -> Result<u64> {
         project.validate()?;
         project.graph.bump_watermarks_from(&self.project.graph);
-        self.project = project;
+        self.project = Arc::new(project);
         self.project_path = path;
         self.samples.clear();
         self.undo_stack.clear();
@@ -186,6 +192,62 @@ impl Document {
         Ok(self.revision)
     }
 
+    /// Topology-free fast commit for single-parameter writes (`SetParam` / `ResetParam`).
+    ///
+    /// Skips whole-graph DFS `Project::validate()` and deep `Project` equality/cloning on
+    /// coalesced repeats: mutates `Arc::make_mut(&mut self.project)` in place once the
+    /// initial press has pushed an O(1) `Arc::clone` snapshot onto `undo_stack`.
+    /// Returns `Ok(true)` when the parameter value actually changed.
+    pub fn commit_param_fast(
+        &mut self,
+        label: &'static str,
+        coalesce: Option<CoalesceKey>,
+        mutate: impl FnOnce(&mut Project) -> Result<bool>,
+    ) -> Result<bool> {
+        let should_coalesce =
+            coalesce.is_some() && coalesce == self.active_coalesce && !self.undo_stack.is_empty();
+
+        if should_coalesce {
+            let changed = mutate(Arc::make_mut(&mut self.project))?;
+            if !changed {
+                return Ok(false);
+            }
+            self.redo_stack.clear();
+            self.state_token = self.alloc_token();
+            self.active_coalesce = coalesce;
+            self.revision = self.revision.saturating_add(1);
+            return Ok(true);
+        }
+
+        let prev_project = Arc::clone(&self.project);
+        let changed = match mutate(Arc::make_mut(&mut self.project)) {
+            Ok(c) => c,
+            Err(err) => {
+                self.project = prev_project;
+                return Err(err);
+            }
+        };
+        if !changed {
+            self.project = prev_project;
+            return Ok(false);
+        }
+
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(HistoryEntry {
+            project: prev_project,
+            samples: self.samples.clone(),
+            label,
+            token: self.state_token,
+        });
+        self.redo_stack.clear();
+        self.state_token = self.alloc_token();
+        self.active_coalesce = coalesce;
+        self.revision = self.revision.saturating_add(1);
+        Ok(true)
+    }
+
     /// Execute a validated mutation, pushing onto the undo ring unless coalesced with the
     /// immediately preceding gesture sharing `coalesce`.
     pub fn commit<T>(
@@ -194,13 +256,13 @@ impl Document {
         coalesce: Option<CoalesceKey>,
         mutate: impl FnOnce(&mut Project, &mut BTreeMap<NodeId, Arc<SampleData>>) -> Result<T>,
     ) -> Result<T> {
-        let mut candidate = self.project.clone();
+        let mut candidate = (*self.project).clone();
         let mut candidate_samples = self.samples.clone();
         let out = mutate(&mut candidate, &mut candidate_samples)?;
         candidate.validate()?;
         candidate_samples.retain(|nid, _| candidate.graph.node(*nid).is_some());
 
-        let unchanged = candidate == self.project
+        let unchanged = candidate == *self.project
             && candidate_samples.len() == self.samples.len()
             && candidate_samples
                 .iter()
@@ -217,7 +279,7 @@ impl Document {
                 self.undo_stack.pop_front();
             }
             self.undo_stack.push_back(HistoryEntry {
-                project: self.project.clone(),
+                project: Arc::clone(&self.project),
                 samples: self.samples.clone(),
                 label,
                 token: self.state_token,
@@ -225,7 +287,7 @@ impl Document {
         }
 
         self.redo_stack.clear();
-        self.project = candidate;
+        self.project = Arc::new(candidate);
         self.samples = candidate_samples;
         self.state_token = self.alloc_token();
         self.active_coalesce = coalesce;
@@ -238,7 +300,9 @@ impl Document {
         let Some(mut prev) = self.undo_stack.pop_back() else {
             bail!("Nothing to undo");
         };
-        prev.project.graph.bump_watermarks_from(&self.project.graph);
+        Arc::make_mut(&mut prev.project)
+            .graph
+            .bump_watermarks_from(&self.project.graph);
         let label = prev.label;
         let prev_token = prev.token;
         let cur = std::mem::replace(&mut self.project, prev.project);
@@ -260,7 +324,9 @@ impl Document {
         let Some(mut next) = self.redo_stack.pop() else {
             bail!("Nothing to redo");
         };
-        next.project.graph.bump_watermarks_from(&self.project.graph);
+        Arc::make_mut(&mut next.project)
+            .graph
+            .bump_watermarks_from(&self.project.graph);
         let label = next.label;
         let next_token = next.token;
         let cur = std::mem::replace(&mut self.project, next.project);

@@ -263,9 +263,15 @@ fn parse_riff_wave(bytes: &[u8]) -> Option<RiffParse<'_>> {
                     read_le_u32(body, 28),
                 ) {
                     if unity <= 127 {
-                        meta.root_midi = unity as u8;
+                        let raw_cents = (pitch_frac as f64 / 4_294_967_296.0) * 100.0;
+                        if raw_cents > 50.0 && unity < 127 {
+                            meta.root_midi = (unity + 1) as u8;
+                            meta.fine_cents = (raw_cents - 100.0) as f32;
+                        } else {
+                            meta.root_midi = unity as u8;
+                            meta.fine_cents = raw_cents as f32;
+                        }
                         meta.has_root = true;
-                        meta.fine_cents = (pitch_frac as f64 / f64::from(u32::MAX) * 100.0) as f32;
                         has_smpl_root = true;
                     }
                     if num_loops > 0 && body.len() >= 60 {
@@ -401,6 +407,11 @@ fn encode_riff_metadata_chunks(sample_rate: u32, frames: usize, meta: &SampleMet
         || meta.low_vel.is_some()
         || meta.high_vel.is_some()
     {
+        let inst_root = if meta.has_root || fine_nonzero {
+            root
+        } else {
+            0xFF
+        };
         let fine_i8 = meta.fine_cents.round().clamp(-50.0, 50.0) as i8;
         let lo_note = meta.low_midi.unwrap_or(0).min(127);
         let hi_note = meta.high_midi.unwrap_or(127).min(127).max(lo_note);
@@ -409,7 +420,15 @@ fn encode_riff_metadata_chunks(sample_rate: u32, frames: usize, meta: &SampleMet
 
         out.extend_from_slice(b"inst");
         out.extend_from_slice(&7u32.to_le_bytes());
-        out.extend_from_slice(&[root, fine_i8 as u8, 0, lo_note, hi_note, lo_vel, hi_vel]);
+        out.extend_from_slice(&[
+            inst_root,
+            fine_i8 as u8,
+            0,
+            lo_note,
+            hi_note,
+            lo_vel,
+            hi_vel,
+        ]);
         out.push(0);
     }
 
@@ -417,15 +436,31 @@ fn encode_riff_metadata_chunks(sample_rate: u32, frames: usize, meta: &SampleMet
     if meta.has_root || has_loop || fine_nonzero {
         let smpl_body_len: usize = if has_loop { 36 + 24 } else { 36 };
         let sample_period_ns = (1_000_000_000u64 / u64::from(sample_rate.max(1))) as u32;
-        let pitch_frac = if meta.fine_cents.is_finite() && meta.fine_cents > 0.0 {
-            ((f64::from(meta.fine_cents.clamp(0.0, 99.999)) / 100.0) * f64::from(u32::MAX)).round()
-                as u32
+        let (smpl_unity, pitch_frac) = if !meta.has_root && !fine_nonzero {
+            (u32::MAX, 0u32)
         } else {
-            0
+            let clamped = if meta.fine_cents.is_finite() {
+                meta.fine_cents.clamp(-100.0, 100.0)
+            } else {
+                0.0
+            };
+            let (unity, frac_cents) = if clamped < 0.0 {
+                if root > 0 {
+                    (u32::from(root - 1), 100.0 + f64::from(clamped))
+                } else {
+                    (0u32, 0.0)
+                }
+            } else {
+                (u32::from(root), f64::from(clamped))
+            };
+            let frac = ((frac_cents / 100.0) * 4_294_967_296.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            (unity, frac)
         };
         let mut smpl = vec![0u8; smpl_body_len];
         smpl[8..12].copy_from_slice(&sample_period_ns.to_le_bytes());
-        smpl[12..16].copy_from_slice(&u32::from(root).to_le_bytes());
+        smpl[12..16].copy_from_slice(&smpl_unity.to_le_bytes());
         smpl[16..20].copy_from_slice(&pitch_frac.to_le_bytes());
         if has_loop {
             let loop_start = meta.loop_start.min(frames.saturating_sub(1)) as u32;
@@ -2233,5 +2268,60 @@ mod decode_and_metadata_tests {
             PathBuf::from("bad.wv"),
         );
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn smpl_negative_fine_cents_and_rootless_loop_roundtrip_accurately() {
+        let left = vec![0.2_f32; 512];
+
+        // 1. Negative fine_cents borrows 1 semitone in RIFF `smpl` and decodes back accurately.
+        let neg_meta = SampleMetadata {
+            root_midi: 64,
+            has_root: true,
+            fine_cents: -25.0,
+            loop_mode: SampleLoopMode::Forward,
+            loop_start: 32,
+            loop_end: 256,
+            ..SampleMetadata::default()
+        };
+        let encoded = encode_wav_with_metadata_bytes(&left, None, 48_000, &neg_meta).unwrap();
+        let decoded = decode_sample_bytes(
+            &encoded,
+            "Detuned".into(),
+            "Detuned.wav".into(),
+            PathBuf::from("Detuned.wav"),
+        )
+        .unwrap();
+        assert!(decoded.meta.has_root);
+        assert_eq!(decoded.meta.root_midi, 64);
+        assert!(
+            (decoded.meta.fine_cents - (-25.0)).abs() < 0.01,
+            "expected -25.0 fine cents, got {}",
+            decoded.meta.fine_cents
+        );
+
+        // 2. Loop-only metadata without a root note preserves `has_root == false`.
+        let loop_only = SampleMetadata {
+            has_root: false,
+            loop_mode: SampleLoopMode::Forward,
+            loop_start: 64,
+            loop_end: 320,
+            ..SampleMetadata::default()
+        };
+        let loop_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &loop_only).unwrap();
+        let decoded_loop = decode_sample_bytes(
+            &loop_wav,
+            "LoopOnly".into(),
+            "LoopOnly.wav".into(),
+            PathBuf::from("LoopOnly.wav"),
+        )
+        .unwrap();
+        assert!(
+            !decoded_loop.meta.has_root,
+            "loop-only WAV must not fabricate a root note"
+        );
+        assert_eq!(decoded_loop.meta.loop_mode, SampleLoopMode::Forward);
+        assert_eq!(decoded_loop.meta.loop_start, 64);
+        assert_eq!(decoded_loop.meta.loop_end, 320);
     }
 }

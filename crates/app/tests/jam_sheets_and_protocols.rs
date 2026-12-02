@@ -446,10 +446,10 @@ fn settings_tagged_form_one_key_safetag_focus_hot_apply_and_test_tone() {
 
     // Press `'t'` (`SafeTag::T` ActionButton) -> triggers test tone in 1 keystroke!
     let tone_out = app.handle_key_sequence(&KeySequence::from_steps(["t"]).unwrap());
-    assert!(tone_out
-        .commands
-        .iter()
-        .any(|c| matches!(c, HostCommand::TriggerTestTone)));
+    assert!(tone_out.commands.iter().any(|c| matches!(
+        c,
+        HostCommand::Audition(cadence_app::AuditionCommand::TestTone)
+    )));
 
     let sheet_vw = app
         .workspace_view(&AudioTelemetry::default())
@@ -480,17 +480,17 @@ fn browser_filter_list_fuzzy_search_auto_audition_and_help_sheet() {
     // Open Sample Browser (`g -> s`): starts List-Focused; `Down` moves selection and auto-auditions; `Ctrl+a` toggles auto-audition!
     press_steps(&mut app, &["g", "s"]);
     let aud_out = app.handle_key_sequence(&KeySequence::from_steps(["Down"]).unwrap());
-    assert!(aud_out
-        .commands
-        .iter()
-        .any(|c| matches!(c, HostCommand::AuditionSample(_))));
+    assert!(aud_out.commands.iter().any(|c| matches!(
+        c,
+        HostCommand::Audition(cadence_app::AuditionCommand::Sample(_))
+    )));
     press_steps(&mut app, &["Ctrl+a"]);
     assert!(!app.sheet().unwrap().auto_audition);
     let reenable_out = app.handle_key_sequence(&KeySequence::from_steps(["Ctrl+a"]).unwrap());
-    assert!(reenable_out
-        .commands
-        .iter()
-        .any(|c| matches!(c, HostCommand::AuditionSample(_))));
+    assert!(reenable_out.commands.iter().any(|c| matches!(
+        c,
+        HostCommand::Audition(cadence_app::AuditionCommand::Sample(_))
+    )));
 
     let filter_seq = KeySequence::from_steps([
         KeyStep::stroke("/"),

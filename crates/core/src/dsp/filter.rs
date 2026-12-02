@@ -13,7 +13,7 @@ use crate::dsp::math::{
 };
 use crate::dsp::saturate::SoftClipCoeffs;
 use crate::filter_patterns::CompiledFilterPattern;
-use crate::mixer::FilterPatch;
+use crate::mixer::{EffectParam, FilterPatch};
 use crate::rack::FilterMode;
 use std::f64::consts::{LN_2, PI};
 
@@ -555,30 +555,46 @@ impl RhythmicFilter {
 
     fn set_parameters_common(&mut self, patch: FilterPatch) {
         let def = FilterPatch::default();
+        let (cut_lo, _) = EffectParam::Cutoff.range();
+        let (res_lo, res_hi) = EffectParam::Resonance.range();
+        let (drv_lo, drv_hi) = EffectParam::Drive.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
+        let (amt_lo, amt_hi) = EffectParam::EnvAmount.range();
+        let (dec_lo, dec_hi) = EffectParam::EnvDecay.range();
         let fc = clamp_freq_hz(
             f64::from(patch.cutoff_hz),
-            20.0,
+            f64::from(cut_lo),
             self.sample_rate,
             f64::from(def.cutoff_hz),
         );
         let res = sanitize_clamp_f64(
             f64::from(patch.resonance),
-            0.0,
-            0.95,
+            f64::from(res_lo),
+            f64::from(res_hi),
             f64::from(def.resonance),
         );
-        let drv = sanitize_clamp_f64(f64::from(patch.drive), 0.0, 1.0, f64::from(def.drive));
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let drv = sanitize_clamp_f64(
+            f64::from(patch.drive),
+            f64::from(drv_lo),
+            f64::from(drv_hi),
+            f64::from(def.drive),
+        );
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let amt = sanitize_clamp_f64(
             f64::from(patch.env_amount),
-            -4.0,
-            4.0,
+            f64::from(amt_lo),
+            f64::from(amt_hi),
             f64::from(def.env_amount),
         );
         let env_decay_ms = sanitize_clamp_f64(
             f64::from(patch.env_decay_ms),
-            15.0,
-            1500.0,
+            f64::from(dec_lo),
+            f64::from(dec_hi),
             f64::from(def.env_decay_ms),
         );
         let sanitized = FilterPatch {

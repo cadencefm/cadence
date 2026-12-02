@@ -2,13 +2,15 @@
 //! activation, and non-Ex Action Palette dispatch.
 
 use crate::action::{
-    Action, AppOutcome, AudioInputConfig, AudioStreamConfig, HostCommand, ParamValueInput,
+    Action, AppOutcome, AudioInputConfig, AudioStreamConfig, AuditionCommand, HostCommand,
+    ParamValueInput,
 };
 use crate::authoring::infer_best_connection;
 use crate::commands;
 use crate::modal::ConfirmAction;
 use crate::sheet::{
-    builders, catalogs, FilterItemPayload, FormControl, FormFieldId, SheetKind, SheetStepOutcome,
+    builders, catalogs, FilePromptKind, FilterItemPayload, FormControl, FormFieldId, SheetKind,
+    SheetStepOutcome,
 };
 use crate::App;
 use cadence_core::config::{ThemeId, TopBarMeterMode};
@@ -66,9 +68,7 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
         SheetStepOutcome::AuditionSample(path) => {
             app.modals.open_sheet(sheet);
             if let Ok(sample) = app.host_io.load_sample_file(&path, None) {
-                app.outcome_with_commands(vec![HostCommand::AuditionSample(SamplePreview::full(
-                    sample,
-                ))])
+                app.start_audition(AuditionCommand::Sample(SamplePreview::full(sample)))
             } else {
                 app.empty_outcome()
             }
@@ -235,9 +235,7 @@ fn apply_audio_field(app: &mut App, field: FormFieldId, control: FormControl) ->
                 input: None,
                 latency_trim_ms: Some(scale.denormalize(norm)),
             }),
-        (FormFieldId::TriggerTestTone, _) => {
-            app.outcome_with_commands(vec![HostCommand::TriggerTestTone])
-        }
+        (FormFieldId::TriggerTestTone, _) => app.start_audition(AuditionCommand::TestTone),
         _ => app.empty_outcome(),
     }
 }
@@ -248,6 +246,20 @@ fn apply_midi_or_macro_field(
     control: FormControl,
 ) -> AppOutcome {
     match (field, control) {
+        (FormFieldId::MidiInPort, FormControl::PopupList { options, selected }) => {
+            app.config.midi_in_port = (selected > 0)
+                .then(|| options.get(selected).cloned())
+                .flatten();
+            let _ = app.host_io.save_user_config(&app.config);
+            app.empty_outcome()
+        }
+        (FormFieldId::MidiOutPort, FormControl::PopupList { options, selected }) => {
+            app.config.midi_out_port = (selected > 0)
+                .then(|| options.get(selected).cloned())
+                .flatten();
+            let _ = app.host_io.save_user_config(&app.config);
+            app.empty_outcome()
+        }
         (FormFieldId::MidiInPort, FormControl::TextPath { text }) => {
             app.config.midi_in_port = (!text.trim().is_empty()).then(|| text.trim().to_string());
             let _ = app.host_io.save_user_config(&app.config);
@@ -382,6 +394,16 @@ fn activate_sheet_payload(
             }
             other => app.run_or_banner(other),
         },
+        FilterItemPayload::FilePrompt(kind) => {
+            let cmd = match kind {
+                FilePromptKind::OpenProject => HostCommand::PromptOpenProject,
+                FilePromptKind::SaveProjectAs => HostCommand::PromptSaveProjectAs,
+                FilePromptKind::SaveBundleFolder => HostCommand::PromptPickFolder,
+                FilePromptKind::ExportWav { stems } => HostCommand::PromptExportWav { stems },
+                FilePromptKind::ImportExternal => HostCommand::PromptImportExternal,
+            };
+            app.outcome_with_commands(vec![cmd])
+        }
         FilterItemPayload::Command(intent) => commands::execute_command_intent(app, intent),
         FilterItemPayload::HelpEntry { .. } => app.empty_outcome(),
     }

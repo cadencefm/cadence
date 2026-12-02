@@ -2,18 +2,19 @@
 //! replay helper (`replay_take_into_app`).
 
 use anyhow::{Context, Result};
-use cadence_app::App;
+use cadence_app::{App, AppOutcome};
 use cadence_core::config::UserConfig;
 use cadence_core::graph::{NodeBody, NodeId, NoteSpan, ParamTarget, Project};
 use cadence_core::store::{SessionDir, DEFAULT_UNKEPT_TAKES};
 use cadence_core::take::{Take, TakeChange, TakeHeader, TakeJournal, TakeJournalSink};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone)]
 struct ObservedAppSnapshot {
     revision: u64,
-    project: Project,
+    project: Arc<Project>,
     cued_section: Option<(NodeId, Option<u8>)>,
     vamp: bool,
     live_values: BTreeMap<ParamTarget, f32>,
@@ -23,7 +24,7 @@ impl ObservedAppSnapshot {
     fn capture(app: &App) -> Self {
         Self {
             revision: app.revision(),
-            project: app.project().clone(),
+            project: app.project_arc(),
             cued_section: app.transport().cued_section,
             vamp: app.transport().vamp,
             live_values: app.live_values().clone(),
@@ -80,6 +81,18 @@ impl HostTakeRecorder {
     /// Observe `app` at `current_step`, starting/stopping auto-session takes and streaming
     /// diffed [`TakeChange`] events + periodic bar marks.
     pub fn observe(&mut self, app: &mut App, current_step: u64) {
+        self.observe_with_outcome(app, current_step, None);
+    }
+
+    /// Observe `app` with optional [`AppOutcome`] fast-path hints so single-parameter
+    /// `SetParam` / `ResetParam` edits stream compact `TakeChange::Param` records
+    /// without deep graph diffs or full-project JSON dumps.
+    pub fn observe_with_outcome(
+        &mut self,
+        app: &mut App,
+        current_step: u64,
+        outcome: Option<&AppOutcome>,
+    ) {
         self.sync_auto_session_journal(app, current_step);
         if !self.is_recording() {
             self.baseline = None;
@@ -131,7 +144,11 @@ impl HostTakeRecorder {
             ));
         }
         if app.revision() != prev.revision {
-            changes.push(classify_project_change(&prev.project, app.project()));
+            if let Some((target, norm, _)) = outcome.and_then(|o| o.mutated_param) {
+                changes.push(("set_param", TakeChange::Param { target, norm }));
+            } else {
+                changes.push(classify_project_change(&prev.project, app.project()));
+            }
         }
 
         let mut any_capped = false;
@@ -405,5 +422,64 @@ mod tests {
         );
         assert_eq!(replayed.live_values().get(&target), Some(&0.75));
         assert!(replayed.project().graph.node(mac).unwrap().muted);
+    }
+
+    #[test]
+    fn observe_with_outcome_emits_compact_param_change_for_set_param() {
+        let mut proj = Project::new("Param Take Fast Path");
+        let flt = proj
+            .graph
+            .insert_node(
+                "Filter",
+                NodeBody::Filter(cadence_core::rack::FilterModule::default()),
+            )
+            .unwrap();
+        let mut app = App::from_project(proj, Arc::new(CoreHostIo));
+
+        let sealed_bytes: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&sealed_bytes);
+        let sink = MemoryJournalSink::with_on_seal(move |bytes| {
+            *slot.lock().unwrap() = Some(bytes);
+            Ok(())
+        });
+        let mut rec = HostTakeRecorder::new(None);
+        rec.start_with_sink(Box::new(sink), &app).unwrap();
+
+        let target = ParamTarget::node(flt, cadence_core::graph::ParamId(1));
+        let out = app
+            .apply(Action::SetParam {
+                target,
+                value: cadence_app::ParamValueInput::Norm(0.625),
+            })
+            .unwrap();
+        rec.observe_with_outcome(&mut app, 4, Some(&out));
+
+        let sealed = rec.seal_all(16).unwrap().expect("non-empty take");
+        assert_eq!(sealed.events.len(), 1);
+        assert!(
+            matches!(
+                sealed.events[0].change,
+                TakeChange::Param { target: t, norm } if t == target && (norm - 0.625).abs() < 1e-4
+            ),
+            "SetParam must emit compact TakeChange::Param instead of ReplaceProject: {:?}",
+            sealed.events[0].change
+        );
+
+        let raw = sealed_bytes.lock().unwrap().clone().unwrap();
+        let parsed = Take::from_jsonl_bytes(&raw, false).unwrap();
+        let replayed =
+            replay_take_into_app(&parsed, UserConfig::default(), Arc::new(CoreHostIo)).unwrap();
+        let actual = replayed
+            .project()
+            .graph
+            .node(flt)
+            .unwrap()
+            .body
+            .read_param_norm(cadence_core::graph::ParamId(1))
+            .unwrap();
+        assert!(
+            (actual - 0.625).abs() < 1e-4,
+            "replayed TakeChange::Param must restore exact param value: got {actual}"
+        );
     }
 }
