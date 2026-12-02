@@ -168,23 +168,40 @@ fn plan_group_cord_plug(
 
     match sig {
         SignalKind::Events => {
-            for &nid in &group.members {
-                let Some(member) = graph.node(nid) else {
-                    continue;
-                };
-                for port in [InPort::PitchCv, InPort::TrigIn] {
-                    if can_connect(src_body, src.1, &member.body, port)
-                        && !graph
-                            .wires()
-                            .values()
-                            .any(|w| w.from == src && w.to == (nid, port))
-                    {
-                        actions.push(Action::ConnectWire {
-                            from: src,
-                            to: (nid, port),
-                            payload: WirePayload::signal_default(),
-                        });
-                    }
+            let entry = group
+                .members
+                .iter()
+                .copied()
+                .find(|&nid| {
+                    graph
+                        .node(nid)
+                        .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
+                })
+                .or_else(|| {
+                    ClusterSolver::primary_group_member(graph, gid).filter(|&nid| {
+                        graph
+                            .node(nid)
+                            .is_some_and(|n| can_connect(src_body, src.1, &n.body, InPort::Events))
+                    })
+                })
+                .or_else(|| {
+                    group.members.iter().copied().find(|&nid| {
+                        graph
+                            .node(nid)
+                            .is_some_and(|n| can_connect(src_body, src.1, &n.body, InPort::Events))
+                    })
+                });
+            if let Some(nid) = entry {
+                if !graph
+                    .wires()
+                    .values()
+                    .any(|w| w.from == src && w.to == (nid, InPort::Events))
+                {
+                    actions.push(Action::ConnectWire {
+                        from: src,
+                        to: (nid, InPort::Events),
+                        payload: WirePayload::events_default(),
+                    });
                 }
             }
         }
@@ -299,7 +316,7 @@ pub fn infer_best_connection(
 
     for &cand in candidates {
         if can_connect(src_body, src.1, dst_body, cand) {
-            let payload = if matches!(src_body, NodeBody::Split(_)) {
+            let payload = if cand == InPort::Events || matches!(src_body, NodeBody::Split(_)) {
                 WirePayload::events_default()
             } else {
                 WirePayload::signal_default()
@@ -356,6 +373,7 @@ pub fn extract_subgraph_from_ref(
     preset.entry_port = preset.graph.nodes().iter().find_map(|(&nid, n)| {
         for cand in [
             InPort::AudioIn,
+            InPort::Events,
             InPort::MainIn,
             InPort::PitchCv,
             InPort::TrigIn,

@@ -1146,13 +1146,17 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         .find(|vg| vg.node_to_module.contains_key(&ch_vca))
         .expect("CH voice group lowered")
         .inst_id;
-    assert_eq!(
+    assert_ne!(
         oh_inst, ch_inst,
-        "unbranched OH and CH pads converging on KitBus must auto-pack onto one instrument"
+        "OH and CH pads must lower 1:1 onto distinct native instruments"
     );
     assert_ne!(
         kick_inst, oh_inst,
-        "Kick pad branching into ret_delay must split onto its own instrument"
+        "Kick pad must lower 1:1 onto its own native instrument"
+    );
+    assert_ne!(
+        kick_inst, ch_inst,
+        "Kick and CH pads must lower 1:1 onto distinct native instruments"
     );
     let inst_idx_of = |id: u64| -> u8 {
         score

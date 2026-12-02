@@ -717,17 +717,7 @@ impl RackZone {
         if !velocity.is_finite() || midi < self.low_midi || midi > self.high_midi {
             return false;
         }
-        let v = velocity.clamp(0.0, 1.0);
-        if (self.high_vel - self.low_vel).abs() <= 1e-6 {
-            return (v - self.low_vel).abs() <= 1e-5;
-        }
-        let above_low = v >= self.low_vel;
-        let below_high = if self.high_vel >= 1.0 - 1e-5 {
-            v <= 1.0
-        } else {
-            v < self.high_vel
-        };
-        above_low && below_high
+        crate::graph::velocity_in_range(velocity, self.low_vel, self.high_vel)
     }
 
     pub fn validate(&self) -> Result<()> {

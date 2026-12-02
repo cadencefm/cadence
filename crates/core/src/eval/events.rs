@@ -108,8 +108,6 @@ pub struct EvalEvent {
     pub locks: Vec<(ParamTarget, f32)>,
     /// Originating generator node ID.
     pub source_node: NodeId,
-    /// Optional `(choke_scope_id, choke_group)` propagated from an upstream `Split` `EventRoute`.
-    pub choke: Option<(u64, u8)>,
 }
 
 /// Evaluation environment for an `Events` subgraph within one [`super::SectionSpan`] (or audition slice).
@@ -301,14 +299,12 @@ pub fn evaluate_events_window(
     Ok(events)
 }
 
-/// Filter and transpose `events` through a [`WirePayload::Events`] ([`EventRoute`]),
-/// propagating `(choke_scope_id, choke_group)` when configured.
+/// Filter and transpose `events` through a [`WirePayload::Events`] ([`EventRoute`]).
 pub fn filter_events_by_route(
     graph: &ProjectGraph,
     events: Vec<EvalEvent>,
     route: EventRoute,
     env: &EventEvalEnv<'_>,
-    split_scope_id: Option<u64>,
 ) -> Vec<EvalEvent> {
     let mut out = Vec::with_capacity(events.len());
     for mut ev in events {
@@ -343,11 +339,6 @@ pub fn filter_events_by_route(
                 };
             }
         }
-        if let Some(cg) = route.choke_group {
-            if let Some(scope) = split_scope_id {
-                ev.choke = Some((scope, cg));
-            }
-        }
         out.push(ev);
     }
     out
@@ -366,16 +357,11 @@ pub fn evaluate_event_wire_window(
     let WirePayload::Events(route) = wire.payload else {
         return Ok(events);
     };
-    let split_scope_id = graph
-        .node(wire.from.0)
-        .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
-        .then_some(wire.from.0.get());
     let no_harmony_env = EventEvalEnv {
         harmony_source: None,
         ..*env
     };
-    let mut filtered =
-        filter_events_by_route(graph, events, route, &no_harmony_env, split_scope_id);
+    let mut filtered = filter_events_by_route(graph, events, route, &no_harmony_env);
     sort_eval_events(&mut filtered);
     Ok(filtered)
 }
@@ -397,11 +383,7 @@ pub(crate) fn evaluate_port_input_raw(
         }
         let mut slice = evaluate_node_raw(graph, w.from.0, env, win_start, win_end, depth)?;
         if let WirePayload::Events(route) = w.payload {
-            let split_scope_id = graph
-                .node(w.from.0)
-                .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
-                .then_some(w.from.0.get());
-            slice = filter_events_by_route(graph, slice, route, env, split_scope_id);
+            slice = filter_events_by_route(graph, slice, route, env);
         }
         count += 1;
         if count == 1 {
@@ -688,7 +670,6 @@ fn eval_notes_spec(
                         slide: span_ev.slide,
                         locks: span_ev.locks.clone(),
                         source_node: node_id,
-                        choke: None,
                     });
                 }
             } else {
@@ -705,7 +686,6 @@ fn eval_notes_spec(
                             slide: span_ev.slide && (k + 1 == r),
                             locks: span_ev.locks.clone(),
                             source_node: node_id,
-                            choke: None,
                         });
                     }
                 }
@@ -766,7 +746,6 @@ fn eval_euclid_spec(
             slide: false,
             locks: Vec::new(),
             source_node: node_id,
-            choke: None,
         });
     }
     out

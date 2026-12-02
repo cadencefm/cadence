@@ -116,7 +116,6 @@ pub(super) fn eval_arp(
                     slide: false,
                     locks: tpl.locks.clone(),
                     source_node: tpl.source_node,
-                    choke: tpl.choke,
                 });
             }
             continue;
@@ -156,7 +155,6 @@ pub(super) fn eval_arp(
             slide: false,
             locks: src_ev.locks.clone(),
             source_node: src_ev.source_node,
-            choke: src_ev.choke,
         });
     }
     Ok(out)

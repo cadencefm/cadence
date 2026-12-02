@@ -632,7 +632,6 @@ impl Engine {
                         slide: false,
                         continuous_gate: false,
                         poly_cap: None,
-                        target_zone_id: 0,
                     },
                 );
             }
@@ -912,17 +911,14 @@ impl Engine {
             if mono_sample.abs() >= self.wave_peak.abs() {
                 self.wave_peak = mono_sample;
             }
-            let mut mask = active_mask;
-            while mask != 0 {
-                let track = mask.trailing_zeros() as usize;
-                mask &= mask - 1;
+            active_mask.for_each_set(|track| {
                 if track < inst_count {
                     let s = self.voice_block.track_scope[track][frame_idx];
                     if s.abs() >= self.track_wave_peak[track].abs() {
                         self.track_wave_peak[track] = s;
                     }
                 }
-            }
+            });
             self.wave_counter = self.wave_counter.wrapping_add(1) & self.wave_mask;
             if self.wave_counter == 0 {
                 self.shared.waveform[wave_write].store(self.wave_peak.to_bits(), Ordering::Relaxed);

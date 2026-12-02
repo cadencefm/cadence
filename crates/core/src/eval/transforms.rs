@@ -317,7 +317,6 @@ pub(crate) fn apply_transform_op(
                         slide: ev.slide && (k + 1 == n),
                         locks: ev.locks.clone(),
                         source_node: ev.source_node,
-                        choke: ev.choke,
                     });
                 }
             }

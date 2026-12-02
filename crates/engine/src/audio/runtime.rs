@@ -2162,7 +2162,6 @@ mod effect_meter_tests {
                 gate: 0.9,
                 chord: Default::default(),
                 chord_len: 0,
-                target_zone_id: 0,
                 lock_start: 0,
                 lock_len: 0,
             });

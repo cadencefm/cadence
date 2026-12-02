@@ -101,7 +101,6 @@ pub fn compile_execution_plan_with_live(
                 gate: (total_steps as f32).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS),
                 chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
                 chord_len: 0,
-                target_zone_id: 0,
                 lock_start: 0,
                 lock_len: 0,
             }
@@ -156,18 +155,7 @@ pub fn compile_execution_plan_with_live(
                 }
             };
             let mut eval_evs = if let Some(ev_route) = route.route_filter {
-                let split_scope_id = project
-                    .graph
-                    .node(route.ev_source)
-                    .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
-                    .then_some(route.ev_source.get());
-                filter_events_by_route(
-                    &project.graph,
-                    base_evs,
-                    ev_route,
-                    &no_harmony_env,
-                    split_scope_id,
-                )
+                filter_events_by_route(&project.graph, base_evs, ev_route, &no_harmony_env)
             } else {
                 base_evs
             };
@@ -197,7 +185,6 @@ pub fn compile_execution_plan_with_live(
                 .total_cmp(&b.offset)
                 .then_with(|| ra.cmp(rb))
                 .then_with(|| a.inst_idx.cmp(&b.inst_idx))
-                .then_with(|| a.target_zone_id.cmp(&b.target_zone_id))
                 .then_with(|| a.midi.cmp(&b.midi))
         });
         let start = flat_events.len() as u32;
@@ -307,7 +294,7 @@ struct CompiledEventRoute {
     ev_source: NodeId,
     route_filter: Option<EventRoute>,
     vg_idx: Option<usize>,
-    wired_zones: Vec<(u16, PortMask, bool)>,
+    wired_zones: Vec<(u16, PortMask)>,
     sidechain_targets: Vec<SidechainTarget>,
 }
 
@@ -444,7 +431,7 @@ fn collect_event_routes(
 
     type VgZoneGroup = BTreeMap<
         (NodeId, Option<EventRouteKey>, usize),
-        (Option<EventRoute>, Vec<(u16, PortMask, bool)>),
+        (Option<EventRoute>, Vec<(u16, PortMask)>),
     >;
     let mut vg_wired_zones: VgZoneGroup = BTreeMap::new();
 
@@ -488,12 +475,11 @@ fn collect_event_routes(
             PortMask::PitchAndTrig
         };
 
-        let direct_zone = route_opt.is_some() || vg.zone_members.len() > 1;
         vg_wired_zones
             .entry((ev_src, route_key, vg_idx))
             .or_insert_with(|| (route_opt, Vec::new()))
             .1
-            .push((zid, port_mask, direct_zone));
+            .push((zid, port_mask));
     }
 
     let mut routes = Vec::new();
@@ -519,7 +505,7 @@ fn collect_event_routes(
             ev_source: ev_src,
             route_filter: route_opt,
             vg_idx: Some(vg_idx),
-            wired_zones: vec![(zid, PortMask::ChokeOnly, true)],
+            wired_zones: vec![(zid, PortMask::ChokeOnly)],
             sidechain_targets: Vec::new(),
         });
     }
@@ -669,7 +655,6 @@ fn emit_route_events(
                 gate: ev.gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS),
                 chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
                 chord_len: 0,
-                target_zone_id: 0,
                 lock_start: 0,
                 lock_len: 0,
             }
@@ -691,7 +676,7 @@ fn emit_route_events(
     if route
         .wired_zones
         .iter()
-        .all(|&(_, pm, _)| pm == PortMask::ChokeOnly)
+        .all(|&(_, pm)| pm == PortMask::ChokeOnly)
     {
         for ev in eval_evs {
             let abs_pos = (span.start_step as f64) + ev.step_pos;
@@ -703,23 +688,20 @@ fn emit_route_events(
                 continue;
             }
             let offset = ((abs_pos - (step_slot as f64)) as f32).clamp(0.0, 0.9999);
-            for &(zid, _, _) in &route.wired_zones {
-                let score_ev = ScoreEvent {
-                    inst_idx,
-                    lane_id: None,
-                    offset,
-                    midi: 60,
-                    velocity: ev.velocity.clamp(0.0, 1.0),
-                    gate: ev.gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS),
-                    chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
-                    chord_len: 0,
-                    target_zone_id: zid,
-                    lock_start: 0,
-                    lock_len: 0,
-                }
-                .with_port_mask(PortMask::ChokeOnly);
-                step_buckets[step_slot].push((PortMask::ChokeOnly.order_rank(), score_ev));
+            let score_ev = ScoreEvent {
+                inst_idx,
+                lane_id: None,
+                offset,
+                midi: 60,
+                velocity: ev.velocity.clamp(0.0, 1.0),
+                gate: ev.gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS),
+                chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
+                chord_len: 0,
+                lock_start: 0,
+                lock_len: 0,
             }
+            .with_port_mask(PortMask::ChokeOnly);
+            step_buckets[step_slot].push((PortMask::ChokeOnly.order_rank(), score_ev));
         }
         return;
     }
@@ -747,62 +729,11 @@ fn emit_route_events(
         }
 
         let tones = ev.pitch.resolve_tones(&span.scale, 0);
-        let all_direct = route.wired_zones.iter().all(|&(_, _, d)| d);
-        if all_direct {
-            for (disp_idx, &(zid, pmask, _)) in route.wired_zones.iter().enumerate() {
-                if pmask == PortMask::PitchOnly && tones.as_deref().is_none_or(<[u8]>::is_empty) {
-                    continue;
-                }
-                let (root_midi, chord, chord_len) = match tones.as_deref() {
-                    None | Some([]) => {
-                        let z_root = inst.rack.zone(zid).map_or(60, |z| z.root_midi);
-                        (
-                            z_root,
-                            [ResolvedChordTone::default(); MAX_CHORD_TONES],
-                            0_u8,
-                        )
-                    }
-                    Some(all_tones) => {
-                        let mut chord = [ResolvedChordTone::default(); MAX_CHORD_TONES];
-                        let extra = all_tones.len().saturating_sub(1).min(MAX_CHORD_TONES);
-                        for (i, &m) in all_tones[1..1 + extra].iter().enumerate() {
-                            chord[i] = ResolvedChordTone {
-                                midi: m,
-                                velocity: vel,
-                                gate,
-                            };
-                        }
-                        (all_tones[0], chord, extra as u8)
-                    }
-                };
-                let score_ev = ScoreEvent {
-                    inst_idx,
-                    lane_id: (disp_idx == 0).then_some(lane_id).flatten(),
-                    offset,
-                    midi: root_midi,
-                    velocity: vel,
-                    gate,
-                    chord,
-                    chord_len,
-                    target_zone_id: zid,
-                    lock_start,
-                    lock_len: lock_added,
-                }
-                .with_port_mask(pmask)
-                .with_slide(ev.slide)
-                .with_poly_voice_cap(poly_cap);
-                step_buckets[step_slot].push((pmask.order_rank(), score_ev));
-            }
-            continue;
-        }
-
         match tones.as_deref() {
             None | Some([]) => {
-                // Unpitched `EvalPitch::Trigger`: emit at each wired zone's `root_midi`,
-                // deduplicated by `(root_midi, port_mask)` so layered zones on the same key
-                // dispatch once via `VoicePool::trigger_on_track`.
+                // Unpitched `EvalPitch::Trigger`: emit at each wired zone's `root_midi`.
                 let mut trigger_dispatches: Vec<(u8, PortMask)> = Vec::new();
-                for &(zid, pmask, _) in &route.wired_zones {
+                for &(zid, pmask) in &route.wired_zones {
                     if pmask == PortMask::PitchOnly {
                         continue;
                     }
@@ -822,7 +753,6 @@ fn emit_route_events(
                             gate,
                             chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
                             chord_len: 0,
-                            target_zone_id: 0,
                             lock_start: 0,
                             lock_len: 0,
                         }
@@ -841,7 +771,6 @@ fn emit_route_events(
                         gate,
                         chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
                         chord_len: 0,
-                        target_zone_id: 0,
                         lock_start,
                         lock_len: lock_added,
                     }
@@ -856,7 +785,7 @@ fn emit_route_events(
                 let mut merged_mask: Option<PortMask> = None;
                 for &m in all_tones {
                     let mut tone_matched = false;
-                    for &(zid, pmask, _) in &route.wired_zones {
+                    for &(zid, pmask) in &route.wired_zones {
                         let matches_zone = inst.rack.zone(zid).is_some_and(|z| {
                             if pmask == PortMask::PitchOnly {
                                 m >= z.low_midi && m <= z.high_midi
@@ -888,7 +817,6 @@ fn emit_route_events(
                             gate,
                             chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
                             chord_len: 0,
-                            target_zone_id: 0,
                             lock_start: 0,
                             lock_len: 0,
                         }
@@ -918,7 +846,6 @@ fn emit_route_events(
                     gate,
                     chord,
                     chord_len: extra as u8,
-                    target_zone_id: 0,
                     lock_start,
                     lock_len: lock_added,
                 }

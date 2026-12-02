@@ -193,8 +193,7 @@ pub(crate) fn lower_audio_graph(
             .iter()
             .flat_map(|(_, m)| m.iter().copied())
             .collect();
-        let raw_edges = outgoing_stream_wires(graph, &members);
-        let out_edges = deduplicate_converging_bus_edges(graph, &bus_channels, raw_edges);
+        let out_edges = outgoing_stream_wires(graph, &members);
         route_channel_branches(
             graph,
             vg.channel_id,
@@ -382,41 +381,6 @@ fn outgoing_stream_wires(
             };
             out.push((wid, w.to.0, amt));
         }
-    }
-    out
-}
-
-/// Collapse multiple outgoing audio wires from a multi-zone packed voice group that converge
-/// onto the same non-Return `Bus` into a single unity edge (each packed zone already carries
-/// its own wire gain on its zone `Out` cable).
-fn deduplicate_converging_bus_edges(
-    graph: &ProjectGraph,
-    bus_channels: &BTreeMap<NodeId, ChannelRef>,
-    edges: Vec<(WireId, NodeId, f32)>,
-) -> Vec<(WireId, NodeId, f32)> {
-    let mut bus_counts: BTreeMap<NodeId, usize> = BTreeMap::new();
-    for &(_, dst, _) in &edges {
-        if bus_channels.contains_key(&dst)
-            && !matches!(
-                graph.node(dst).map(|n| &n.body),
-                Some(NodeBody::Bus(b)) if b.role == BusRole::Return
-            )
-        {
-            *bus_counts.entry(dst).or_default() += 1;
-        }
-    }
-    let mut seen_buses = BTreeSet::new();
-    let mut out = Vec::with_capacity(edges.len());
-    for (wid, dst, amt) in edges {
-        if let Some(&count) = bus_counts.get(&dst) {
-            if count > 1 {
-                if seen_buses.insert(dst) {
-                    out.push((wid, dst, 1.0));
-                }
-                continue;
-            }
-        }
-        out.push((wid, dst, amt));
     }
     out
 }

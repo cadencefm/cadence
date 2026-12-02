@@ -1,6 +1,6 @@
 //! Release audio signal hygiene, sample determinism, offline/live ring parity,
 //! mixed-meter & sub-step timing, master/limiter headroom, equal-power pan law,
-//! `Split` auto-packing/velocity/gain/choke, 1-wire `Events` & cross-port
+//! `Split` 1:1 lowering/velocity/gain/choke, 1-wire `Events` & cross-port
 //! `PitchCv`/`TrigIn`/`Choke` override, audition release tail, and portable
 //! relative sample path invariants (`AGENTS.md` §4 Gate 6).
 
@@ -2127,11 +2127,11 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
 }
 
 #[test]
-fn split_kit_auto_packing_cross_instrument_choke_and_explicit_choke_invariants() {
+fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invariants() {
     let sr = 24_000_u32;
     let spf = 3_000_usize; // 24 kHz at 120 BPM = 3_000 frames/step
 
-    // 1. 9-pad `Split` kit converging onto `Kit Bus` -> auto-packs into 1 ScoreInstrument / 1 Audio channel.
+    // 1. 9-pad `Split` kit converging onto `Kit Bus` -> lowers 1:1 into 9 native Audio channels.
     let mut project = Project::new("9-Pad Split Kit");
     project.meta.bpm = 120.0;
     project.meta.end_rule = EndRule::Stop;
@@ -2257,18 +2257,21 @@ fn split_kit_auto_packing_cross_instrument_choke_and_explicit_choke_invariants()
         )
         .unwrap();
 
-    let packed_plan = compile_execution_plan(&project, sr).expect("compile 9-pad kit");
+    let kit_plan = compile_execution_plan(&project, sr).expect("compile 9-pad kit");
     assert_eq!(
-        packed_plan.score.instruments.len(),
-        1,
-        "9 unbranched Split pads converging on Kit Bus must auto-pack into 1 ScoreInstrument"
-    );
-    assert_eq!(
-        packed_plan.score.instruments[0].rack.zones.len(),
+        kit_plan.score.instruments.len(),
         9,
-        "packed ScoreInstrument must contain all 9 pad zones"
+        "9 Split pads converging on Kit Bus must lower 1:1 into 9 native ScoreInstruments"
     );
-    let audio_ch_count = packed_plan
+    assert!(
+        kit_plan
+            .score
+            .instruments
+            .iter()
+            .all(|inst| inst.rack.zones.len() == 1),
+        "each 1:1 lowered pad instrument must carry strictly 1 zone"
+    );
+    let audio_ch_count = kit_plan
         .score
         .mixer
         .channels
@@ -2276,21 +2279,21 @@ fn split_kit_auto_packing_cross_instrument_choke_and_explicit_choke_invariants()
         .filter(|ch| ch.kind == ChannelKind::Audio)
         .count();
     assert_eq!(
-        audio_ch_count, 1,
-        "9 auto-packed Split pads must occupy strictly 1 Audio channel"
+        audio_ch_count, 9,
+        "9 Split pads must occupy 9 native Audio channels converging onto Kit Bus"
     );
 
-    let (_, packed_frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
+    let (_, kit_frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
     for (step, &(name, _, _, _, _)) in pad_specs.iter().enumerate() {
-        let rms = window_rms(&packed_frames, step * spf + 20, step * spf + 240);
+        let rms = window_rms(&kit_frames, step * spf + 20, step * spf + 240);
         assert!(
             rms > 0.03,
-            "packed 9-pad kit step {step} ({name}) must sound cleanly (rms={rms:.5})"
+            "9-pad Split kit step {step} ({name}) must sound cleanly (rms={rms:.5})"
         );
     }
 
-    // 2. Branch `OH -> Delay -> Kit Bus`: compiles OH onto its own channel with Delay insert while
-    //    the remaining 8 pads stay packed on 1 channel — AND `CH` STILL chokes `OH` across channels!
+    // 2. Branch `OH -> Delay -> Kit Bus`: attaches Delay directly onto OH's native Audio channel
+    //    AND `CH` STILL chokes `OH` cleanly across separate channels via `(choke_scope_id, choke_group)`!
     let oh_vca = oh_vca_id.expect("oh vca");
     project
         .graph
@@ -2335,17 +2338,9 @@ fn split_kit_auto_packing_cross_instrument_choke_and_explicit_choke_invariants()
     let branched_plan = compile_execution_plan(&project, sr).expect("compile branched kit");
     assert_eq!(
         branched_plan.score.instruments.len(),
-        2,
-        "branching OH into OH Delay must yield 2 instruments (8 packed pads + 1 branched OH)"
+        9,
+        "branching OH into OH Delay keeps clean 1:1 lowering across all 9 native pad instruments"
     );
-    let mut zone_counts: Vec<usize> = branched_plan
-        .score
-        .instruments
-        .iter()
-        .map(|inst| inst.rack.zones.len())
-        .collect();
-    zone_counts.sort_unstable();
-    assert_eq!(zone_counts, vec![1, 8]);
     assert!(
         branched_plan.score.mixer.channels.iter().any(|ch| {
             ch.kind == ChannelKind::Audio
@@ -2362,7 +2357,7 @@ fn split_kit_auto_packing_cross_instrument_choke_and_explicit_choke_invariants()
     let oh_after_choke = window_rms(&branched_frames, 6 * spf, 9 * spf);
     assert!(
         oh_ring > 0.03 && oh_after_choke < 1e-4,
-        "CH on packed channel must choke OH on its branched Delay channel (ring={oh_ring:.5}, after={oh_after_choke:.6})"
+        "CH on its native channel must choke OH on its branched Delay channel (ring={oh_ring:.5}, after={oh_after_choke:.6})"
     );
 
     // 3. Explicit `InPort::Choke` wire chokes a sustaining voice directly in an open modular graph.

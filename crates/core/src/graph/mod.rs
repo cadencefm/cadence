@@ -42,10 +42,10 @@ pub use project::{
     MAX_GROUPS, MAX_NODES, MAX_WIRES, SUBGRAPH_PRESET_VERSION, VERSION,
 };
 pub use wires::{
-    event_wire_param_specs, resolve_effective_param, wire_param_specs, CombineMode, EventRoute,
-    IncomingControlWire, ScoreEdge, ScoreTransition, SmartWire, WireCurve, WirePayload,
-    EVENT_PARAM_CHOKE_GROUP, EVENT_PARAM_HIGH_MIDI, EVENT_PARAM_HIGH_VEL, EVENT_PARAM_LOW_MIDI,
-    EVENT_PARAM_LOW_VEL, EVENT_PARAM_TRANSPOSE, EVENT_ROUTE_TRANSPOSE_MAX,
+    event_wire_param_specs, resolve_effective_param, velocity_in_range, wire_param_specs,
+    CombineMode, EventRoute, IncomingControlWire, ScoreEdge, ScoreTransition, SmartWire, WireCurve,
+    WirePayload, EVENT_PARAM_CHOKE_GROUP, EVENT_PARAM_HIGH_MIDI, EVENT_PARAM_HIGH_VEL,
+    EVENT_PARAM_LOW_MIDI, EVENT_PARAM_LOW_VEL, EVENT_PARAM_TRANSPOSE, EVENT_ROUTE_TRANSPOSE_MAX,
     EVENT_ROUTE_TRANSPOSE_MIN, WIRE_AMOUNT_DEFAULT_NORM, WIRE_AMOUNT_MAX, WIRE_AMOUNT_MIN,
     WIRE_PARAM_AMOUNT, WIRE_PARAM_CURVE, WIRE_PARAM_MODE, WIRE_PARAM_RANGE_MAX,
     WIRE_PARAM_RANGE_MIN,

@@ -220,6 +220,26 @@ impl Default for EventRoute {
     }
 }
 
+/// Shared half-open `[low_vel, high_vel)` velocity window check (inclusive at `high_vel == 1.0`,
+/// point-match when `high_vel == low_vel`) used by both [`EventRoute`] and [`crate::rack::RackZone`].
+#[inline]
+pub fn velocity_in_range(velocity: f32, low_vel: f32, high_vel: f32) -> bool {
+    if !velocity.is_finite() {
+        return false;
+    }
+    let v = velocity.clamp(0.0, 1.0);
+    if (high_vel - low_vel).abs() <= 1e-6 {
+        return (v - low_vel).abs() <= 1e-5;
+    }
+    let above_low = v >= low_vel;
+    let below_high = if high_vel >= 1.0 - 1e-5 {
+        v <= 1.0
+    } else {
+        v < high_vel
+    };
+    above_low && below_high
+}
+
 impl EventRoute {
     /// Full-range pass-through event route (`0..=127`, `0.0..=1.0`, no choke, `0 st`).
     #[inline]
@@ -305,20 +325,7 @@ impl EventRoute {
 
     #[inline]
     pub fn matches_velocity(self, velocity: f32) -> bool {
-        if !velocity.is_finite() {
-            return false;
-        }
-        let v = velocity.clamp(0.0, 1.0);
-        if (self.high_vel - self.low_vel).abs() <= 1e-6 {
-            return (v - self.low_vel).abs() <= 1e-5;
-        }
-        let above_low = v >= self.low_vel;
-        let below_high = if self.high_vel >= 1.0 - 1e-5 {
-            v <= 1.0
-        } else {
-            v < self.high_vel
-        };
-        above_low && below_high
+        velocity_in_range(velocity, self.low_vel, self.high_vel)
     }
 
     /// Apply `root_override` (if present) and `transpose`, clamping to `0..=127`.

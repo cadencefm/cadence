@@ -9,7 +9,7 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
-pub const MAX_INSTRUMENTS: usize = 32;
+pub const MAX_INSTRUMENTS: usize = 128;
 pub const MAX_BARS: usize = crate::graph::MAX_BARS as usize;
 pub const TEMPO_BPM: RangeInclusive<f64> = 20.0..=300.0;
 
@@ -176,21 +176,11 @@ pub struct ScoreEvent {
     pub gate: f32,
     pub chord: [ResolvedChordTone; MAX_CHORD_TONES],
     pub chord_len: u8,
-    /// Optional explicit target zone ID (`0` = match all zones by MIDI/velocity bounds;
-    /// nonzero = route directly to that `RackZone.id`, enabling packed `Split` pads,
-    /// `root_override`/`transpose`, and targeted `InPort::Choke` with zero allocation).
-    pub target_zone_id: u16,
     pub lock_start: u32,
     pub lock_len: u16,
 }
 
 impl ScoreEvent {
-    /// Return a copy of this event targeting a specific `RackZone.id` (`0` = broadcast match).
-    #[inline]
-    pub const fn with_target_zone(mut self, zone_id: u16) -> Self {
-        self.target_zone_id = zone_id;
-        self
-    }
     #[inline]
     pub fn chord_tones(&self) -> &[ResolvedChordTone] {
         &self.chord[..usize::from(self.chord_len).min(MAX_CHORD_TONES)]
