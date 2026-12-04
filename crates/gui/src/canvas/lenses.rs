@@ -19,8 +19,7 @@ use crate::widgets::primitives::{
     measure_pill_width_ui, mono_text_width_ui, MeterBarSpec, NormGaugeSpec, PillStyle,
 };
 use crate::widgets::studio::{
-    ControlRow, ControlRowKind, GrMeter, MeterOrientation, Oscilloscope, PlotHandle, ResponsePlot,
-    StereoMeter,
+    ControlRow, ControlRowKind, GrMeter, MeterOrientation, Oscilloscope, StereoMeter,
 };
 pub use cadence_app::lens::{
     LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION,
@@ -299,9 +298,19 @@ pub fn draw_full_stage_lens(
             return corner_moon_rect(workspace, corner, true, ui).center();
         }
     }
+    let is_full_stage_dsp = matches!(
+        lens.kind,
+        LensKind::BodeEq
+            | LensKind::AdsrCurve
+            | LensKind::Oscilloscope
+            | LensKind::TransferGr
+            | LensKind::SpaceTapModal
+    );
     if let Some(target) = lens.active_radial_target {
-        if let Some((_, center)) = anchors.get(target) {
-            return center;
+        if !(is_full_stage_dsp && target.0 == LENS_HANDLE_PARAM_ROW) {
+            if let Some((_, center)) = anchors.get(target) {
+                return center;
+            }
         }
     }
     default_focal
@@ -3480,6 +3489,539 @@ fn draw_bode_eq_lens(
     focal
 }
 
+/// Width of the right-hand calibrated Gain Reduction meter column in `TransferGr` (`Compressor`/`Limiter`).
+const DSP_GR_STRIP_W_PX: f32 = 108.0;
+/// Gap between the main Transfer Curve panel and the calibrated `GR` meter column.
+const DSP_GR_STRIP_GAP_PX: f32 = 10.0;
+/// Width reserved on the right inside a full-stage DSP canvas when `show_level_meter` is active.
+const DSP_LEVEL_METER_RESERVE_W_PX: f32 = 28.0;
+/// Left gutter width for calibrated Y-axis labels across full-stage DSP plots.
+const DSP_PLOT_Y_GUTTER_W_PX: f32 = 46.0;
+/// Bottom gutter height for calibrated X-axis labels across full-stage DSP plots.
+const DSP_PLOT_X_GUTTER_H_PX: f32 = 20.0;
+
+/// Compute the inner 2D graphic plot [`Rect`] inside `lens_body` for full-stage Option A DSP Lenses
+/// (`AdsrCurve`, `Oscilloscope`, `TransferGr`, `SpaceTapModal`), shared with `PointerController`.
+pub fn full_stage_dsp_plot_rect(
+    lens_body: Rect,
+    has_gr_strip: bool,
+    has_level_strip: bool,
+) -> Rect {
+    let (_, rest) = lens_body.split_top(26.0);
+    let footer_h = 16.0;
+    let stage_outer = Rect::new(
+        rest.x,
+        rest.y + 6.0,
+        rest.w,
+        (rest.h - footer_h - 10.0).max(120.0),
+    );
+    let stage_w = if has_gr_strip {
+        (stage_outer.w - DSP_GR_STRIP_W_PX - DSP_GR_STRIP_GAP_PX).max(160.0)
+    } else {
+        stage_outer.w
+    };
+    let right_pad = if !has_gr_strip && has_level_strip {
+        14.0 + DSP_LEVEL_METER_RESERVE_W_PX
+    } else {
+        14.0
+    };
+    Rect::new(
+        stage_outer.x + DSP_PLOT_Y_GUTTER_W_PX,
+        stage_outer.y + 10.0,
+        (stage_w - DSP_PLOT_Y_GUTTER_W_PX - right_pad).max(80.0),
+        (stage_outer.h - DSP_PLOT_X_GUTTER_H_PX - 16.0).max(60.0),
+    )
+}
+
+fn compact_dsp_param_label(label: &str) -> &str {
+    match label {
+        "Attack" => "Atk",
+        "Decay" => "Dec",
+        "Sustain" => "Sus",
+        "Release" => "Rel",
+        "Pre-Delay" | "Predelay" => "Pre",
+        "Threshold" => "Thr",
+        "Resonance" => "Res",
+        "Feedback" => "FB",
+        "Pulse Width" => "PW",
+        "Waveform" => "Wave",
+        "Unison" => "Uni",
+        "Detune" => "Det",
+        "Brightness" => "Bright",
+        "Structure" => "Struc",
+        "Position" => "Pos",
+        "Damping" => "Damp",
+        "Highpass" | "High-Pass" => "HP",
+        "Lowpass" | "Low-Pass" => "LP",
+        "Burst Space" => "Space",
+        "Bursts" => "Brst",
+        "Trigger" => "Trig",
+        "Division" => "Div",
+        "Retrigger" => "Retrig",
+        "Asymmetry" => "Asym",
+        "Ceiling" => "Ceil",
+        "Makeup" => "Make",
+        "Sample Rate" => "SR",
+        other => other,
+    }
+}
+
+/// Render the cohesive full-stage Option A top horizontal parameter/mode pill bar (`26 px`),
+/// highlighting the active parameter pill, co-emitting `LENS_HANDLE_PARAM_ROW` (and
+/// `LENS_HANDLE_FILTER_MODE` for `Drive`), and recording every pill in `LensAnchorRegistry`.
+#[allow(clippy::too_many_arguments)]
+fn draw_dsp_top_param_bar(
+    dl: &mut DisplayList,
+    top_bar: Rect,
+    dsp: &DspPlotView,
+    audition_active: bool,
+    accent: Color,
+    anchors: &mut LensAnchorRegistry,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let pill_h = 22.0;
+    let pill_y = top_bar.y + (top_bar.h - pill_h) * 0.5;
+    let mut right_limit = top_bar.right();
+
+    if audition_active {
+        let aud_lbl = "AUDITION";
+        let mut ast = PillStyle::solid_accent(theme.accent.audition, 0.20, theme);
+        ast.font_size = ui.font.micro;
+        ast.pad_x = 7.5;
+        ast.radius = pill_h * 0.5;
+        let aw = measure_pill_width_ui(aud_lbl, ast, ui);
+        if right_limit - aw > top_bar.x + 140.0 {
+            right_limit -= aw;
+            draw_pill_ui(
+                dl,
+                Rect::new(right_limit, pill_y + 1.0, aw, pill_h - 2.0),
+                aud_lbl,
+                ast,
+                ui,
+            );
+            right_limit -= 5.0;
+        }
+    }
+
+    if let Some(ref_lbl) = &dsp.reference_label {
+        let mut rst = PillStyle::badge(theme.accent.modulation, theme);
+        rst.font_size = ui.font.micro;
+        rst.pad_x = 7.0;
+        rst.radius = pill_h * 0.5;
+        let rw = measure_pill_width_ui(ref_lbl, rst, ui);
+        if right_limit - rw > top_bar.x + 160.0 {
+            right_limit -= rw;
+            draw_pill_ui(
+                dl,
+                Rect::new(right_limit, pill_y + 1.0, rw, pill_h - 2.0),
+                ref_lbl,
+                rst,
+                ui,
+            );
+            right_limit -= 5.0;
+        }
+    }
+
+    // Discrete waveshaper mode pills on the right for `Drive` (mirroring `Filter` mode pills in `BodeEq`).
+    if dsp.kind == DspPlotKind::Drive {
+        let active_mode = dsp
+            .params
+            .first()
+            .map(|p| p.value_label.as_str())
+            .or_else(|| dsp.readouts.first().map(String::as_str))
+            .unwrap_or("Tape");
+        let drive_modes: [(&str, &[&str], u32); 3] = [
+            ("3:Fold", &["Fold"], 2),
+            ("2:Hard", &["Hard Clip", "HardClip"], 1),
+            ("1:Tape", &["Tape"], 0),
+        ];
+        for (lbl, matchers, mode_idx) in drive_modes {
+            let active = matchers.iter().any(|m| active_mode.eq_ignore_ascii_case(m));
+            let mut st = PillStyle::subtle(theme);
+            st.font_size = ui.font.micro.clamp(8.5, 10.0);
+            st.pad_x = 7.5;
+            st.radius = pill_h * 0.5;
+            if active {
+                st.fill = accent.with_alpha(0.20);
+                st.border = theme.focus_ring(accent);
+                st.border_width = 1.35;
+                st.text_color = if theme.is_light() {
+                    accent
+                } else {
+                    theme.accent.warning_key
+                };
+                st.bold = true;
+            } else {
+                st.fill = theme.starfield.card_fill;
+                st.border = theme.starfield.glass_border.with_alpha(0.55);
+                st.text_color = theme.text.secondary;
+            }
+            let pw = measure_pill_width_ui(lbl, st, ui);
+            if right_limit - pw < top_bar.x + 180.0 {
+                break;
+            }
+            right_limit -= pw;
+            let pr = Rect::new(right_limit, pill_y, pw, pill_h);
+            draw_pill_ui(dl, pr, lbl, st, ui);
+            dl.push_hit(
+                HitTarget::LensHandle {
+                    kind: LENS_HANDLE_FILTER_MODE,
+                    index: mode_idx,
+                },
+                HitShape::Rect(pr),
+            );
+            anchors.record_rect(LENS_HANDLE_FILTER_MODE, mode_idx, pr);
+            right_limit -= 5.0;
+        }
+    }
+
+    if dsp.params.is_empty() {
+        let mut lx = top_bar.x;
+        for (i, readout) in dsp.readouts.iter().enumerate() {
+            let mut st = if i == 0 {
+                PillStyle::badge(accent, theme)
+            } else {
+                PillStyle::subtle(theme)
+            };
+            st.font_size = ui.font.caption;
+            st.pad_x = 8.0;
+            st.radius = pill_h * 0.5;
+            let pw = measure_pill_width_ui(readout, st, ui);
+            if lx + pw > right_limit - 4.0 {
+                break;
+            }
+            draw_pill_ui(dl, Rect::new(lx, pill_y, pw, pill_h), readout, st, ui);
+            lx += pw + 5.0;
+        }
+        return;
+    }
+
+    let avail_w = (right_limit - top_bar.x - 4.0).max(80.0);
+    let dense = dsp.params.len() >= 8;
+    let pill_fz = if dense {
+        ui.font.micro.clamp(8.6, 10.2)
+    } else {
+        ui.font.caption
+    };
+    let pad_x = if dense { 6.5 } else { 8.0 };
+    let gap = 5.0_f32;
+
+    let mut labels_and_widths: Vec<(String, PillStyle, f32)> = Vec::with_capacity(dsp.params.len());
+    for p in &dsp.params {
+        let short_lbl = compact_dsp_param_label(&p.label);
+        let val_compact = if dense {
+            p.value_label.replace(" ms", "ms").replace(" Hz", "Hz")
+        } else {
+            p.value_label.clone()
+        };
+        let txt = format!("{short_lbl} {val_compact}");
+        let mut st = PillStyle::subtle(theme);
+        st.font_size = pill_fz;
+        st.pad_x = pad_x;
+        st.radius = pill_h * 0.5;
+        st.fill = if p.selected {
+            theme.tint_surface(accent, 0.36)
+        } else {
+            theme.starfield.card_fill
+        };
+        st.border = if p.selected {
+            theme.focus_ring(accent)
+        } else if p.modulated {
+            theme.accent.modulation.with_alpha(0.68)
+        } else {
+            theme.starfield.glass_border.with_alpha(0.52)
+        };
+        st.border_width = if p.selected { 1.4 } else { 1.0 };
+        st.text_color = if p.modulated && !p.selected {
+            theme.accent.modulation
+        } else if p.selected {
+            if theme.is_light() {
+                theme.text.primary
+            } else {
+                theme.accent.warning_key
+            }
+        } else {
+            theme.text.secondary
+        };
+        st.bold = p.selected || p.modulated;
+        let pw = measure_pill_width_ui(&txt, st, ui);
+        labels_and_widths.push((txt, st, pw));
+    }
+
+    // Expand a contiguous visible window around `sel_idx` so the active parameter pill is always visible.
+    let sel_idx = dsp
+        .params
+        .iter()
+        .position(|p| p.selected)
+        .unwrap_or(0)
+        .min(dsp.params.len() - 1);
+    let mut start = sel_idx;
+    let mut end = sel_idx + 1;
+    let mut used_w = labels_and_widths[sel_idx].2;
+    loop {
+        let mut grew = false;
+        if end < labels_and_widths.len() {
+            let need = gap + labels_and_widths[end].2;
+            if used_w + need <= avail_w {
+                used_w += need;
+                end += 1;
+                grew = true;
+            }
+        }
+        if start > 0 {
+            let need = gap + labels_and_widths[start - 1].2;
+            if used_w + need <= avail_w {
+                used_w += need;
+                start -= 1;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let mut lx = top_bar.x;
+    for (idx, (txt, st, pw)) in labels_and_widths
+        .into_iter()
+        .enumerate()
+        .skip(start)
+        .take(end - start)
+    {
+        let p = &dsp.params[idx];
+        let pr = Rect::new(lx, pill_y, pw, pill_h);
+        draw_pill_ui(dl, pr, &txt, st, ui);
+        if p.selected || p.modulated {
+            let bar_in = Rect::new(pr.x + 8.0, pr.bottom() - 3.0, (pr.w - 16.0).max(6.0), 1.6);
+            let fill_w = (bar_in.w * p.effective_norm.clamp(0.0, 1.0)).max(2.0);
+            dl.rounded(
+                Rect::new(bar_in.x, bar_in.y, fill_w, bar_in.h),
+                if p.modulated {
+                    theme.accent.modulation
+                } else {
+                    accent
+                },
+                0.8,
+            );
+        }
+        dl.push_hit(
+            HitTarget::LensHandle {
+                kind: LENS_HANDLE_PARAM_ROW,
+                index: idx as u32,
+            },
+            HitShape::Rect(pr),
+        );
+        anchors.record_rect(LENS_HANDLE_PARAM_ROW, idx as u32, pr);
+        lx += pw + gap;
+    }
+}
+
+/// Draw a slim vertical stereo output meter inside the right rim of a full-stage DSP panel.
+fn draw_dsp_inline_level_strip(
+    dl: &mut DisplayList,
+    stage_rect: Rect,
+    dsp: &DspPlotView,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    if !dsp.show_level_meter || stage_rect.w < 160.0 {
+        return;
+    }
+    let mw = 18.0;
+    let mx = stage_rect.right() - mw - 10.0;
+    let my = stage_rect.y + 12.0;
+    let mh = (stage_rect.h - DSP_PLOT_X_GUTTER_H_PX - 20.0).max(40.0);
+    StereoMeter::new(dsp.level_norm, dsp.level_hold_norm)
+        .orientation(MeterOrientation::Vertical)
+        .channel_gap(3.0)
+        .draw(dl, Rect::new(mx, my, mw, mh), theme);
+    draw_mono_text_ui(
+        dl,
+        Rect::new(mx - 4.0, my + mh + 3.0, mw + 8.0, 13.0),
+        "OUT",
+        ui.font.micro.clamp(7.0, 8.6),
+        true,
+        theme.text.muted,
+        TextAlign::Center,
+        ui,
+    );
+}
+
+/// Draw interactive `LENS_HANDLE_2D_POINT` markers + optional selected crosshair & badge inside `plot`,
+/// returning `Some(selected_handle_center)` when a handle is explicitly selected.
+fn draw_dsp_plot_handles(
+    dl: &mut DisplayList,
+    plot: Rect,
+    dsp: &DspPlotView,
+    accent: Color,
+    anchors: &mut LensAnchorRegistry,
+    ui: &UiMetrics,
+    theme: &Theme,
+) -> Option<[f32; 2]> {
+    let mut selected_focal = None;
+    for (idx, h) in dsp.handles.iter().enumerate() {
+        let hx = plot.x + plot.w * h.x_norm.clamp(0.0, 1.0);
+        let hy = plot.bottom() - plot.h * h.y_norm.clamp(0.0, 1.0);
+        let is_sel = h.selected || dsp.handles.len() == 1;
+        let hcol = if h.selected {
+            theme.accent.edit
+        } else {
+            accent
+        };
+        if is_sel {
+            if h.selected {
+                selected_focal = Some([hx, hy]);
+            }
+            draw_dashed_line(
+                dl,
+                [plot.x, hy],
+                [plot.right(), hy],
+                1.0,
+                hcol.with_alpha(0.30),
+                4.0,
+                5.0,
+            );
+            draw_dashed_line(
+                dl,
+                [hx, plot.y],
+                [hx, plot.bottom()],
+                1.0,
+                hcol.with_alpha(0.30),
+                4.0,
+                5.0,
+            );
+        }
+        let r = if is_sel { 8.0 } else { 6.0 };
+        dl.quad(
+            Rect::new(hx - r, hy - r, r * 2.0, r * 2.0),
+            QuadStyle::solid(hcol)
+                .with_radius(r)
+                .with_border(theme.text.primary, 1.8)
+                .with_emissive(if is_sel { 0.38 } else { 0.18 }),
+        );
+        if !h.label.is_empty() && (is_sel || dsp.handles.len() <= 5) {
+            let mut st = PillStyle::subtle(theme);
+            st.font_size = ui.font.micro.clamp(7.6, 9.2);
+            st.pad_x = 6.0;
+            st.radius = 8.5;
+            st.fill = theme.surface.overlay.with_alpha(0.92);
+            st.border = hcol.with_alpha(if is_sel { 0.90 } else { 0.55 });
+            st.text_color = if is_sel {
+                theme.text.primary
+            } else {
+                hcol.brighten(0.18)
+            };
+            st.bold = is_sel;
+            let bw = measure_pill_width_ui(&h.label, st, ui);
+            let bx = (hx - bw * 0.5).clamp(plot.x + 4.0, (plot.right() - bw - 4.0).max(plot.x));
+            let by = if hy - 26.0 >= plot.y + 4.0 {
+                hy - 26.0
+            } else {
+                (hy + 11.0).min(plot.bottom() - 19.0)
+            };
+            draw_pill_ui(dl, Rect::new(bx, by, bw, 17.0), &h.label, st, ui);
+        }
+        dl.push_hit(
+            HitTarget::LensHandle {
+                kind: LENS_HANDLE_2D_POINT,
+                index: idx as u32,
+            },
+            HitShape::Circle {
+                center: [hx, hy],
+                radius: LENS_HANDLE_HIT_R_PX + 3.0,
+            },
+        );
+        anchors.record_circle(LENS_HANDLE_2D_POINT, idx as u32, [hx, hy], r + 2.0);
+    }
+    selected_focal
+}
+
+/// Draw a compact translucent live scope / contour inset pill inside an open corner of `plot`.
+#[allow(clippy::too_many_arguments)]
+fn draw_mini_scope_inset_pill(
+    dl: &mut DisplayList,
+    inset_rect: Rect,
+    title: &str,
+    live_waveform: &[f32],
+    fallback_curve: &[[f32; 2]],
+    color: Color,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    if inset_rect.w < 96.0 || inset_rect.h < 34.0 {
+        return;
+    }
+    dl.quad_full(
+        inset_rect,
+        QuadStyle {
+            color_top: theme.surface.overlay.with_alpha(0.88),
+            color_bottom: theme.surface.recessed.with_alpha(0.90),
+            radius: 8.5,
+            border_color: theme.starfield.glass_border.with_alpha(0.62),
+            border_width: 1.0,
+            emissive: 0.0,
+            hatch_period: 0.0,
+        },
+    );
+    draw_mono_text_ui(
+        dl,
+        Rect::new(
+            inset_rect.x + 8.0,
+            inset_rect.y + 3.0,
+            inset_rect.w - 16.0,
+            12.0,
+        ),
+        title,
+        ui.font.micro.clamp(7.0, 8.4),
+        true,
+        theme.text.muted,
+        TextAlign::Left,
+        ui,
+    );
+    let wave_box = Rect::new(
+        inset_rect.x + 6.0,
+        inset_rect.y + 16.0,
+        (inset_rect.w - 12.0).max(24.0),
+        (inset_rect.h - 20.0).max(12.0),
+    );
+    if !live_waveform.is_empty() {
+        Oscilloscope::new(live_waveform, color)
+            .stroke_width(1.5)
+            .fill_alpha(Some(0.14))
+            .framed(false)
+            .trigger_lock(true)
+            .draw(dl, wave_box, theme);
+    } else if fallback_curve.len() >= 2 {
+        let mid_y = wave_box.center()[1];
+        dl.fill(
+            Rect::new(wave_box.x, mid_y, wave_box.w, 1.0),
+            theme.grid_line(false),
+        );
+        let pts: Vec<(f32, f32)> = fallback_curve
+            .iter()
+            .step_by((fallback_curve.len() / 32).max(1))
+            .enumerate()
+            .map(|(i, pt)| {
+                let u = (i as f32 / 31.0).min(1.0);
+                let carrier = (u * TAU * 5.0).sin();
+                let env_amp = pt[1].clamp(0.0, 1.0);
+                let y = mid_y - carrier * env_amp * (wave_box.h * 0.44);
+                (wave_box.x + wave_box.w * pt[0].clamp(0.0, 1.0), y)
+            })
+            .collect();
+        if pts.len() >= 2 {
+            dl.polyline(
+                &pts,
+                1.45,
+                color.with_alpha(0.90),
+                theme.glow.scope * 0.45,
+                None,
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_oscilloscope_lens(
     dl: &mut DisplayList,
@@ -3490,7 +4032,279 @@ fn draw_oscilloscope_lens(
     ui: &UiMetrics,
     theme: &Theme,
 ) -> [f32; 2] {
-    draw_shared_dsp_lens(dl, body, v, accent, true, false, anchors, ui, theme)
+    let dsp = &v.plot;
+    let (top_bar, rest) = body.split_top(26.0);
+    let footer_h = 16.0;
+    let stage_rect = Rect::new(
+        rest.x,
+        rest.y + 6.0,
+        rest.w,
+        (rest.h - footer_h - 10.0).max(120.0),
+    );
+    let footer_rect = Rect::new(rest.x, stage_rect.bottom() + 4.0, rest.w, footer_h);
+
+    draw_dsp_top_param_bar(
+        dl,
+        top_bar,
+        dsp,
+        v.audition_active,
+        accent,
+        anchors,
+        ui,
+        theme,
+    );
+
+    dl.quad(
+        stage_rect,
+        QuadStyle::solid(theme.starfield.hero_plot_bg)
+            .with_radius(10.0)
+            .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
+    );
+    draw_dsp_inline_level_strip(dl, stage_rect, dsp, ui, theme);
+
+    let full_plot = full_stage_dsp_plot_rect(body, false, dsp.show_level_meter);
+    let has_contour = v.curve_samples.len() >= 2;
+    let (scope_plot, contour_plot) = if has_contour && full_plot.h >= 190.0 {
+        let sh = (full_plot.h * 0.56).round();
+        let (top_s, bot_s) = full_plot.split_top(sh);
+        (
+            Rect::new(top_s.x, top_s.y, top_s.w, (top_s.h - 6.0).max(60.0)),
+            Some(Rect::new(
+                bot_s.x,
+                bot_s.y + 8.0,
+                bot_s.w,
+                (bot_s.h - 8.0).max(56.0),
+            )),
+        )
+    } else {
+        (full_plot, None)
+    };
+
+    // 1. Primary Full-Stage Trigger-Locked Oscilloscope with calibrated amplitude graticules.
+    for (lbl, norm) in [
+        ("+1.0", 1.0_f32),
+        ("+0.5", 0.75),
+        ("0.0", 0.50),
+        ("-0.5", 0.25),
+        ("-1.0", 0.0),
+    ] {
+        let gy = scope_plot.bottom() - scope_plot.h * norm;
+        let is_zero = (norm - 0.50).abs() < 0.01;
+        dl.fill(
+            Rect::new(scope_plot.x, gy, scope_plot.w, 1.0),
+            if is_zero {
+                theme.border.grid_bar.with_alpha(0.70)
+            } else {
+                theme.border.grid_step.with_alpha(0.50)
+            },
+        );
+        draw_mono_text_ui(
+            dl,
+            Rect::new(
+                stage_rect.x + 4.0,
+                gy - 6.0,
+                DSP_PLOT_Y_GUTTER_W_PX - 8.0,
+                12.0,
+            ),
+            lbl,
+            ui.font.micro.clamp(7.4, 9.0),
+            is_zero,
+            if is_zero {
+                theme.text.secondary
+            } else {
+                theme.text.muted
+            },
+            TextAlign::Right,
+            ui,
+        );
+    }
+    for col_idx in 0..=8 {
+        let gx = scope_plot.x + scope_plot.w * (col_idx as f32 / 8.0);
+        dl.fill(
+            Rect::new(gx, scope_plot.y, 1.0, scope_plot.h),
+            theme.border.grid_step.with_alpha(0.42),
+        );
+    }
+
+    let scope_col = if v.audition_active {
+        theme.accent.audition
+    } else {
+        accent
+    };
+    dl.with_clip(scope_plot, |dl| {
+        Oscilloscope::new(&v.live_waveform, scope_col)
+            .stroke_width(2.4)
+            .fill_alpha(Some(0.18))
+            .framed(false)
+            .trigger_lock(true)
+            .draw(dl, scope_plot, theme);
+    });
+    draw_mono_text_ui(
+        dl,
+        Rect::new(
+            scope_plot.x + 8.0,
+            scope_plot.y + 4.0,
+            (scope_plot.w - 16.0).max(40.0),
+            14.0,
+        ),
+        &format!("{} · TRIGGER-LOCKED ZERO-CROSSING", dsp.scope_label),
+        ui.font.micro.clamp(7.5, 9.2),
+        true,
+        theme.text.muted,
+        TextAlign::Left,
+        ui,
+    );
+
+    // 2. Synchronized Full-Width Cycle / Spectral Contour strip (`Vco` cycle or `Noise` HP/LP contour).
+    let mut focal = scope_plot.center();
+    if let Some(cp) = contour_plot {
+        dl.fill(
+            Rect::new(cp.x, cp.y - 4.0, cp.w, 1.0),
+            theme.border.hairline.with_alpha(0.55),
+        );
+        for norm in [0.0_f32, 0.50, 1.0] {
+            let gy = cp.bottom() - cp.h * norm;
+            dl.fill(
+                Rect::new(cp.x, gy, cp.w, 1.0),
+                theme.border.grid_step.with_alpha(0.45),
+            );
+        }
+        if dsp.kind == DspPlotKind::Noise {
+            let log_span = (20_000.0_f32 / 20.0_f32).ln();
+            for (hz, lbl) in [
+                (30.0_f32, "30Hz"),
+                (100.0, "100Hz"),
+                (300.0, "300Hz"),
+                (1_000.0, "1k"),
+                (3_000.0, "3k"),
+                (10_000.0, "10k"),
+            ] {
+                let u = ((hz / 20.0).ln() / log_span).clamp(0.0, 1.0);
+                let gx = cp.x + cp.w * u;
+                dl.fill(
+                    Rect::new(gx, cp.y, 1.0, cp.h),
+                    theme.border.grid_step.with_alpha(0.45),
+                );
+                draw_mono_text_ui(
+                    dl,
+                    Rect::new(gx - 22.0, cp.bottom() + 4.0, 44.0, 14.0),
+                    lbl,
+                    ui.font.micro.clamp(7.4, 9.0),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                    ui,
+                );
+            }
+        } else {
+            for (u, lbl) in [
+                (0.0_f32, "0°"),
+                (0.25, "180°"),
+                (0.50, "360°"),
+                (0.75, "540°"),
+                (1.0, "720°"),
+            ] {
+                let gx = cp.x + cp.w * u;
+                dl.fill(
+                    Rect::new(gx, cp.y, 1.0, cp.h),
+                    theme.border.grid_step.with_alpha(0.45),
+                );
+                draw_mono_text_ui(
+                    dl,
+                    Rect::new(gx - 20.0, cp.bottom() + 4.0, 40.0, 14.0),
+                    lbl,
+                    ui.font.micro.clamp(7.4, 9.0),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                    ui,
+                );
+            }
+        }
+
+        draw_mono_text_ui(
+            dl,
+            Rect::new(
+                stage_rect.x + 4.0,
+                cp.center()[1] - 6.0,
+                DSP_PLOT_Y_GUTTER_W_PX - 8.0,
+                12.0,
+            ),
+            if dsp.kind == DspPlotKind::Noise {
+                "dB"
+            } else {
+                "CYCLE"
+            },
+            ui.font.micro.clamp(7.2, 8.6),
+            true,
+            theme.text.muted,
+            TextAlign::Right,
+            ui,
+        );
+
+        dl.with_clip(cp, |dl| {
+            if dsp.reference_samples.len() >= 2 {
+                let ref_pts = build_curve_pts(cp, &dsp.reference_samples);
+                if ref_pts.len() >= 2 {
+                    dl.polyline(
+                        &ref_pts,
+                        1.8,
+                        theme.dimmed(theme.accent.modulation, 0.58),
+                        theme.glow.override_bar * 0.35,
+                        None,
+                    );
+                }
+            }
+            let pts = build_curve_pts(cp, &v.curve_samples);
+            if pts.len() >= 2 {
+                dl.polyline(
+                    &pts,
+                    2.5,
+                    accent,
+                    theme.glow.scope * 0.85,
+                    Some((
+                        if dsp.kind == DspPlotKind::Noise {
+                            cp.bottom()
+                        } else {
+                            cp.center()[1]
+                        },
+                        0.20,
+                    )),
+                );
+            }
+            if let Some(sel_pt) = draw_dsp_plot_handles(dl, cp, dsp, accent, anchors, ui, theme) {
+                focal = sel_pt;
+            }
+        });
+    } else {
+        draw_mono_text_ui(
+            dl,
+            Rect::new(full_plot.x, full_plot.bottom() + 4.0, full_plot.w, 14.0),
+            &dsp.x_axis_label,
+            ui.font.micro,
+            false,
+            theme.text.muted,
+            TextAlign::Center,
+            ui,
+        );
+    }
+
+    draw_mono_text_ui(
+        dl,
+        footer_rect,
+        if dsp.handles.is_empty() {
+            "Click / Drag Top Parameter Pills · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
+        } else {
+            "Drag Spectral Handles · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
+        },
+        ui.font.micro,
+        false,
+        theme.text.muted,
+        TextAlign::Center,
+        ui,
+    );
+
+    focal
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3503,7 +4317,349 @@ fn draw_transfer_gr_lens(
     ui: &UiMetrics,
     theme: &Theme,
 ) -> [f32; 2] {
-    draw_shared_dsp_lens(dl, body, v, accent, false, true, anchors, ui, theme)
+    let dsp = &v.plot;
+    let (top_bar, rest) = body.split_top(26.0);
+    let footer_h = 16.0;
+    let stage_outer = Rect::new(
+        rest.x,
+        rest.y + 6.0,
+        rest.w,
+        (rest.h - footer_h - 10.0).max(120.0),
+    );
+    let footer_rect = Rect::new(rest.x, stage_outer.bottom() + 4.0, rest.w, footer_h);
+
+    draw_dsp_top_param_bar(
+        dl,
+        top_bar,
+        dsp,
+        v.audition_active,
+        accent,
+        anchors,
+        ui,
+        theme,
+    );
+
+    let has_gr = dsp.show_gr_meter;
+    let stage_w = if has_gr {
+        (stage_outer.w - DSP_GR_STRIP_W_PX - DSP_GR_STRIP_GAP_PX).max(160.0)
+    } else {
+        stage_outer.w
+    };
+    let stage_rect = Rect::new(stage_outer.x, stage_outer.y, stage_w, stage_outer.h);
+    dl.quad(
+        stage_rect,
+        QuadStyle::solid(theme.starfield.hero_plot_bg)
+            .with_radius(10.0)
+            .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
+    );
+    if !has_gr {
+        draw_dsp_inline_level_strip(dl, stage_rect, dsp, ui, theme);
+    }
+
+    let plot = full_stage_dsp_plot_rect(body, has_gr, !has_gr && dsp.show_level_meter);
+
+    // Calibrated 1:1 Transfer X & Y gridlines.
+    type AxisTicks = &'static [(&'static str, f32)];
+    let (y_ticks, x_ticks): (AxisTicks, AxisTicks) = match dsp.kind {
+        DspPlotKind::Compressor => (
+            &[
+                ("0dB", 1.0),
+                ("-12dB", 0.8),
+                ("-24dB", 0.6),
+                ("-36dB", 0.4),
+                ("-48dB", 0.2),
+                ("-60dB", 0.0),
+            ],
+            &[
+                ("-60dB", 0.0),
+                ("-48dB", 0.2),
+                ("-36dB", 0.4),
+                ("-24dB", 0.6),
+                ("-12dB", 0.8),
+                ("0dB", 1.0),
+            ],
+        ),
+        DspPlotKind::Limiter => (
+            &[
+                ("+12dB", 1.0),
+                ("0dB", 0.8),
+                ("-12dB", 0.6),
+                ("-24dB", 0.4),
+                ("-36dB", 0.2),
+                ("-48dB", 0.0),
+            ],
+            &[
+                ("-48dB", 0.0),
+                ("-36dB", 0.2),
+                ("-24dB", 0.4),
+                ("-12dB", 0.6),
+                ("0dB", 0.8),
+                ("+12dB", 1.0),
+            ],
+        ),
+        DspPlotKind::Drive => (
+            &[
+                ("+1.5", 1.0),
+                ("+0.75", 0.75),
+                ("0.0", 0.50),
+                ("-0.75", 0.25),
+                ("-1.5", 0.0),
+            ],
+            &[
+                ("-1.0", 0.0),
+                ("-0.5", 0.25),
+                ("0.0", 0.50),
+                ("+0.5", 0.75),
+                ("+1.0", 1.0),
+            ],
+        ),
+        _ => (
+            &[
+                ("+1.0", 1.0),
+                ("+0.5", 0.75),
+                ("0.0", 0.50),
+                ("-0.5", 0.25),
+                ("-1.0", 0.0),
+            ],
+            &[
+                ("-1.0", 0.0),
+                ("-0.5", 0.25),
+                ("0.0", 0.50),
+                ("+0.5", 0.75),
+                ("+1.0", 1.0),
+            ],
+        ),
+    };
+
+    for &(lbl, norm) in y_ticks {
+        let gy = plot.bottom() - plot.h * norm;
+        let is_zero = lbl == "0dB" || lbl == "0.0";
+        dl.fill(
+            Rect::new(plot.x, gy, plot.w, 1.0),
+            if is_zero {
+                theme.border.grid_bar.with_alpha(0.68)
+            } else {
+                theme.border.grid_step.with_alpha(0.52)
+            },
+        );
+        draw_mono_text_ui(
+            dl,
+            Rect::new(
+                stage_rect.x + 4.0,
+                gy - 6.0,
+                DSP_PLOT_Y_GUTTER_W_PX - 8.0,
+                12.0,
+            ),
+            lbl,
+            ui.font.micro.clamp(7.4, 9.0),
+            is_zero,
+            if is_zero {
+                theme.text.secondary
+            } else {
+                theme.text.muted
+            },
+            TextAlign::Right,
+            ui,
+        );
+    }
+    for &(lbl, norm) in x_ticks {
+        let gx = plot.x + plot.w * norm;
+        let is_zero = lbl == "0dB" || lbl == "0.0";
+        dl.fill(
+            Rect::new(gx, plot.y, 1.0, plot.h),
+            if is_zero {
+                theme.border.grid_bar.with_alpha(0.62)
+            } else {
+                theme.border.grid_step.with_alpha(0.48)
+            },
+        );
+        draw_mono_text_ui(
+            dl,
+            Rect::new(gx - 22.0, plot.bottom() + 4.0, 44.0, 14.0),
+            lbl,
+            ui.font.micro.clamp(7.4, 9.0),
+            is_zero,
+            if is_zero {
+                theme.text.secondary
+            } else {
+                theme.text.muted
+            },
+            TextAlign::Center,
+            ui,
+        );
+    }
+
+    let mut focal = plot.center();
+    dl.with_clip(plot, |dl| {
+        // Crisp 1:1 unity reference diagonal.
+        let unity_pts = if dsp.reference_samples.len() >= 2 {
+            build_curve_pts(plot, &dsp.reference_samples)
+        } else {
+            vec![(plot.x, plot.bottom()), (plot.right(), plot.y)]
+        };
+        if unity_pts.len() >= 2 {
+            draw_dashed_line(
+                dl,
+                [unity_pts[0].0, unity_pts[0].1],
+                [
+                    unity_pts[unity_pts.len() - 1].0,
+                    unity_pts[unity_pts.len() - 1].1,
+                ],
+                1.25,
+                theme.dimmed(theme.accent.modulation, 0.55),
+                5.0,
+                4.5,
+            );
+        }
+
+        let fill_base = if matches!(dsp.kind, DspPlotKind::Drive | DspPlotKind::LoFi) {
+            plot.center()[1]
+        } else {
+            plot.bottom()
+        };
+        let pts = build_curve_pts(plot, &v.curve_samples);
+        if pts.len() >= 2 {
+            dl.polyline(&pts, 2.8, accent, theme.glow.scope, Some((fill_base, 0.22)));
+        }
+
+        if dsp.show_scope && !v.live_waveform.is_empty() {
+            let inset = Rect::new(
+                (plot.right() - 178.0).max(plot.x + 8.0),
+                (plot.bottom() - 56.0).max(plot.y + 8.0),
+                170.0_f32.min(plot.w * 0.32),
+                48.0,
+            );
+            draw_mini_scope_inset_pill(
+                dl,
+                inset,
+                &dsp.scope_label,
+                &v.live_waveform,
+                &[],
+                if v.audition_active {
+                    theme.accent.audition
+                } else {
+                    accent
+                },
+                ui,
+                theme,
+            );
+        }
+    });
+    dl.with_clip(stage_rect, |dl| {
+        if let Some(sel_pt) = draw_dsp_plot_handles(dl, plot, dsp, accent, anchors, ui, theme) {
+            focal = sel_pt;
+        }
+    });
+
+    // Dedicated slim calibrated Gain Reduction meter strip (`Compressor` / `Limiter`).
+    if has_gr {
+        let gr_panel = Rect::new(
+            stage_rect.right() + DSP_GR_STRIP_GAP_PX,
+            stage_outer.y,
+            DSP_GR_STRIP_W_PX,
+            stage_outer.h,
+        );
+        dl.quad(
+            gr_panel,
+            QuadStyle::solid(theme.starfield.hero_plot_bg)
+                .with_radius(10.0)
+                .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
+        );
+        let gi = gr_panel.inset(10.0, 10.0);
+        draw_mono_text_ui(
+            dl,
+            Rect::new(gi.x, gi.y, gi.w, 14.0),
+            "GAIN RED.",
+            ui.font.micro,
+            true,
+            theme.text.muted,
+            TextAlign::Center,
+            ui,
+        );
+        let meter_top = gi.y + 20.0;
+        let meter_h = (gi.h - 56.0).max(48.0);
+        let scale_w = 30.0;
+        let bar_rect = Rect::new(
+            gi.x + scale_w + 4.0,
+            meter_top,
+            (gi.w - scale_w - 8.0).max(16.0),
+            meter_h,
+        );
+        for (lbl, db_frac) in [
+            ("0", 0.0_f32),
+            ("-3", 3.0 / 24.0),
+            ("-6", 6.0 / 24.0),
+            ("-12", 12.0 / 24.0),
+            ("-18", 18.0 / 24.0),
+            ("-24", 1.0),
+        ] {
+            let ty = meter_top + meter_h * db_frac;
+            draw_mono_text_ui(
+                dl,
+                Rect::new(gi.x, ty - 6.0, scale_w, 12.0),
+                lbl,
+                ui.font.micro.clamp(7.2, 8.8),
+                lbl == "0",
+                if lbl == "0" {
+                    theme.text.secondary
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Right,
+                ui,
+            );
+            dl.fill(
+                Rect::new(bar_rect.x - 3.0, ty, 3.0, 1.0),
+                theme.border.grid_step.with_alpha(0.65),
+            );
+        }
+        GrMeter::new(dsp.gr_db, dsp.gr_hold_db)
+            .orientation(MeterOrientation::Vertical)
+            .draw(dl, bar_rect, theme);
+
+        let rd_y = meter_top + meter_h + 6.0;
+        draw_mono_text_ui(
+            dl,
+            Rect::new(gi.x - 2.0, rd_y, gi.w + 4.0, 14.0),
+            &format!("-{:.1} dB", dsp.gr_db),
+            ui.font.caption,
+            true,
+            if dsp.gr_db > 0.4 {
+                theme.meter.gr
+            } else {
+                theme.text.primary
+            },
+            TextAlign::Center,
+            ui,
+        );
+        draw_mono_text_ui(
+            dl,
+            Rect::new(gi.x - 2.0, rd_y + 14.0, gi.w + 4.0, 13.0),
+            &format!("pk -{:.1}", dsp.gr_hold_db),
+            ui.font.micro.clamp(7.2, 8.6),
+            false,
+            theme.text.muted,
+            TextAlign::Center,
+            ui,
+        );
+    }
+
+    draw_mono_text_ui(
+        dl,
+        footer_rect,
+        if dsp.handles.is_empty() {
+            "1:1 Waveshaper Transfer · Click/Drag Top Pills · h/l Param · k/j Sculpt · f Flash · e Sculpt"
+        } else {
+            "Drag Knee / Ceiling Handle · h/l Param · k/j Sculpt · f Flash · e Sculpt"
+        },
+        ui.font.micro,
+        false,
+        theme.text.muted,
+        TextAlign::Center,
+        ui,
+    );
+
+    focal
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3516,448 +4672,255 @@ fn draw_space_tap_modal_lens(
     ui: &UiMetrics,
     theme: &Theme,
 ) -> [f32; 2] {
-    draw_shared_dsp_lens(dl, body, v, accent, false, false, anchors, ui, theme)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_shared_dsp_lens(
-    dl: &mut DisplayList,
-    body: Rect,
-    v: &DspLensView,
-    accent: Color,
-    scope_primary: bool,
-    show_unity_diag: bool,
-    anchors: &mut LensAnchorRegistry,
-    ui: &UiMetrics,
-    theme: &Theme,
-) -> [f32; 2] {
     let dsp = &v.plot;
-    let is_bode = matches!(dsp.kind, DspPlotKind::Filter | DspPlotKind::Eq);
-    let right_w = if is_bode {
-        (body.w * 0.28).clamp(240.0, 310.0).min(body.w * 0.36)
-    } else {
-        (body.w * 0.34).clamp(260.0, 400.0).min(body.w * 0.42)
+    let (top_bar, rest) = body.split_top(26.0);
+    let footer_h = 16.0;
+    let stage_rect = Rect::new(
+        rest.x,
+        rest.y + 6.0,
+        rest.w,
+        (rest.h - footer_h - 10.0).max(120.0),
+    );
+    let footer_rect = Rect::new(rest.x, stage_rect.bottom() + 4.0, rest.w, footer_h);
+
+    draw_dsp_top_param_bar(
+        dl,
+        top_bar,
+        dsp,
+        v.audition_active,
+        accent,
+        anchors,
+        ui,
+        theme,
+    );
+
+    dl.quad(
+        stage_rect,
+        QuadStyle::solid(theme.starfield.hero_plot_bg)
+            .with_radius(10.0)
+            .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
+    );
+    draw_dsp_inline_level_strip(dl, stage_rect, dsp, ui, theme);
+
+    let plot = full_stage_dsp_plot_rect(body, false, dsp.show_level_meter);
+
+    // Calibrated Y-axis gridlines tailored to Delay / Reverb / Chorus / 32-Mode Resonator.
+    let y_ticks: &[(&str, f32)] = match dsp.kind {
+        DspPlotKind::Reverb => &[
+            ("0dB", 1.0),
+            ("-15dB", 0.75),
+            ("-30dB", 0.50),
+            ("-45dB", 0.25),
+            ("-60dB", 0.0),
+        ],
+        DspPlotKind::Chorus => &[
+            ("+100%", 1.0),
+            ("+50%", 0.75),
+            ("0%", 0.50),
+            ("-50%", 0.25),
+            ("-100%", 0.0),
+        ],
+        _ => &[
+            ("100%", 1.0),
+            ("75%", 0.75),
+            ("50%", 0.50),
+            ("25%", 0.25),
+            ("0%", 0.0),
+        ],
     };
-    let left_w = (body.w - right_w - LENS_COLUMN_GAP_PX).max(200.0);
-    let left_rect = Rect::new(body.x, body.y, left_w, body.h);
-    let right_rect = Rect::new(
-        left_rect.right() + LENS_COLUMN_GAP_PX,
-        body.y,
-        right_w,
-        body.h,
-    );
-
-    // 1. Left column: readout pill strip + main 2D analytical canvas (or primary Oscilloscope) + axis footer.
-    let (pill_bar, left_rest) = left_rect.split_top(26.0);
-    let axis_h = 18.0;
-    let plot_area = Rect::new(
-        left_rest.x,
-        left_rest.y + 4.0,
-        left_rest.w,
-        (left_rest.h - axis_h - 6.0).max(60.0),
-    );
-    let axis_rect = Rect::new(
-        left_rest.x + 6.0,
-        plot_area.bottom() + 2.0,
-        left_rest.w - 12.0,
-        axis_h,
-    );
-
-    draw_dsp_readout_pills(dl, pill_bar, dsp, accent, ui, theme);
-
-    let focal = if scope_primary {
-        let scope_h = (plot_area.h * 0.56).max(90.0);
-        let (scope_rect, contour_rest) = plot_area.split_top(scope_h);
-        let contour_rect = Rect::new(
-            contour_rest.x,
-            contour_rest.y + 8.0,
-            contour_rest.w,
-            (contour_rest.h - 8.0).max(52.0),
+    for &(lbl, norm) in y_ticks {
+        let gy = plot.bottom() - plot.h * norm;
+        let is_ref = lbl == "0%" || lbl == "0dB" || lbl == "100%";
+        dl.fill(
+            Rect::new(plot.x, gy, plot.w, 1.0),
+            if lbl == "0%" {
+                theme.border.grid_bar.with_alpha(0.68)
+            } else {
+                theme.border.grid_step.with_alpha(0.50)
+            },
         );
-        let scope_col = if v.audition_active {
-            theme.accent.audition
-        } else {
-            accent
-        };
-        Oscilloscope::new(&v.live_waveform, scope_col)
-            .stroke_width(2.2)
-            .fill_alpha(Some(0.18))
-            .framed(true)
-            .trigger_lock(true)
-            .draw(dl, scope_rect, theme);
         draw_mono_text_ui(
             dl,
             Rect::new(
-                scope_rect.x + 10.0,
-                scope_rect.y + 6.0,
-                scope_rect.w - 20.0,
-                16.0,
+                stage_rect.x + 4.0,
+                gy - 6.0,
+                DSP_PLOT_Y_GUTTER_W_PX - 8.0,
+                12.0,
             ),
-            &dsp.scope_label,
-            ui.font.caption,
-            true,
-            theme.text.muted,
-            TextAlign::Left,
+            lbl,
+            ui.font.micro.clamp(7.4, 9.0),
+            is_ref,
+            if is_ref {
+                theme.text.secondary
+            } else {
+                theme.text.muted
+            },
+            TextAlign::Right,
             ui,
         );
-        draw_dsp_response_plot(
-            dl,
-            contour_rect,
-            &v.curve_samples,
-            dsp,
-            accent,
-            false,
-            anchors,
-            theme,
-        )
-    } else {
-        draw_dsp_response_plot(
-            dl,
-            plot_area,
-            &v.curve_samples,
-            dsp,
-            accent,
-            show_unity_diag,
-            anchors,
-            theme,
-        )
-    };
+    }
 
+    // Calibrated X-axis gridlines (`20 Hz .. 20 kHz` log for Resonator, time/cycle grid otherwise).
+    if dsp.kind == DspPlotKind::Resonator {
+        let log_span = (20_000.0_f32 / 20.0_f32).ln();
+        for (hz, lbl) in [
+            (30.0_f32, "30Hz"),
+            (100.0, "100Hz"),
+            (300.0, "300Hz"),
+            (1_000.0, "1k"),
+            (3_000.0, "3k"),
+            (10_000.0, "10k"),
+        ] {
+            let u = ((hz / 20.0).ln() / log_span).clamp(0.0, 1.0);
+            let gx = plot.x + plot.w * u;
+            dl.fill(
+                Rect::new(gx, plot.y, 1.0, plot.h),
+                theme.border.grid_step.with_alpha(0.50),
+            );
+            draw_mono_text_ui(
+                dl,
+                Rect::new(gx - 22.0, plot.bottom() + 4.0, 44.0, 14.0),
+                lbl,
+                ui.font.micro.clamp(7.4, 9.0),
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+                ui,
+            );
+        }
+    } else {
+        for i in 0..=8 {
+            let gx = plot.x + plot.w * (i as f32 / 8.0);
+            dl.fill(
+                Rect::new(gx, plot.y, 1.0, plot.h),
+                theme.border.grid_step.with_alpha(0.45),
+            );
+        }
+        draw_mono_text_ui(
+            dl,
+            Rect::new(plot.x, plot.bottom() + 4.0, plot.w, 14.0),
+            &dsp.x_axis_label,
+            ui.font.micro.clamp(7.4, 9.0),
+            false,
+            theme.text.muted,
+            TextAlign::Center,
+            ui,
+        );
+    }
+
+    let mut focal = plot.center();
+    dl.with_clip(plot, |dl| {
+        // Reverb pre-delay corridor wash; Delay discrete stereo echo tap stems; Resonator modal stems.
+        match dsp.kind {
+            DspPlotKind::Reverb => {
+                if let Some(pre_h) = dsp.handles.first() {
+                    let pre_w = (plot.w * pre_h.x_norm.clamp(0.0, 0.95)).max(0.0);
+                    if pre_w > 2.0 {
+                        dl.quad(
+                            Rect::new(plot.x, plot.y, pre_w, plot.h),
+                            QuadStyle::solid(theme.starfield.lens_mod_band),
+                        );
+                    }
+                }
+            }
+            DspPlotKind::Delay | DspPlotKind::Resonator => {
+                for (idx, h) in dsp.handles.iter().enumerate() {
+                    let sx = plot.x + plot.w * h.x_norm.clamp(0.0, 1.0);
+                    let sy = plot.bottom() - plot.h * h.y_norm.clamp(0.0, 1.0);
+                    let stem_col = if dsp.kind == DspPlotKind::Delay && idx % 2 == 1 {
+                        theme.accent.modulation
+                    } else {
+                        accent
+                    };
+                    dl.rounded(
+                        Rect::new(sx - 1.5, sy, 3.0, (plot.bottom() - sy).max(2.0)),
+                        stem_col.with_alpha(0.62),
+                        1.5,
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        if dsp.reference_samples.len() >= 2 {
+            let ref_pts = build_curve_pts(plot, &dsp.reference_samples);
+            if ref_pts.len() >= 2 {
+                dl.polyline(
+                    &ref_pts,
+                    2.0,
+                    theme.dimmed(theme.accent.modulation, 0.72),
+                    theme.glow.override_bar * 0.40,
+                    None,
+                );
+            }
+        }
+
+        let fill_base = if dsp.kind == DspPlotKind::Chorus {
+            plot.center()[1]
+        } else {
+            plot.bottom()
+        };
+        let pts = build_curve_pts(plot, &v.curve_samples);
+        if pts.len() >= 2 {
+            dl.polyline(&pts, 2.7, accent, theme.glow.scope, Some((fill_base, 0.22)));
+        }
+
+        if dsp.show_scope && !v.live_waveform.is_empty() {
+            let inset = Rect::new(
+                (plot.right() - 178.0).max(plot.x + 8.0),
+                plot.y + 8.0,
+                170.0_f32.min(plot.w * 0.30),
+                46.0,
+            );
+            draw_mini_scope_inset_pill(
+                dl,
+                inset,
+                &dsp.scope_label,
+                &v.live_waveform,
+                &[],
+                if v.audition_active {
+                    theme.accent.audition
+                } else {
+                    accent
+                },
+                ui,
+                theme,
+            );
+        }
+    });
+    dl.with_clip(stage_rect, |dl| {
+        if let Some(sel_pt) = draw_dsp_plot_handles(dl, plot, dsp, accent, anchors, ui, theme) {
+            focal = sel_pt;
+        }
+    });
+
+    let footer_hint = match dsp.kind {
+        DspPlotKind::Delay => {
+            "Drag Tap Handle (X = Steps, Y = Feedback) · h/l Param · k/j Sculpt · f Flash · e Sculpt"
+        }
+        DspPlotKind::Reverb => {
+            "Drag Pre-Delay / RT60 Handle · h/l Param · k/j Sculpt · f Flash · e Sculpt"
+        }
+        DspPlotKind::Chorus => {
+            "Quadrature L/R Chorus Phase · h/l Param · k/j Sculpt · f Flash · e Sculpt"
+        }
+        DspPlotKind::Resonator => {
+            "32-Mode Modal Resonator Spectrum · Drag Mode Handle · h/l Param · k/j Sculpt · f Flash · e Sculpt"
+        }
+        _ => "h/l Select Param · k/j Sculpt · f Flash · e Sculpt",
+    };
     draw_mono_text_ui(
         dl,
-        axis_rect,
-        &dsp.x_axis_label,
-        ui.font.caption,
+        footer_rect,
+        footer_hint,
+        ui.font.micro,
         false,
         theme.text.muted,
         TextAlign::Center,
         ui,
     );
 
-    // 2. Right studio telemetry & parameter rack.
-    draw_dsp_right_rack(
-        dl,
-        right_rect,
-        dsp,
-        &v.live_waveform,
-        v.audition_active,
-        accent,
-        !scope_primary,
-        anchors,
-        ui,
-        theme,
-    );
-
     focal
-}
-
-fn draw_dsp_readout_pills(
-    dl: &mut DisplayList,
-    pill_bar: Rect,
-    dsp: &DspPlotView,
-    accent: Color,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let mut px = pill_bar.x;
-    for (i, readout) in dsp.readouts.iter().enumerate() {
-        let mut st = if i == 0 {
-            PillStyle::badge(accent, theme)
-        } else {
-            PillStyle::subtle(theme)
-        };
-        st.font_size = ui.font.caption;
-        st.pad_x = 6.0;
-        let w = measure_pill_width_ui(readout, st, ui);
-        if px + w > pill_bar.right() {
-            break;
-        }
-        draw_pill_ui(
-            dl,
-            Rect::new(px, pill_bar.y + 2.0, w, 20.0),
-            readout,
-            st,
-            ui,
-        );
-        px += w + 5.0;
-    }
-    if let Some(ref_lbl) = &dsp.reference_label {
-        let mut rst = PillStyle::badge(theme.accent.modulation, theme);
-        rst.font_size = ui.font.micro;
-        rst.pad_x = 5.5;
-        let rw = measure_pill_width_ui(ref_lbl, rst, ui);
-        if pill_bar.right() - rw > px + 6.0 {
-            draw_pill_ui(
-                dl,
-                Rect::new(pill_bar.right() - rw, pill_bar.y + 2.0, rw, 20.0),
-                ref_lbl,
-                rst,
-                ui,
-            );
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_dsp_response_plot(
-    dl: &mut DisplayList,
-    plot_rect: Rect,
-    curve_samples: &[[f32; 2]],
-    dsp: &DspPlotView,
-    accent: Color,
-    show_unity_diag: bool,
-    anchors: &mut LensAnchorRegistry,
-    theme: &Theme,
-) -> [f32; 2] {
-    let handles: Vec<PlotHandle> = dsp
-        .handles
-        .iter()
-        .map(|h| PlotHandle {
-            x_norm: h.x_norm,
-            y_norm: h.y_norm,
-            selected: h.selected,
-            label: Some(h.label.clone()),
-            color: Some(if h.selected {
-                theme.accent.edit
-            } else {
-                accent
-            }),
-        })
-        .collect();
-
-    let mut rp = ResponsePlot::new(curve_samples, accent)
-        .stroke_width(2.6)
-        .fill_alpha(Some(0.22))
-        .handles(&handles)
-        .axis_label(Some(&dsp.y_axis_label));
-    if dsp.reference_samples.len() >= 2 {
-        rp = rp.reference(&dsp.reference_samples, theme.accent.modulation);
-    }
-    let layout = rp.draw(dl, plot_rect, theme);
-
-    if show_unity_diag && !layout.inner_plot.is_empty() {
-        let ip = layout.inner_plot;
-        dl.polyline(
-            &[(ip.x, ip.bottom()), (ip.right(), ip.y)],
-            1.1,
-            theme.dimmed(theme.text.muted, 0.45),
-            0.0,
-            None,
-        );
-    }
-
-    if matches!(dsp.kind, DspPlotKind::Filter | DspPlotKind::Eq) && !layout.inner_plot.is_empty() {
-        let ip = layout.inner_plot;
-        let bars = 26_usize;
-        let gap = 5.0_f32;
-        let bw = ((ip.w - gap * (bars.saturating_sub(1) as f32)) / bars as f32).max(2.0);
-        for i in 0..bars {
-            let u = i as f32 / (bars.saturating_sub(1).max(1) as f32);
-            let curve_idx = ((u * (curve_samples.len().saturating_sub(1) as f32)).round() as usize)
-                .min(curve_samples.len().saturating_sub(1));
-            let c_norm = curve_samples
-                .get(curve_idx)
-                .map_or(0.3, |pt| pt[1].clamp(0.0, 1.0));
-            let harmonic = 0.25 + 0.55 * ((u * 9.0 + 0.6).sin().abs()) * (1.0 - u * 0.35);
-            let h = (ip.h * (c_norm * harmonic * 0.72)).clamp(2.0, ip.h * 0.62);
-            let bx = ip.x + (i as f32) * (bw + gap);
-            dl.quad(
-                Rect::new(bx, ip.bottom() - h, bw, h),
-                QuadStyle::solid(accent.with_alpha(0.14)).with_radius(1.5),
-            );
-        }
-        if let Some(h0) = dsp.handles.first() {
-            let hx = ip.x + ip.w * h0.x_norm.clamp(0.0, 1.0);
-            let band_w = (ip.w * 0.036).clamp(14.0, 32.0);
-            let band_x = (hx - band_w * 0.35).clamp(ip.x, (ip.right() - band_w).max(ip.x));
-            dl.quad(
-                Rect::new(band_x, ip.y, band_w, ip.h),
-                QuadStyle::solid(theme.starfield.lens_mod_band),
-            );
-        }
-        if dsp.reference_samples.len() >= 2 {
-            let ref_pts = build_curve_pts(ip, &dsp.reference_samples);
-            if ref_pts.len() >= 2 {
-                dl.polyline(
-                    &ref_pts,
-                    3.0,
-                    theme.dimmed(theme.accent.modulation, 0.28),
-                    theme.glow.override_bar * 0.4,
-                    None,
-                );
-            }
-        }
-    }
-
-    for (idx, h) in dsp.handles.iter().enumerate() {
-        let px = layout.inner_plot.x + layout.inner_plot.w * h.x_norm.clamp(0.0, 1.0);
-        let py = layout.inner_plot.bottom() - layout.inner_plot.h * h.y_norm.clamp(0.0, 1.0);
-        dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_2D_POINT,
-                index: idx as u32,
-            },
-            HitShape::Circle {
-                center: [px, py],
-                radius: LENS_HANDLE_HIT_R_PX,
-            },
-        );
-        anchors.record_circle(LENS_HANDLE_2D_POINT, idx as u32, [px, py], 10.0);
-    }
-
-    layout.focal_anchor
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_dsp_right_rack(
-    dl: &mut DisplayList,
-    right_rect: Rect,
-    dsp: &DspPlotView,
-    live_waveform: &[f32],
-    audition_active: bool,
-    accent: Color,
-    allow_mini_scope: bool,
-    anchors: &mut LensAnchorRegistry,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let mut cursor_y = right_rect.y;
-    if dsp.show_gr_meter {
-        let gr_h = 68.0_f32.min(right_rect.h * 0.28);
-        let gr_box = Rect::new(right_rect.x, cursor_y, right_rect.w, gr_h);
-        dl.panel(
-            gr_box,
-            theme.surface.recessed,
-            theme.border.subtle,
-            theme.radii.panel,
-            1.0,
-            0.0,
-        );
-        let gi = gr_box.inset(10.0, 8.0);
-        draw_mono_text_ui(
-            dl,
-            Rect::new(gi.x, gi.y, gi.w * 0.52, 16.0),
-            "GAIN REDUCTION",
-            ui.font.caption,
-            true,
-            theme.text.muted,
-            TextAlign::Left,
-            ui,
-        );
-        draw_mono_text_ui(
-            dl,
-            Rect::new(gi.x + gi.w * 0.52, gi.y, gi.w * 0.48, 16.0),
-            &format!("-{:.1} dB  (pk -{:.1})", dsp.gr_db, dsp.gr_hold_db),
-            ui.font.caption,
-            true,
-            if dsp.gr_db > 0.5 {
-                theme.meter.gr
-            } else {
-                theme.text.secondary
-            },
-            TextAlign::Right,
-            ui,
-        );
-        GrMeter::new(dsp.gr_db, dsp.gr_hold_db)
-            .orientation(MeterOrientation::Horizontal)
-            .draw(
-                dl,
-                Rect::new(gi.x, gi.y + 22.0, gi.w, (gi.h - 24.0).max(14.0)),
-                theme,
-            );
-        cursor_y = gr_box.bottom() + 8.0;
-    } else if allow_mini_scope && dsp.show_scope {
-        let scope_h = 84.0_f32.min(right_rect.h * 0.28);
-        let row = Rect::new(right_rect.x, cursor_y, right_rect.w, scope_h);
-        let meter_w = if dsp.show_level_meter { 24.0 } else { 0.0 };
-        let gap = if dsp.show_level_meter { 6.0 } else { 0.0 };
-        let sw = (row.w - meter_w - gap).max(80.0);
-        draw_mono_text_ui(
-            dl,
-            Rect::new(row.x + 2.0, row.y, sw - 4.0, 15.0),
-            &dsp.scope_label,
-            ui.font.micro,
-            true,
-            theme.text.muted,
-            TextAlign::Left,
-            ui,
-        );
-        let scope_col = if audition_active {
-            theme.accent.audition
-        } else {
-            accent
-        };
-        Oscilloscope::new(live_waveform, scope_col)
-            .stroke_width(1.8)
-            .fill_alpha(Some(0.15))
-            .framed(true)
-            .trigger_lock(true)
-            .draw(
-                dl,
-                Rect::new(row.x, row.y + 17.0, sw, (row.h - 17.0).max(26.0)),
-                theme,
-            );
-        if dsp.show_level_meter {
-            StereoMeter::new(dsp.level_norm, dsp.level_hold_norm)
-                .orientation(MeterOrientation::Vertical)
-                .channel_gap(3.0)
-                .draw(
-                    dl,
-                    Rect::new(
-                        row.x + sw + gap,
-                        row.y + 17.0,
-                        meter_w,
-                        (row.h - 17.0).max(26.0),
-                    ),
-                    theme,
-                );
-        }
-        cursor_y = row.bottom() + 8.0;
-    } else if dsp.show_level_meter {
-        let meter_box = Rect::new(right_rect.x, cursor_y, right_rect.w, 42.0);
-        dl.panel(
-            meter_box,
-            theme.surface.recessed,
-            theme.border.subtle,
-            theme.radii.panel,
-            1.0,
-            0.0,
-        );
-        let mi = meter_box.inset(8.0, 6.0);
-        draw_mono_text_ui(
-            dl,
-            Rect::new(mi.x, mi.y, mi.w, 13.0),
-            "OUTPUT LEVEL",
-            ui.font.micro,
-            true,
-            theme.text.muted,
-            TextAlign::Left,
-            ui,
-        );
-        StereoMeter::new(dsp.level_norm, dsp.level_hold_norm)
-            .orientation(MeterOrientation::Horizontal)
-            .channel_gap(3.0)
-            .draw(
-                dl,
-                Rect::new(mi.x, mi.y + 15.0, mi.w, (mi.h - 15.0).max(10.0)),
-                theme,
-            );
-        cursor_y = meter_box.bottom() + 8.0;
-    }
-
-    draw_param_rack(
-        dl,
-        Rect::new(
-            right_rect.x,
-            cursor_y,
-            right_rect.w,
-            (right_rect.bottom() - cursor_y).max(0.0),
-        ),
-        &dsp.params,
-        accent,
-        anchors,
-        theme,
-    );
 }
 
 fn draw_param_rack(
@@ -4024,41 +4987,233 @@ fn draw_adsr_curve_lens(
     ui: &UiMetrics,
     theme: &Theme,
 ) -> [f32; 2] {
+    let (top_bar, rest) = body.split_top(26.0);
+    let footer_h = 16.0;
+    let stage_rect = Rect::new(
+        rest.x,
+        rest.y + 6.0,
+        rest.w,
+        (rest.h - footer_h - 10.0).max(120.0),
+    );
+    let footer_rect = Rect::new(rest.x, stage_rect.bottom() + 4.0, rest.w, footer_h);
+
     if let Some(dsp) = &v.dsp {
-        let synthetic = DspLensView {
-            node_id: v.node_id,
-            curve_samples: v.curve_samples.clone(),
-            live_waveform: Vec::new(),
-            audition_active: false,
-            plot: dsp.clone(),
-        };
-        return draw_shared_dsp_lens(
-            dl, body, &synthetic, accent, false, false, anchors, ui, theme,
+        draw_dsp_top_param_bar(dl, top_bar, dsp, false, accent, anchors, ui, theme);
+
+        dl.quad(
+            stage_rect,
+            QuadStyle::solid(theme.starfield.hero_plot_bg)
+                .with_radius(10.0)
+                .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
         );
+        draw_dsp_inline_level_strip(dl, stage_rect, dsp, ui, theme);
+
+        let plot = full_stage_dsp_plot_rect(body, false, dsp.show_level_meter);
+        let is_bipolar_lfo = dsp.kind == DspPlotKind::Lfo && dsp.y_axis_label.starts_with('+');
+        let y_ticks: &[(&str, f32)] = if is_bipolar_lfo {
+            &[
+                ("+1.0", 1.0),
+                ("+0.5", 0.75),
+                ("0.0", 0.50),
+                ("-0.5", 0.25),
+                ("-1.0", 0.0),
+            ]
+        } else {
+            &[
+                ("100%", 1.0),
+                ("75%", 0.75),
+                ("50%", 0.50),
+                ("25%", 0.25),
+                ("0%", 0.0),
+            ]
+        };
+        for &(lbl, norm) in y_ticks {
+            let gy = plot.bottom() - plot.h * norm;
+            let is_ref = lbl == "0.0" || lbl == "0%" || lbl == "100%";
+            dl.fill(
+                Rect::new(plot.x, gy, plot.w, 1.0),
+                if lbl == "0.0" {
+                    theme.border.grid_bar.with_alpha(0.68)
+                } else {
+                    theme.border.grid_step.with_alpha(0.50)
+                },
+            );
+            draw_mono_text_ui(
+                dl,
+                Rect::new(
+                    stage_rect.x + 4.0,
+                    gy - 6.0,
+                    DSP_PLOT_Y_GUTTER_W_PX - 8.0,
+                    12.0,
+                ),
+                lbl,
+                ui.font.micro.clamp(7.4, 9.0),
+                is_ref,
+                if is_ref {
+                    theme.text.secondary
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Right,
+                ui,
+            );
+        }
+
+        if dsp.kind == DspPlotKind::Lfo {
+            for (u, lbl) in [
+                (0.0_f32, "0°"),
+                (0.25, "180°"),
+                (0.50, "360°"),
+                (0.75, "540°"),
+                (1.0, "720°"),
+            ] {
+                let gx = plot.x + plot.w * u;
+                dl.fill(
+                    Rect::new(gx, plot.y, 1.0, plot.h),
+                    theme.border.grid_step.with_alpha(0.48),
+                );
+                draw_mono_text_ui(
+                    dl,
+                    Rect::new(gx - 20.0, plot.bottom() + 4.0, 40.0, 14.0),
+                    lbl,
+                    ui.font.micro.clamp(7.4, 9.0),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                    ui,
+                );
+            }
+        } else {
+            for col_idx in 0..=8 {
+                let gx = plot.x + plot.w * (col_idx as f32 / 8.0);
+                dl.fill(
+                    Rect::new(gx, plot.y, 1.0, plot.h),
+                    theme.border.grid_step.with_alpha(0.45),
+                );
+            }
+            draw_mono_text_ui(
+                dl,
+                Rect::new(plot.x, plot.bottom() + 4.0, plot.w, 14.0),
+                &dsp.x_axis_label,
+                ui.font.micro.clamp(7.4, 9.0),
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+                ui,
+            );
+        }
+
+        let mut focal = plot.center();
+        dl.with_clip(plot, |dl| {
+            // Envelope stage boundary guides (`ATK`, `DEC/SUS`, `REL`) along the ADSR contour.
+            if dsp.kind == DspPlotKind::Env && dsp.handles.len() >= 2 {
+                let atk_x = plot.x + plot.w * dsp.handles[0].x_norm.clamp(0.0, 1.0);
+                let dec_x = plot.x + plot.w * dsp.handles[1].x_norm.clamp(0.0, 1.0);
+                for sx in [atk_x, dec_x] {
+                    draw_dashed_line(
+                        dl,
+                        [sx, plot.y + 4.0],
+                        [sx, plot.bottom()],
+                        0.95,
+                        accent.with_alpha(0.26),
+                        3.5,
+                        4.5,
+                    );
+                }
+                let stage_tags = [
+                    ((plot.x + atk_x) * 0.5, "ATK"),
+                    ((atk_x + dec_x) * 0.5, "DEC"),
+                    ((dec_x + plot.right()) * 0.5, "SUS / REL"),
+                ];
+                for (tx, tlbl) in stage_tags {
+                    draw_mono_text_ui(
+                        dl,
+                        Rect::new(
+                            (tx - 32.0).clamp(plot.x + 4.0, (plot.right() - 68.0).max(plot.x)),
+                            plot.bottom() - 16.0,
+                            64.0,
+                            12.0,
+                        ),
+                        tlbl,
+                        ui.font.micro.clamp(7.0, 8.4),
+                        true,
+                        theme.text.muted.with_alpha(0.75),
+                        TextAlign::Center,
+                        ui,
+                    );
+                }
+            }
+
+            let fill_base = if is_bipolar_lfo {
+                plot.center()[1]
+            } else {
+                plot.bottom()
+            };
+            let pts = build_curve_pts(plot, &v.curve_samples);
+            if pts.len() >= 2 {
+                dl.polyline(&pts, 2.8, accent, theme.glow.scope, Some((fill_base, 0.24)));
+            }
+
+            // Sleek upper-right mini dry voice / modulation scope inset pill!
+            let inset_title = if dsp.kind == DspPlotKind::Lfo {
+                "MODULATION CYCLE"
+            } else {
+                "DRY VOICE SCOPE"
+            };
+            let inset = Rect::new(
+                (plot.right() - 180.0).max(plot.x + 8.0),
+                plot.y + 8.0,
+                172.0_f32.min(plot.w * 0.30),
+                48.0,
+            );
+            draw_mini_scope_inset_pill(
+                dl,
+                inset,
+                inset_title,
+                &[],
+                &v.curve_samples,
+                accent,
+                ui,
+                theme,
+            );
+        });
+        dl.with_clip(stage_rect, |dl| {
+            if let Some(sel_pt) = draw_dsp_plot_handles(dl, plot, dsp, accent, anchors, ui, theme) {
+                focal = sel_pt;
+            }
+        });
+
+        draw_mono_text_ui(
+            dl,
+            footer_rect,
+            if dsp.kind == DspPlotKind::Env {
+                "Drag Attack / Sustain Stage Handles · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
+            } else {
+                "Click / Drag Top Parameter Pills · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
+            },
+            ui.font.micro,
+            false,
+            theme.text.muted,
+            TextAlign::Center,
+            ui,
+        );
+
+        return focal;
     }
 
-    // Breakpoint Curve contour stage + right breakpoint table.
-    let right_w = (body.w * 0.34).clamp(240.0, 380.0);
-    let left_w = (body.w - right_w - LENS_COLUMN_GAP_PX).max(200.0);
-    let left_rect = Rect::new(body.x, body.y, left_w, body.h);
-    let right_rect = Rect::new(
-        left_rect.right() + LENS_COLUMN_GAP_PX,
-        body.y,
-        right_w,
-        body.h,
-    );
-
-    let (pill_bar, plot_area) = left_rect.split_top(26.0);
-    let mut lx = pill_bar.x;
+    // Full-Stage Breakpoint Curve Contour (`NodeBody::Curve`) — top metadata + breakpoint pills + full-width stage.
+    let pill_h = 22.0;
+    let pill_y = top_bar.y + (top_bar.h - pill_h) * 0.5;
+    let mut lx = top_bar.x;
     for (lbl, col) in [
         v.clock_label
             .as_deref()
-            .map(|c| (format!("Clock: {c}"), accent)),
+            .map(|c| (format!("Clock {c}"), accent)),
         v.domain_label
             .as_deref()
-            .map(|d| (format!("Domain: {d}"), theme.accent.routing)),
+            .map(|d| (format!("Domain {d}"), theme.accent.routing)),
         Some((
-            format!("{} Breakpoints", v.points.len()),
+            pluralize(v.points.len(), "Breakpoint", "Breakpoints"),
             theme.badges.conductor,
         )),
     ]
@@ -4067,9 +5222,125 @@ fn draw_adsr_curve_lens(
     {
         let mut st = PillStyle::badge(col, theme);
         st.font_size = ui.font.caption;
+        st.pad_x = 7.5;
+        st.radius = pill_h * 0.5;
         let w = measure_pill_width_ui(&lbl, st, ui);
-        draw_pill_ui(dl, Rect::new(lx, pill_bar.y + 2.0, w, 20.0), &lbl, st, ui);
-        lx += w + 6.0;
+        if lx + w > top_bar.right() - 80.0 {
+            break;
+        }
+        draw_pill_ui(dl, Rect::new(lx, pill_y, w, pill_h), &lbl, st, ui);
+        lx += w + 5.0;
+    }
+
+    // Compact interactive breakpoint selector pills across remaining top bar width.
+    if !v.points.is_empty() && lx + 76.0 < top_bar.right() {
+        lx += 4.0;
+        let avail = (top_bar.right() - lx).max(60.0);
+        let est_slots = ((avail / 94.0).floor() as usize).max(1);
+        let start = centered_window_start(v.selected_point, v.points.len(), est_slots);
+        for pt in v.points.iter().skip(start) {
+            let ptxt = format!(
+                "#{} {:.1}s {}",
+                pt.index + 1,
+                pt.step_pos,
+                shape_label(pt.shape)
+            );
+            let mut st = PillStyle::subtle(theme);
+            st.font_size = ui.font.micro.clamp(8.4, 9.8);
+            st.pad_x = 7.0;
+            st.radius = pill_h * 0.5;
+            st.fill = if pt.selected {
+                theme.tint_surface(theme.accent.edit, 0.34)
+            } else {
+                theme.starfield.card_fill
+            };
+            st.border = if pt.selected {
+                theme.accent.edit
+            } else {
+                theme.starfield.glass_border.with_alpha(0.50)
+            };
+            st.border_width = if pt.selected { 1.4 } else { 1.0 };
+            st.text_color = if pt.selected {
+                theme.accent.warning_key
+            } else {
+                theme.text.secondary
+            };
+            st.bold = pt.selected;
+            let pw = measure_pill_width_ui(&ptxt, st, ui);
+            if lx + pw > top_bar.right() {
+                break;
+            }
+            let pr = Rect::new(lx, pill_y, pw, pill_h);
+            draw_pill_ui(dl, pr, &ptxt, st, ui);
+            dl.push_hit(
+                HitTarget::LensHandle {
+                    kind: LENS_HANDLE_2D_POINT,
+                    index: pt.index as u32,
+                },
+                HitShape::Rect(pr),
+            );
+            lx += pw + 5.0;
+        }
+    }
+
+    dl.quad(
+        stage_rect,
+        QuadStyle::solid(theme.starfield.hero_plot_bg)
+            .with_radius(10.0)
+            .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
+    );
+    let plot = full_stage_dsp_plot_rect(body, false, false);
+    let is_bipolar_curve = v
+        .domain_label
+        .as_deref()
+        .is_some_and(|d| d.starts_with('-'));
+    let y_ticks: &[(&str, f32)] = if is_bipolar_curve {
+        &[
+            ("+1.0", 1.0),
+            ("+0.5", 0.75),
+            ("0.0", 0.50),
+            ("-0.5", 0.25),
+            ("-1.0", 0.0),
+        ]
+    } else {
+        &[
+            ("1.00", 1.0),
+            ("0.75", 0.75),
+            ("0.50", 0.50),
+            ("0.25", 0.25),
+            ("0.00", 0.0),
+        ]
+    };
+    for &(lbl, norm) in y_ticks {
+        let gy = plot.bottom() - plot.h * norm;
+        let is_zero = lbl == "0.0" || lbl == "0.00" || lbl == "1.00";
+        dl.fill(
+            Rect::new(plot.x, gy, plot.w, 1.0),
+            if lbl == "0.0" {
+                theme.border.grid_bar.with_alpha(0.68)
+            } else {
+                theme.border.grid_step.with_alpha(0.50)
+            },
+        );
+        draw_mono_text_ui(
+            dl,
+            Rect::new(
+                stage_rect.x + 4.0,
+                gy - 6.0,
+                DSP_PLOT_Y_GUTTER_W_PX - 8.0,
+                12.0,
+            ),
+            lbl,
+            ui.font.micro.clamp(7.4, 9.0),
+            is_zero,
+            if is_zero {
+                theme.text.secondary
+            } else {
+                theme.text.muted
+            },
+            TextAlign::Right,
+            ui,
+        );
     }
 
     let max_step = v
@@ -4078,104 +5349,130 @@ fn draw_adsr_curve_lens(
         .map(|p| p.step_pos)
         .fold(16.0_f32, f32::max)
         .max(1.0);
-    let handles: Vec<PlotHandle> = v
-        .points
-        .iter()
-        .map(|pt| PlotHandle {
-            x_norm: (pt.step_pos / max_step).clamp(0.0, 1.0),
-            y_norm: pt.value.clamp(0.0, 1.0),
-            selected: pt.selected,
-            label: Some(format!("#{} · {}", pt.index + 1, shape_label(pt.shape))),
-            color: Some(if pt.selected {
+    for col_idx in 0..=8 {
+        let frac = col_idx as f32 / 8.0;
+        let gx = plot.x + plot.w * frac;
+        dl.fill(
+            Rect::new(gx, plot.y, 1.0, plot.h),
+            if col_idx % 2 == 0 {
+                theme.border.grid_bar.with_alpha(0.55)
+            } else {
+                theme.border.grid_step.with_alpha(0.45)
+            },
+        );
+        if col_idx % 2 == 0 {
+            draw_mono_text_ui(
+                dl,
+                Rect::new(gx - 22.0, plot.bottom() + 4.0, 44.0, 14.0),
+                &format!("{:.0}st", max_step * frac),
+                ui.font.micro.clamp(7.4, 9.0),
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+                ui,
+            );
+        }
+    }
+
+    let mut focal = plot.center();
+    dl.with_clip(plot, |dl| {
+        let fill_base = if is_bipolar_curve {
+            plot.center()[1]
+        } else {
+            plot.bottom()
+        };
+        let pts = build_curve_pts(plot, &v.curve_samples);
+        if pts.len() >= 2 {
+            dl.polyline(&pts, 2.8, accent, theme.glow.scope, Some((fill_base, 0.24)));
+        }
+    });
+    dl.with_clip(stage_rect, |dl| {
+        for (idx, pt) in v.points.iter().enumerate() {
+            let xn = (pt.step_pos / max_step).clamp(0.0, 1.0);
+            let yn = pt.value.clamp(0.0, 1.0);
+            let hx = plot.x + plot.w * xn;
+            let hy = plot.bottom() - plot.h * yn;
+            let hcol = if pt.selected {
                 theme.accent.edit
             } else {
                 accent
-            }),
-        })
-        .collect();
-    let plot_rect = Rect::new(
-        plot_area.x,
-        plot_area.y + 4.0,
-        plot_area.w,
-        (plot_area.h - 4.0).max(60.0),
-    );
-    let layout = ResponsePlot::new(&v.curve_samples, accent)
-        .stroke_width(2.6)
-        .fill_alpha(Some(0.24))
-        .handles(&handles)
-        .draw(dl, plot_rect, theme);
+            };
+            if pt.selected {
+                focal = [hx, hy];
+                draw_dashed_line(
+                    dl,
+                    [plot.x, hy],
+                    [plot.right(), hy],
+                    1.0,
+                    hcol.with_alpha(0.30),
+                    4.0,
+                    5.0,
+                );
+                draw_dashed_line(
+                    dl,
+                    [hx, plot.y],
+                    [hx, plot.bottom()],
+                    1.0,
+                    hcol.with_alpha(0.30),
+                    4.0,
+                    5.0,
+                );
+            }
+            let r = if pt.selected { 8.2 } else { 6.2 };
+            dl.quad(
+                Rect::new(hx - r, hy - r, r * 2.0, r * 2.0),
+                QuadStyle::solid(hcol)
+                    .with_radius(r)
+                    .with_border(theme.text.primary, 1.8)
+                    .with_emissive(if pt.selected { 0.40 } else { 0.18 }),
+            );
+            let lbl = format!("#{} · {}", pt.index + 1, shape_label(pt.shape));
+            let mut st = PillStyle::subtle(theme);
+            st.font_size = ui.font.micro.clamp(7.5, 9.0);
+            st.pad_x = 5.5;
+            st.radius = 8.0;
+            st.fill = theme.surface.overlay.with_alpha(0.92);
+            st.border = hcol.with_alpha(if pt.selected { 0.92 } else { 0.52 });
+            st.text_color = if pt.selected {
+                theme.text.primary
+            } else {
+                theme.text.secondary
+            };
+            st.bold = pt.selected;
+            let bw = measure_pill_width_ui(&lbl, st, ui);
+            let bx = (hx - bw * 0.5).clamp(plot.x + 4.0, (plot.right() - bw - 4.0).max(plot.x));
+            let by = if hy - 25.0 >= plot.y + 4.0 {
+                hy - 25.0
+            } else {
+                (hy + 11.0).min(plot.bottom() - 19.0)
+            };
+            draw_pill_ui(dl, Rect::new(bx, by, bw, 17.0), &lbl, st, ui);
+            dl.push_hit(
+                HitTarget::LensHandle {
+                    kind: LENS_HANDLE_2D_POINT,
+                    index: idx as u32,
+                },
+                HitShape::Circle {
+                    center: [hx, hy],
+                    radius: LENS_HANDLE_HIT_R_PX + 3.0,
+                },
+            );
+            anchors.record_circle(LENS_HANDLE_2D_POINT, idx as u32, [hx, hy], r + 2.0);
+        }
+    });
 
-    for (idx, h) in handles.iter().enumerate() {
-        let px = layout.inner_plot.x + layout.inner_plot.w * h.x_norm;
-        let py = layout.inner_plot.bottom() - layout.inner_plot.h * h.y_norm;
-        dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_2D_POINT,
-                index: idx as u32,
-            },
-            HitShape::Circle {
-                center: [px, py],
-                radius: LENS_HANDLE_HIT_R_PX,
-            },
-        );
-        anchors.record_circle(LENS_HANDLE_2D_POINT, idx as u32, [px, py], 10.0);
-    }
-
-    // Right breakpoint inspector list.
-    dl.panel(
-        right_rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let ri = right_rect.inset(10.0, 10.0);
     draw_mono_text_ui(
         dl,
-        Rect::new(ri.x, ri.y, ri.w, 18.0),
-        "BREAKPOINTS",
-        ui.font.caption,
-        true,
+        footer_rect,
+        "Drag Breakpoints (X = Step, Y = Value) · h/l Select · k/j Value · Space Shape · Enter Add · x Delete · f Flash · e Sculpt",
+        ui.font.micro,
+        false,
         theme.text.muted,
-        TextAlign::Left,
+        TextAlign::Center,
         ui,
     );
-    let row_h = 28.0;
-    let gap = 4.0;
-    let list_top = ri.y + 24.0;
-    let max_rows = (((ri.bottom() - list_top + gap) / (row_h + gap)).floor() as usize).max(1);
-    let start = centered_window_start(v.selected_point, v.points.len(), max_rows);
-    for (vi, pt) in v.points.iter().skip(start).take(max_rows).enumerate() {
-        let rr = Rect::new(ri.x, list_top + vi as f32 * (row_h + gap), ri.w, row_h);
-        let (bg, border, txt_col) = theme.row_colors(pt.selected, pt.selected);
-        dl.panel(rr, bg, border, theme.radii.pill, 1.0, 0.0);
-        draw_mono_text_ui(
-            dl,
-            Rect::new(rr.x + 8.0, rr.y, rr.w - 16.0, rr.h),
-            &format!(
-                "#{}  step {:.1}  val {:.2}  [{}]",
-                pt.index + 1,
-                pt.step_pos,
-                pt.value,
-                shape_label(pt.shape)
-            ),
-            ui.font.caption,
-            pt.selected,
-            txt_col,
-            TextAlign::Left,
-            ui,
-        );
-        dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_2D_POINT,
-                index: pt.index as u32,
-            },
-            HitShape::Rect(rr),
-        );
-    }
 
-    layout.focal_anchor
+    focal
 }
 
 fn shape_label(shape: SegmentShape) -> &'static str {
@@ -5301,6 +6598,34 @@ fn draw_bus_top_readout_strip(
     }
 }
 
+/// Compute the calibrated 2D Spatial Soundstage `Pan × Gain dB` field [`Rect`] inside `lens_body`
+/// for the `Master Out` console (`X = L100..C..R100`, `Y = +6..-48 dBFS`), shared with
+/// `PointerController` and layout invariant tests.
+pub fn master_soundstage_field_rect(lens_body: Rect) -> Rect {
+    let (_, main_area) = lens_body.split_top(26.0);
+    let footer_h = 16.0;
+    let console = Rect::new(
+        main_area.x,
+        main_area.y + 6.0,
+        main_area.w,
+        (main_area.h - footer_h - 10.0).max(180.0),
+    );
+    let stage_w = (console.w * MASTER_STAGE_W_FRAC).round();
+    let stage_rect = Rect::new(console.x, console.y, stage_w, console.h);
+    let confl_w = (stage_rect.w * MASTER_CONFLUENCE_CORRIDOR_FRAC)
+        .clamp(
+            MASTER_CONFLUENCE_CORRIDOR_MIN_W,
+            MASTER_CONFLUENCE_CORRIDOR_MAX_W,
+        )
+        .min(stage_rect.w * 0.30);
+    Rect::new(
+        stage_rect.x + 38.0,
+        stage_rect.y + 30.0,
+        (stage_rect.w - 46.0 - confl_w).max(120.0),
+        (stage_rect.h - 54.0).max(120.0),
+    )
+}
+
 /// `Master Out` Lens — Full-Height Spatial Soundstage & Signal Confluence Sub-Graph (ZERO bottom strip cards!):
 /// - Left (~66%, full height): 2D Spatial Soundstage & Signal Confluence Field (`+6..-48 dB` × `L100..C..R100`)
 ///   with Living Stereo Mix Medallions, concentric `270°` L/R Peak/RMS arc-meters, curved Stereo Width wings,
@@ -5406,12 +6731,7 @@ fn draw_master_soundstage_console(
             MASTER_CONFLUENCE_CORRIDOR_MAX_W,
         )
         .min(stage_rect.w * 0.30);
-    let field = Rect::new(
-        stage_rect.x + 36.0,
-        stage_rect.y + 28.0,
-        (stage_rect.w - 44.0 - confl_w).max(120.0),
-        (stage_rect.h - 48.0).max(120.0),
-    );
+    let field = master_soundstage_field_rect(body);
     let corridor_rect = Rect::new(
         field.right(),
         field.y,
@@ -5531,52 +6851,114 @@ fn draw_master_soundstage_console(
         );
     }
 
-    // Compute Living Medallion centers inside `field` with deterministic minimum-distance separation.
-    let pad_x = 28.0_f32.min(field.w * 0.14);
-    let pad_y = 26.0_f32.min(field.h * 0.12);
-    let mut med_centers: Vec<[f32; 2]> = p
+    // Compute calibrated `(pan_x, gain_y)` coordinates and resolve medallion-body collisions
+    // horizontally (`±Δx` fan) while keeping every medallion's `Y` strictly faithful to its
+    // true `gain_norm` dB line (at most `±3 px` vertical nudge if horizontal walls saturate).
+    let min_ox = field.x + 22.0_f32.min(field.w * 0.10);
+    let max_ox = (field.right() - 22.0_f32.min(field.w * 0.10)).max(min_ox);
+    let min_oy = (stage_rect.y + 24.0).min(field.y);
+    let max_oy = (stage_rect.bottom() - 22.0).max(field.bottom());
+
+    let true_coords: Vec<[f32; 2]> = p
         .bus_strips
         .iter()
         .map(|strip| {
             let pan_u = ((strip.pan + 1.0) * 0.5).clamp(0.0, 1.0);
-            let ox = field.x + pad_x + (field.w - pad_x * 2.0) * pan_u;
-            let oy = field.bottom()
-                - pad_y
-                - (field.h - pad_y * 2.0) * strip.gain_norm.clamp(0.04, 0.96);
-            [ox, oy]
+            let tx = field.x + field.w * pan_u;
+            let ty =
+                (field.bottom() - field.h * strip.gain_norm.clamp(0.0, 1.0)).clamp(min_oy, max_oy);
+            [tx, ty]
         })
         .collect();
 
-    for _ in 0..8 {
-        for i in 0..med_centers.len() {
-            for j in (i + 1)..med_centers.len() {
-                let dx = med_centers[j][0] - med_centers[i][0];
+    let mut y_rank_order: Vec<usize> = (0..n_buses).collect();
+    y_rank_order.sort_by(|&a, &b| {
+        true_coords[a][1]
+            .total_cmp(&true_coords[b][1])
+            .then_with(|| a.cmp(&b))
+    });
+    let mut seed_dx = vec![0.0_f32; n_buses];
+    for (rank, &idx) in y_rank_order.iter().enumerate() {
+        if rank > 0 {
+            let mag = rank.div_ceil(2) as f32 * 0.75;
+            seed_dx[idx] = if rank % 2 == 1 { -mag } else { mag };
+        }
+    }
+
+    let mut med_centers: Vec<[f32; 2]> = (0..n_buses)
+        .map(|idx| {
+            [
+                (true_coords[idx][0] + seed_dx[idx]).clamp(min_ox, max_ox),
+                true_coords[idx][1],
+            ]
+        })
+        .collect();
+
+    for iter in 0..24 {
+        if iter < 12 {
+            for idx in 0..n_buses {
+                let target_x = true_coords[idx][0].clamp(min_ox, max_ox);
+                med_centers[idx][0] += (target_x - med_centers[idx][0]) * 0.14;
+            }
+        }
+        for pos_a in 0..n_buses {
+            let i = y_rank_order[pos_a];
+            for &j in &y_rank_order[(pos_a + 1)..] {
                 let dy = med_centers[j][1] - med_centers[i][1];
-                let dist = dx.hypot(dy);
-                if dist < MEDALLION_MIN_SEP_PX {
-                    let push = (MEDALLION_MIN_SEP_PX - dist) * 0.52 + 2.0;
-                    let (ux, uy) = if dist > 1.0 {
-                        (dx / dist, dy / dist)
-                    } else {
-                        let a = (j as f32) * 1.15;
-                        (a.cos(), a.sin())
-                    };
-                    med_centers[i][0] = (med_centers[i][0] - ux * push)
-                        .clamp(field.x + pad_x, field.right() - pad_x);
-                    med_centers[i][1] = (med_centers[i][1] - uy * push)
-                        .clamp(field.y + pad_y, field.bottom() - pad_y);
-                    med_centers[j][0] = (med_centers[j][0] + ux * push)
-                        .clamp(field.x + pad_x, field.right() - pad_x);
-                    med_centers[j][1] = (med_centers[j][1] + uy * push)
-                        .clamp(field.y + pad_y, field.bottom() - pad_y);
+                if dy.abs() >= MEDALLION_MIN_SEP_PX {
+                    continue;
                 }
+                let req_dx = (MEDALLION_MIN_SEP_PX * MEDALLION_MIN_SEP_PX - dy * dy)
+                    .max(0.0)
+                    .sqrt();
+                let dx = med_centers[j][0] - med_centers[i][0];
+                if dx.abs() < req_dx {
+                    let overlap = req_dx - dx.abs() + 0.5;
+                    let dir = if dx.abs() > 1e-3 {
+                        dx.signum()
+                    } else if seed_dx[j] >= seed_dx[i] {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let next_i = med_centers[i][0] - dir * overlap * 0.5;
+                    let next_j = med_centers[j][0] + dir * overlap * 0.5;
+                    let clamped_i = next_i.clamp(min_ox, max_ox);
+                    let clamped_j = next_j.clamp(min_ox, max_ox);
+                    let rem_i = next_i - clamped_i;
+                    let rem_j = next_j - clamped_j;
+                    med_centers[i][0] = (clamped_i - rem_j).clamp(min_ox, max_ox);
+                    med_centers[j][0] = (clamped_j - rem_i).clamp(min_ox, max_ox);
+                }
+            }
+        }
+    }
+
+    // Only if extreme bus counts saturate the horizontal field width, allow at most `±3.0 px` Y stagger.
+    for pos_a in 0..n_buses {
+        let i = y_rank_order[pos_a];
+        for &j in &y_rank_order[(pos_a + 1)..] {
+            let dx = med_centers[j][0] - med_centers[i][0];
+            let dy = med_centers[j][1] - med_centers[i][1];
+            if dx.hypot(dy) < MEDALLION_MIN_SEP_PX * 0.88 {
+                let sign = if dy >= 0.0 { 1.0 } else { -1.0 };
+                med_centers[i][1] = (med_centers[i][1] - sign * 1.5)
+                    .clamp(true_coords[i][1] - 3.0, true_coords[i][1] + 3.0)
+                    .clamp(min_oy, max_oy);
+                med_centers[j][1] = (med_centers[j][1] + sign * 1.5)
+                    .clamp(true_coords[j][1] - 3.0, true_coords[j][1] + 3.0)
+                    .clamp(min_oy, max_oy);
             }
         }
     }
 
     // Order arrival slots vertically along the right-edge `Master ∑` Portal so streams flow cleanly!
     let mut y_order: Vec<usize> = (0..n_buses).collect();
-    y_order.sort_by(|&a, &b| med_centers[a][1].total_cmp(&med_centers[b][1]));
+    y_order.sort_by(|&a, &b| {
+        med_centers[a][1]
+            .total_cmp(&med_centers[b][1])
+            .then_with(|| med_centers[a][0].total_cmp(&med_centers[b][0]))
+    });
     let portal_span_h = (field.h * 0.54).clamp(64.0, 210.0);
     let portal_top_y = portal_cy - portal_span_h * 0.5;
     let mut portal_targets = vec![[portal_x, portal_cy]; n_buses];
@@ -5619,7 +7001,7 @@ fn draw_master_soundstage_console(
         let p0 = [ox + core_r + 7.5, oy];
         let p1 = portal_targets[idx];
         let span_x = (p1[0] - p0[0]).max(32.0);
-        let c0 = [p0[0] + span_x * 0.44, p0[1]];
+        let c0 = [p0[0] + span_x * 0.42, p0[1] + (p1[1] - p0[1]) * 0.22];
         let c1 = [p1[0] - span_x * 0.36, p1[1]];
         let any_ins_sel = strip.inserts.iter().any(|i| i.selected);
         draw_confluence_bezier_stream(
@@ -5918,14 +7300,50 @@ fn draw_master_soundstage_console(
         }
     }
 
-    // Pass 3: Render Living Stereo Mix Medallions (`0..n_buses`)!
+    // Pass 3: Render true-coordinate pin dots + short leader ticks (when horizontal fan shifts
+    // a medallion `> 6 px` from exact `pan_x`) and Living Stereo Mix Medallions (`0..n_buses`)!
     for (idx, (strip, &[ox, oy])) in p.bus_strips.iter().zip(med_centers.iter()).enumerate() {
         let base_col = bus_channel_accent(strip.role, idx, theme);
+        let pin_col = if strip.muted {
+            theme.badges.bypass
+        } else {
+            base_col
+        };
         let core_r = if strip.selected {
             MEDALLION_CORE_SEL_R_PX
         } else {
             MEDALLION_CORE_BASE_R_PX
         };
+        let [true_x, true_y] = true_coords[idx];
+        let pin_x = true_x.clamp(field.x, field.right());
+        if (ox - pin_x).abs() > 6.0 {
+            let outer_r = core_r + 8.5;
+            let rim_x = if ox > pin_x {
+                (ox - outer_r).max(pin_x)
+            } else {
+                (ox + outer_r).min(pin_x)
+            };
+            draw_dashed_line(
+                dl,
+                [pin_x, true_y],
+                [rim_x, oy],
+                1.15,
+                pin_col.with_alpha(0.55),
+                3.5,
+                3.0,
+            );
+            dl.quad(
+                Rect::new(pin_x - 5.5, true_y - 5.5, 11.0, 11.0),
+                QuadStyle::radial_glow(pin_col.with_alpha(0.32), 5.5, 0.0),
+            );
+            dl.quad(
+                Rect::new(pin_x - 2.5, true_y - 2.5, 5.0, 5.0),
+                QuadStyle::solid(pin_col.with_alpha(0.94))
+                    .with_radius(2.5)
+                    .with_border(theme.starfield.hero_plot_bg, 0.85),
+            );
+        }
+
         let fcount = p
             .bus_feeder_counts
             .get(&strip.node_id)

@@ -1942,3 +1942,192 @@ fn headless_metal_renders_compact_lens_radial_flick_ray_and_magnetic_patch_cord_
         .expect("save 02_magnetic_patch_cord_snap.png");
     }
 }
+
+#[test]
+fn right_flick_select_then_wheel_on_backdrop_scrubs_selected_petal_and_corner_moon_radial_tethers()
+{
+    use cadence_core::graph::{ParamId, ParamTarget};
+
+    let (mut app, telemetry) = build_studio_app();
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    // 1. Right-hold on `Poly Filter` -> flick `>= 38 px` onto `[r] Resonance` -> release ->
+    //    move onto `HitTarget::ModalBackdrop` -> spin `MouseWheel` -> scrubs `Resonance`!
+    let poly_filter = find_node(&app, "Poly Filter");
+    let res_target = ParamTarget::node(poly_filter, ParamId(2));
+    let res_before = app
+        .read_param_norm(res_target)
+        .expect("Poly Filter Resonance");
+
+    let view0 = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let filter_pt = find_unobstructed_target_point(&dl, HitTarget::Node(poly_filter));
+    let t0 = Instant::now();
+
+    ptr.on_cursor_moved(
+        filter_pt,
+        PointerMods::default(),
+        &mut app,
+        &view0,
+        &dl.hits,
+        dl.viewport,
+    );
+    let down_res = ptr.on_mouse_button(
+        PointerButtonKind::Right,
+        true,
+        t0,
+        None,
+        PointerMods::default(),
+        &mut app,
+        &view0,
+        &dl.hits,
+        dl.viewport,
+    );
+    assert_eq!(down_res.effect, "open_context_radial");
+
+    let view_rad = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let res_petal_idx = app
+        .radial()
+        .expect("Poly Filter radial open")
+        .petals
+        .iter()
+        .position(|p| p.label.contains("Resonance"))
+        .expect("Resonance sculpt petal present");
+    let res_angle = dl
+        .hits
+        .regions()
+        .iter()
+        .find_map(|r| match (r.target, r.shape) {
+            (
+                HitTarget::RadialPetal(i),
+                HitShape::AnnulusArc {
+                    start_rad,
+                    sweep_rad,
+                    ..
+                },
+            ) if i == res_petal_idx => Some(start_rad + sweep_rad * 0.5),
+            _ => None,
+        })
+        .expect("AnnulusArc for Resonance petal");
+
+    let flick_pos = [
+        filter_pt[0] + (MARKING_FLICK_THRESHOLD_PX + 12.0) * res_angle.cos(),
+        filter_pt[1] + (MARKING_FLICK_THRESHOLD_PX + 12.0) * res_angle.sin(),
+    ];
+    let aim_res = ptr.on_cursor_moved(
+        flick_pos,
+        PointerMods::default(),
+        &mut app,
+        &view_rad,
+        &dl.hits,
+        dl.viewport,
+    );
+    assert_eq!(aim_res.effect, "marking_flick_aim");
+
+    let view_aimed = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let up_res = ptr.on_mouse_button(
+        PointerButtonKind::Right,
+        false,
+        t0 + Duration::from_millis(60),
+        None,
+        PointerMods::default(),
+        &mut app,
+        &view_aimed,
+        &dl.hits,
+        dl.viewport,
+    );
+    assert_eq!(up_res.effect, "marking_flick_select");
+    assert_eq!(
+        app.radial().map(|r| r.selected),
+        Some(res_petal_idx),
+        "right-flicking Resonance must leave radial open with Resonance selected"
+    );
+
+    // Move cursor to the center / backdrop of the open radial (`HitTarget::ModalBackdrop`), NOT over any petal!
+    let view_selected = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let backdrop_pt = [filter_pt[0], filter_pt[1]];
+    assert_eq!(
+        dl.hits.hit_test(backdrop_pt[0], backdrop_pt[1]),
+        Some(HitTarget::ModalBackdrop),
+        "center of radial ring inside flick_inner_r hits ModalBackdrop"
+    );
+    ptr.on_cursor_moved(
+        backdrop_pt,
+        PointerMods::default(),
+        &mut app,
+        &view_selected,
+        &dl.hits,
+        dl.viewport,
+    );
+    let wheel_res = ptr.on_mouse_wheel(
+        0.0,
+        3.0,
+        PointerMods::default(),
+        &mut app,
+        &view_selected,
+        &dl.hits,
+        dl.viewport,
+    );
+    assert!(wheel_res.handled);
+    assert!(wheel_res.mutated);
+    assert_eq!(wheel_res.effect, "scrub_radial_petal");
+    assert_eq!(wheel_res.target, Some(HitTarget::ModalBackdrop));
+
+    let res_after = app
+        .read_param_norm(res_target)
+        .expect("Poly Filter Resonance");
+    assert!(
+        (res_after - res_before).abs() > 0.05,
+        "wheel on ModalBackdrop after right-flick must scrub selected Resonance petal ({res_before} -> {res_after})"
+    );
+    app.close_modal();
+
+    // 2. Right-click `TR` Tonnetz Corner Medallion inside `Verse` Lens -> verify tether reticle anchors
+    //    directly on the `TR` Corner Medallion (well outside `lens_stage_rect`)!
+    let verse_id = find_node(&app, "Verse");
+    let _ = app.pointer_click_node(verse_id, false, true);
+    assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
+    let view_verse = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let tr_medallion_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::CornerMoon {
+            quadrant: 1,
+            index: 0,
+        },
+    );
+    let ui = UiMetrics::for_family(dl.viewport, view_verse.ui_scale, view_verse.font_family);
+    let (_, rem) = dl.viewport.split_top(ui.top_chrome_h);
+    let (body_rect, _) = rem.split_bottom(ui.bottom_chrome_h);
+    let stage_rect = lens_stage_rect(body_rect, view_verse.arrangement_ribbon.visible, &ui);
+    assert!(
+        tr_medallion_pt[0] > stage_rect.right() || tr_medallion_pt[1] < stage_rect.y,
+        "tucked TR Tonnetz medallion sits outside lens_stage_rect: pt={tr_medallion_pt:?} stage={stage_rect:?}"
+    );
+
+    let open_tr = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: tr_medallion_pt,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert!(open_tr.handled);
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    assert!(app.radial().is_some());
+    // Verify the radial tether reticle (`r = 13.5 px` radial_glow quad) is emitted dead-center on `tr_medallion_pt`!
+    let has_reticle_on_tr_moon = dl.overlay.quads.iter().any(|q| {
+        let qcx = q.rect[0] + q.rect[2] * 0.5;
+        let qcy = q.rect[1] + q.rect[3] * 0.5;
+        (qcx - tr_medallion_pt[0]).hypot(qcy - tr_medallion_pt[1]) < 2.0
+    });
+    assert!(
+        has_reticle_on_tr_moon,
+        "TR Corner Moon radial tether reticle must anchor directly on the TR Tonnetz medallion ({tr_medallion_pt:?})"
+    );
+}

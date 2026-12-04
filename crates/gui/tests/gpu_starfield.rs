@@ -1432,3 +1432,230 @@ fn group_bus_confluence_auto_splits_more_than_six_feeders_into_two_columns_witho
         );
     }
 }
+
+#[test]
+fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y() {
+    use cadence_app::lens::{LENS_HANDLE_2D_POINT, LENS_HANDLE_PARAM_ROW};
+    use cadence_gui::canvas::lenses::{lens_stage_rect, master_soundstage_field_rect};
+
+    let out_dir = preview_dir();
+    std::fs::create_dir_all(&out_dir).expect("create target/gpu_starfield_previews");
+    let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("initialize headless Metal GPU 1440x900");
+
+    let (mut app, telemetry, _) = build_canonical_rig();
+    // Force ALL upstream Group & Return buses onto center pan (`pan = 0.0`, i.e., `pan_norm = 0.5`).
+    let bus_ids: Vec<NodeId> = app
+        .project()
+        .graph
+        .nodes()
+        .iter()
+        .filter_map(|(&nid, n)| match &n.body {
+            NodeBody::Bus(b) if b.role != cadence_core::graph::BusRole::Master => Some(nid),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bus_ids.len(), 5, "canonical rig has 5 upstream buses");
+    let clustered_gains_db = ["-5.0dB", "-5.3dB", "-4.7dB", "-5.5dB", "-4.5dB"];
+    for (i, nid) in bus_ids.iter().enumerate() {
+        let gain_target =
+            cadence_core::graph::ParamTarget::node(*nid, cadence_core::graph::ParamId(0));
+        let pan_target =
+            cadence_core::graph::ParamTarget::node(*nid, cadence_core::graph::ParamId(1));
+        app.apply(cadence_app::Action::SetParam {
+            target: gain_target,
+            value: cadence_app::ParamValueInput::from(clustered_gains_db[i]),
+        })
+        .expect("cluster bus gain near -5 dB");
+        app.apply(cadence_app::Action::SetParam {
+            target: pan_target,
+            value: cadence_app::ParamValueInput::Norm(0.5),
+        })
+        .expect("center bus pan at 0.5");
+    }
+
+    let master_id = app.project().graph.master_bus_id().expect("Master Out");
+    app.commit_center(master_id);
+    assert!(app.dive_active_lens());
+
+    let view = app.workspace_view(&telemetry);
+    let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus { bus_strips, .. })) =
+        view.lens.as_ref().map(|l| &l.body)
+    else {
+        panic!("expected Master Out Bus SoundstageMacro lens");
+    };
+    assert_eq!(bus_strips.len(), 5);
+    for s in bus_strips {
+        assert!(
+            s.pan.abs() < 1e-4,
+            "expected centered pan (pan_norm = 0.5) on {}, got {}",
+            s.name,
+            s.pan
+        );
+    }
+
+    let dark = Theme::cadence_dark();
+    let mut dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
+    populate_display_list(&mut dl, &view, WIN_W as f32, WIN_H as f32, 1.0, &dark);
+    assert!(dl.first_missing_glyph().is_none());
+
+    let vp = Rect::new(0.0, 0.0, WIN_W as f32, WIN_H as f32);
+    let ui = UiMetrics::for_family(vp, view.ui_scale, view.font_family);
+    let (_, rem) = vp.split_top(ui.top_chrome_h);
+    let footer_h =
+        if view.show_key_hints || view.status_banner.is_some() || view.status_toast.is_some() {
+            ui.bottom_chrome_h
+        } else {
+            0.0
+        };
+    let (body_rect, _) = rem.split_bottom(footer_h);
+    let stage = lens_stage_rect(body_rect, view.arrangement_ribbon.visible, &ui);
+    let lens_body = stage.split_top(44.0).1.inset(14.0, 14.0);
+    let field = master_soundstage_field_rect(lens_body);
+
+    let mut centers: Vec<[f32; 2]> = Vec::with_capacity(5);
+    for (idx, strip) in bus_strips.iter().enumerate() {
+        let reg = dl
+            .hits
+            .find_region(HitTarget::LensHandle {
+                kind: LENS_HANDLE_2D_POINT,
+                index: idx as u32,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected medallion 2D handle for bus {idx} ({})",
+                    strip.name
+                )
+            });
+        let center = reg.shape.anchor_point();
+        let true_y = field.bottom() - field.h * strip.gain_norm.clamp(0.0, 1.0);
+        let dy = (center[1] - true_y).abs();
+        assert!(
+            dy <= 6.0,
+            "same-pan bus {} ({}) at gain_norm={:.4} drifted {:.2} px vertically from calibrated dB Y ({:.2} vs {:.2})",
+            idx,
+            strip.name,
+            strip.gain_norm,
+            dy,
+            center[1],
+            true_y
+        );
+        centers.push(center);
+    }
+
+    // Verify horizontal separation prevents medallion overlap across all 5 centered-pan buses!
+    for i in 0..centers.len() {
+        for j in (i + 1)..centers.len() {
+            let dist = (centers[j][0] - centers[i][0]).hypot(centers[j][1] - centers[i][1]);
+            assert!(
+                dist >= 54.0,
+                "same-pan medallions {i} ({:?}) and {j} ({:?}) must separate cleanly via horizontal fan (dist={dist:.2})",
+                centers[i],
+                centers[j]
+            );
+        }
+    }
+
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("12_master_same_pan_fan_dark.png"),
+    );
+    assert!(app.pop_lens());
+
+    // Render & verify Full-Stage DSP Lenses (`ADSR & Contour` + `e` radial, `Oscilloscope`, `TransferGr`, `SpaceTapModal`)
+    // and `TR` Corner Moon tethered radial (`Alt+2 -> e` over `Verse` Lens).
+    let poly_env_id = find_node(&app, "Poly Env");
+    app.commit_center(poly_env_id);
+    assert!(app.dive_active_lens());
+    {
+        let env_v = app.workspace_view(&telemetry);
+        let mut env_dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
+        populate_display_list(&mut env_dl, &env_v, WIN_W as f32, WIN_H as f32, 1.0, &dark);
+        assert!(env_dl.first_missing_glyph().is_none());
+        let param_pills: Vec<Rect> = env_dl
+            .hits
+            .regions()
+            .iter()
+            .filter_map(|r| match (r.target, r.shape) {
+                (
+                    HitTarget::LensHandle {
+                        kind: LENS_HANDLE_PARAM_ROW,
+                        ..
+                    },
+                    cadence_gui::hit::HitShape::Rect(rc),
+                ) => Some(rc),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            param_pills.len() >= 6,
+            "Full-stage ADSR & Contour must expose top-bar interactive parameter pills"
+        );
+        for pill in &param_pills {
+            assert!(
+                pill.y < lens_body.y + 32.0,
+                "ADSR parameter pill must sit in the top horizontal bar, not a right-hand rack: {pill:?}"
+            );
+        }
+    }
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("13a_lens_adsr_contour_full_stage_dark.png"),
+    );
+    press_steps(&mut app, &["e"]);
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("13b_lens_adsr_contour_sculpt_radial_dark.png"),
+    );
+    press_steps(&mut app, &["Esc"]);
+    assert!(app.pop_lens());
+
+    for (node_name, file_name) in [
+        ("Poly VCO", "14a_lens_oscilloscope_full_stage_dark.png"),
+        ("Synth Duck", "14b_lens_transfer_gr_full_stage_dark.png"),
+        ("Hall Reverb", "14c_lens_space_reverb_full_stage_dark.png"),
+    ] {
+        let nid = find_node(&app, node_name);
+        app.commit_center(nid);
+        assert!(app.dive_active_lens());
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            ThemeId::CadenceDark,
+            &out_dir.join(file_name),
+        );
+        assert!(app.pop_lens());
+    }
+
+    // `Alt+2 -> e` inside `Verse` ConductorOrbit Lens: verify `TR · Harmony & Scale` radial tethers to `TR` Tonnetz Medallion!
+    let verse_id = find_node(&app, "Verse");
+    app.commit_center(verse_id);
+    assert!(app.dive_active_lens());
+    press_steps(&mut app, &["Alt+2", "e"]);
+    {
+        let tr_view = app.workspace_view(&telemetry);
+        assert_eq!(
+            tr_view.moons.focused,
+            Some(cadence_app::starfield::MoonCorner::TopRight)
+        );
+        assert!(tr_view.radial.is_some());
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            ThemeId::CadenceDark,
+            &out_dir.join("15_tr_moon_tethered_radial_dark.png"),
+        );
+    }
+    press_steps(&mut app, &["Esc", "Esc"]);
+    assert!(app.pop_lens());
+}
