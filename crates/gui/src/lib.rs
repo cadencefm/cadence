@@ -1,8 +1,9 @@
-//! GPU-accelerated keyboard-driven frontend for Cadence (`winit` + `wgpu` + textureless `Slug`).
+//! GPU-accelerated keyboard, mouse & trackpad frontend for Cadence (`winit` + `wgpu` + textureless `Slug`).
 //!
 //! Consumes immutable [`cadence_app::view::WorkspaceView`] snapshots and emits a single
 //! painter-ordered [`DisplayList`] rendered with `&Theme` semantic tokens, WGSL SDF/scope/Slug/bloom
-//! pipelines, co-emitted [`hit::HitMap`] targets, and embedded hermetic `JetBrains Mono` vector outlines.
+//! pipelines, co-emitted [`hit::HitMap`] targets, and embedded hermetic dual-font `Intel One Mono`
+//! (default) + `JetBrains Mono` Slug GPU vector outlines.
 
 pub mod canvas;
 pub mod display;
@@ -13,8 +14,14 @@ pub mod hit;
 pub mod icon;
 pub mod keys;
 pub mod metrics;
+pub mod pointer;
 pub mod theme;
 pub mod widgets;
+
+pub use pointer::{
+    PointerButtonKind, PointerController, PointerDispatchResult, PointerMods,
+    SyntheticPointerGesture,
+};
 
 use anyhow::{Context, Result};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -38,14 +45,22 @@ use std::time::{Duration, Instant};
 use theme::Theme;
 use widgets::chrome_bar::{draw_bottom_hints_bar, draw_breadcrumb_pill, draw_top_chrome_bar};
 use widgets::jam_hud::{draw_jam_hud, JAM_HUD_H};
-use widgets::radial_halo::draw_radial_halo;
+use widgets::radial_halo::draw_radial_halo_with_tether;
 use widgets::sheet::{draw_confirm_modal, draw_sheet_modal};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent as WinitKeyEvent, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, KeyEvent as WinitKeyEvent, MouseButton, MouseScrollDelta,
+    WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode as PhysicalCode, ModifiersState, PhysicalKey};
-use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
+
+/// Lens header bar height cleared by element-anchored compact Lens radials (`44.0 px`).
+const LENS_RADIAL_HEADER_H_PX: f32 = 44.0;
+/// Safe stage inset keeping compact Lens radials comfortably inside the Lens stage border (`8.0 px`).
+const LENS_RADIAL_SAFE_INSET_PX: f32 = 8.0;
 
 /// Project `WorkspaceView` into `DisplayList` across `base`, `base_float`, and `overlay` layers
 /// with balanced scissor clips and painter's order (settled static layout for headless & snapshots).
@@ -57,7 +72,16 @@ pub fn populate_display_list(
     scale: f32,
     theme: &Theme,
 ) {
-    populate_display_list_animated(dl, view, logical_width, logical_height, scale, theme, None);
+    populate_display_list_with_pointer(
+        dl,
+        view,
+        logical_width,
+        logical_height,
+        scale,
+        theme,
+        None,
+        None,
+    );
 }
 
 /// Project `WorkspaceView` into `DisplayList` with active [`UiMetrics`], dual-font Slug face,
@@ -70,6 +94,31 @@ pub fn populate_display_list_animated(
     scale: f32,
     theme: &Theme,
     anim: Option<&mut ClusterAnimState>,
+) {
+    populate_display_list_with_pointer(
+        dl,
+        view,
+        logical_width,
+        logical_height,
+        scale,
+        theme,
+        anim,
+        None,
+    );
+}
+
+/// Project `WorkspaceView` into `DisplayList` including live [`PointerController`] gesture overlays
+/// (Marking-Menu Flick ray + `38 px` threshold ring and Magnetic `+18 px` Drag-to-Patch Bezier cord).
+#[allow(clippy::too_many_arguments)]
+pub fn populate_display_list_with_pointer(
+    dl: &mut DisplayList,
+    view: &WorkspaceView,
+    logical_width: f32,
+    logical_height: f32,
+    scale: f32,
+    theme: &Theme,
+    anim: Option<&mut ClusterAnimState>,
+    pointer: Option<&PointerController>,
 ) {
     let w = logical_width.max(1.0);
     let h = logical_height.max(1.0);
@@ -196,31 +245,64 @@ pub fn populate_display_list_animated(
         1.0
     };
 
-    // 3. Modal / Halo overlays rendered strictly on top of base & base_float, crisp and bloom-free.
-    if view.radial.is_some() || view.sheet.is_some() || view.confirm.is_some() {
+    // 3. Modal / Halo / Pointer Gesture overlays rendered strictly on top of base & base_float,
+    //    crisp and bloom-free.
+    let has_pointer_overlay = pointer.is_some_and(PointerController::has_visual_overlay);
+    if view.radial.is_some()
+        || view.sheet.is_some()
+        || view.confirm.is_some()
+        || has_pointer_overlay
+    {
         dl.begin_overlay();
         if let Some(halo) = &view.radial {
             let screen_anchor = match halo.anchor {
-                cadence_app::view::RadialAnchor::Cluster(_) => starfield_xform.focus_screen_center,
+                cadence_app::view::RadialAnchor::Cluster(_) => pointer
+                    .and_then(PointerController::radial_screen_override)
+                    .unwrap_or(starfield_xform.focus_screen_center),
                 cadence_app::view::RadialAnchor::Drawer => lens_anchor
                     .or(drawer_anchor)
                     .unwrap_or_else(|| body_rect.center()),
             };
-            draw_radial_halo(
-                dl,
-                halo,
-                screen_anchor,
-                workspace_area,
-                bloom,
-                &ui,
-                &frame_theme,
-            );
+            if lens_active && matches!(halo.anchor, cadence_app::view::RadialAnchor::Drawer) {
+                let safe_stage = canvas::lenses::lens_stage_rect(
+                    body_rect,
+                    view.arrangement_ribbon.visible,
+                    &ui,
+                )
+                .split_top(LENS_RADIAL_HEADER_H_PX)
+                .1
+                .inset(LENS_RADIAL_SAFE_INSET_PX, LENS_RADIAL_SAFE_INSET_PX);
+                draw_radial_halo_with_tether(
+                    dl,
+                    halo,
+                    screen_anchor,
+                    safe_stage,
+                    true,
+                    bloom,
+                    &ui,
+                    &frame_theme,
+                );
+            } else {
+                draw_radial_halo_with_tether(
+                    dl,
+                    halo,
+                    screen_anchor,
+                    workspace_area,
+                    false,
+                    bloom,
+                    &ui,
+                    &frame_theme,
+                );
+            }
         }
         if let Some(sheet) = &view.sheet {
             draw_sheet_modal(dl, viewport, sheet, &ui, &frame_theme);
         }
         if let Some(confirm) = &view.confirm {
             draw_confirm_modal(dl, viewport, confirm, &ui, &frame_theme);
+        }
+        if let Some(ptr) = pointer {
+            ptr.draw_overlays(dl, viewport, &frame_theme);
         }
     }
 }
@@ -242,7 +324,8 @@ pub struct CapturedFrame {
     pub scale: f32,
 }
 
-/// Offscreen PNG capture capability supplied to [`HostBridge::poll_host`] while the GPU window is live.
+/// Offscreen PNG capture and live `HitMap` pointer dispatch capability supplied to
+/// [`HostBridge::poll_host`] while the GPU window is live.
 pub trait FrameCapture {
     fn capture_png(
         &mut self,
@@ -251,6 +334,17 @@ pub trait FrameCapture {
         width_override: Option<u32>,
         height_override: Option<u32>,
     ) -> Result<CapturedFrame>;
+
+    /// Dispatch a synthetic pointer gesture (`--ctl pointer` / `cadence_pointer`) against
+    /// the live window's logical viewport and persistent [`PointerController`].
+    fn dispatch_pointer(
+        &mut self,
+        _app: &mut App,
+        _telemetry: &AudioTelemetry,
+        _gesture: SyntheticPointerGesture,
+    ) -> Option<PointerDispatchResult> {
+        None
+    }
 }
 
 /// Host runtime bridge supplied by the `cadence` binary to the GUI event loop.
@@ -320,6 +414,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         was_active_audio: false,
         anim: ClusterAnimState::default(),
         repeat_coalescer: RepeatCoalescer::default(),
+        pointer: PointerController::default(),
         error: None,
     };
     event_loop
@@ -431,13 +526,14 @@ impl WindowGpu {
     }
 }
 
-impl FrameCapture for WindowGpu {
-    fn capture_png(
+impl WindowGpu {
+    fn capture_png_with_pointer(
         &mut self,
         view: &WorkspaceView,
         out_path: &std::path::Path,
         width_override: Option<u32>,
         height_override: Option<u32>,
+        pointer: Option<&PointerController>,
     ) -> Result<CapturedFrame> {
         let surface_w = self.surface_config.width.max(64);
         let surface_h = self.surface_config.height.max(64);
@@ -467,13 +563,15 @@ impl FrameCapture for WindowGpu {
         }
 
         let active_theme = Theme::from_id(view.theme);
-        populate_display_list(
+        populate_display_list_with_pointer(
             &mut self.display_list,
             view,
             logical_w,
             logical_h,
             scale,
             &active_theme,
+            None,
+            pointer,
         );
         let render_result = self.renderer.render(
             &self.device,
@@ -505,6 +603,78 @@ impl FrameCapture for WindowGpu {
             height: phys_h,
             scale,
         })
+    }
+}
+
+impl FrameCapture for WindowGpu {
+    fn capture_png(
+        &mut self,
+        view: &WorkspaceView,
+        out_path: &std::path::Path,
+        width_override: Option<u32>,
+        height_override: Option<u32>,
+    ) -> Result<CapturedFrame> {
+        self.capture_png_with_pointer(view, out_path, width_override, height_override, None)
+    }
+}
+
+struct LiveFrameSurface<'a> {
+    gpu: Option<&'a mut WindowGpu>,
+    pointer: &'a mut PointerController,
+}
+
+impl FrameCapture for LiveFrameSurface<'_> {
+    fn capture_png(
+        &mut self,
+        view: &WorkspaceView,
+        out_path: &std::path::Path,
+        width_override: Option<u32>,
+        height_override: Option<u32>,
+    ) -> Result<CapturedFrame> {
+        let gpu = self
+            .gpu
+            .as_deref_mut()
+            .ok_or_else(|| anyhow::anyhow!("Live GPU window is not initialized yet"))?;
+        gpu.capture_png_with_pointer(
+            view,
+            out_path,
+            width_override,
+            height_override,
+            Some(&*self.pointer),
+        )
+    }
+
+    fn dispatch_pointer(
+        &mut self,
+        app: &mut App,
+        telemetry: &AudioTelemetry,
+        gesture: SyntheticPointerGesture,
+    ) -> Option<PointerDispatchResult> {
+        if let Some(gpu) = self.gpu.as_deref_mut() {
+            let scale = (gpu.window.scale_factor() as f32).max(1.0);
+            let (lw, lh) = gpu.logical_size();
+            Some(self.pointer.dispatch_gesture(
+                gesture,
+                app,
+                telemetry,
+                &mut gpu.display_list,
+                lw.max(64.0),
+                lh.max(64.0),
+                scale,
+            ))
+        } else {
+            let (w, h) = app.config().window_dimensions();
+            let mut scratch = DisplayList::new(w as f32, h as f32, 1.0);
+            Some(self.pointer.dispatch_gesture(
+                gesture,
+                app,
+                telemetry,
+                &mut scratch,
+                w as f32,
+                h as f32,
+                1.0,
+            ))
+        }
     }
 }
 
@@ -623,7 +793,19 @@ struct GuiApp<'a> {
     was_active_audio: bool,
     anim: ClusterAnimState,
     repeat_coalescer: RepeatCoalescer,
+    pointer: PointerController,
     error: Option<anyhow::Error>,
+}
+
+fn map_winit_mouse_button(button: MouseButton) -> Option<PointerButtonKind> {
+    match button {
+        MouseButton::Left => Some(PointerButtonKind::Left),
+        MouseButton::Right => Some(PointerButtonKind::Right),
+        MouseButton::Middle => Some(PointerButtonKind::Middle),
+        MouseButton::Back => Some(PointerButtonKind::Back),
+        MouseButton::Forward => Some(PointerButtonKind::Forward),
+        MouseButton::Other(_) => None,
+    }
 }
 
 impl GuiApp<'_> {
@@ -647,16 +829,92 @@ impl GuiApp<'_> {
             self.redraw_needed = true;
             result.redraw = true;
         }
-        let host_polled = self.host.poll_host(
-            self.app,
-            self.gpu.as_mut().map(|g| g as &mut dyn FrameCapture),
-        );
+        let mut live_surface = LiveFrameSurface {
+            gpu: self.gpu.as_mut(),
+            pointer: &mut self.pointer,
+        };
+        let host_polled = self
+            .host
+            .poll_host(self.app, Some(&mut live_surface as &mut dyn FrameCapture));
         if host_polled.redraw {
             self.redraw_needed = true;
             result.redraw = true;
         }
         result.quit |= host_polled.quit;
         result
+    }
+
+    fn set_window_cursor_grab(&mut self, engage: bool) {
+        let Some(gpu) = &self.gpu else {
+            self.pointer.set_cursor_locked(false);
+            return;
+        };
+        if engage {
+            if gpu.window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                gpu.window.set_cursor_visible(false);
+                self.pointer.set_cursor_locked(true);
+            } else {
+                let _ = gpu.window.set_cursor_grab(CursorGrabMode::Confined);
+                self.pointer.set_cursor_locked(false);
+            }
+        } else {
+            let _ = gpu.window.set_cursor_grab(CursorGrabMode::None);
+            gpu.window.set_cursor_visible(true);
+            self.pointer.set_cursor_locked(false);
+        }
+    }
+
+    fn prepare_pointer_frame(&mut self) -> Option<(WorkspaceView, display::Rect)> {
+        self.pointer.sync_modal_state(self.app.radial().is_some());
+        let telemetry = self
+            .cached_telemetry
+            .clone()
+            .unwrap_or_else(|| self.host.telemetry());
+        let view = self.app.workspace_view(&telemetry);
+        let gpu = self.gpu.as_mut()?;
+        if self.redraw_needed || gpu.display_list.hits.is_empty() {
+            let scale = (gpu.window.scale_factor() as f32).max(1.0);
+            let logical_w = (gpu.surface_config.width as f32 / scale).max(1.0);
+            let logical_h = (gpu.surface_config.height as f32 / scale).max(1.0);
+            let active_theme = Theme::from_id(view.theme);
+            populate_display_list_with_pointer(
+                &mut gpu.display_list,
+                &view,
+                logical_w,
+                logical_h,
+                scale,
+                &active_theme,
+                None,
+                Some(&self.pointer),
+            );
+        }
+        let viewport = gpu.display_list.viewport;
+        Some((view, viewport))
+    }
+
+    fn apply_pointer_result(&mut self, res: PointerDispatchResult, event_loop: &ActiveEventLoop) {
+        if let Some(engage) = res.cursor_grab_change {
+            self.set_window_cursor_grab(engage);
+        }
+        self.pointer.sync_modal_state(self.app.radial().is_some());
+        if res.mutated || !res.outcome.commands.is_empty() || res.outcome.quit {
+            if let Err(err) = self.host.apply_outcome(self.app, &res.outcome) {
+                self.app.set_status(format!("Audio: {err:#}"));
+            }
+        }
+        if res.outcome.quit {
+            self.request_quit(event_loop);
+            return;
+        }
+        if res.redraw || res.mutated {
+            self.redraw_needed = true;
+            self.telemetry_for_redraw = false;
+            if !self.is_hidden() {
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
+            }
+        }
     }
 
     fn take_or_fetch_redraw_telemetry(&mut self) -> AudioTelemetry {
@@ -949,8 +1207,115 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 self.modifiers = mods.state();
             }
             WindowEvent::Focused(false) => {
+                if self.pointer.cancel_active_gesture(self.app) {
+                    self.set_window_cursor_grab(false);
+                }
                 self.release_jam_notes();
                 self.redraw_needed = true;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if self.poll_background().quit {
+                    self.request_quit(event_loop);
+                    return;
+                }
+                let Some((view, viewport)) = self.prepare_pointer_frame() else {
+                    return;
+                };
+                let Some(gpu) = &self.gpu else {
+                    return;
+                };
+                let scale = gpu.window.scale_factor().max(1.0);
+                let pos = [(position.x / scale) as f32, (position.y / scale) as f32];
+                let mods = PointerMods::from_winit(self.modifiers);
+                let res = self.pointer.on_cursor_moved(
+                    pos,
+                    mods,
+                    self.app,
+                    &view,
+                    &gpu.display_list.hits,
+                    viewport,
+                );
+                self.apply_pointer_result(res, event_loop);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let Some(btn) = map_winit_mouse_button(button) else {
+                    return;
+                };
+                if self.poll_background().quit {
+                    self.request_quit(event_loop);
+                    return;
+                }
+                let Some((view, viewport)) = self.prepare_pointer_frame() else {
+                    return;
+                };
+                let Some(gpu) = &self.gpu else {
+                    return;
+                };
+                let pressed = state == ElementState::Pressed;
+                let mods = PointerMods::from_winit(self.modifiers);
+                let res = self.pointer.on_mouse_button(
+                    btn,
+                    pressed,
+                    Instant::now(),
+                    None,
+                    mods,
+                    self.app,
+                    &view,
+                    &gpu.display_list.hits,
+                    viewport,
+                );
+                self.apply_pointer_result(res, event_loop);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.poll_background().quit {
+                    self.request_quit(event_loop);
+                    return;
+                }
+                let Some((view, viewport)) = self.prepare_pointer_frame() else {
+                    return;
+                };
+                let Some(gpu) = &self.gpu else {
+                    return;
+                };
+                let scale = (gpu.window.scale_factor() as f32).max(1.0);
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(lx, ly) => (lx, ly),
+                    MouseScrollDelta::PixelDelta(px) => (
+                        (px.x as f32) / (scale * pointer::WHEEL_PIXEL_PER_LINE),
+                        (px.y as f32) / (scale * pointer::WHEEL_PIXEL_PER_LINE),
+                    ),
+                };
+                let mods = PointerMods::from_winit(self.modifiers);
+                let res = self.pointer.on_mouse_wheel(
+                    dx,
+                    dy,
+                    mods,
+                    self.app,
+                    &view,
+                    &gpu.display_list.hits,
+                    viewport,
+                );
+                self.apply_pointer_result(res, event_loop);
+            }
+            WindowEvent::PinchGesture { delta, .. } => {
+                if self.poll_background().quit {
+                    self.request_quit(event_loop);
+                    return;
+                }
+                let Some((view, viewport)) = self.prepare_pointer_frame() else {
+                    return;
+                };
+                let Some(gpu) = &self.gpu else {
+                    return;
+                };
+                let res = self.pointer.on_pinch_gesture(
+                    delta,
+                    self.app,
+                    &view,
+                    &gpu.display_list.hits,
+                    viewport,
+                );
+                self.apply_pointer_result(res, event_loop);
             }
             WindowEvent::Focused(true) => {
                 self.occluded = false;
@@ -1074,12 +1439,13 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
 
                 let view = self.app.workspace_view(&telemetry);
+                self.pointer.sync_modal_state(view.radial.is_some());
                 if let Some(gpu) = &mut self.gpu {
                     let scale = (gpu.window.scale_factor() as f32).max(1.0);
                     let logical_w = gpu.surface_config.width as f32 / scale;
                     let logical_h = gpu.surface_config.height as f32 / scale;
                     let active_theme = Theme::from_id(view.theme);
-                    populate_display_list_animated(
+                    populate_display_list_with_pointer(
                         &mut gpu.display_list,
                         &view,
                         logical_w,
@@ -1087,6 +1453,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         scale,
                         &active_theme,
                         Some(&mut self.anim),
+                        Some(&self.pointer),
                     );
 
                     match gpu.surface.get_current_texture() {
@@ -1133,7 +1500,39 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         }
     }
 
+    fn device_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            if !self.pointer.is_cursor_locked() {
+                return;
+            }
+            let Some((view, viewport)) = self.prepare_pointer_frame() else {
+                return;
+            };
+            let Some(gpu) = &self.gpu else {
+                return;
+            };
+            let mods = PointerMods::from_winit(self.modifiers);
+            let res = self.pointer.on_locked_motion(
+                delta,
+                mods,
+                self.app,
+                &view,
+                &gpu.display_list.hits,
+                viewport,
+            );
+            self.apply_pointer_result(res, event_loop);
+        }
+    }
+
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.pointer.cancel_active_gesture(self.app) {
+            self.set_window_cursor_grab(false);
+        }
         self.shutdown();
     }
 
@@ -1252,6 +1651,7 @@ mod tests {
             was_active_audio: false,
             anim: ClusterAnimState::default(),
             repeat_coalescer: RepeatCoalescer::default(),
+            pointer: PointerController::default(),
             error: None,
         };
 
@@ -1313,6 +1713,7 @@ mod tests {
             was_active_audio: false,
             anim: ClusterAnimState::default(),
             repeat_coalescer: RepeatCoalescer::default(),
+            pointer: PointerController::default(),
             error: None,
         };
 

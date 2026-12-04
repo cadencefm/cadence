@@ -687,6 +687,23 @@ pub(super) fn finish_state_response(
     (response, failed)
 }
 
+pub(super) fn build_request_telemetry(
+    app: &App,
+    ctx: &mut HostRequestContext<'_, '_>,
+) -> AudioTelemetry {
+    if let Some(audio) = ctx.audio.as_deref() {
+        ctx.runtime_state.build_telemetry(app, audio)
+    } else {
+        let _ = ctx.runtime_state.ensure_plan(app, 48_000);
+        project_snapshot_telemetry(
+            app,
+            &AudioSnapshot::default(),
+            ctx.runtime_state.cached_plan(),
+            None,
+        )
+    }
+}
+
 pub(super) fn execute_screenshot(
     app: &App,
     req: ScreenshotRequest,
@@ -705,17 +722,7 @@ pub(super) fn execute_screenshot(
         );
     }
     let dest = req.out_path.unwrap_or_else(|| ctx.default_eye_path.clone());
-    let telemetry = if let Some(audio) = ctx.audio.as_deref() {
-        ctx.runtime_state.build_telemetry(app, audio)
-    } else {
-        let _ = ctx.runtime_state.ensure_plan(app, 48_000);
-        project_snapshot_telemetry(
-            app,
-            &AudioSnapshot::default(),
-            ctx.runtime_state.cached_plan(),
-            None,
-        )
-    };
+    let telemetry = build_request_telemetry(app, ctx);
     if let Some(capture) = ctx.capture_screenshot.as_deref_mut() {
         return capture.capture(app, &telemetry, &dest, req.width, req.height);
     }

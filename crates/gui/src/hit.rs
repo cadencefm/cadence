@@ -156,6 +156,70 @@ impl HitShape {
             }
         }
     }
+
+    /// Representative screen anchor `[x, y]` for this shape (center for rects/circles, midpoint for curves/arcs).
+    pub fn anchor_point(&self) -> [f32; 2] {
+        match *self {
+            HitShape::Rect(r) => r.center(),
+            HitShape::Circle { center, .. } => center,
+            HitShape::AnnulusArc {
+                center,
+                inner_r,
+                outer_r,
+                start_rad,
+                sweep_rad,
+            } => {
+                let r = (inner_r + outer_r) * 0.5;
+                let mid_a = start_rad + sweep_rad * 0.5;
+                [center[0] + r * mid_a.cos(), center[1] + r * mid_a.sin()]
+            }
+            HitShape::QuadBezier { p0, p1, p2, .. } => [
+                0.25 * p0[0] + 0.5 * p1[0] + 0.25 * p2[0],
+                0.25 * p0[1] + 0.5 * p1[1] + 0.25 * p2[1],
+            ],
+        }
+    }
+
+    /// Minimum Euclidean distance (`>= 0.0`) from logical point `(x, y)` to this shape (`0.0` when inside).
+    pub fn distance_to_point(&self, x: f32, y: f32) -> f32 {
+        if !x.is_finite() || !y.is_finite() {
+            return f32::INFINITY;
+        }
+        match *self {
+            HitShape::Rect(r) => {
+                if r.is_empty() {
+                    return f32::INFINITY;
+                }
+                let dx = (r.x - x).max(0.0).max(x - r.right());
+                let dy = (r.y - y).max(0.0).max(y - r.bottom());
+                dx.hypot(dy)
+            }
+            HitShape::Circle { center, radius } => {
+                if !radius.is_finite() || radius <= 0.0 {
+                    return f32::INFINITY;
+                }
+                ((x - center[0]).hypot(y - center[1]) - radius).max(0.0)
+            }
+            HitShape::AnnulusArc { .. } => {
+                if self.contains(x, y) {
+                    0.0
+                } else {
+                    f32::INFINITY
+                }
+            }
+            HitShape::QuadBezier {
+                p0,
+                p1,
+                p2,
+                half_tol,
+            } => {
+                if !half_tol.is_finite() || half_tol <= 0.0 {
+                    return f32::INFINITY;
+                }
+                (quad_bezier_min_dist_sq(p0, p1, p2, [x, y]).sqrt() - half_tol).max(0.0)
+            }
+        }
+    }
 }
 
 /// Recorded hit region bound to its active scissor clip and painter's-order layer.
@@ -228,22 +292,123 @@ impl HitMap {
         });
     }
 
-    /// Deterministic top-most hit query at logical coordinates `(x, y)`.
-    ///
-    /// Layers resolve strictly `Overlay > BaseFloat > Base`; within the same layer, later
-    /// recorded regions (topmost painter's order) win cleanly.
-    pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTarget> {
+    /// Deterministic top-most hit region query at logical coordinates `(x, y)`.
+    pub fn hit_region(&self, x: f32, y: f32) -> Option<&HitRegion> {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
         for layer in [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base] {
             for region in self.regions.iter().rev() {
                 if region.layer == layer && region.contains(x, y) {
-                    return Some(region.target);
+                    return Some(region);
                 }
             }
         }
         None
+    }
+
+    /// Deterministic top-most hit query at logical coordinates `(x, y)`.
+    ///
+    /// Layers resolve strictly `Overlay > BaseFloat > Base`; within the same layer, later
+    /// recorded regions (topmost painter's order) win cleanly.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTarget> {
+        self.hit_region(x, y).map(|r| r.target)
+    }
+
+    /// Look up the topmost recorded [`HitRegion`] matching `target`.
+    pub fn find_region(&self, target: HitTarget) -> Option<&HitRegion> {
+        for layer in [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base] {
+            for region in self.regions.iter().rev() {
+                if region.layer == layer && region.target == target {
+                    return Some(region);
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolve the screen anchor `[x, y]` of `node`'s output (`is_output == true`) or input
+    /// (`is_output == false`) port socket, falling back to the East/West edge of `HitTarget::Node(node)`.
+    pub fn port_center(&self, node: NodeId, is_output: bool) -> Option<[f32; 2]> {
+        for region in self.regions.iter().rev() {
+            if let HitTarget::Port {
+                node: nid,
+                is_output: out,
+                ..
+            } = region.target
+            {
+                if nid == node && out == is_output {
+                    return Some(region.shape.anchor_point());
+                }
+            }
+        }
+        self.find_region(HitTarget::Node(node))
+            .map(|r| match r.shape {
+                HitShape::Rect(rc) => {
+                    if is_output {
+                        [rc.right(), rc.center()[1]]
+                    } else {
+                        [rc.x, rc.center()[1]]
+                    }
+                }
+                other => other.anchor_point(),
+            })
+    }
+
+    /// Magnetic port/node snap query within `snap_radius_px` (`+18.0 px`) of `(x, y)` for
+    /// drag-to-patch cable authoring, excluding `source_node` and returning `(target_node, snap_anchor)`.
+    pub fn find_magnetic_patch_target(
+        &self,
+        source_node: NodeId,
+        source_is_output: bool,
+        x: f32,
+        y: f32,
+        snap_radius_px: f32,
+    ) -> Option<(NodeId, [f32; 2])> {
+        if !x.is_finite() || !y.is_finite() || !snap_radius_px.is_finite() || snap_radius_px < 0.0 {
+            return None;
+        }
+        let mut best: Option<(f32, f32, NodeId)> = None;
+        for region in self.regions.iter().rev() {
+            if region.layer == HitLayer::Overlay || region.clip.is_empty() {
+                continue;
+            }
+            let padded_clip = region.clip.expand(snap_radius_px);
+            if x < padded_clip.x
+                || x > padded_clip.right()
+                || y < padded_clip.y
+                || y > padded_clip.bottom()
+            {
+                continue;
+            }
+            let cand_node = match region.target {
+                HitTarget::Port { node, .. } if node != source_node => node,
+                HitTarget::Node(node) if node != source_node => node,
+                _ => continue,
+            };
+            let shape_dist = region.shape.distance_to_point(x, y);
+            if shape_dist > snap_radius_px {
+                continue;
+            }
+            let jack_dist = self
+                .port_center(cand_node, !source_is_output)
+                .map_or(shape_dist, |[jx, jy]| (x - jx).hypot(y - jy));
+            let is_better = match best {
+                None => true,
+                Some((best_shape, best_jack, _)) => {
+                    (shape_dist + 1e-4 < best_shape)
+                        || ((shape_dist - best_shape).abs() <= 1e-4 && jack_dist < best_jack)
+                }
+            };
+            if is_better {
+                best = Some((shape_dist, jack_dist, cand_node));
+            }
+        }
+        let (_, _, target_node) = best?;
+        let anchor = self
+            .port_center(target_node, !source_is_output)
+            .unwrap_or([x, y]);
+        Some((target_node, anchor))
     }
 
     /// Return all matching targets at `(x, y)` ordered strictly top-to-bottom (`Overlay > BaseFloat > Base`,

@@ -42,6 +42,8 @@ pub struct Document {
     next_token: u64,
     saved_token: Option<u64>,
     active_coalesce: Option<CoalesceKey>,
+    gesture_active: bool,
+    gesture_has_snapshot: bool,
 }
 
 impl Default for Document {
@@ -63,6 +65,8 @@ impl Document {
             next_token: 1,
             saved_token: Some(0),
             active_coalesce: None,
+            gesture_active: false,
+            gesture_has_snapshot: false,
         }
     }
 
@@ -103,7 +107,7 @@ impl Document {
             self.project_path = Some(p);
         }
         self.saved_token = Some(self.state_token);
-        self.active_coalesce = None;
+        self.end_gesture_session();
     }
 
     /// Adopt the sample-relativized `bundled` [`Project`] written by `bundle_graph_project`
@@ -121,13 +125,30 @@ impl Document {
         }
         self.project_path = Some(project_path);
         self.saved_token = Some(self.state_token);
-        self.active_coalesce = None;
+        self.end_gesture_session();
         Ok(())
+    }
+
+    /// Open a multi-frame continuous pointer gesture session so all mutations inside the drag
+    /// (including dual-parameter 2D drags and cross-step note moves) coalesce into a single Undo entry.
+    #[inline]
+    pub fn begin_gesture_session(&mut self) {
+        self.active_coalesce = None;
+        self.gesture_active = true;
+        self.gesture_has_snapshot = false;
+    }
+
+    /// Seal an active continuous pointer gesture session so subsequent edits push a fresh Undo entry.
+    #[inline]
+    pub fn end_gesture_session(&mut self) {
+        self.gesture_active = false;
+        self.gesture_has_snapshot = false;
+        self.active_coalesce = None;
     }
 
     #[inline]
     pub fn break_coalesce(&mut self) {
-        self.active_coalesce = None;
+        self.end_gesture_session();
     }
 
     #[inline]
@@ -212,7 +233,7 @@ impl Document {
         self.samples.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
-        self.active_coalesce = None;
+        self.end_gesture_session();
         let tok = self.alloc_token();
         self.state_token = tok;
         self.saved_token = mark_clean.then_some(tok);
@@ -232,8 +253,12 @@ impl Document {
         coalesce: Option<CoalesceKey>,
         mutate: impl FnOnce(&mut Project) -> Result<bool>,
     ) -> Result<bool> {
-        let should_coalesce =
-            coalesce.is_some() && coalesce == self.active_coalesce && !self.undo_stack.is_empty();
+        let in_gesture =
+            self.gesture_active && self.gesture_has_snapshot && !self.undo_stack.is_empty();
+        let should_coalesce = in_gesture
+            || (coalesce.is_some()
+                && coalesce == self.active_coalesce
+                && !self.undo_stack.is_empty());
 
         if should_coalesce {
             let changed = mutate(Arc::make_mut(&mut self.project))?;
@@ -269,6 +294,9 @@ impl Document {
             label,
             token: self.state_token,
         });
+        if self.gesture_active {
+            self.gesture_has_snapshot = true;
+        }
         self.redo_stack.clear();
         self.state_token = self.alloc_token();
         self.active_coalesce = coalesce;
@@ -299,8 +327,12 @@ impl Document {
             return Ok(out);
         }
 
-        let should_coalesce =
-            coalesce.is_some() && coalesce == self.active_coalesce && !self.undo_stack.is_empty();
+        let in_gesture =
+            self.gesture_active && self.gesture_has_snapshot && !self.undo_stack.is_empty();
+        let should_coalesce = in_gesture
+            || (coalesce.is_some()
+                && coalesce == self.active_coalesce
+                && !self.undo_stack.is_empty());
 
         if !should_coalesce {
             if self.undo_stack.len() >= MAX_UNDO_HISTORY {
@@ -312,6 +344,9 @@ impl Document {
                 label,
                 token: self.state_token,
             });
+            if self.gesture_active {
+                self.gesture_has_snapshot = true;
+            }
         }
 
         self.redo_stack.clear();
@@ -342,7 +377,7 @@ impl Document {
             token: self.state_token,
         });
         self.state_token = prev_token;
-        self.active_coalesce = None;
+        self.end_gesture_session();
         self.revision = self.revision.saturating_add(1);
         Ok(label)
     }
@@ -369,7 +404,7 @@ impl Document {
             token: self.state_token,
         });
         self.state_token = next_token;
-        self.active_coalesce = None;
+        self.end_gesture_session();
         self.revision = self.revision.saturating_add(1);
         Ok(label)
     }

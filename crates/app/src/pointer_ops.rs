@@ -175,13 +175,13 @@ impl App {
     /// into a single Undo entry on `Document`.
     #[inline]
     pub fn begin_continuous_gesture(&mut self) {
-        self.doc.break_coalesce();
+        self.doc.begin_gesture_session();
     }
 
     /// Seal a continuous pointer drag/scrub gesture so subsequent edits record a fresh Undo entry.
     #[inline]
     pub fn end_continuous_gesture(&mut self) {
-        self.doc.break_coalesce();
+        self.doc.end_gesture_session();
     }
 
     /// Handle single-click, `Shift+Click` (`shift_focus_only`), or `Double-Click` on a Starfield node/group.
@@ -872,20 +872,29 @@ impl App {
                 else {
                     return self.empty_outcome();
                 };
+                let scale = self
+                    .doc
+                    .project()
+                    .resolve_section(self.nav.active_section)
+                    .map(|r| r.scale)
+                    .unwrap_or_else(|_| self.doc.project().meta.scale.clone());
                 let stride = self.lens.phrase_grid_ticks.max(MIN_DUR_TICKS);
                 let quantized = (tick / stride) * stride;
+                let target_midi = midi_pitch.min(127);
                 self.lens.phrase_cursor_tick = quantized;
-                self.lens.phrase_cursor_midi = midi_pitch.min(127);
+                self.lens.phrase_cursor_midi = target_midi;
                 let mut events = ns.events.clone();
                 if let Some(idx) = events.iter().position(|ev| {
-                    ev.start_tick <= tick && tick < ev.start_tick.saturating_add(ev.dur_tick)
+                    ev.start_tick <= tick
+                        && tick < ev.start_tick.saturating_add(ev.dur_tick)
+                        && expand_note_span_midi_pitches(ev, &scale).contains(&target_midi)
                 }) {
                     events.remove(idx);
                 } else {
                     events.push(cadence_core::graph::NoteSpan::new(
                         quantized,
                         stride,
-                        PitchSpec::Midi(midi_pitch.min(127)),
+                        PitchSpec::Midi(target_midi),
                     ));
                 }
                 self.run_or_banner(Action::SetNotesEvents {
@@ -1502,6 +1511,37 @@ impl App {
                     ) {
                         self.modals.open_radial(rad);
                     }
+                } else if matches!(
+                    self.doc.project().graph.node(node_id).map(|n| &n.body),
+                    Some(NodeBody::Bus(b)) if b.role == BusRole::Master
+                ) {
+                    let buses = collect_master_console_buses(self.doc.project(), node_id);
+                    if let Some(&bid) = buses.get(index as usize) {
+                        if bid == node_id {
+                            self.modals.open_radial(lens_menus::build_master_mix_radial(
+                                self.doc.project(),
+                                bid,
+                                anchor,
+                            ));
+                        } else {
+                            self.modals.open_radial(lens_menus::build_bus_mix_radial(
+                                self.doc.project(),
+                                bid,
+                                true,
+                                anchor,
+                            ));
+                        }
+                    }
+                } else if matches!(
+                    self.doc.project().graph.node(node_id).map(|n| &n.body),
+                    Some(NodeBody::Bus(_))
+                ) {
+                    self.modals.open_radial(lens_menus::build_bus_mix_radial(
+                        self.doc.project(),
+                        node_id,
+                        false,
+                        anchor,
+                    ));
                 } else if let Some(rad) = menus::build_node_sculpt_radial(
                     self.doc.project(),
                     node_id,
