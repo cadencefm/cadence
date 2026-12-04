@@ -25,6 +25,10 @@ pub const MIN_DEFAULT_BPM: f64 = 20.0;
 pub const MAX_DEFAULT_BPM: f64 = 300.0;
 pub const MIN_DEFAULT_ROOT_MIDI: u8 = 24;
 pub const MAX_DEFAULT_ROOT_MIDI: u8 = 84;
+pub const UI_SCALE_MIN: f32 = 0.85;
+pub const UI_SCALE_DEFAULT: f32 = 1.0;
+pub const UI_SCALE_MAX: f32 = 1.50;
+pub const UI_SCALE_STEP: f32 = 0.05;
 
 crate::define_choice_enum! {
     /// Semantic GPU theme identifier. Actual RGBA palettes live exclusively in `cadence-gui::theme`.
@@ -34,6 +38,16 @@ crate::define_choice_enum! {
         CadenceDark => ("cadence_dark", "Cadence Dark", ["dark"]),
         MidnightNeon => ("midnight_neon", "Midnight Neon", ["neon", "midnight"]),
         StudioLight => ("studio_light", "Studio Light", ["light"]),
+    }
+}
+
+crate::define_choice_enum! {
+    /// Preferred monospace UI typography family rendered by the GPU text pipeline.
+    #[derive(Default)]
+    pub enum FontFamily {
+        #[default]
+        JetBrainsMono => ("jetbrains_mono", "JetBrains Mono", ["jetbrains"]),
+        IntelOneMono => ("intel_one_mono", "Intel One Mono", ["intel"]),
     }
 }
 
@@ -54,6 +68,12 @@ crate::define_choice_enum! {
 pub struct UserConfig {
     /// Active semantic GPU theme.
     pub theme: ThemeId,
+    /// Preferred monospace UI typography family.
+    #[serde(default)]
+    pub font_family: FontFamily,
+    /// Global UI typography and layout scale multiplier (`0.85..=1.50`).
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
     /// Automatically follow the active section / playhead on startup.
     #[serde(default)]
     pub default_follow: bool,
@@ -159,10 +179,16 @@ fn default_true() -> bool {
     true
 }
 
+fn default_ui_scale() -> f32 {
+    UI_SCALE_DEFAULT
+}
+
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
             theme: ThemeId::CadenceDark,
+            font_family: FontFamily::JetBrainsMono,
+            ui_scale: UI_SCALE_DEFAULT,
             default_follow: false,
             auto_record_takes: false,
             show_output_monitor: true,
@@ -210,6 +236,23 @@ pub struct UserConfigLoad {
 }
 
 impl UserConfig {
+    /// Sanitize and clamp a UI scale factor into `[UI_SCALE_MIN, UI_SCALE_MAX]`,
+    /// falling back to `UI_SCALE_DEFAULT` when non-finite.
+    #[inline]
+    pub fn clamp_ui_scale(scale: f32) -> f32 {
+        if scale.is_finite() {
+            scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+        } else {
+            UI_SCALE_DEFAULT
+        }
+    }
+
+    /// Validated UI scale multiplier clamped to `[UI_SCALE_MIN, UI_SCALE_MAX]`.
+    #[inline]
+    pub fn clamped_ui_scale(&self) -> f32 {
+        Self::clamp_ui_scale(self.ui_scale)
+    }
+
     /// Clamped logical window dimensions for restoring the non-maximized GUI frame.
     pub fn window_dimensions(&self) -> (u32, u32) {
         (
@@ -268,6 +311,10 @@ impl UserConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.ui_scale.is_finite() && (UI_SCALE_MIN..=UI_SCALE_MAX).contains(&self.ui_scale),
+            "ui_scale must be {UI_SCALE_MIN}..={UI_SCALE_MAX}"
+        );
         ensure!(
             self.default_bpm.is_finite()
                 && (MIN_DEFAULT_BPM..=MAX_DEFAULT_BPM).contains(&self.default_bpm),
@@ -466,6 +513,8 @@ mod tests {
         let nid = NodeId::new(2).unwrap();
         let mut cfg = UserConfig {
             theme: ThemeId::MidnightNeon,
+            font_family: FontFamily::IntelOneMono,
+            ui_scale: 1.25,
             default_follow: true,
             auto_record_takes: true,
             show_output_monitor: false,
@@ -520,6 +569,8 @@ mod tests {
 
         let minimal: UserConfig = serde_json::from_str("{}").unwrap();
         assert!(!minimal.auto_record_takes);
+        assert_eq!(minimal.font_family, FontFamily::JetBrainsMono);
+        assert!((minimal.ui_scale - UI_SCALE_DEFAULT).abs() < 1e-6);
         assert_eq!(
             minimal.window_dimensions(),
             (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
@@ -562,5 +613,70 @@ mod tests {
         assert!(invalid_load.corrupt_on_disk);
         assert!(invalid_load.warning.is_some());
         assert_eq!(std::fs::read(&invalid).unwrap(), raw_invalid);
+    }
+
+    #[test]
+    fn font_family_and_ui_scale_defaults_roundtrip_and_bounds() {
+        assert_eq!(FontFamily::default(), FontFamily::JetBrainsMono);
+        assert_eq!(FontFamily::JetBrainsMono.slug(), "jetbrains_mono");
+        assert_eq!(FontFamily::JetBrainsMono.label(), "JetBrains Mono");
+        assert_eq!(FontFamily::IntelOneMono.slug(), "intel_one_mono");
+        assert_eq!(FontFamily::IntelOneMono.label(), "Intel One Mono");
+        assert_eq!(
+            FontFamily::parse("jetbrains"),
+            Some(FontFamily::JetBrainsMono)
+        );
+        assert_eq!(FontFamily::parse("intel"), Some(FontFamily::IntelOneMono));
+        assert_eq!(
+            FontFamily::parse("Intel One Mono"),
+            Some(FontFamily::IntelOneMono)
+        );
+        assert_eq!(FontFamily::JetBrainsMono.cycle(1), FontFamily::IntelOneMono);
+        assert_eq!(FontFamily::IntelOneMono.cycle(1), FontFamily::JetBrainsMono);
+
+        let from_empty: UserConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty.font_family, FontFamily::JetBrainsMono);
+        assert!((from_empty.ui_scale - UI_SCALE_DEFAULT).abs() < 1e-6);
+        from_empty.validate().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("typography.json");
+        let cfg = UserConfig {
+            font_family: FontFamily::IntelOneMono,
+            ui_scale: 1.35,
+            ..UserConfig::default()
+        };
+        cfg.save_to(&path).unwrap();
+        let reloaded = UserConfig::load_from(&path).unwrap();
+        assert_eq!(reloaded.font_family, FontFamily::IntelOneMono);
+        assert!((reloaded.ui_scale - 1.35).abs() < 1e-6);
+
+        // Out-of-range and non-finite `ui_scale` values fail `validate()` and clamp safely.
+        assert!((UserConfig::clamp_ui_scale(0.20) - UI_SCALE_MIN).abs() < 1e-6);
+        assert!((UserConfig::clamp_ui_scale(2.50) - UI_SCALE_MAX).abs() < 1e-6);
+        assert!((UserConfig::clamp_ui_scale(f32::NAN) - UI_SCALE_DEFAULT).abs() < 1e-6);
+        assert!((UserConfig::clamp_ui_scale(f32::INFINITY) - UI_SCALE_DEFAULT).abs() < 1e-6);
+
+        for bad_scale in [0.50, 0.84, 1.51, 2.0, f32::NAN, f32::INFINITY] {
+            let bad = UserConfig {
+                ui_scale: bad_scale,
+                ..UserConfig::default()
+            };
+            assert!(
+                bad.validate().is_err(),
+                "ui_scale {bad_scale} must be rejected by UserConfig::validate"
+            );
+            let clamped = bad.clamped_ui_scale();
+            assert!((UI_SCALE_MIN..=UI_SCALE_MAX).contains(&clamped));
+        }
+
+        // Exact boundary values pass validation.
+        for edge in [UI_SCALE_MIN, UI_SCALE_DEFAULT, UI_SCALE_MAX] {
+            let ok = UserConfig {
+                ui_scale: edge,
+                ..UserConfig::default()
+            };
+            ok.validate().unwrap();
+        }
     }
 }

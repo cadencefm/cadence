@@ -1,19 +1,28 @@
-//! Declarative `TaggedForm` `SheetSession` builders for App Settings (`g,`) and Devices (`gd`).
+//! Declarative `TaggedForm` `SheetSession` builders for App Settings (`g,`),
+//! Song Properties (`gP`), and Devices (`gd`).
 
 use super::{FormControl, FormFieldId, FormRow, SheetBody, SheetKind, SheetSession};
 use crate::host_io::HostIo;
 use crate::midi::MidiState;
 use cadence_core::config::{
-    ThemeId, TopBarMeterMode, UserConfig, MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_BPM,
-    MIN_DEFAULT_ROOT_MIDI,
+    FontFamily, ThemeId, TopBarMeterMode, UserConfig, MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI,
+    MIN_DEFAULT_BPM, MIN_DEFAULT_ROOT_MIDI, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN,
+    UI_SCALE_STEP,
 };
-use cadence_core::graph::{Project, SafeTag, SafeTagAllocator, ValueScale};
+use cadence_core::graph::{NodeBody, NodeId, Project, SafeTag, SafeTagAllocator, ValueScale};
 use cadence_core::midi_map::{MidiPadMode, MidiValueMode};
-use cadence_core::music::NAMED_SCALES;
+use cadence_core::music::{EndRule, TimeSignature, NAMED_SCALES};
 use cadence_core::runtime::{
     AudioInputMode, InputMonitorMode, MAX_AUDIO_LATENCY_TRIM_MS, MIN_AUDIO_LATENCY_TRIM_MS,
     STANDARD_BUFFER_SIZES, STANDARD_SAMPLE_RATES,
 };
+use std::path::PathBuf;
+
+const DEFAULT_SONG_BPM: f32 = 120.0;
+const DEFAULT_CONFIG_BPM: f32 = 124.0;
+const DEFAULT_ROOT_MIDI_NOTE: f32 = 62.0;
+const MAX_SONG_SWING_PERCENT: f32 = 50.0;
+const PERCENT_SCALE: f32 = 100.0;
 
 /// Build `g -> ,` App Settings Sheet (`[1] Theme & UI`, `[2] Audio I/O`, `[3] MIDI`, `[4] Defaults`).
 pub fn build_settings_sheet(
@@ -47,7 +56,166 @@ pub fn build_settings_sheet(
             text_edit: None,
         },
         auto_audition: false,
+        browse_dir: PathBuf::new(),
     }
+}
+
+/// Build `g -> P` Single-Pane Song Properties Sheet for project metadata & conductor defaults.
+pub fn build_song_properties_sheet(project: &Project) -> SheetSession {
+    let bpm_scale = ValueScale::Linear {
+        min: MIN_DEFAULT_BPM as f32,
+        max: MAX_DEFAULT_BPM as f32,
+        step: 1.0,
+        unit: "BPM",
+    };
+
+    let mut ts_opts: Vec<String> = TimeSignature::PRESETS.iter().map(|ts| ts.label()).collect();
+    let cur_ts_label = project.meta.time_signature.label();
+    let ts_sel = if let Some(pos) = ts_opts.iter().position(|lbl| lbl == &cur_ts_label) {
+        pos
+    } else {
+        ts_opts.push(cur_ts_label);
+        ts_opts.len() - 1
+    };
+
+    let min_root = project.meta.scale.root_midi.min(MIN_DEFAULT_ROOT_MIDI);
+    let max_root = project.meta.scale.root_midi.max(MAX_DEFAULT_ROOT_MIDI);
+    let root_scale = ValueScale::Linear {
+        min: f32::from(min_root),
+        max: f32::from(max_root),
+        step: 1.0,
+        unit: "",
+    };
+
+    let scale_opts: Vec<String> = NAMED_SCALES.iter().map(|s| s.label.to_string()).collect();
+    let cur_scale_id = project.meta.scale.id();
+    let scale_sel = NAMED_SCALES
+        .iter()
+        .position(|s| s.id == cur_scale_id)
+        .unwrap_or(1);
+
+    let swing_scale = ValueScale::Linear {
+        min: 0.0,
+        max: MAX_SONG_SWING_PERCENT,
+        step: 1.0,
+        unit: "%",
+    };
+
+    let end_rule_sel = match project.meta.end_rule {
+        EndRule::Loop => 0,
+        EndRule::Stop => 1,
+        EndRule::Continue => 2,
+    };
+
+    let sections = ordered_sections(project);
+    let section_opts: Vec<String> = sections.iter().map(|(_, name)| name.clone()).collect();
+    let section_sel = sections
+        .iter()
+        .position(|(id, _)| *id == project.start_section)
+        .unwrap_or(0);
+
+    let rows = vec![
+        FormRow {
+            tag: SafeTag::T,
+            field: FormFieldId::SongTitle,
+            label: "Title".into(),
+            control: FormControl::TextPath {
+                text: project.meta.title.clone(),
+            },
+        },
+        FormRow {
+            tag: SafeTag::B,
+            field: FormFieldId::SongTempo,
+            label: "Tempo (BPM)".into(),
+            control: FormControl::ContinuousBar {
+                norm: bpm_scale.normalize(project.meta.bpm as f32),
+                scale: bpm_scale,
+                default_norm: bpm_scale.normalize(DEFAULT_SONG_BPM),
+            },
+        },
+        FormRow {
+            tag: SafeTag::M,
+            field: FormFieldId::SongTimeSignature,
+            label: "Time Signature".into(),
+            control: FormControl::PopupList {
+                options: ts_opts,
+                selected: ts_sel,
+            },
+        },
+        FormRow {
+            tag: SafeTag::R,
+            field: FormFieldId::SongKeyRoot,
+            label: "Key Root".into(),
+            control: FormControl::ContinuousBar {
+                norm: root_scale.normalize(f32::from(project.meta.scale.root_midi)),
+                scale: root_scale,
+                default_norm: root_scale.normalize(DEFAULT_ROOT_MIDI_NOTE),
+            },
+        },
+        FormRow {
+            tag: SafeTag::S,
+            field: FormFieldId::SongScale,
+            label: "Scale".into(),
+            control: FormControl::PopupList {
+                options: scale_opts,
+                selected: scale_sel,
+            },
+        },
+        FormRow {
+            tag: SafeTag::W,
+            field: FormFieldId::SongSwing,
+            label: "Swing".into(),
+            control: FormControl::ContinuousBar {
+                norm: swing_scale.normalize(project.meta.swing * PERCENT_SCALE),
+                scale: swing_scale,
+                default_norm: 0.0,
+            },
+        },
+        FormRow {
+            tag: SafeTag::E,
+            field: FormFieldId::SongEndRule,
+            label: "End Rule".into(),
+            control: FormControl::SegmentedChoice {
+                options: vec!["Loop".into(), "Stop".into(), "Continue".into()],
+                selected: end_rule_sel,
+            },
+        },
+        FormRow {
+            tag: SafeTag::N,
+            field: FormFieldId::SongStartSection,
+            label: "Start Section".into(),
+            control: FormControl::PopupList {
+                options: section_opts,
+                selected: section_sel,
+            },
+        },
+    ];
+
+    SheetSession {
+        kind: SheetKind::SongProperties,
+        title: "SONG PROPERTIES (gP)".into(),
+        tabs: Vec::new(),
+        active_tab: 0,
+        body: SheetBody::TaggedForm {
+            rows,
+            focused: 0,
+            text_edit: None,
+        },
+        auto_audition: false,
+        browse_dir: PathBuf::new(),
+    }
+}
+
+/// Deterministic `NodeId`-ordered list of `NodeBody::Section` entries shared between
+/// `build_song_properties_sheet` and `router::sheet_exec`.
+pub(crate) fn ordered_sections(project: &Project) -> Vec<(NodeId, String)> {
+    project
+        .graph
+        .nodes()
+        .iter()
+        .filter(|&(_, node)| matches!(node.body, NodeBody::Section(_)))
+        .map(|(&nid, node)| (nid, node.name.clone()))
+        .collect()
 }
 
 /// Build `g -> d` Audio & MIDI Devices Sheet (`[1] Audio I/O`, `[2] MIDI & Sync`).
@@ -76,44 +244,72 @@ pub fn build_devices_sheet(
             text_edit: None,
         },
         auto_audition: false,
+        browse_dir: PathBuf::new(),
     }
 }
 
 fn build_theme_ui_rows(config: &UserConfig) -> Vec<FormRow> {
-    let theme_idx = match config.theme {
-        ThemeId::CadenceDark => 0,
-        ThemeId::MidnightNeon => 1,
-        ThemeId::StudioLight => 2,
+    let theme_opts: Vec<String> = ThemeId::ALL.iter().map(|t| t.label().to_string()).collect();
+    let theme_idx = config.theme.to_index();
+
+    let ui_scale_pct = ValueScale::Linear {
+        min: UI_SCALE_MIN * PERCENT_SCALE,
+        max: UI_SCALE_MAX * PERCENT_SCALE,
+        step: UI_SCALE_STEP * PERCENT_SCALE,
+        unit: "%",
     };
+
+    let font_opts: Vec<String> = FontFamily::ALL
+        .iter()
+        .map(|f| f.label().to_string())
+        .collect();
+    let font_idx = config.font_family.to_index();
+
     let meter_idx = match config.top_bar_meter {
         TopBarMeterMode::Auto => 0,
         TopBarMeterMode::Always => 1,
         TopBarMeterMode::Off => 2,
     };
+
     vec![
         FormRow {
             tag: SafeTag::T,
             field: FormFieldId::Theme,
             label: "Theme".into(),
             control: FormControl::SegmentedChoice {
-                options: vec![
-                    "Cadence Dark".into(),
-                    "Midnight Neon".into(),
-                    "Studio Light".into(),
-                ],
+                options: theme_opts,
                 selected: theme_idx,
+            },
+        },
+        FormRow {
+            tag: SafeTag::S,
+            field: FormFieldId::UiScale,
+            label: "UI Scale".into(),
+            control: FormControl::ContinuousBar {
+                norm: ui_scale_pct.normalize(config.clamped_ui_scale() * PERCENT_SCALE),
+                scale: ui_scale_pct,
+                default_norm: ui_scale_pct.normalize(UI_SCALE_DEFAULT * PERCENT_SCALE),
+            },
+        },
+        FormRow {
+            tag: SafeTag::F,
+            field: FormFieldId::FontFamily,
+            label: "Font".into(),
+            control: FormControl::SegmentedChoice {
+                options: font_opts,
+                selected: font_idx,
             },
         },
         FormRow {
             tag: SafeTag::C,
             field: FormFieldId::ShowTopBarCpu,
-            label: "Top Bar CPU Badge".into(),
+            label: "Top Bar CPU".into(),
             control: FormControl::Toggle(config.show_top_bar_cpu),
         },
         FormRow {
             tag: SafeTag::M,
             field: FormFieldId::TopBarMeter,
-            label: "Top Bar Master Meter".into(),
+            label: "Top Bar Meter".into(),
             control: FormControl::SegmentedChoice {
                 options: vec!["Auto".into(), "Always".into(), "Off".into()],
                 selected: meter_idx,
@@ -122,7 +318,7 @@ fn build_theme_ui_rows(config: &UserConfig) -> Vec<FormRow> {
         FormRow {
             tag: SafeTag::I,
             field: FormFieldId::ShowKeyHints,
-            label: "Footer Key Hints".into(),
+            label: "Key Hints".into(),
             control: FormControl::Toggle(config.show_key_hints),
         },
     ]
@@ -460,7 +656,7 @@ fn build_defaults_rows(config: &UserConfig) -> Vec<FormRow> {
         .position(|s| s.id == config.default_scale)
         .unwrap_or(1);
 
-    vec![
+    let mut rows = vec![
         FormRow {
             tag: SafeTag::B,
             field: FormFieldId::DefaultBpm,
@@ -468,7 +664,7 @@ fn build_defaults_rows(config: &UserConfig) -> Vec<FormRow> {
             control: FormControl::ContinuousBar {
                 norm: bpm_scale.normalize(config.default_bpm as f32),
                 scale: bpm_scale,
-                default_norm: bpm_scale.normalize(124.0),
+                default_norm: bpm_scale.normalize(DEFAULT_CONFIG_BPM),
             },
         },
         FormRow {
@@ -478,7 +674,7 @@ fn build_defaults_rows(config: &UserConfig) -> Vec<FormRow> {
             control: FormControl::ContinuousBar {
                 norm: root_scale.normalize(f32::from(config.default_root_midi)),
                 scale: root_scale,
-                default_norm: root_scale.normalize(62.0),
+                default_norm: root_scale.normalize(DEFAULT_ROOT_MIDI_NOTE),
             },
         },
         FormRow {
@@ -499,18 +695,58 @@ fn build_defaults_rows(config: &UserConfig) -> Vec<FormRow> {
         FormRow {
             tag: SafeTag::D,
             field: FormFieldId::SampleDirs,
-            label: "Sample Directories".into(),
+            label: "Sample Dirs".into(),
             control: FormControl::TextPath {
                 text: config.sample_dirs.join(", "),
             },
         },
-        FormRow {
-            tag: SafeTag::P,
-            field: FormFieldId::PresetDirs,
-            label: "Preset Directories".into(),
-            control: FormControl::TextPath {
-                text: config.preset_dirs.join(", "),
-            },
+    ];
+
+    let mut alloc = SafeTagAllocator::new();
+    for reserved in [
+        SafeTag::B,
+        SafeTag::R,
+        SafeTag::S,
+        SafeTag::A,
+        SafeTag::D,
+        SafeTag::P,
+        SafeTag::X,
+    ] {
+        alloc.reserve(reserved);
+    }
+
+    for (idx, dir) in config.sample_dirs.iter().enumerate() {
+        let Some(tag) = alloc.allocate(dir) else {
+            break;
+        };
+        rows.push(FormRow {
+            tag,
+            field: FormFieldId::SampleDirItem(idx),
+            label: format!("  Sample Dir {}", idx + 1),
+            control: FormControl::TextPath { text: dir.clone() },
+        });
+    }
+
+    rows.push(FormRow {
+        tag: SafeTag::P,
+        field: FormFieldId::PresetDirs,
+        label: "Preset Dirs".into(),
+        control: FormControl::TextPath {
+            text: config.preset_dirs.join(", "),
         },
-    ]
+    });
+
+    for (idx, dir) in config.preset_dirs.iter().enumerate() {
+        let Some(tag) = alloc.allocate(dir) else {
+            break;
+        };
+        rows.push(FormRow {
+            tag,
+            field: FormFieldId::PresetDirItem(idx),
+            label: format!("  Preset Dir {}", idx + 1),
+            control: FormControl::TextPath { text: dir.clone() },
+        });
+    }
+
+    rows
 }

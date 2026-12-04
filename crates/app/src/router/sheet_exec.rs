@@ -1,23 +1,79 @@
-//! Floating Dual-Pane `Sheet` router, live `TaggedForm` hot-apply, `FilterList`
-//! activation, non-destructive `PreviewSession`, and non-Ex Action Palette dispatch.
+//! Floating Earned-Split `Sheet` router, live `TaggedForm` hot-apply, `FilterList`
+//! activation, 5-tab `FileHub` directory traversal, `Song Properties` live metadata
+//! editing, non-destructive `PreviewSession`, and `Save & Continue [s]` dirty confirm.
 
 use crate::action::{Action, AppOutcome, AudioInputConfig, AudioStreamConfig, AuditionCommand};
 use crate::authoring::infer_best_connection;
 use crate::commands;
 use crate::modal::ConfirmAction;
 use crate::sheet::{
-    builders, catalogs, ActivePreviewKind, FilterItemPayload, FormControl, FormFieldId, SheetBody,
-    SheetKind, SheetStepOutcome,
+    builders, catalogs, ActivePreviewKind, FilePromptKind, FilterItemPayload, FormControl,
+    FormFieldId, SheetBody, SheetKind, SheetStepOutcome,
 };
 use crate::App;
-use cadence_core::config::{ThemeId, TopBarMeterMode};
-use cadence_core::graph::{ClusterEndpoint, InPort, NodeBody, NodeId, SubgraphPreset};
+use cadence_core::config::{
+    FontFamily, ThemeId, TopBarMeterMode, UserConfig, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI,
+};
+use cadence_core::graph::{ClusterEndpoint, InPort, NodeBody, NodeId, ScaleSpec, SubgraphPreset};
 use cadence_core::midi_map::{MidiPadMode, MidiValueMode};
-use cadence_core::music::NAMED_SCALES;
+use cadence_core::music::{EndRule, TimeSignature, NAMED_SCALES};
 use cadence_core::runtime::{
     AudioInputMode, InputMonitorMode, STANDARD_BUFFER_SIZES, STANDARD_SAMPLE_RATES,
 };
 use cadence_core::sampler::SamplePreview;
+
+const PERCENT_DIVISOR: f32 = 100.0;
+const MAX_SONG_SWING: f32 = 0.5;
+
+/// Open the Single-Pane `Song Properties (gP)` Sheet directly on `app`.
+pub fn open_song_properties_sheet(app: &mut App) {
+    let _ = app.rollback_preview_session();
+    let sheet = builders::build_song_properties_sheet(app.doc.project());
+    app.modals.open_sheet(sheet);
+}
+
+/// Open the 5-Tab Keyboard-Native `FileHub (go)` Sheet directly on `app`,
+/// hydrated through `app.host_io` at `tab` (`0..=4`).
+pub fn open_file_hub_sheet(app: &mut App, tab: usize) {
+    let _ = app.rollback_preview_session();
+    let sheet = catalogs::build_file_hub_sheet_with_io(
+        tab,
+        app.doc.project_path(),
+        &app.config,
+        None,
+        app.host_io.as_ref(),
+    );
+    app.modals.open_sheet(sheet);
+}
+
+/// Execute the `Save & Continue [s]` action from a dirty-state [`crate::modal::ConfirmDialog`]:
+///
+/// - When the project already has a destination path, saves atomically via `Action::Save`
+///   and proceeds with `action` only when the save succeeds.
+/// - When the project is untitled (`project_path().is_none()`), preserves all unsaved work
+///   and emits `FilePromptKind::SaveProjectAs` so the user can choose a save path first.
+pub fn confirm_save_and_continue(app: &mut App, action: ConfirmAction) -> AppOutcome {
+    let _ = app.modals.take_confirm();
+    let Some(existing_path) = app.doc.project_path().map(std::path::Path::to_path_buf) else {
+        app.status = Some("Choose a save path before continuing".into());
+        return app.outcome_with_commands(vec![commands::file_prompt_command(
+            FilePromptKind::SaveProjectAs,
+        )]);
+    };
+
+    match app.apply(Action::Save {
+        path: Some(existing_path),
+    }) {
+        Ok(mut save_out) => {
+            save_out.merge(app.execute_confirm_action(action));
+            save_out
+        }
+        Err(err) => {
+            app.status = Some(format!("Save failed — action cancelled: {err:#}"));
+            app.empty_outcome()
+        }
+    }
+}
 
 pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
     let Some(mut sheet) = app.modals.take_sheet() else {
@@ -25,6 +81,7 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
     };
     let kind = sheet.kind;
     let active_tab = sheet.active_tab;
+    let browse_dir = sheet.browse_dir.clone();
     let prev_focused = match &sheet.body {
         SheetBody::TaggedForm { focused, .. } => *focused,
         _ => 0,
@@ -41,6 +98,8 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                 if let Some(session) = app.preview.as_mut() {
                     if session.is_preset_preview_active() {
                         session.restore_baseline(&mut app.doc, &mut app.nav);
+                    } else {
+                        session.clear_active();
                     }
                 }
                 if app.audition.is_active() {
@@ -62,13 +121,25 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                     app.doc.project(),
                     app.host_io.as_ref(),
                 ),
-                SheetKind::Browser { target_sampler } => catalogs::build_browser_sheet(
+                SheetKind::Browser { target_sampler } => {
+                    let mut next_browser = catalogs::build_browser_sheet(
+                        tab,
+                        target_sampler,
+                        app.doc.project_path(),
+                        &app.config,
+                        app.host_io.as_ref(),
+                    );
+                    next_browser.auto_audition = sheet.auto_audition;
+                    next_browser
+                }
+                SheetKind::FileHub => catalogs::build_file_hub_sheet_with_io(
                     tab,
-                    target_sampler,
                     app.doc.project_path(),
                     &app.config,
+                    (!browse_dir.as_os_str().is_empty()).then_some(browse_dir.as_path()),
                     app.host_io.as_ref(),
                 ),
+                SheetKind::Help => catalogs::build_help_sheet_for_tab(tab),
                 _ => {
                     sheet.active_tab = tab;
                     sheet
@@ -77,39 +148,113 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             app.modals.open_sheet(next);
             out
         }
-        SheetStepOutcome::HotApplyForm { field, control } => {
-            app.modals.open_sheet(sheet);
-            apply_sheet_form_change(app, field, control)
-        }
-        SheetStepOutcome::DeleteFormRow(FormFieldId::MidiBinding(id)) => {
-            let out = app.run_or_banner(Action::UnbindMidi { id });
-            let mut rebuilt = match kind {
-                SheetKind::Settings => builders::build_settings_sheet(
-                    active_tab,
-                    &app.config,
-                    &app.midi,
-                    app.doc.project(),
-                    app.host_io.as_ref(),
-                ),
-                SheetKind::Devices => builders::build_devices_sheet(
-                    active_tab,
-                    &app.config,
-                    &app.midi,
-                    app.doc.project(),
-                    app.host_io.as_ref(),
-                ),
-                _ => sheet,
-            };
-            if let SheetBody::TaggedForm { rows, focused, .. } = &mut rebuilt.body {
-                *focused = prev_focused.min(rows.len().saturating_sub(1));
-            }
-            app.modals.open_sheet(rebuilt);
-            out
-        }
-        SheetStepOutcome::DeleteFormRow(_) => {
-            app.modals.open_sheet(sheet);
+        SheetStepOutcome::BrowseDir(next_dir) => {
+            let next = catalogs::build_file_hub_sheet_with_io(
+                active_tab,
+                app.doc.project_path(),
+                &app.config,
+                Some(next_dir.as_path()),
+                app.host_io.as_ref(),
+            );
+            app.modals.open_sheet(next);
             app.empty_outcome()
         }
+        SheetStepOutcome::NativeFileDialog(prompt) => {
+            app.outcome_with_commands(vec![commands::file_prompt_command(prompt)])
+        }
+        SheetStepOutcome::HotApplyForm { field, control } => {
+            let outcome = apply_sheet_form_change(app, field, control);
+            let rebuilt = match kind {
+                SheetKind::Settings
+                    if matches!(
+                        field,
+                        FormFieldId::SampleDirs
+                            | FormFieldId::SampleDirItem(_)
+                            | FormFieldId::PresetDirs
+                            | FormFieldId::PresetDirItem(_)
+                    ) =>
+                {
+                    let mut next = builders::build_settings_sheet(
+                        active_tab,
+                        &app.config,
+                        &app.midi,
+                        app.doc.project(),
+                        app.host_io.as_ref(),
+                    );
+                    restore_form_focus(&mut next, prev_focused);
+                    next
+                }
+                SheetKind::SongProperties => {
+                    let mut next = builders::build_song_properties_sheet(app.doc.project());
+                    restore_form_focus(&mut next, prev_focused);
+                    next
+                }
+                _ => sheet,
+            };
+            app.modals.open_sheet(rebuilt);
+            outcome
+        }
+        SheetStepOutcome::DeleteFormRow(field) => match field {
+            FormFieldId::MidiBinding(id) => {
+                let out = app.run_or_banner(Action::UnbindMidi { id });
+                let mut rebuilt = match kind {
+                    SheetKind::Settings => builders::build_settings_sheet(
+                        active_tab,
+                        &app.config,
+                        &app.midi,
+                        app.doc.project(),
+                        app.host_io.as_ref(),
+                    ),
+                    SheetKind::Devices => builders::build_devices_sheet(
+                        active_tab,
+                        &app.config,
+                        &app.midi,
+                        app.doc.project(),
+                        app.host_io.as_ref(),
+                    ),
+                    _ => sheet,
+                };
+                restore_form_focus(&mut rebuilt, prev_focused);
+                app.modals.open_sheet(rebuilt);
+                out
+            }
+            FormFieldId::SampleDirItem(idx) => {
+                if idx < app.config.sample_dirs.len() {
+                    app.config.sample_dirs.remove(idx);
+                    let _ = app.host_io.save_user_config(&app.config);
+                }
+                let mut rebuilt = builders::build_settings_sheet(
+                    active_tab,
+                    &app.config,
+                    &app.midi,
+                    app.doc.project(),
+                    app.host_io.as_ref(),
+                );
+                restore_form_focus(&mut rebuilt, prev_focused);
+                app.modals.open_sheet(rebuilt);
+                app.empty_outcome()
+            }
+            FormFieldId::PresetDirItem(idx) => {
+                if idx < app.config.preset_dirs.len() {
+                    app.config.preset_dirs.remove(idx);
+                    let _ = app.host_io.save_user_config(&app.config);
+                }
+                let mut rebuilt = builders::build_settings_sheet(
+                    active_tab,
+                    &app.config,
+                    &app.midi,
+                    app.doc.project(),
+                    app.host_io.as_ref(),
+                );
+                restore_form_focus(&mut rebuilt, prev_focused);
+                app.modals.open_sheet(rebuilt);
+                app.empty_outcome()
+            }
+            _ => {
+                app.modals.open_sheet(sheet);
+                app.empty_outcome()
+            }
+        },
         SheetStepOutcome::PreviewItem(payload) => {
             app.modals.open_sheet(sheet);
             apply_browser_preview(app, payload)
@@ -126,9 +271,15 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                     out.merge(app.stop_audition());
                 }
             }
-            out.merge(activate_sheet_payload(app, kind, payload));
+            out.merge(activate_sheet_payload(app, kind, active_tab, payload));
             out
         }
+    }
+}
+
+fn restore_form_focus(sheet: &mut crate::sheet::SheetSession, prev_focused: usize) {
+    if let SheetBody::TaggedForm { rows, focused, .. } = &mut sheet.body {
+        *focused = prev_focused.min(rows.len().saturating_sub(1));
     }
 }
 
@@ -136,6 +287,8 @@ fn stop_browser_preview(app: &mut App) -> AppOutcome {
     if let Some(session) = app.preview.as_mut() {
         if session.is_preset_preview_active() {
             session.restore_baseline(&mut app.doc, &mut app.nav);
+        } else {
+            session.clear_active();
         }
     }
     if app.audition.is_active() {
@@ -194,6 +347,8 @@ fn parse_directory_list(raw: &str) -> Vec<String> {
 fn apply_sheet_form_change(app: &mut App, field: FormFieldId, control: FormControl) -> AppOutcome {
     match field {
         FormFieldId::Theme
+        | FormFieldId::UiScale
+        | FormFieldId::FontFamily
         | FormFieldId::ShowTopBarCpu
         | FormFieldId::TopBarMeter
         | FormFieldId::ShowKeyHints
@@ -202,7 +357,17 @@ fn apply_sheet_form_change(app: &mut App, field: FormFieldId, control: FormContr
         | FormFieldId::DefaultScale
         | FormFieldId::AutoRecordTakes
         | FormFieldId::SampleDirs
-        | FormFieldId::PresetDirs => apply_ui_or_defaults_field(app, field, control),
+        | FormFieldId::SampleDirItem(_)
+        | FormFieldId::PresetDirs
+        | FormFieldId::PresetDirItem(_) => apply_ui_or_defaults_field(app, field, control),
+        FormFieldId::SongTitle
+        | FormFieldId::SongTempo
+        | FormFieldId::SongTimeSignature
+        | FormFieldId::SongKeyRoot
+        | FormFieldId::SongScale
+        | FormFieldId::SongSwing
+        | FormFieldId::SongEndRule
+        | FormFieldId::SongStartSection => apply_song_properties_field(app, field, control),
         FormFieldId::OutputDevice
         | FormFieldId::SampleRate
         | FormFieldId::BufferSize
@@ -222,11 +387,14 @@ fn apply_ui_or_defaults_field(
 ) -> AppOutcome {
     match (field, control) {
         (FormFieldId::Theme, FormControl::SegmentedChoice { selected, .. }) => {
-            app.config.theme = match selected {
-                1 => ThemeId::MidnightNeon,
-                2 => ThemeId::StudioLight,
-                _ => ThemeId::CadenceDark,
-            };
+            app.config.theme = ThemeId::from_index(selected);
+        }
+        (FormFieldId::UiScale, FormControl::ContinuousBar { norm, scale, .. }) => {
+            let pct = scale.denormalize(norm).round();
+            app.config.ui_scale = UserConfig::clamp_ui_scale(pct / PERCENT_DIVISOR);
+        }
+        (FormFieldId::FontFamily, FormControl::SegmentedChoice { selected, .. }) => {
+            app.config.font_family = FontFamily::from_index(selected);
         }
         (FormFieldId::ShowTopBarCpu, FormControl::Toggle(v)) => app.config.show_top_bar_cpu = v,
         (FormFieldId::TopBarMeter, FormControl::SegmentedChoice { selected, .. }) => {
@@ -241,7 +409,10 @@ fn apply_ui_or_defaults_field(
             app.config.default_bpm = f64::from(scale.denormalize(norm));
         }
         (FormFieldId::DefaultRootMidi, FormControl::ContinuousBar { norm, scale, .. }) => {
-            app.config.default_root_midi = scale.denormalize(norm).round().clamp(24.0, 84.0) as u8;
+            app.config.default_root_midi = scale.denormalize(norm).round().clamp(
+                f32::from(MIN_DEFAULT_ROOT_MIDI),
+                f32::from(MAX_DEFAULT_ROOT_MIDI),
+            ) as u8;
         }
         (FormFieldId::DefaultScale, FormControl::PopupList { selected, .. }) => {
             if let Some(sc) = NAMED_SCALES.get(selected) {
@@ -252,13 +423,100 @@ fn apply_ui_or_defaults_field(
         (FormFieldId::SampleDirs, FormControl::TextPath { text }) => {
             app.config.sample_dirs = parse_directory_list(&text);
         }
+        (FormFieldId::SampleDirItem(idx), FormControl::TextPath { text }) => {
+            update_directory_item(&mut app.config.sample_dirs, idx, &text);
+        }
         (FormFieldId::PresetDirs, FormControl::TextPath { text }) => {
             app.config.preset_dirs = parse_directory_list(&text);
+        }
+        (FormFieldId::PresetDirItem(idx), FormControl::TextPath { text }) => {
+            update_directory_item(&mut app.config.preset_dirs, idx, &text);
         }
         _ => {}
     }
     let _ = app.host_io.save_user_config(&app.config);
     app.empty_outcome()
+}
+
+fn update_directory_item(dirs: &mut Vec<String>, idx: usize, text: &str) {
+    if idx >= dirs.len() {
+        return;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        dirs.remove(idx);
+    } else {
+        dirs[idx] = trimmed.to_string();
+    }
+}
+
+fn apply_song_properties_field(
+    app: &mut App,
+    field: FormFieldId,
+    control: FormControl,
+) -> AppOutcome {
+    match (field, control) {
+        (FormFieldId::SongTitle, FormControl::TextPath { text }) => {
+            let trimmed = text.trim().to_string();
+            app.run_or_banner(Action::SetTitle { title: trimmed })
+        }
+        (FormFieldId::SongTempo, FormControl::ContinuousBar { norm, scale, .. }) => app
+            .run_or_banner(Action::SetTempo {
+                bpm: f64::from(scale.denormalize(norm).round()),
+            }),
+        (FormFieldId::SongTimeSignature, FormControl::PopupList { options, selected }) => {
+            let Some(raw) = options.get(selected) else {
+                return app.empty_outcome();
+            };
+            match TimeSignature::parse(raw) {
+                Ok(time_signature) => {
+                    app.run_or_banner(Action::SetTimeSignature { time_signature })
+                }
+                Err(err) => {
+                    app.status = Some(format!("{err:#}"));
+                    app.empty_outcome()
+                }
+            }
+        }
+        (FormFieldId::SongKeyRoot, FormControl::ContinuousBar { norm, scale, .. }) => {
+            let root_midi = scale.denormalize(norm).round().clamp(0.0, 127.0) as u8;
+            let mut next_scale = app.doc.project().meta.scale.clone();
+            next_scale.root_midi = root_midi;
+            app.run_or_banner(Action::SetKey { scale: next_scale })
+        }
+        (FormFieldId::SongScale, FormControl::PopupList { selected, .. }) => {
+            let Some(named) = NAMED_SCALES.get(selected) else {
+                return app.empty_outcome();
+            };
+            let root = app.doc.project().meta.scale.root_midi;
+            if let Some(scale) = ScaleSpec::from_named(root, named.id) {
+                app.run_or_banner(Action::SetKey { scale })
+            } else {
+                app.empty_outcome()
+            }
+        }
+        (FormFieldId::SongSwing, FormControl::ContinuousBar { norm, scale, .. }) => {
+            let swing = (scale.denormalize(norm) / PERCENT_DIVISOR).clamp(0.0, MAX_SONG_SWING);
+            app.run_or_banner(Action::SetSwing { swing })
+        }
+        (FormFieldId::SongEndRule, FormControl::SegmentedChoice { selected, .. }) => {
+            let end_rule = match selected {
+                1 => EndRule::Stop,
+                2 => EndRule::Continue,
+                _ => EndRule::Loop,
+            };
+            app.run_or_banner(Action::SetEndRule { end_rule })
+        }
+        (FormFieldId::SongStartSection, FormControl::PopupList { selected, .. }) => {
+            let sections = builders::ordered_sections(app.doc.project());
+            if let Some(&(section, _)) = sections.get(selected) {
+                app.run_or_banner(Action::SetStartSection { section })
+            } else {
+                app.empty_outcome()
+            }
+        }
+        _ => app.empty_outcome(),
+    }
 }
 
 fn apply_audio_field(app: &mut App, field: FormFieldId, control: FormControl) -> AppOutcome {
@@ -427,6 +685,7 @@ fn apply_midi_field(app: &mut App, field: FormFieldId, control: FormControl) -> 
 fn activate_sheet_payload(
     app: &mut App,
     kind: SheetKind,
+    active_tab: usize,
     payload: FilterItemPayload,
 ) -> AppOutcome {
     match payload {
@@ -512,6 +771,17 @@ fn activate_sheet_payload(
             }
             out
         }
+        FilterItemPayload::Directory(dir) => {
+            let next = catalogs::build_file_hub_sheet_with_io(
+                active_tab,
+                app.doc.project_path(),
+                &app.config,
+                Some(dir.as_path()),
+                app.host_io.as_ref(),
+            );
+            app.modals.open_sheet(next);
+            app.empty_outcome()
+        }
         FilterItemPayload::FileAction(act) => match act {
             Action::New { title } => app.request_destructive(ConfirmAction::NewProject { title }),
             Action::Load { path } => app.request_destructive(ConfirmAction::LoadProject { path }),
@@ -525,6 +795,16 @@ fn activate_sheet_payload(
         }
         FilterItemPayload::TakeEntry(entry) => {
             app.request_destructive(ConfirmAction::LoadTake { path: entry.path })
+        }
+        FilterItemPayload::OpenTakeJournal => {
+            let next =
+                catalogs::build_take_journal_sheet(app.doc.project_path(), app.host_io.as_ref());
+            app.modals.open_sheet(next);
+            app.empty_outcome()
+        }
+        FilterItemPayload::OpenSongProperties => {
+            open_song_properties_sheet(app);
+            app.empty_outcome()
         }
         FilterItemPayload::Command(intent) => commands::execute_command_intent(app, intent),
         FilterItemPayload::HelpEntry { .. } => app.empty_outcome(),

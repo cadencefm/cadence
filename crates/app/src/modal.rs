@@ -16,11 +16,15 @@ pub enum ConfirmAction {
     LoadTake { path: PathBuf },
 }
 
+/// Button label shown on dirty-state confirmation modals offering an atomic save before continuing.
+pub const SAVE_AND_CONTINUE_LABEL: &str = "Save & Continue [s]";
+
 /// Compact dirty-state safety guard modal payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmDialog {
     pub title: String,
     pub message: String,
+    pub save_and_continue_label: Option<String>,
     pub confirm_label: String,
     pub cancel_label: String,
     pub action: ConfirmAction,
@@ -74,6 +78,7 @@ impl ConfirmDialog {
         Self {
             title,
             message,
+            save_and_continue_label: Some(SAVE_AND_CONTINUE_LABEL.into()),
             confirm_label,
             cancel_label: "Cancel [n / Esc]".into(),
             action,

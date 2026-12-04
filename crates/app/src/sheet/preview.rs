@@ -62,6 +62,11 @@ impl PreviewSession {
         self.active = Some(kind);
     }
 
+    #[inline]
+    pub fn clear_active(&mut self) {
+        self.active = None;
+    }
+
     /// Restore `doc` and `nav` back to the captured baseline while keeping this session open
     /// (used before hot-swapping to another preset, switching browser tabs, or committing on `Enter`).
     pub fn restore_baseline(&mut self, doc: &mut Document, nav: &mut NavState) {

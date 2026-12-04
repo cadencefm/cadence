@@ -1,6 +1,7 @@
-//! Composable Dual-Pane Floating `Sheet` modal engine (`docs/spec/workspace-and-interaction.md` §7):
-//! `55%` `SheetBody::{TaggedForm, FilterList}` + `45%` live `SheetPreview`, Modal Filter Law,
-//! centralized `Ctrl`/`Alt` modifier guard, and non-destructive `PreviewSession`.
+//! Composable Earned-Split Floating `Sheet` modal engine (`docs/spec/workspace-and-interaction.md` §9.2):
+//! `SheetLayout::{SinglePane, SplitPane}`, `SheetBody::{TaggedForm, FilterList}`,
+//! Modal Filter Law, centralized `Ctrl`/`Alt` modifier guard, Title-priority fuzzy ranking,
+//! and non-destructive `PreviewSession`.
 
 pub mod builders;
 pub mod catalogs;
@@ -15,10 +16,53 @@ use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::graph::{NodeId, SafeTag, SubgraphPreset, ValueScale};
 use std::path::PathBuf;
 
+/// Named SPOT score bands for Title-priority fuzzy ranking in `FilterList` sheets.
+/// Bands are strictly separated so higher tiers always outrank lower tiers regardless of length.
+const SCORE_TITLE_EXACT: i32 = 10_000;
+const SCORE_TITLE_PREFIX: i32 = 8_000;
+const SCORE_TITLE_WORD_BOUNDARY: i32 = 6_000;
+const SCORE_TITLE_SUBSTRING: i32 = 4_000;
+const SCORE_TITLE_ALL_TOKENS: i32 = 3_200;
+const SCORE_TITLE_SUBSEQUENCE: i32 = 2_000;
+const SCORE_BADGE_MATCH: i32 = 1_000;
+const SCORE_SUBTITLE_WORD_BOUNDARY: i32 = 600;
+const SCORE_SUBTITLE_SUBSTRING: i32 = 400;
+const SCORE_SUBTITLE_SUBSEQUENCE: i32 = 100;
+const SCORE_COMBINED_ALL_TOKENS: i32 = 40;
+const SCORE_COMBINED_SUBSEQUENCE: i32 = 10;
+
+const MAX_POS_PENALTY: i32 = 500;
+const MAX_LEN_PENALTY: i32 = 200;
+const SUBSEQ_BONUS_MIN: i32 = -400;
+const SUBSEQ_BONUS_MAX: i32 = 800;
+const SUBTITLE_POS_PENALTY_MAX: i32 = 150;
+const SUBTITLE_SUBSEQ_MIN: i32 = -80;
+const SUBTITLE_SUBSEQ_MAX: i32 = 200;
+
+/// Format a count with grammatically accurate singular/plural nouns (`"1 bar"` vs `"2 bars"`).
+#[inline]
+pub fn pluralize(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("{count} {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+/// Earned-Split layout choice for an open [`SheetSession`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetLayout {
+    /// Focused full-width list or tagged form with no right-hand preview pane.
+    SinglePane,
+    /// Dual-pane modal where a live preview, diagnostic card, or file inspector adds value.
+    SplitPane,
+}
+
 /// High-level surface represented by an open [`SheetSession`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SheetKind {
     Settings,
+    SongProperties,
     Devices,
     Browser { target_sampler: Option<NodeId> },
     FileHub,
@@ -31,6 +75,8 @@ pub enum SheetKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormFieldId {
     Theme,
+    UiScale,
+    FontFamily,
     ShowTopBarCpu,
     TopBarMeter,
     ShowKeyHints,
@@ -54,7 +100,17 @@ pub enum FormFieldId {
     DefaultScale,
     AutoRecordTakes,
     SampleDirs,
+    SampleDirItem(usize),
     PresetDirs,
+    PresetDirItem(usize),
+    SongTitle,
+    SongTempo,
+    SongTimeSignature,
+    SongKeyRoot,
+    SongScale,
+    SongSwing,
+    SongEndRule,
+    SongStartSection,
 }
 
 /// Interactive control widget backing one `FormRow` inside `SheetBody::TaggedForm`.
@@ -93,6 +149,15 @@ pub struct FormRow {
 
 impl FormRow {
     pub fn value_label(&self) -> String {
+        if matches!(
+            self.field,
+            FormFieldId::DefaultRootMidi | FormFieldId::SongKeyRoot
+        ) {
+            if let FormControl::ContinuousBar { norm, scale, .. } = &self.control {
+                let midi = scale.denormalize(*norm).round().clamp(0.0, 127.0) as u8;
+                return format!("{} ({midi})", cadence_core::music::note_name(midi));
+            }
+        }
         match &self.control {
             FormControl::Toggle(v) => if *v { "On" } else { "Off" }.into(),
             FormControl::SegmentedChoice { options, selected }
@@ -131,9 +196,12 @@ pub enum FilterItemPayload {
         path: PathBuf,
     },
     SubgraphPreset(SubgraphPreset),
+    Directory(PathBuf),
     FileAction(Action),
     FilePrompt(FilePromptKind),
     TakeEntry(TakeCatalogEntry),
+    OpenTakeJournal,
+    OpenSongProperties,
     Command(CommandIntent),
     HelpEntry {
         chord: String,
@@ -153,7 +221,7 @@ pub struct FilterItem {
     pub payload: FilterItemPayload,
 }
 
-/// Left interactive pane (`55%` width) of a [`SheetSession`].
+/// Interactive body pane of a [`SheetSession`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetBody {
     TaggedForm {
@@ -177,6 +245,8 @@ pub enum SheetStepOutcome {
     Consumed,
     Close,
     SwitchTab(usize),
+    BrowseDir(PathBuf),
+    NativeFileDialog(FilePromptKind),
     HotApplyForm {
         field: FormFieldId,
         control: FormControl,
@@ -187,7 +257,7 @@ pub enum SheetStepOutcome {
     StopPreview,
 }
 
-/// Active floating Dual-Pane `Sheet` modal session.
+/// Active floating Earned-Split `Sheet` modal session.
 #[derive(Clone, Debug)]
 pub struct SheetSession {
     pub kind: SheetKind,
@@ -196,10 +266,42 @@ pub struct SheetSession {
     pub active_tab: usize,
     pub body: SheetBody,
     pub auto_audition: bool,
+    /// Active working directory for keyboard-native `FileHub` directory browsing.
+    pub browse_dir: PathBuf,
 }
 
 impl SheetSession {
-    /// Return the currently filtered items for `FilterList` sheets, ranked by fuzzy score.
+    /// Earned-Split layout decision for this sheet and its active tab.
+    #[inline]
+    pub fn layout(&self) -> SheetLayout {
+        match (self.kind, self.active_tab) {
+            (SheetKind::Settings, 1 | 2)
+            | (SheetKind::Devices, _)
+            | (SheetKind::Browser { .. }, _)
+            | (SheetKind::TakeJournal, _)
+            | (SheetKind::FileHub, _) => SheetLayout::SplitPane,
+            (SheetKind::Settings, _)
+            | (SheetKind::SongProperties, _)
+            | (SheetKind::CommandPalette, _)
+            | (SheetKind::Help, _) => SheetLayout::SinglePane,
+        }
+    }
+
+    /// True when this sheet has multiple top-level tabs and should render a tab strip.
+    #[inline]
+    pub fn show_tab_bar(&self) -> bool {
+        self.tabs.len() > 1
+    }
+
+    /// True strictly on the `Browser (gs)` sheet while a [`PreviewSession`] is actively
+    /// auditioning a sample or hot-swapped sub-graph preset.
+    #[inline]
+    pub fn is_live_preview_active(&self, preview: Option<&PreviewSession>) -> bool {
+        matches!(self.kind, SheetKind::Browser { .. })
+            && preview.is_some_and(|session| session.active().is_some())
+    }
+
+    /// Return the currently filtered items for `FilterList` sheets, ranked with Title-priority scoring.
     pub fn filtered_items(&self) -> Vec<&FilterItem> {
         let SheetBody::FilterList {
             query,
@@ -229,9 +331,7 @@ impl SheetSession {
                 if q.is_empty() {
                     return Some((0, idx, item));
                 }
-                let hay =
-                    format!("{} {} {}", item.title, item.subtitle, item.badge).to_ascii_lowercase();
-                fuzzy_score(&q, &hay).map(|s| (s, idx, item))
+                score_filter_item(&q, item).map(|s| (s, idx, item))
             })
             .collect();
         if !q.is_empty() {
@@ -333,7 +433,6 @@ impl SheetSession {
             return SheetStepOutcome::Close;
         }
 
-        // Category tab / scope switching: `H / L` (`Shift+Left / Shift+Right`), or `1..9` when not typing in query.
         let typing_query = matches!(
             &self.body,
             SheetBody::FilterList {
@@ -345,10 +444,18 @@ impl SheetSession {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
+        // Unified `Tab` / `Shift+Tab`, `H / L` (`Shift+Left / Shift+Right`), and `1..N` tab switching
+        // across all multi-tab sheets (`Settings`, `Devices`, `Browser`, `FileHub`, `Help`).
         if !ctrl {
             if self.tabs.len() > 1 {
                 let len = self.tabs.len();
                 match (key.code, shift) {
+                    (KeyCode::Tab, false) if !alt => {
+                        return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
+                    }
+                    (KeyCode::BackTab, _) | (KeyCode::Tab, true) if !alt => {
+                        return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
+                    }
                     (KeyCode::Char('H'), _) | (KeyCode::Left, true) if !typing_query => {
                         return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
                     }
@@ -375,11 +482,13 @@ impl SheetSession {
                     match (key.code, shift) {
                         (KeyCode::Char('H'), _) | (KeyCode::Left, true) if !typing_query => {
                             *active_scope = (*active_scope + slen - 1) % slen;
+                            self.active_tab = *active_scope;
                             *selected = 0;
                             return SheetStepOutcome::Consumed;
                         }
                         (KeyCode::Char('L'), _) | (KeyCode::Right, true) if !typing_query => {
                             *active_scope = (*active_scope + 1) % slen;
+                            self.active_tab = *active_scope;
                             *selected = 0;
                             return SheetStepOutcome::Consumed;
                         }
@@ -387,6 +496,7 @@ impl SheetSession {
                             let idx = (d as usize) - ('1' as usize);
                             if idx < slen {
                                 *active_scope = idx;
+                                self.active_tab = idx;
                                 *selected = 0;
                                 return SheetStepOutcome::Consumed;
                             }
@@ -408,12 +518,24 @@ impl SheetSession {
                 }
                 *focused = (*focused).min(rows.len() - 1);
 
+                let no_ctrl_alt = !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+
                 // Delete focused MIDI binding via `d`, `x`, or `Backspace`.
                 if matches!(rows[*focused].field, FormFieldId::MidiBinding(_))
                     && matches!(key.code, KeyCode::Char('d' | 'x') | KeyCode::Backspace)
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && no_ctrl_alt
+                {
+                    return SheetStepOutcome::DeleteFormRow(rows[*focused].field);
+                }
+
+                // Delete focused multi-row Sample/Preset directory item via `x` or `Backspace`.
+                if matches!(
+                    rows[*focused].field,
+                    FormFieldId::SampleDirItem(_) | FormFieldId::PresetDirItem(_)
+                ) && matches!(key.code, KeyCode::Char('x') | KeyCode::Backspace)
+                    && no_ctrl_alt
                 {
                     return SheetStepOutcome::DeleteFormRow(rows[*focused].field);
                 }
@@ -440,7 +562,7 @@ impl SheetSession {
                     _ => {}
                 }
 
-                // 1-key `SafeTag` chorded row focus!
+                // 1-key `SafeTag` chorded row focus.
                 if let Some(ch) = key.plain_char() {
                     if ch.is_ascii_lowercase() {
                         if let Some(tag) = SafeTag::from_char(ch) {
@@ -528,19 +650,24 @@ impl SheetSession {
             KeyCode::Left if !query_focused => self.step_tabs_or_scope(-1),
             KeyCode::Right if !query_focused => self.step_tabs_or_scope(1),
             KeyCode::Tab => {
-                // Action Palette in Query-Focused mode uses `Tab` / `Shift+Tab` to move row selection
-                // without leaving the query box.
+                // Single-tab sheets (`CommandPalette`, `TakeJournal`, `Help`):
+                // Action Palette in Query-Focused mode moves selection; otherwise cycles scopes.
+                let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                    -1
+                } else {
+                    1
+                };
                 if self.kind == SheetKind::CommandPalette && query_focused {
-                    return self.move_filter_selection(1);
+                    return self.move_filter_selection(delta);
                 }
                 let single_scope = matches!(
                     &self.body,
                     SheetBody::FilterList { scopes, .. } if scopes.len() <= 1
                 );
                 if single_scope && query_focused {
-                    return self.move_filter_selection(1);
+                    return self.move_filter_selection(delta);
                 }
-                self.cycle_scope(1)
+                self.cycle_scope(delta)
             }
             KeyCode::BackTab => {
                 if self.kind == SheetKind::CommandPalette && query_focused {
@@ -564,11 +691,25 @@ impl SheetSession {
                         query.pop();
                         *selected = 0;
                     }
+                } else if self.kind == SheetKind::FileHub
+                    && matches!(
+                        self.active_tab,
+                        catalogs::FILE_HUB_TAB_BROWSE | catalogs::FILE_HUB_TAB_IMPORT
+                    )
+                {
+                    if let Some(parent) = self.browse_dir.parent() {
+                        if parent != self.browse_dir {
+                            return SheetStepOutcome::BrowseDir(parent.to_path_buf());
+                        }
+                    }
                 }
                 SheetStepOutcome::Consumed
             }
             KeyCode::Enter => {
                 if let Some(item) = self.selected_filter_item() {
+                    if let FilterItemPayload::Directory(dir) = &item.payload {
+                        return SheetStepOutcome::BrowseDir(dir.clone());
+                    }
                     return SheetStepOutcome::ActivateItem(item.payload.clone());
                 }
                 SheetStepOutcome::Consumed
@@ -580,6 +721,16 @@ impl SheetSession {
                         'k' => return self.move_filter_selection(-1),
                         'h' => return self.step_tabs_or_scope(-1),
                         'l' => return self.step_tabs_or_scope(1),
+                        '[' => return self.cycle_scope(-1),
+                        ']' => return self.cycle_scope(1),
+                        'F' | 'f' if self.kind == SheetKind::FileHub => {
+                            let prompt = if self.active_tab == catalogs::FILE_HUB_TAB_IMPORT {
+                                FilePromptKind::ImportExternal
+                            } else {
+                                FilePromptKind::OpenProject
+                            };
+                            return SheetStepOutcome::NativeFileDialog(prompt);
+                        }
                         '/' => {
                             if let SheetBody::FilterList { query_focused, .. } = &mut self.body {
                                 *query_focused = true;
@@ -612,6 +763,7 @@ impl SheetSession {
     }
 
     fn cycle_scope(&mut self, delta: isize) -> SheetStepOutcome {
+        let sync_tab = self.tabs.is_empty();
         if let SheetBody::FilterList {
             scopes,
             active_scope,
@@ -622,6 +774,9 @@ impl SheetSession {
             if scopes.len() > 1 {
                 let len = scopes.len() as isize;
                 *active_scope = ((*active_scope as isize) + delta).rem_euclid(len) as usize;
+                if sync_tab {
+                    self.active_tab = *active_scope;
+                }
                 *selected = 0;
             }
         }
@@ -705,20 +860,132 @@ fn activate_form_row(row: &mut FormRow, text_edit: &mut Option<String>) -> Sheet
     }
 }
 
-fn fuzzy_score(needle: &str, haystack: &str) -> Option<i32> {
-    if let Some(pos) = haystack.find(needle) {
-        return Some(200 - (pos as i32).min(100));
+/// Score a [`FilterItem`] against an already lowercased, trimmed `query` with strict
+/// Title-priority tiers:
+/// `exact title > title prefix > title word-boundary > title substring > title multi-token > title subsequence > badge > subtitle > combined`.
+pub fn score_filter_item(query: &str, item: &FilterItem) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
     }
+    let title = item.title.to_ascii_lowercase();
+    let subtitle = item.subtitle.to_ascii_lowercase();
+    let badge = item.badge.to_ascii_lowercase();
+
+    // 1. Title matches (highest priority tier).
+    if title == query {
+        return Some(SCORE_TITLE_EXACT);
+    }
+    if title.starts_with(query) {
+        return Some(SCORE_TITLE_PREFIX - (title.len() as i32).min(MAX_POS_PENALTY));
+    }
+    if let Some(pos) = find_word_boundary_match(&title, query) {
+        return Some(
+            SCORE_TITLE_WORD_BOUNDARY
+                - (pos as i32).min(MAX_POS_PENALTY)
+                - (title.len() as i32).min(MAX_LEN_PENALTY),
+        );
+    }
+    if let Some(pos) = title.find(query) {
+        return Some(
+            SCORE_TITLE_SUBSTRING
+                - (pos as i32).min(MAX_POS_PENALTY)
+                - (title.len() as i32).min(MAX_LEN_PENALTY),
+        );
+    }
+    if query.contains(char::is_whitespace) && all_tokens_match(&title, query) {
+        return Some(SCORE_TITLE_ALL_TOKENS - (title.len() as i32).min(MAX_LEN_PENALTY));
+    }
+    if let Some(sub) = subsequence_score(query, &title) {
+        return Some(SCORE_TITLE_SUBSEQUENCE + sub.clamp(SUBSEQ_BONUS_MIN, SUBSEQ_BONUS_MAX));
+    }
+
+    // 2. Shortcut / badge matches.
+    if !badge.is_empty() {
+        if let Some(pos) = badge.find(query) {
+            return Some(SCORE_BADGE_MATCH - (pos as i32).min(MAX_LEN_PENALTY));
+        }
+    }
+
+    // 3. Subtitle matches.
+    if let Some(pos) = find_word_boundary_match(&subtitle, query) {
+        return Some(SCORE_SUBTITLE_WORD_BOUNDARY - (pos as i32).min(SUBTITLE_POS_PENALTY_MAX));
+    }
+    if let Some(pos) = subtitle.find(query) {
+        return Some(SCORE_SUBTITLE_SUBSTRING - (pos as i32).min(SUBTITLE_POS_PENALTY_MAX));
+    }
+    if let Some(sub) = subsequence_score(query, &subtitle) {
+        return Some(
+            SCORE_SUBTITLE_SUBSEQUENCE + sub.clamp(SUBTITLE_SUBSEQ_MIN, SUBTITLE_SUBSEQ_MAX),
+        );
+    }
+
+    // 4. Combined cross-field fallback for multi-token or split queries.
+    let combined = format!("{title} {subtitle} {badge}");
+    if query.contains(char::is_whitespace) && all_tokens_match(&combined, query) {
+        return Some(SCORE_COMBINED_ALL_TOKENS);
+    }
+    subsequence_score(query, &combined)
+        .map(|sub| SCORE_COMBINED_SUBSEQUENCE + sub.clamp(SUBTITLE_SUBSEQ_MIN, SUBTITLE_SUBSEQ_MAX))
+}
+
+fn is_word_separator(ch: char) -> bool {
+    !ch.is_ascii_alphanumeric()
+}
+
+fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<usize> {
+    let mut offset = 0_usize;
+    while let Some(rel) = haystack[offset..].find(needle) {
+        let pos = offset + rel;
+        let at_boundary = pos == 0
+            || haystack[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(is_word_separator);
+        if at_boundary {
+            return Some(pos);
+        }
+        let step = haystack[pos..].chars().next().map_or(1, char::len_utf8);
+        offset = pos + step;
+    }
+    None
+}
+
+fn all_tokens_match(haystack: &str, query: &str) -> bool {
+    let mut saw_token = false;
+    for token in query.split_whitespace() {
+        saw_token = true;
+        if !haystack.contains(token) {
+            return false;
+        }
+    }
+    saw_token
+}
+
+fn subsequence_score(needle: &str, haystack: &str) -> Option<i32> {
     let mut score = 0_i32;
+    let mut prev_matched = false;
+    let mut prev_sep = true;
     let mut h_chars = haystack.chars();
     for nc in needle.chars() {
         loop {
             match h_chars.next() {
                 Some(hc) if hc == nc => {
-                    score += 5;
+                    score += 8;
+                    if prev_matched {
+                        score += 6;
+                    }
+                    if prev_sep {
+                        score += 10;
+                    }
+                    prev_matched = true;
+                    prev_sep = is_word_separator(hc);
                     break;
                 }
-                Some(_) => score -= 1,
+                Some(hc) => {
+                    score -= 1;
+                    prev_matched = false;
+                    prev_sep = is_word_separator(hc);
+                }
                 None => return None,
             }
         }

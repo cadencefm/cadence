@@ -1,9 +1,9 @@
 //! Pure in-memory [`HostIo`] implementation (`MemoryHostIo`) for hermetic tests.
 
 use super::{
-    discover_takes_via_io, preset_search_roots, scan_preset_dir, AssetRootKind, GraphBundleReport,
-    HostIo, SampleCatalogEntry, SubgraphPresetEntry, TakeCatalogEntry, BUNDLE_EXTENSION,
-    BUNDLE_PROJECT_FILE,
+    discover_takes_via_io, merge_factory_subgraph_presets, preset_search_roots, scan_preset_dir,
+    AssetRootKind, GraphBundleReport, HostIo, SampleCatalogEntry, SubgraphPresetEntry,
+    TakeCatalogEntry, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE,
 };
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::config::UserConfig;
@@ -354,6 +354,7 @@ impl HostIo for MemoryHostIo {
         for (root_kind, dir) in preset_search_roots(extra_dirs, project_path, config, false) {
             scan_preset_dir(self, &dir, root_kind, &mut visited_dirs, &mut out);
         }
+        merge_factory_subgraph_presets(&mut out);
         out
     }
     fn discover_takes(&self, project_path: Option<&Path>) -> Vec<TakeCatalogEntry> {

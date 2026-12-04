@@ -2,10 +2,14 @@
 //! and Dual-Pane `SheetView` + `SheetPreviewView`.
 
 use super::*;
+use crate::action::Action;
+use crate::host_io::TakeCatalogEntry;
 use crate::leaf::{LeafController, LeafMode};
 use crate::radial::{read_sculpt_norm, PetalRole};
 use crate::score_walk::resolve_live_param_norm;
-use crate::sheet::{FilterItemPayload, FormControl, SheetBody, SheetKind, SheetSession};
+use crate::sheet::{
+    catalogs, pluralize, FilterItemPayload, FormControl, SheetBody, SheetKind, SheetSession,
+};
 use crate::App;
 use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{
@@ -690,16 +694,20 @@ pub(super) fn build_sheet(
     sheet: &SheetSession,
     telemetry: &AudioTelemetry,
 ) -> SheetView {
-    let tabs = sheet
-        .tabs
-        .iter()
-        .enumerate()
-        .map(|(index, label)| SheetTabView {
-            index,
-            label: label.clone(),
-            active: index == sheet.active_tab,
-        })
-        .collect();
+    let tabs = if sheet.show_tab_bar() {
+        sheet
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, label)| SheetTabView {
+                index,
+                label: label.clone(),
+                active: index == sheet.active_tab,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let body = match &sheet.body {
         SheetBody::TaggedForm {
@@ -870,101 +878,144 @@ fn build_sheet_preview(
                 if dirs.is_empty() {
                     "Defaults only".to_string()
                 } else {
-                    dirs.join(", ")
+                    format!(
+                        "{} ({})",
+                        pluralize(dirs.len(), "dir", "dirs"),
+                        dirs.join(", ")
+                    )
                 }
             };
+            let root_note = cadence_core::music::note_name(app.config.default_root_midi);
             SheetPreviewView::ThemePreview(ThemePreviewCard {
                 theme: app.config.theme,
                 show_cpu: app.config.show_top_bar_cpu,
                 top_bar_meter: app.config.top_bar_meter,
                 top_bar_meter_label: app.config.top_bar_meter.label().to_string(),
                 default_bpm: app.config.default_bpm,
-                default_scale: app.config.default_scale.clone(),
+                default_scale: format!(
+                    "{root_note} ({}) {}",
+                    app.config.default_root_midi, app.config.default_scale
+                ),
                 sample_dirs_label: fmt_dirs(&app.config.sample_dirs),
                 preset_dirs_label: fmt_dirs(&app.config.preset_dirs),
             })
         }
-        (SheetKind::Browser { .. }, _) => match sheet.selected_filter_item().map(|i| &i.payload) {
-            Some(FilterItemPayload::SamplePath { label, path }) => {
-                if let Ok(sample) = app.host_io.load_sample_file(path, Some(label.clone())) {
-                    SheetPreviewView::Waveform(SamplePreviewCard {
-                        name: sample.name.clone(),
-                        peaks: sample.peaks.to_vec(),
-                        sample_rate: sample.sample_rate,
-                        channels: sample.channels,
-                        frames: sample.frames,
-                        root_midi: sample.meta.root_midi,
-                        root_note_name: cadence_core::music::note_name(sample.meta.root_midi),
-                        loop_mode: sample.meta.loop_mode,
-                        slice_count: sample.meta.slices.len(),
-                        auto_audition: sheet.auto_audition,
-                    })
-                } else {
-                    SheetPreviewView::Waveform(SamplePreviewCard {
-                        name: label.clone(),
-                        peaks: Vec::new(),
-                        sample_rate: 48_000,
-                        channels: 2,
-                        frames: 0,
-                        root_midi: 60,
-                        root_note_name: cadence_core::music::note_name(60),
-                        loop_mode: SampleLoopMode::Off,
-                        slice_count: 0,
-                        auto_audition: sheet.auto_audition,
-                    })
-                }
-            }
-            Some(FilterItemPayload::SubgraphPreset(preset)) => {
-                let mut pins = Vec::new();
-                for g in preset.graph.groups().values() {
-                    for (tag, lbl, _, _) in &g.macro_pins {
-                        pins.push((*tag, lbl.clone()));
+        (SheetKind::SongProperties, _) => {
+            let project = app.doc.project();
+            let section_count = project
+                .graph
+                .nodes()
+                .values()
+                .filter(|n| matches!(n.body, NodeBody::Section(_)))
+                .count();
+            let macro_count = project
+                .graph
+                .nodes()
+                .values()
+                .filter(|n| matches!(n.body, NodeBody::Macro(_)))
+                .count();
+            let root_midi = project.meta.scale.root_midi;
+            let root_name = cadence_core::music::note_name(root_midi);
+            SheetPreviewView::HelpDoc(HelpDocCard {
+                chord: "gP".into(),
+                scope: "Song Properties".into(),
+                summary: format!(
+                    "{} · {:.1} BPM · {} · {root_name} ({root_midi}) {} · Swing {}% · End {} · {}, {}, {}",
+                    project.meta.title,
+                    project.meta.bpm,
+                    project.meta.time_signature.label(),
+                    project.meta.scale.label(),
+                    (project.meta.swing * 100.0).round() as u32,
+                    project.meta.end_rule.label(),
+                    pluralize(section_count, "section", "sections"),
+                    pluralize(project.graph.nodes().len(), "node", "nodes"),
+                    pluralize(macro_count, "macro", "macros"),
+                ),
+            })
+        }
+        (SheetKind::Browser { .. }, _) => {
+            let live_preview = sheet.is_live_preview_active(app.preview.as_ref());
+            match sheet.selected_filter_item().map(|i| &i.payload) {
+                Some(FilterItemPayload::SamplePath { label, path }) => {
+                    if let Ok(sample) = app.host_io.load_sample_file(path, Some(label.clone())) {
+                        let name = if live_preview {
+                            format!("LIVE PREVIEW · {}", sample.name)
+                        } else {
+                            sample.name.clone()
+                        };
+                        SheetPreviewView::Waveform(SamplePreviewCard {
+                            name,
+                            peaks: sample.peaks.to_vec(),
+                            sample_rate: sample.sample_rate,
+                            channels: sample.channels,
+                            frames: sample.frames,
+                            root_midi: sample.meta.root_midi,
+                            root_note_name: cadence_core::music::note_name(sample.meta.root_midi),
+                            loop_mode: sample.meta.loop_mode,
+                            slice_count: sample.meta.slices.len(),
+                            auto_audition: sheet.auto_audition,
+                        })
+                    } else {
+                        let name = if live_preview {
+                            format!("LIVE PREVIEW · {label}")
+                        } else {
+                            label.clone()
+                        };
+                        SheetPreviewView::Waveform(SamplePreviewCard {
+                            name,
+                            peaks: Vec::new(),
+                            sample_rate: 48_000,
+                            channels: 2,
+                            frames: 0,
+                            root_midi: 60,
+                            root_note_name: cadence_core::music::note_name(60),
+                            loop_mode: SampleLoopMode::Off,
+                            slice_count: 0,
+                            auto_audition: sheet.auto_audition,
+                        })
                     }
                 }
-                SheetPreviewView::SubgraphCard(SubgraphPreviewCard {
-                    name: preset.name.clone(),
-                    category: preset.category.clone().unwrap_or_else(|| "Subgraph".into()),
-                    node_labels: preset
-                        .graph
-                        .nodes()
-                        .values()
-                        .map(|n| format!("{} ({})", n.name, n.body.kind_label()))
-                        .collect(),
-                    wire_count: preset.graph.wires().len(),
-                    group_count: preset.graph.groups().len(),
-                    macro_pins: pins,
-                })
+                Some(FilterItemPayload::SubgraphPreset(preset)) => {
+                    let mut pins = Vec::new();
+                    for g in preset.graph.groups().values() {
+                        for (tag, lbl, _, _) in &g.macro_pins {
+                            pins.push((*tag, lbl.clone()));
+                        }
+                    }
+                    let base_cat = preset.category.clone().unwrap_or_else(|| "Subgraph".into());
+                    let category = if live_preview {
+                        format!("LIVE PREVIEW · {base_cat}")
+                    } else {
+                        base_cat
+                    };
+                    SheetPreviewView::SubgraphCard(SubgraphPreviewCard {
+                        name: preset.name.clone(),
+                        category,
+                        node_labels: preset
+                            .graph
+                            .nodes()
+                            .values()
+                            .map(|n| format!("{} ({})", n.name, n.body.kind_label()))
+                            .collect(),
+                        wire_count: preset.graph.wires().len(),
+                        group_count: preset.graph.groups().len(),
+                        macro_pins: pins,
+                    })
+                }
+                _ => SheetPreviewView::HelpDoc(HelpDocCard {
+                    chord: "gs / eb".into(),
+                    scope: if live_preview {
+                        "LIVE PREVIEW · Browser".into()
+                    } else {
+                        "Browser".into()
+                    },
+                    summary: "Type / to filter samples or sub-graph presets; Tab switches tabs, [ ] switches roots.".into(),
+                }),
             }
-            _ => SheetPreviewView::HelpDoc(HelpDocCard {
-                chord: "gs / eb".into(),
-                scope: "Browser".into(),
-                summary: "Type to filter samples or sub-graph presets; Tab switches roots.".into(),
-            }),
-        },
+        }
         (SheetKind::TakeJournal, _) => match sheet.selected_filter_item().map(|i| &i.payload) {
             Some(FilterItemPayload::TakeEntry(entry)) => {
-                let bpm = f32::from(entry.bpm_tenths as u16) / 10.0;
-                let size_label = if entry.file_bytes >= 1024 * 1024 {
-                    format!("{:.2} MiB", entry.file_bytes as f64 / (1024.0 * 1024.0))
-                } else if entry.file_bytes >= 1024 {
-                    format!("{:.1} KiB", entry.file_bytes as f64 / 1024.0)
-                } else {
-                    format!("{} B", entry.file_bytes)
-                };
-                SheetPreviewView::TakeJournal(TakeJournalCard {
-                    name: entry.name.clone(),
-                    title: entry.title.clone(),
-                    path: entry.path.to_string_lossy().into_owned(),
-                    event_count: entry.event_count,
-                    start_step: entry.start_step,
-                    end_step: entry.end_step,
-                    duration_steps: entry.duration_steps,
-                    bars: entry.bars,
-                    bpm_label: format!("{bpm:.1} BPM"),
-                    size_label,
-                    event_highlights: entry.event_highlights.clone(),
-                    empty_state: false,
-                })
+                SheetPreviewView::TakeJournal(build_take_journal_card(entry))
             }
             _ => SheetPreviewView::TakeJournal(TakeJournalCard {
                 name: "No Takes Recorded".into(),
@@ -981,7 +1032,8 @@ fn build_sheet_preview(
                 empty_state: true,
             }),
         },
-        (SheetKind::FileHub | SheetKind::CommandPalette | SheetKind::Help, _) => {
+        (SheetKind::FileHub, _) => build_file_hub_preview(app, sheet),
+        (SheetKind::CommandPalette | SheetKind::Help, _) => {
             if let Some(FilterItemPayload::HelpEntry {
                 chord,
                 scope,
@@ -1005,5 +1057,149 @@ fn build_sheet_preview(
                 })
             }
         }
+    }
+}
+
+fn build_take_journal_card(entry: &TakeCatalogEntry) -> TakeJournalCard {
+    let bpm = f32::from(entry.bpm_tenths as u16) / 10.0;
+    TakeJournalCard {
+        name: entry.name.clone(),
+        title: entry.title.clone(),
+        path: entry.path.to_string_lossy().into_owned(),
+        event_count: entry.event_count,
+        start_step: entry.start_step,
+        end_step: entry.end_step,
+        duration_steps: entry.duration_steps,
+        bars: entry.bars,
+        bpm_label: format!("{bpm:.1} BPM"),
+        size_label: catalogs::format_byte_size(entry.file_bytes),
+        event_highlights: entry.event_highlights.clone(),
+        empty_state: false,
+    }
+}
+
+fn build_file_hub_preview(app: &App, sheet: &SheetSession) -> SheetPreviewView {
+    let io = app.host_io.as_ref();
+    match sheet.selected_filter_item() {
+        Some(item) => match &item.payload {
+            FilterItemPayload::TakeEntry(entry) => {
+                SheetPreviewView::TakeJournal(build_take_journal_card(entry))
+            }
+            FilterItemPayload::Directory(dir) => {
+                let summary = match io.read_dir(dir) {
+                    Ok(entries) => {
+                        let mut folders = 0_usize;
+                        let mut projects = 0_usize;
+                        let mut external = 0_usize;
+                        for entry in &entries {
+                            if entry.file_name.starts_with('.') {
+                                continue;
+                            }
+                            if entry.is_dir {
+                                if catalogs::is_bundle_dir_path(&entry.path) {
+                                    projects += 1;
+                                } else {
+                                    folders += 1;
+                                }
+                            } else if entry.is_file {
+                                if catalogs::is_workspace_project_entry(entry) {
+                                    projects += 1;
+                                } else if catalogs::is_external_song_file(&entry.path) {
+                                    external += 1;
+                                }
+                            }
+                        }
+                        format!(
+                            "{} · {} · {} — Enter opens folder, Backspace goes up, [F] System Dialog",
+                            pluralize(folders, "folder", "folders"),
+                            pluralize(projects, "project", "projects"),
+                            pluralize(external, "external song", "external songs"),
+                        )
+                    }
+                    Err(_) => {
+                        "Directory metadata unavailable — press Enter to open or Backspace to ascend."
+                            .into()
+                    }
+                };
+                SheetPreviewView::HelpDoc(HelpDocCard {
+                    chord: item.badge.clone(),
+                    scope: dir.display().to_string(),
+                    summary,
+                })
+            }
+            FilterItemPayload::FileAction(Action::Load { path }) => {
+                let summary = if catalogs::is_bundle_dir_path(path) || io.is_dir(path) {
+                    let proj_json = path.join(crate::host_io::BUNDLE_PROJECT_FILE);
+                    let size = io
+                        .file_len(&proj_json)
+                        .map(catalogs::format_byte_size)
+                        .unwrap_or_else(|_| "bundle".into());
+                    let sample_count = io
+                        .read_dir(&path.join("samples"))
+                        .map(|list| list.iter().filter(|e| e.is_file).count())
+                        .unwrap_or(0);
+                    format!(
+                        "Portable .cadpkg bundle · {size} · {} — Enter loads bundle",
+                        pluralize(sample_count, "bundled sample", "bundled samples")
+                    )
+                } else {
+                    let size = io
+                        .file_len(path)
+                        .map(catalogs::format_byte_size)
+                        .unwrap_or_else(|_| "project file".into());
+                    format!("Cadence project · {size} — Enter opens project")
+                };
+                SheetPreviewView::HelpDoc(HelpDocCard {
+                    chord: item.badge.clone(),
+                    scope: path.display().to_string(),
+                    summary,
+                })
+            }
+            FilterItemPayload::FileAction(Action::ImportExternal { path }) => {
+                let size = io
+                    .file_len(path)
+                    .map(catalogs::format_byte_size)
+                    .unwrap_or_else(|_| "external file".into());
+                SheetPreviewView::HelpDoc(HelpDocCard {
+                    chord: item.badge.clone(),
+                    scope: path.display().to_string(),
+                    summary: format!(
+                        "External song file · {size} — Enter imports into a fresh project; [F] opens System Dialog"
+                    ),
+                })
+            }
+            _ => {
+                let project = app.doc.project();
+                let dir_note = if sheet.browse_dir.as_os_str().is_empty() {
+                    String::new()
+                } else {
+                    format!(" · Folder: {}", sheet.browse_dir.display())
+                };
+                SheetPreviewView::HelpDoc(HelpDocCard {
+                    chord: item.badge.clone(),
+                    scope: sheet
+                        .tabs
+                        .get(sheet.active_tab)
+                        .cloned()
+                        .unwrap_or_else(|| sheet.title.clone()),
+                    summary: format!(
+                        "{} — {} (Active: {}, {}){dir_note}",
+                        item.title,
+                        item.subtitle,
+                        project.meta.title,
+                        pluralize(project.graph.nodes().len(), "node", "nodes"),
+                    ),
+                })
+            }
+        },
+        None => SheetPreviewView::HelpDoc(HelpDocCard {
+            chord: "go".into(),
+            scope: if sheet.browse_dir.as_os_str().is_empty() {
+                "File Hub".into()
+            } else {
+                sheet.browse_dir.display().to_string()
+            },
+            summary: "No matching files in this view — Tab switches tabs, Backspace ascends parent, [F] opens System Dialog.".into(),
+        }),
     }
 }
