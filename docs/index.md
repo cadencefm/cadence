@@ -1,10 +1,10 @@
 # Cadence
 
-**A keyboard-driven musical studio in one native binary — where synths, drum kits, studio effects, audio recording, and stage performance share one linked musical graph.**
+**A GPU-accelerated, keyboard-first musical studio in one native binary — where nonlinear song roadmaps, rational `960 PPQ` patterns, modular synths, drum kits, studio effects, audio recording, and stage performance live inside one linked musical graph.**
 
-Built on a native `wgpu` GPU canvas (`Metal` / `Vulkan` / `DX12`) and a zero-allocation 32-bit float audio engine, Cadence keeps musical relationships connected instead of flattening them into copy-paste clips. Edit one chord in a progression and your pads, stabs, arpeggios, and bassline follow in lockstep while you ride macros, shape effects, and launch lane overrides on bar boundaries.
+Built on a textureless `wgpu` + `Slug` GPU canvas (`Metal` / `Vulkan` / `DX12` / `WebGPU`) and a zero-allocation 32-bit float audio engine, Cadence keeps musical relationships connected instead of flattening them into copy-paste clips. Edit one shared chord progression or motif and your transforms, voices, filters, and nonlinear section passes follow in lockstep while you roam the Causal Starfield, dive into full-stage graphic Lenses, and sculpt live with keyboard, mouse, trackpad, or hardware MIDI.
 
-![Afterglow in Cadence Arrange, Bank, and 32-bit float Output](screenshots/01-arrange.png)
+![Cadence GPU studio workspace](screenshots/01-arrange.png)
 
 ---
 
@@ -16,47 +16,39 @@ Requires a current stable Rust toolchain. macOS uses `Metal` + `CoreAudio` + `Co
 git clone https://github.com/cadencefm/cadence.git
 cd cadence
 
-# Flagship 64-bar melodic EDM showcase ("Afterglow")
-cargo run --release -- --project examples/demo/project.json
+# Launch the built-in canonical open-graph demo project
+cargo run --release
 
-# 32-bar arrangement-space showcase ("Shared Ground")
-cargo run --release -- --project examples/shared-ground/project.json
-
-# 32-bar harmonic minor groove showcase ("Midnight Pulse")
-cargo run --release -- --project examples/midnight-pulse/project.json
-
-# 48-bar Acid Electro & hardware groovebox showcase ("Iron Circuit")
-cargo run --release -- --project examples/iron-circuit/project.json
-
-# 32-bar generative ambient / IDM showcase ("Glass Cathedral")
-cargo run --release -- --project examples/glass-cathedral/project.json
-
-# Keyboard performance set & replayable take ("Fivefold Live")
-cargo run --release -- --project examples/fivefold-live/project.json
-
-# Start from a blank canvas
+# Start from an empty Unified Musical Graph workspace
 cargo run --release -- --empty
+
+# Open a saved project (.cadence.json) or portable bundle (.cadpkg)
+cargo run --release -- path/to/project.cadence.json
+
+# Run with a local --ctl remote-control socket for live CLI or MCP inspection
+cargo run --release -- --ctl
 ```
 
 ---
 
 ## Core Capabilities
 
-- **Declarative Modal Keyboard Grammar:** Conflict-checked modal bindings where `NORMAL` is 100% mutation-safe (`h/j/k/l`, `H/L` tabs/chips/sections, `{`/`}` bars, `w`/`b` groups/events), `e` … `Esc` enters `EDIT` mode (home-row `h/l` fine / `H/L` coarse sculpting, `j/k` rows or pitch/value/lane, `J/K` reorder/octave, `Backspace` reset, across decks and `Settings`/`SongProperties`/`Export` modals), `&` or `gl` opens Links, `i` enters Step Insert, `Enter` enters exact values, `Alt` is 100% dedicated to live performance (`Alt+1..0`, `Alt+q..p`, `Alt+m/s/x/c`, `Alt+Enter`), `:` / `Ctrl+Shift+p` opens the Fuzzy Action Palette, and `?` opens searchable in-app Help.
-- **Unified Eurorack Modular Rack:** Every instrument is a patchable `Rack` (`Panel | Patchbay | Zones`) built from 11 orthogonal modules (`Vco`, `Sampler`, `Noise`, `Env`, `Lfo`, `Filter`, `Vca`/RingMod, `Drive`, `LoFi`, `Resonator`, `Out`) with bipolar attenuverter cables and sample-accurate `z-1` feedback — backed by an external MIT-licensed preset and drum kit library (`TR-808`, `TR-909`, `EDM Kit`, synthesized kits, drums, and synths).
-- **Arrangement Space, Retained Node Algebra & Mixed Meters:** Addressable `Node`s (5 source kinds, live `Variation`s, and 18 composable `TransformOp` transforms with inline unnamed chains), layered sheets (`Song → Section → Instance → Live`), interactive sub-step editing in Pattern `Mode::Edit` (`O`, `s`, `(`/`)`, `n`/`N`, `v`/`V`, `offset ∈ [0.0, 1.0)`), and song/per-section `Time Signature` (`gP`) with `BarMap` proportional bar rulers and compound `/8` beat grouping.
-- **32-Bit Float Mixer, Signal & Composition Graphs & 8 Studio Effects:** Native `Eq`, rhythmic `Filter` (with extensible groove banks and `FilterPatch.env_node_id` node binding), `Compressor`, lookahead PDC `Limiter`, 3-mode `Drive`, `Chorus`, dual-mode `Delay`, and `Reverb`, nested `Group → Group` buses, automated sends, lane-triggered sidechain ducks, `+6 dB` fader headroom, and interactive Signal (`gG`) & Composition (`gG` → `v`) graphs.
-- **Live Performance, 24-Bit Recording, Sample Slicer & MIDI:** Launch lane overrides from the Bank Launchpad (`BankMode::Launch`), perform in Jam Mode (`gj`), stage multi-gesture drops (`S`), arm crash-safe performance Takes (`tr`), record 24-bit WAV audio straight into project Samplers (`ta`), apply undoable offline WAV edits (`E` in Sample deck), and map hardware MIDI controllers via 1-key Learn (`M`) with bi-directional feedback.
-- **Scriptable & Agent-Ready:** Clean human-readable `version = 2` JSON projects, external presets, and JSONL takes, deterministic WAV + parallel stem export (`--render`, `--stems`, `--render-kit`), clean-room ReBirth `.rbs` import (`--import`), a local `--ctl` Unix socket (`cadence ctl`), and a built-in stdio JSON-RPC 2.0 MCP server (`cadence mcp`).
+- **Stationary Derived Causal Starfield & Strictly Orthogonal `Map | Lens` Modes:** World-space topology is derived deterministically from causal signal rank (North Horizon nonlinear `Score` roadmap + 7 West → East causal ranks from `Material` to `Master`), separating stationary Cursor roaming (`focus_id`, `0.0 px` camera motion on `hjkl`) from the Living Hero (`center_id`), continuous zoom (`0` Fit, `1` `1.00×`, `-`/`=`, cursor-anchored wheel) and pan, `lens_stack` exact zoom/pan restore (`Backspace` / Mouse Back), a Slim Floating Unrolled Arrangement Ribbon (`g r`) with `2 px` rig density slivers, and 4 Tucked/Auto-Ghosting Corner Moons (`Alt+1..4` / `Tab`, featuring TR Neo-Riemannian `P`/`L`/`R` Tonnetz flips and BL downstream voice Auto-Follow).
+- **Full-Stage Option A Graphic Lenses, Composable Radials & First-Class Mouse/Trackpad UX:** Every `NodeBody` kind opens a dedicated full-stage graphic Lens (`Conductor Orbit`, `960 PPQ Phrase Bloom`, `Waveform & Slice`, `2D Bode & Spectrum`, `Breakpoint & ADSR`, `Oscilloscope & Unison`, `1:1 Transfer Curve`, `Space/Tap/Modal Field`, `Polyrhythm & Zone Matrix`, `Transform Diff`, `Soundstage Console`, `Macro Topology`) with strict input isolation. Composable `4–8` petal `{h,j,k,l}`-free sub-ring radials decouple `e` Sculpt from `x` Node Ops (`xx` Dissolve, `xd` Delete, `xr` Rename), paired with right-hold marking-menu flicks, pointer-locked drag scrubbing, Bezier wire hit-testing, and magnetic drag-to-patch.
+- **Unified Musical Graph, Rational `960 PPQ` Patterns & Nonlinear Score:** One typed `ProjectGraph` (`version = 1`) unifies `Section`s (`Δ` inheritance, `Capo`, `Segno`/`Coda`/`Fine`/`D.S.`/`D.C.`/`Volta`/`LoopBack`, and 7-variant `SectionDelta` resolved via `resolve_section_orchestration`), meter-derived `960 PPQ` polyphonic `Notes` (exact `/2`/`/3`/`/4`/`/5` tuplets, ties, chords up to 8 tones), `Euclidean`, `Curve`, multi-target `Macro`s, `Split` key/velocity/choke demuxers, 16 `Transform` operators, transparent `Visual`/`Poly` `Group`s, and `SmartWire`s.
+- **Pure Composable DSP & Lock-Free 32-Bit Float Audio Engine:** 11 modular voice modules, 8 native zero-alloc studio effects (`Eq`, `Filter`, `Compressor`, lookahead PDC `Limiter`, 2×-oversampled `Drive`, `Chorus`, `Delay`, Hadamard FDN `Reverb`), nested `Group → Group` buses with `+6 dB` headroom, honest continuous real-time metering while stopped (true tail decay down to `-inf dBFS` and latched `!CLIP` cleared via `Action::ClearClips`), non-destructive startup PCM sample hydration, 24-bit WAV recording, hardware MIDI Learn, and unified post-mute Cue/Preview audition.
+- **Textureless Slug GPU Renderer & Keyboard-Native Sheets:** Analytic `skrifa` + `slug.wgsl` quadratic-Bézier vector text (`DrawCmd::Glyphs`) and `IconId` micro-icons render in single-pass painter's order alongside SDF quads, curves, and a co-emitted `HitMap` across `CadenceDark`, `MidnightNeon`, and `StudioLight` themes. Zero-jitter fixed-width top chrome, the `;` Jam HUD (`Poly`, `Split` drum kits, DSP chains), Earned-Split Sheets (`Settings`, `Song Properties`, `Action Palette`, `Help`, `Browser` with `PreviewSession`, `Audio & MIDI Devices`, `Take Journal`), and the 5-tab keyboard-native `FileHub (go)` keep every workflow fast and consistent.
+- **Scriptable & Agent-Ready:** Strict `version = 1` JSON projects, portable `.cadpkg` bundles, crash-safe `.take.jsonl` performance journals, `SubgraphPreset`s, `--check`, `--script` / `--stdio` / `--key-script`, deterministic WAV + parallel stem export, a local `--ctl` Unix socket (`cadence ctl`), and a built-in stdio JSON-RPC 2.0 MCP server (`cadence mcp`) with full `Map | Lens` and `PointerEvent` parity.
 
 ---
 
 ## Explore the Documentation
 
 - **[User Guide](guide/README.md)** — Guided walkthrough from your first 10 minutes through sound design, mixing, hardware MIDI, audio recording, performance takes, and CLI scripting.
-- **[Unified Graph Model Spec](spec/graph-model.md)** — `ProjectGraph` nodes, `SmartWire`s, multi-target `Macro`s, transparent `Group` scopes (`Poly`, `Kit`, `Visual`), `ParamSpec` SPOT, and execution lowering.
-- **[Workspace & Interaction Spec](spec/workspace-and-interaction.md)** — Compass Cluster workspace, derived Score Ribbon, `{h, j, k, l}`-free Radial Chords, Jam HUD, adaptive Leaf Drawers, and dual-pane `Sheet` modals.
-- **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure `cadence-core::dsp` signal math, `ModularVoice` runtime, 64-frame sub-block mixer, PDC, and real-time audio invariants.
-- **[Protocols & Persistence Spec](spec/protocols.md)** — Schema v2 & `--check` report, `--script` / `--stdio` JSONL actions, `--ctl` remote-control Unix socket, `cadence mcp` stdio server, and audio/preset/bundle formats.
+- **[Unified Graph Model Spec](spec/graph-model.md)** — `ProjectGraph` nodes, `SmartWire`s, rational `960 PPQ` patterns, nonlinear `Score` transitions & `SectionDelta`, Neo-Riemannian `P`/`L`/`R` helpers, transparent `Group` scopes (`Visual`, `Poly`), `ParamSpec` SPOT, and execution lowering.
+- **[Workspace & Interaction Spec](spec/workspace-and-interaction.md)** — Derived 4-Quadrant Causal Starfield, two-stage `focus_id` vs. `center_id`, orthogonal `Map | Lens` modes & `lens_stack`, Floating Arrangement Ribbon, 4 Corner Moons, Full-Stage Option A Graphic Lenses, composable sub-ring radials, first-class mouse/trackpad UX, Earned-Split Sheets, and 5-tab `FileHub`.
+- **[Slug GPU Renderer Spec](spec/slug-gpu-renderer.md)** — Textureless `skrifa` + `slug.wgsl` analytic vector text (`DrawCmd::Glyphs`), `IconId` micro-icons, `UiMetrics` + `FontTokens`, Lengyel weighted-average coverage, luminance-adaptive stem gamma, single-pass painter's order, and co-emitted `HitMap`.
+- **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure `cadence-core::dsp` signal math, `ModularVoice` runtime, 64-frame sub-block mixer, PDC, honest continuous stop metering, non-destructive startup PCM hydration, and real-time audio invariants.
+- **[Protocols & Persistence Spec](spec/protocols.md)** — Schema `version = 1` & `--check` report, `--script` / `--stdio` JSONL actions, typed `PointerEvent` & `Map | Lens` inspection parity, `--ctl` remote-control Unix socket, `cadence mcp` stdio server, `HostIo::read_dir`, and bundle/take/preset formats.
 - **[Design Decisions](design-decisions.md)** & **[Verification & Testing](verification.md)** — Architectural rationale and automated verification pyramid.
-- **[Source Code on GitHub](https://github.com/cadencefm/cadence)** — MIT-licensed 6-crate Rust workspace.
+- **[Source Code on GitHub](https://github.com/cadencefm/cadence)** — MIT-licensed modular Rust workspace.

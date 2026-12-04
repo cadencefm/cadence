@@ -18,6 +18,7 @@
 
 - [Unified Graph Model](spec/graph-model.md)
 - [Workspace & Interaction](spec/workspace-and-interaction.md)
+- [Slug GPU Renderer](spec/slug-gpu-renderer.md)
 - [DSP & Audio Engine](spec/dsp-and-audio-engine.md)
 - [Protocols & Persistence](spec/protocols.md)
 
