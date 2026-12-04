@@ -17,8 +17,34 @@ pub struct Color {
 }
 
 impl Color {
+    pub const TRANSPARENT: Self = Self {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0.0,
+    };
+
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 1.0 }
+    }
+
+    /// Relative perceptual luma in `0.0..=1.0` (used to distinguish dark vs light themes).
+    #[inline]
+    pub fn luma(self) -> f32 {
+        (0.2126 * f32::from(self.r) + 0.7152 * f32::from(self.g) + 0.0722 * f32::from(self.b))
+            / 255.0
+    }
+
+    /// Gently brighten an RGB color toward white by `amount` (`0.0..=1.0`), preserving alpha.
+    #[inline]
+    pub fn brighten(self, amount: f32) -> Self {
+        let t = amount.clamp(0.0, 1.0);
+        Self {
+            r: (f32::from(self.r) + (255.0 - f32::from(self.r)) * t).round() as u8,
+            g: (f32::from(self.g) + (255.0 - f32::from(self.g)) * t).round() as u8,
+            b: (f32::from(self.b) + (255.0 - f32::from(self.b)) * t).round() as u8,
+            a: self.a,
+        }
     }
 
     pub const fn hex(rgb: u32) -> Self {
@@ -232,6 +258,27 @@ pub struct StarfieldTokens {
     pub tonnetz_edge: Color,
     /// Active consonant triad highlight inside the TR Harmony & Groove Corner Moon.
     pub tonnetz_active: Color,
+    /// Deep obsidian night sky backdrop behind the Starfield constellation.
+    pub sky_void: Color,
+    /// Obsidian-glass fill for resting Starfield sibling cards.
+    pub card_fill: Color,
+    /// Commanding obsidian-glass fill for the active Living Hero faceplate.
+    pub hero_fill: Color,
+    /// Recessed plot background inside the Living Hero's embedded graphic viewport.
+    pub hero_plot_bg: Color,
+    /// Floating action tag capsule fill (`↵ Lens · e Sculpt`) above the focused card.
+    pub action_tag_fill: Color,
+    /// Circular orbital Corner Moon medallion fill.
+    pub moon_fill: Color,
+    /// Delicate dashed crescent tether linking circular Corner Moons along a corner arc.
+    pub moon_tether: Color,
+    /// Refined full-stage Option A Lens obsidian-glass top/bottom fills.
+    pub lens_stage_top: Color,
+    pub lens_stage_bottom: Color,
+    /// Delicate translucent loop region wash (`~0.08` alpha) in Waveform & Slice Lens.
+    pub lens_loop_wash: Color,
+    /// Soft vertical modulation sweep band inside 2D Bode & Spectrum Lens.
+    pub lens_mod_band: Color,
 }
 
 #[derive(Clone, Debug)]
@@ -328,22 +375,33 @@ impl Theme {
                 hold_tick: Color::hex(0xE2EAF2),
             },
             starfield: StarfieldTokens {
-                backdrop_dot: Color::hex(0x28364A).with_alpha(0.55),
+                backdrop_dot: Color::hex(0x283A54).with_alpha(0.36),
                 rank_guide_bg: Color::hex(0x111824).with_alpha(0.36),
-                rank_header_text: Color::hex(0x6D7E94).with_alpha(0.82),
-                score_horizon_bg: Color::hex(0x16141F).with_alpha(0.46),
+                rank_header_text: Color::hex(0x6D7E94).with_alpha(0.72),
+                score_horizon_bg: Color::hex(0x16141F).with_alpha(0.30),
                 hero_halo: Color::hex(0x68DBCD).with_alpha(0.18),
-                wire_dim: Color::hex(0x3B4C66).with_alpha(0.75),
-                port_fill: Color::hex(0x0D131F),
+                wire_dim: Color::hex(0x47628A).with_alpha(0.55),
+                port_fill: Color::hex(0x060910),
                 port_ring: Color::hex(0x4F6380),
                 no_sample_pill: Color::hex(0xF5A642),
-                glass_fill_top: Color::hex(0x151E2E).with_alpha(0.92),
-                glass_fill_bottom: Color::hex(0x0E1522).with_alpha(0.94),
-                glass_border: Color::hex(0x314158).with_alpha(0.90),
-                glass_highlight: Color::hex(0x7A96BD).with_alpha(0.24),
-                lens_scrim: Color::hex(0x050810).with_alpha(0.68),
-                tonnetz_edge: Color::hex(0x334560).with_alpha(0.80),
-                tonnetz_active: Color::hex(0x68DBCD),
+                glass_fill_top: Color::hex(0x0D1526).with_alpha(0.90),
+                glass_fill_bottom: Color::hex(0x090F1D).with_alpha(0.92),
+                glass_border: Color::hex(0x486898).with_alpha(0.42),
+                glass_highlight: Color::hex(0x7A96BD).with_alpha(0.18),
+                lens_scrim: Color::hex(0x04070E).with_alpha(0.72),
+                tonnetz_edge: Color::hex(0xA78BFA).with_alpha(0.78),
+                tonnetz_active: Color::hex(0xA78BFA),
+                sky_void: Color::hex(0x060910),
+                card_fill: Color::hex(0x0B1221).with_alpha(0.92),
+                hero_fill: Color::hex(0x0D1526).with_alpha(0.97),
+                hero_plot_bg: Color::hex(0x070C17),
+                action_tag_fill: Color::hex(0x18130A).with_alpha(0.94),
+                moon_fill: Color::hex(0x0A101E).with_alpha(0.92),
+                moon_tether: Color::hex(0x6086C0).with_alpha(0.24),
+                lens_stage_top: Color::hex(0x090E1B).with_alpha(0.90),
+                lens_stage_bottom: Color::hex(0x070B14).with_alpha(0.92),
+                lens_loop_wash: Color::hex(0x38BDF8).with_alpha(0.08),
+                lens_mod_band: Color::hex(0xA78BFA).with_alpha(0.16),
             },
             tracks: [
                 Color::hex(0x68DBCD),
@@ -456,22 +514,33 @@ impl Theme {
             hold_tick: Color::hex(0xF0F4FF),
         };
         t.starfield = StarfieldTokens {
-            backdrop_dot: Color::hex(0x2D2A52).with_alpha(0.60),
+            backdrop_dot: Color::hex(0x2D2A52).with_alpha(0.42),
             rank_guide_bg: Color::hex(0x0D0F20).with_alpha(0.42),
-            rank_header_text: Color::hex(0x7C84B5).with_alpha(0.85),
-            score_horizon_bg: Color::hex(0x160E24).with_alpha(0.50),
+            rank_header_text: Color::hex(0x7C84B5).with_alpha(0.75),
+            score_horizon_bg: Color::hex(0x160E24).with_alpha(0.32),
             hero_halo: Color::hex(0x3DF5E6).with_alpha(0.22),
-            wire_dim: Color::hex(0x403B6B).with_alpha(0.78),
-            port_fill: Color::hex(0x080914),
+            wire_dim: Color::hex(0x403B6B).with_alpha(0.60),
+            port_fill: Color::hex(0x05060C),
             port_ring: Color::hex(0x5A5690),
             no_sample_pill: Color::hex(0xFF9F43),
-            glass_fill_top: Color::hex(0x13152C).with_alpha(0.93),
-            glass_fill_bottom: Color::hex(0x0B0C1C).with_alpha(0.95),
-            glass_border: Color::hex(0x393468).with_alpha(0.92),
-            glass_highlight: Color::hex(0x7E78C9).with_alpha(0.28),
-            lens_scrim: Color::hex(0x03030A).with_alpha(0.74),
-            tonnetz_edge: Color::hex(0x3E3872).with_alpha(0.82),
+            glass_fill_top: Color::hex(0x101228).with_alpha(0.92),
+            glass_fill_bottom: Color::hex(0x090A18).with_alpha(0.94),
+            glass_border: Color::hex(0x474185).with_alpha(0.55),
+            glass_highlight: Color::hex(0x7E78C9).with_alpha(0.22),
+            lens_scrim: Color::hex(0x03030A).with_alpha(0.76),
+            tonnetz_edge: Color::hex(0xFF5CE1).with_alpha(0.78),
             tonnetz_active: Color::hex(0x3DF5E6),
+            sky_void: Color::hex(0x05060E),
+            card_fill: Color::hex(0x0B0D1E).with_alpha(0.92),
+            hero_fill: Color::hex(0x0E1024).with_alpha(0.97),
+            hero_plot_bg: Color::hex(0x060712),
+            action_tag_fill: Color::hex(0x1B140A).with_alpha(0.94),
+            moon_fill: Color::hex(0x0A0B1B).with_alpha(0.92),
+            moon_tether: Color::hex(0x635BA8).with_alpha(0.28),
+            lens_stage_top: Color::hex(0x0A0B1A).with_alpha(0.92),
+            lens_stage_bottom: Color::hex(0x060712).with_alpha(0.94),
+            lens_loop_wash: Color::hex(0x3DF5E6).with_alpha(0.08),
+            lens_mod_band: Color::hex(0xFF5CE1).with_alpha(0.16),
         };
         t.tracks = [
             Color::hex(0x3DF5E6),
@@ -561,22 +630,33 @@ impl Theme {
             hold_tick: Color::hex(0x182230),
         };
         t.starfield = StarfieldTokens {
-            backdrop_dot: Color::hex(0xB4BFCE).with_alpha(0.65),
+            backdrop_dot: Color::hex(0xB4BFCE).with_alpha(0.48),
             rank_guide_bg: Color::hex(0xE2E7EF).with_alpha(0.55),
-            rank_header_text: Color::hex(0x5A6A80).with_alpha(0.90),
-            score_horizon_bg: Color::hex(0xE9E3E5).with_alpha(0.52),
+            rank_header_text: Color::hex(0x5A6A80).with_alpha(0.82),
+            score_horizon_bg: Color::hex(0xE9E3E5).with_alpha(0.36),
             hero_halo: Color::hex(0x0E8B7E).with_alpha(0.16),
-            wire_dim: Color::hex(0x9BA7BA).with_alpha(0.75),
+            wire_dim: Color::hex(0x8D9BB0).with_alpha(0.65),
             port_fill: Color::hex(0xF7F8FA),
             port_ring: Color::hex(0x8D9BB0),
             no_sample_pill: Color::hex(0xC2590A),
             glass_fill_top: Color::hex(0xFAFBFD).with_alpha(0.94),
             glass_fill_bottom: Color::hex(0xEFF2F7).with_alpha(0.96),
-            glass_border: Color::hex(0xB6C0D0).with_alpha(0.92),
-            glass_highlight: Color::hex(0xFFFFFF).with_alpha(0.70),
-            lens_scrim: Color::hex(0x161D29).with_alpha(0.32),
-            tonnetz_edge: Color::hex(0xA6B3C7).with_alpha(0.85),
-            tonnetz_active: Color::hex(0x0E8B7E),
+            glass_border: Color::hex(0xB6C0D0).with_alpha(0.88),
+            glass_highlight: Color::hex(0xFFFFFF).with_alpha(0.72),
+            lens_scrim: Color::hex(0x161D29).with_alpha(0.30),
+            tonnetz_edge: Color::hex(0x7B42BC).with_alpha(0.78),
+            tonnetz_active: Color::hex(0x7B42BC),
+            sky_void: Color::hex(0xEAEFF5),
+            card_fill: Color::hex(0xFFFFFF).with_alpha(0.94),
+            hero_fill: Color::hex(0xFFFFFF).with_alpha(0.98),
+            hero_plot_bg: Color::hex(0xF1F4F9),
+            action_tag_fill: Color::hex(0xFFF6E6).with_alpha(0.96),
+            moon_fill: Color::hex(0xFFFFFF).with_alpha(0.94),
+            moon_tether: Color::hex(0x8D9BB0).with_alpha(0.38),
+            lens_stage_top: Color::hex(0xFAFBFD).with_alpha(0.94),
+            lens_stage_bottom: Color::hex(0xF2F5FA).with_alpha(0.96),
+            lens_loop_wash: Color::hex(0x1D6FB8).with_alpha(0.08),
+            lens_mod_band: Color::hex(0x7B42BC).with_alpha(0.14),
         };
         t.tracks = [
             Color::hex(0x0E8B7E),

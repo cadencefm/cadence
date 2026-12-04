@@ -1,8 +1,9 @@
 //! Slim Floating Unrolled Arrangement Ribbon (`ArrangementRibbonView`, toggled via `g r`):
-//! - Proportional unrolled pass spans (`Verse¹`, `Verse²`, `Verse³`, `Chorus¹`, `Coda`)
+//! - Sleek dark-glass outer pill capsule holding proportional rounded pass capsules
+//!   (`Intro`, `Verse¹`, `Turn`, `Verse²`, `Chorus¹`, `Bridge Δ`, `Coda`) + right total-bars badge (`17b`)
 //! - Vector roadmap markers (`IconId::{Segno, Coda, Loop, Vamp, Diamond}`)
-//! - Stacked `2 px` domain-colored rig density slivers (`ArrangementSliverView`)
-//! - Exact active-pass Vamp brackets, hover cross-illumination highlight, and live playhead needle
+//! - Crisp horizontal `2 px` domain-colored rig density slivers inside each pass capsule
+//! - Exact active-pass Vamp lock styling, live emerald playhead needle, and floating hover tooltip
 //! - Co-emitted [`HitTarget::RibbonStage`] per span
 
 use crate::canvas::corner_moons::corner_moon_rect;
@@ -10,32 +11,34 @@ use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::icon::IconId;
 use crate::metrics::UiMetrics;
-use crate::theme::Theme;
-use crate::widgets::primitives::draw_mono_text;
+use crate::theme::{Color, Theme};
+use crate::widgets::primitives::{draw_mono_text, draw_pill, measure_pill_width, PillStyle};
 use cadence_app::view::prelude::{MoonCorner, SignalKind};
 use cadence_app::view::{ArrangementRibbonView, ArrangementSpanView};
 
 /// Vertical margin between top of workspace and floating Arrangement Ribbon (logical px).
 pub const RIBBON_TOP_MARGIN_PX: f32 = 8.0;
 /// Preferred maximum floating Arrangement Ribbon width at `ui_scale = 1.0`.
-pub const RIBBON_MAX_W_PX: f32 = 780.0;
+pub const RIBBON_MAX_W_PX: f32 = 790.0;
 /// Minimum floating Arrangement Ribbon width on compact windows.
-pub const RIBBON_MIN_W_PX: f32 = 200.0;
+pub const RIBBON_MIN_W_PX: f32 = 220.0;
 /// Guaranteed horizontal breathing clearance between Ribbon and TL/TR Corner Moons.
-pub const RIBBON_MOON_GAP_PX: f32 = 12.0;
+pub const RIBBON_MOON_GAP_PX: f32 = 14.0;
 
-const RIBBON_MIN_H_PX: f32 = 28.0;
-const RIBBON_CORNER_RADIUS_PX: f32 = 8.0;
-const RIBBON_SPAN_RADIUS_PX: f32 = 4.0;
-const RIBBON_SPAN_GAP_PX: f32 = 3.0;
+const RIBBON_MIN_H_PX: f32 = 29.0;
+const RIBBON_OUTER_RADIUS_PX: f32 = 14.5;
+const RIBBON_SPAN_RADIUS_PX: f32 = 7.5;
+const RIBBON_SPAN_GAP_PX: f32 = 3.5;
 const RIBBON_SPAN_MIN_W_PX: f32 = 28.0;
 const RIBBON_INNER_PAD_X: f32 = 6.0;
-const RIBBON_INNER_PAD_Y: f32 = 3.0;
-const RIBBON_SLIVER_GAP_PX: f32 = 1.0;
-const RIBBON_MAX_SLIVERS: usize = 3;
-const RIBBON_ICON_SIZE_PX: f32 = 9.0;
+const RIBBON_INNER_PAD_Y: f32 = 3.5;
+const RIBBON_TOTAL_BADGE_W_PX: f32 = 36.0;
+const RIBBON_TOTAL_BADGE_GAP_PX: f32 = 5.0;
+const RIBBON_SLIVER_H_PX: f32 = 2.0;
+const RIBBON_SLIVER_GAP_PX: f32 = 1.5;
+const RIBBON_MAX_SLIVERS: usize = 6;
+const RIBBON_ICON_SIZE_PX: f32 = 8.5;
 const RIBBON_PLAYHEAD_W_PX: f32 = 2.0;
-const RIBBON_VAMP_RAIL_H_PX: f32 = 2.0;
 
 /// Compute the centered floating Arrangement Ribbon rectangle inside `workspace`,
 /// strictly clear of the TL and TR Corner Moons.
@@ -114,6 +117,7 @@ pub fn draw_arrangement_ribbon(
         return Rect::default();
     }
 
+    let outer_r = RIBBON_OUTER_RADIUS_PX.min(rect.h * 0.5);
     dl.with_clip(rect, |dl| {
         let (fill_top, fill_bot, border) = theme.glass_surface(1.0);
         dl.quad_full(
@@ -121,32 +125,32 @@ pub fn draw_arrangement_ribbon(
             QuadStyle {
                 color_top: fill_top,
                 color_bottom: fill_bot,
-                radius: RIBBON_CORNER_RADIUS_PX,
+                radius: outer_r,
                 border_color: border,
                 border_width: 1.0,
                 emissive: 0.0,
                 hatch_period: 0.0,
             },
         );
-        // Subtle top glass specular edge.
+        // Subtle 1 px top glass specular edge.
         dl.fill(
             Rect::new(
-                rect.x + RIBBON_CORNER_RADIUS_PX * 0.6,
+                rect.x + outer_r,
                 rect.y + 1.0,
-                (rect.w - RIBBON_CORNER_RADIUS_PX * 1.2).max(1.0),
+                (rect.w - outer_r * 2.0).max(1.0),
                 1.0,
             ),
             theme.starfield.glass_highlight,
         );
 
-        let track = rect.inset(RIBBON_INNER_PAD_X, RIBBON_INNER_PAD_Y);
-        if track.is_empty() {
+        let inner = rect.inset(RIBBON_INNER_PAD_X, RIBBON_INNER_PAD_Y);
+        if inner.is_empty() {
             return;
         }
         if ribbon.spans.is_empty() {
             draw_mono_text(
                 dl,
-                track,
+                inner,
                 "Arrangement Timeline",
                 ui.font.caption,
                 false,
@@ -156,6 +160,19 @@ pub fn draw_arrangement_ribbon(
             );
             return;
         }
+
+        // Reserve compact right total-bars pill (`17b`) when width permits.
+        let show_total = inner.w >= 260.0 && ribbon.total_bars > 0;
+        let track = if show_total {
+            Rect::new(
+                inner.x,
+                inner.y,
+                (inner.w - RIBBON_TOTAL_BADGE_W_PX - RIBBON_TOTAL_BADGE_GAP_PX).max(60.0),
+                inner.h,
+            )
+        } else {
+            inner
+        };
 
         let span_rects = compute_arrangement_span_rects(track, &ribbon.spans, RIBBON_SPAN_GAP_PX);
         let score_col = theme.domain_color(SignalKind::Score);
@@ -168,7 +185,77 @@ pub fn draw_arrangement_ribbon(
             draw_arrangement_span(dl, sr, span, ribbon.playing, score_col, play_col, ui, theme);
             dl.push_hit(HitTarget::RibbonStage(span.index), HitShape::Rect(sr));
         }
+
+        if show_total {
+            let badge_rect = Rect::new(
+                inner.right() - RIBBON_TOTAL_BADGE_W_PX,
+                inner.y + 1.0,
+                RIBBON_TOTAL_BADGE_W_PX,
+                (inner.h - 2.0).max(10.0),
+            );
+            let total_lbl = format!("{}b", ribbon.total_bars);
+            dl.quad(
+                badge_rect,
+                QuadStyle::solid(theme.surface.recessed.with_alpha(0.84))
+                    .with_radius(RIBBON_SPAN_RADIUS_PX)
+                    .with_border(theme.accent.routing.with_alpha(0.32), 0.9),
+            );
+            draw_mono_text(
+                dl,
+                badge_rect,
+                &total_lbl,
+                ui.font.micro.clamp(8.0, 10.0),
+                true,
+                theme.accent.routing,
+                TextAlign::Center,
+                theme,
+            );
+        }
     });
+
+    // Floating hover summary capsule cleanly below the Ribbon when hovering a pass span.
+    if let Some(hov_idx) = ribbon.hovered_span {
+        if let Some(span) = ribbon.spans.get(hov_idx) {
+            let capo_txt = if span.capo != 0 {
+                format!(" · Capo {:+}st", span.capo)
+            } else {
+                String::new()
+            };
+            let parts_n = span.slivers.len();
+            let parts_lbl = if parts_n == 1 {
+                "1 part".to_string()
+            } else {
+                format!("{parts_n} parts")
+            };
+            let end_bar = span.start_bar + u32::from(span.bars);
+            let bar_txt = if span.bars <= 1 {
+                format!("B{}", span.start_bar + 1)
+            } else {
+                format!("B{}–B{end_bar}", span.start_bar + 1)
+            };
+            let summary = format!(
+                "Pass {}/{} · § {} ({bar_txt}) · {parts_lbl}{capo_txt}",
+                span.pass, span.total_passes, span.display_label
+            );
+            let mut st = PillStyle::subtle(theme);
+            st.font_size = ui.font.micro.clamp(8.5, 10.0);
+            st.pad_x = 10.0;
+            st.radius = 9.0;
+            st.fill = theme.starfield.card_fill;
+            st.border = theme.accent.routing.with_alpha(0.55);
+            st.text_color = theme.text.primary;
+            let pw = measure_pill_width(&summary, st, theme).min(workspace.w - 32.0);
+            let ph = (st.font_size + 7.5).clamp(17.0, 21.0);
+            let pr = Rect::new(
+                (rect.center()[0] - pw * 0.5)
+                    .clamp(workspace.x + 12.0, workspace.right() - pw - 12.0),
+                rect.bottom() + 4.0,
+                pw,
+                ph,
+            );
+            draw_pill(dl, pr, &summary, st, theme);
+        }
+    }
 
     rect
 }
@@ -179,95 +266,63 @@ fn draw_arrangement_span(
     sr: Rect,
     span: &ArrangementSpanView,
     playing: bool,
-    score_col: crate::theme::Color,
-    play_col: crate::theme::Color,
+    score_col: Color,
+    play_col: Color,
     ui: &UiMetrics,
     theme: &Theme,
 ) {
     let is_playing_span = span.is_active && playing;
-    let (fill, border, bw, glow) = if span.is_vamped {
-        (
-            theme.tint_surface(theme.accent.warning_key, 0.36),
-            theme.accent.warning_key,
-            1.5,
-            theme.glow.override_bar * 0.65,
-        )
+    let has_capo = span.capo != 0;
+    let (fill, border, bw) = if span.is_vamped {
+        (theme.accent.edit.with_alpha(0.22), theme.accent.edit, 1.35)
     } else if span.is_hovered {
         (
-            theme.tint_surface(theme.accent.focus, 0.42),
-            theme.focus_ring(theme.accent.focus),
-            1.5,
-            theme.glow.focus_border * 0.9,
+            theme.accent.routing.with_alpha(0.22),
+            theme.accent.routing,
+            1.35,
         )
-    } else if is_playing_span {
-        (
-            theme.tint_surface(play_col, 0.36),
-            play_col,
-            1.4,
-            theme.glow.playhead * 0.5,
-        )
+    } else if is_playing_span || span.is_active {
+        (play_col.with_alpha(0.20), play_col.with_alpha(0.92), 1.3)
     } else if span.is_cued {
         (
-            theme.tint_surface(theme.accent.edit, 0.28),
-            theme.accent.edit,
-            1.3,
-            theme.glow.edit_border * 0.5,
+            theme.accent.warning_key.with_alpha(0.20),
+            theme.accent.warning_key,
+            1.2,
         )
-    } else if span.is_active {
+    } else if has_capo {
         (
-            theme.tint_surface(score_col, 0.26),
-            theme.subtle_border(score_col),
-            1.1,
-            0.0,
-        )
-    } else {
-        (
-            theme.surface.recessed.with_alpha(0.76),
-            theme.border.subtle,
+            theme.accent.modulation.with_alpha(0.16),
+            theme.accent.modulation.with_alpha(0.56),
             1.0,
-            0.0,
+        )
+    } else {
+        (
+            theme.surface.elevated.with_alpha(0.76),
+            theme.starfield.glass_border.with_alpha(0.65),
+            0.9,
         )
     };
 
-    dl.panel(sr, fill, border, RIBBON_SPAN_RADIUS_PX, bw, glow);
+    dl.quad(
+        sr,
+        QuadStyle::solid(fill)
+            .with_radius(RIBBON_SPAN_RADIUS_PX)
+            .with_border(border, bw),
+    );
 
-    // Exact-pass Vamp bracket rails locking onto this specific unrolled pass.
-    if span.is_vamped {
-        let v_col = theme.accent.warning_key;
-        dl.fill(
-            Rect::new(
-                sr.x + 2.0,
-                sr.y + 1.0,
-                (sr.w - 4.0).max(1.0),
-                RIBBON_VAMP_RAIL_H_PX,
-            ),
-            v_col,
-        );
-        dl.fill(
-            Rect::new(
-                sr.x + 2.0,
-                sr.bottom() - RIBBON_VAMP_RAIL_H_PX - 1.0,
-                (sr.w - 4.0).max(1.0),
-                RIBBON_VAMP_RAIL_H_PX,
-            ),
-            v_col,
-        );
-    }
-
-    // Reserve bottom strip for `2 px` domain-colored rig density slivers.
     let sliver_count = span.slivers.len().min(RIBBON_MAX_SLIVERS);
-    let sliver_band_h = if sliver_count > 0 {
-        sliver_count as f32 * 2.0 + (sliver_count.saturating_sub(1) as f32) * RIBBON_SLIVER_GAP_PX
+    let sliver_reserve = if sliver_count > 0 {
+        RIBBON_SLIVER_H_PX + 4.0
     } else {
-        0.0
+        2.0
     };
-    let label_h = (sr.h - sliver_band_h - 3.0).max(10.0);
-    let mut lx = sr.x + 4.0;
-    let mut rx = sr.right() - 4.0;
+    let label_h = (sr.h - sliver_reserve).max(10.0);
+    let mut lx = sr.x + 5.0;
+    let mut rx = sr.right() - 5.0;
 
     // Leading nonlinear roadmap marker (`Segno` / `Coda` / `Vamp`).
     let lead_icon = if span.is_vamped {
-        Some((IconId::Vamp, theme.accent.warning_key))
+        Some((IconId::Vamp, theme.accent.edit))
     } else if span.is_segno {
         Some((IconId::Segno, score_col))
     } else if span.is_coda {
@@ -276,7 +331,7 @@ fn draw_arrangement_span(
         None
     };
     if let Some((icon, col)) = lead_icon {
-        if sr.w >= 34.0 {
+        if sr.w >= 42.0 {
             dl.icon(
                 Rect::new(
                     lx,
@@ -289,7 +344,7 @@ fn draw_arrangement_span(
                 0.0,
                 0.0,
             );
-            lx += RIBBON_ICON_SIZE_PX + 3.0;
+            lx += RIBBON_ICON_SIZE_PX + 2.5;
         }
     }
 
@@ -302,7 +357,7 @@ fn draw_arrangement_span(
         None
     };
     if let Some((icon, col)) = trail_icon {
-        if rx - lx >= 28.0 {
+        if rx - lx >= 36.0 {
             rx -= RIBBON_ICON_SIZE_PX;
             dl.icon(
                 Rect::new(
@@ -316,57 +371,65 @@ fn draw_arrangement_span(
                 0.0,
                 0.0,
             );
-            rx -= 3.0;
+            rx -= 2.5;
         }
     }
 
-    // Span label (`Verse¹`, `Turnaround`, `Chorus²`, `Bridge Delta`, `Coda`) + optional Capo cue.
+    // Span label (`Intro`, `Verse¹`, `Turn`, `Chorus¹`, `Bridge Δ`, `Coda`)
     let label_w = (rx - lx).max(0.0);
     if label_w >= 14.0 {
-        let label = if span.capo != 0 && label_w >= 86.0 {
+        let label = if has_capo && label_w >= 92.0 {
             format!("{} {:+}st", span.display_label, span.capo)
         } else {
             span.display_label.clone()
         };
-        let text_col = if is_playing_span || span.is_hovered || span.is_vamped || span.is_active {
+        let text_col = if span.is_vamped {
+            theme.accent.warning_key
+        } else if is_playing_span || span.is_active || span.is_hovered {
             theme.text.primary
         } else {
             theme.text.secondary
+        };
+        let fz = if sr.w < 54.0 {
+            (ui.font.micro * 0.88).clamp(7.8, 9.2)
+        } else {
+            ui.font.micro.clamp(8.5, 10.2)
         };
         draw_mono_text(
             dl,
             Rect::new(lx, sr.y + 1.0, label_w, label_h),
             &label,
-            ui.font.micro,
-            span.is_active || span.is_hovered,
+            fz,
+            span.is_active || span.is_hovered || span.is_vamped,
             text_col,
             TextAlign::Center,
             theme,
         );
     }
 
-    // Stacked `2 px` domain-colored rig density slivers along the bottom of the span.
-    if sliver_count > 0 && sr.w > 8.0 {
-        let sl_x = sr.x + 3.0;
-        let sl_w = (sr.w - 6.0).max(2.0);
-        let base_y = sr.bottom() - 2.0;
-        for (i, sliver) in span.slivers.iter().take(sliver_count).enumerate() {
-            let sh = sliver.height_px.clamp(1.5, 2.5);
-            let sy = base_y - (i as f32) * (sh + RIBBON_SLIVER_GAP_PX) - sh;
+    // Horizontal segmented `2 px` domain-colored rig density slivers along the capsule floor!
+    if sliver_count > 0 && sr.w >= 16.0 {
+        let sl_pad = 5.0;
+        let sl_total_w = (sr.w - sl_pad * 2.0).max(4.0);
+        let sl_gaps = RIBBON_SLIVER_GAP_PX * (sliver_count.saturating_sub(1) as f32);
+        let sl_w = ((sl_total_w - sl_gaps) / sliver_count as f32).max(2.2);
+        let sl_y = sr.bottom() - RIBBON_SLIVER_H_PX - 2.2;
+        for (k, sliver) in span.slivers.iter().take(sliver_count).enumerate() {
+            let sl_x = sr.x + sl_pad + (k as f32) * (sl_w + RIBBON_SLIVER_GAP_PX);
             let col = theme.domain_color(sliver.domain);
-            dl.rounded(
-                Rect::new(sl_x, sy, sl_w, sh),
-                if span.is_hovered || span.is_active {
-                    col
-                } else {
-                    theme.dimmed(col, 0.72)
-                },
-                1.0,
+            let c = if span.is_active || span.is_hovered {
+                col.with_alpha(0.95)
+            } else {
+                col.with_alpha(0.72)
+            };
+            dl.quad(
+                Rect::new(sl_x, sl_y, sl_w, RIBBON_SLIVER_H_PX),
+                QuadStyle::solid(c).with_radius(1.0),
             );
         }
     }
 
-    // Exact active-pass emerald playhead needle strictly inside this span.
+    // Live emerald playhead needle + top glowing bead strictly inside active span.
     if let Some(local_frac) = span.playhead_local_fraction {
         let frac = if local_frac.is_finite() {
             local_frac.clamp(0.0, 1.0)
@@ -374,14 +437,24 @@ fn draw_arrangement_span(
             0.0
         };
         let px = (sr.x + sr.w * frac - RIBBON_PLAYHEAD_W_PX * 0.5).clamp(
-            sr.x + 1.0,
-            (sr.right() - RIBBON_PLAYHEAD_W_PX - 1.0).max(sr.x + 1.0),
+            sr.x + 1.5,
+            (sr.right() - RIBBON_PLAYHEAD_W_PX - 1.5).max(sr.x + 1.5),
         );
-        dl.rounded_glow(
+        dl.quad(
             Rect::new(px, sr.y + 1.0, RIBBON_PLAYHEAD_W_PX, (sr.h - 2.0).max(2.0)),
-            play_col,
-            1.0,
-            theme.glow.playhead,
+            QuadStyle::solid(play_col)
+                .with_radius(1.0)
+                .with_emissive(theme.glow.playhead * 0.65),
+        );
+        let bead_r = 2.4;
+        dl.quad(
+            Rect::new(
+                px + RIBBON_PLAYHEAD_W_PX * 0.5 - bead_r,
+                sr.y,
+                bead_r * 2.0,
+                bead_r * 2.0,
+            ),
+            QuadStyle::solid(play_col.brighten(0.28)).with_radius(bead_r),
         );
     }
 }
@@ -396,7 +469,7 @@ mod tests {
         for (w, h) in [(800.0, 520.0), (1440.0, 900.0), (2560.0, 1440.0)] {
             let vp = Rect::new(0.0, 0.0, w, h);
             let ws = Rect::new(0.0, 36.0, w, h - 62.0);
-            let ui = UiMetrics::for_family(vp, 1.0, FontFamily::JetBrainsMono);
+            let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
             for tucked in [false, true] {
                 let rr = arrangement_ribbon_rect(ws, tucked, &ui);
                 assert!(!rr.is_empty());

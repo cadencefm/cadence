@@ -58,9 +58,9 @@ pub struct FontTokens {
 
 impl FontTokens {
     /// Derive [`FontTokens`] directly from parsed `skrifa` [`FontMetrics`] and `ui_scale`
-    /// for the default `JetBrains Mono` family.
+    /// for the default `Intel One Mono` family.
     pub fn from_metrics(metrics: &FontMetrics, ui_scale: f32) -> Self {
-        Self::from_family(FontFamily::JetBrainsMono, metrics, ui_scale)
+        Self::from_family(FontFamily::default(), metrics, ui_scale)
     }
 
     /// Derive [`FontTokens`] for a specific embedded [`FontFamily`] and `ui_scale`.
@@ -117,9 +117,9 @@ impl UiMetrics {
     }
 
     /// Compute viewport-aware UI metrics from `viewport`, user `ui_scale` (`0.85..=1.50`),
-    /// and exact `skrifa`-extracted `font_metrics` (defaulting to `JetBrains Mono`).
+    /// and exact `skrifa`-extracted `font_metrics` (defaulting to `Intel One Mono`).
     pub fn for_viewport(viewport: Rect, ui_scale: f32, font_metrics: &FontMetrics) -> Self {
-        Self::for_viewport_with_family(viewport, ui_scale, FontFamily::JetBrainsMono, font_metrics)
+        Self::for_viewport_with_family(viewport, ui_scale, FontFamily::default(), font_metrics)
     }
 
     /// Compute viewport-aware UI metrics for an explicit [`FontFamily`] and [`FontMetrics`].

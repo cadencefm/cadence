@@ -792,10 +792,15 @@ pub(super) fn build_corner_moons_view(
         }
     }
     let br_ghost = ghost_flags[MoonCorner::BottomRight.index()];
+    let macro_subtitle = if br_items.len() == 1 {
+        "1 Macro".into()
+    } else {
+        format!("{} Macros", br_items.len())
+    };
     let bottom_right = CornerMoonCardView {
         corner: MoonCorner::BottomRight,
         title: MoonCorner::BottomRight.title().into(),
-        subtitle: format!("{} Macros", br_items.len()),
+        subtitle: macro_subtitle,
         focused: app.starfield.focused_moon == Some(MoonCorner::BottomRight),
         ghosted: br_ghost,
         alpha: mk_alpha(br_ghost),

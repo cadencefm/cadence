@@ -228,7 +228,7 @@ fn settings_theme_ui_typography_scale_and_defaults_note_format_and_multi_row_dir
     assert!((app.config().ui_scale - 1.0).abs() < 1e-4);
 
     press_steps(&mut app, &["f", "l"]);
-    assert_eq!(app.config().font_family, FontFamily::IntelOneMono);
+    assert_eq!(app.config().font_family, FontFamily::JetBrainsMono);
 
     press_steps(&mut app, &["c", "Enter"]);
     assert!(!app.config().show_top_bar_cpu);
@@ -241,7 +241,7 @@ fn settings_theme_ui_typography_scale_and_defaults_note_format_and_multi_row_dir
 
     let saved = io.saved_config().expect("settings persisted via HostIo");
     assert_eq!(saved.theme, ThemeId::MidnightNeon);
-    assert_eq!(saved.font_family, FontFamily::IntelOneMono);
+    assert_eq!(saved.font_family, FontFamily::JetBrainsMono);
     assert!((saved.ui_scale - 1.0).abs() < 1e-4);
     assert!(!saved.show_top_bar_cpu);
     assert_eq!(saved.top_bar_meter, TopBarMeterMode::Always);
@@ -1056,7 +1056,7 @@ fn go_chords_song_properties_file_hub_confirm_s_and_view_projection() {
     press_steps(&mut app, &["g", "P"]);
     assert_eq!(app.sheet().map(|s| s.kind), Some(SheetKind::SongProperties));
     let view = app.workspace_view(&AudioTelemetry::default());
-    assert_eq!(view.font_family, FontFamily::JetBrainsMono);
+    assert_eq!(view.font_family, FontFamily::IntelOneMono);
     assert!((view.ui_scale - cadence_core::config::UI_SCALE_DEFAULT).abs() < 1e-6);
     let sv = view.sheet.as_ref().expect("Song Properties SheetView");
     assert_eq!(sv.layout, SheetLayout::SinglePane);

@@ -46,8 +46,8 @@ crate::define_choice_enum! {
     #[derive(Default)]
     pub enum FontFamily {
         #[default]
-        JetBrainsMono => ("jetbrains_mono", "JetBrains Mono", ["jetbrains"]),
         IntelOneMono => ("intel_one_mono", "Intel One Mono", ["intel"]),
+        JetBrainsMono => ("jetbrains_mono", "JetBrains Mono", ["jetbrains"]),
     }
 }
 
@@ -187,7 +187,7 @@ impl Default for UserConfig {
     fn default() -> Self {
         Self {
             theme: ThemeId::CadenceDark,
-            font_family: FontFamily::JetBrainsMono,
+            font_family: FontFamily::IntelOneMono,
             ui_scale: UI_SCALE_DEFAULT,
             default_follow: false,
             auto_record_takes: false,
@@ -569,7 +569,7 @@ mod tests {
 
         let minimal: UserConfig = serde_json::from_str("{}").unwrap();
         assert!(!minimal.auto_record_takes);
-        assert_eq!(minimal.font_family, FontFamily::JetBrainsMono);
+        assert_eq!(minimal.font_family, FontFamily::IntelOneMono);
         assert!((minimal.ui_scale - UI_SCALE_DEFAULT).abs() < 1e-6);
         assert_eq!(
             minimal.window_dimensions(),
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn font_family_and_ui_scale_defaults_roundtrip_and_bounds() {
-        assert_eq!(FontFamily::default(), FontFamily::JetBrainsMono);
+        assert_eq!(FontFamily::default(), FontFamily::IntelOneMono);
         assert_eq!(FontFamily::JetBrainsMono.slug(), "jetbrains_mono");
         assert_eq!(FontFamily::JetBrainsMono.label(), "JetBrains Mono");
         assert_eq!(FontFamily::IntelOneMono.slug(), "intel_one_mono");
@@ -635,20 +635,20 @@ mod tests {
         assert_eq!(FontFamily::IntelOneMono.cycle(1), FontFamily::JetBrainsMono);
 
         let from_empty: UserConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(from_empty.font_family, FontFamily::JetBrainsMono);
+        assert_eq!(from_empty.font_family, FontFamily::IntelOneMono);
         assert!((from_empty.ui_scale - UI_SCALE_DEFAULT).abs() < 1e-6);
         from_empty.validate().unwrap();
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("typography.json");
         let cfg = UserConfig {
-            font_family: FontFamily::IntelOneMono,
+            font_family: FontFamily::JetBrainsMono,
             ui_scale: 1.35,
             ..UserConfig::default()
         };
         cfg.save_to(&path).unwrap();
         let reloaded = UserConfig::load_from(&path).unwrap();
-        assert_eq!(reloaded.font_family, FontFamily::IntelOneMono);
+        assert_eq!(reloaded.font_family, FontFamily::JetBrainsMono);
         assert!((reloaded.ui_scale - 1.35).abs() < 1e-6);
 
         // Out-of-range and non-finite `ui_scale` values fail `validate()` and clamp safely.

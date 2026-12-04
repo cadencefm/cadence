@@ -62,6 +62,25 @@ impl QuadStyle {
             hatch_period: 0.0,
         }
     }
+
+    #[inline]
+    pub const fn with_radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    #[inline]
+    pub const fn with_border(mut self, color: Color, width: f32) -> Self {
+        self.border_color = color;
+        self.border_width = width;
+        self
+    }
+
+    #[inline]
+    pub const fn with_emissive(mut self, emissive: f32) -> Self {
+        self.emissive = emissive;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -73,8 +92,25 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.0,
+    };
+
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
+    }
+
+    #[inline]
+    pub const fn expand(self, delta: f32) -> Self {
+        Self {
+            x: self.x - delta,
+            y: self.y - delta,
+            w: self.w + delta * 2.0,
+            h: self.h + delta * 2.0,
+        }
     }
 
     #[inline]
@@ -353,7 +389,7 @@ impl DisplayList {
         Self {
             scale: scale.max(1.0),
             viewport,
-            font_family: FontFamily::JetBrainsMono,
+            font_family: FontFamily::default(),
             clip_stack: vec![viewport],
             active_layer: ActiveLayer::Base,
             polyline_scratch: Vec::with_capacity(INITIAL_POLYLINE_SCRATCH_CAP),
@@ -539,6 +575,11 @@ impl DisplayList {
         layer.push_quad_cmd(phys_clip, idx);
     }
 
+    #[inline]
+    pub fn quad(&mut self, rect: Rect, style: QuadStyle) {
+        self.quad_full(rect, style);
+    }
+
     pub fn fill(&mut self, rect: Rect, color: Color) {
         self.quad_full(rect, QuadStyle::solid(color));
     }
@@ -625,6 +666,12 @@ impl DisplayList {
                 ..QuadStyle::solid(top)
             },
         );
+    }
+
+    /// Convenience polyline wrapper accepting `[f32; 2]` point slices cleanly.
+    pub fn stroke_pts(&mut self, pts: &[[f32; 2]], width: f32, color: Color, emissive: f32) {
+        let pairs: Vec<(f32, f32)> = pts.iter().map(|&[x, y]| (x, y)).collect();
+        self.polyline(&pairs, width, color, emissive, None);
     }
 
     /// Draw an antialiased GPU polyline with bevel/miter vertex joins and optional
@@ -1817,19 +1864,6 @@ mod tests {
     fn set_font_family_switches_emitted_glyph_bands_cleanly() {
         let theme = Theme::cadence_dark();
         let mut dl = DisplayList::new(400.0, 120.0, 1.0);
-        assert_eq!(dl.font_family(), FontFamily::JetBrainsMono);
-        dl.text(
-            Rect::new(10.0, 10.0, 200.0, 30.0),
-            "Cadence 08g",
-            16.0,
-            false,
-            theme.text.primary,
-            TextAlign::Left,
-        );
-        let jb_glyphs = dl.base.glyphs.clone();
-
-        dl.clear();
-        dl.set_font_family(FontFamily::IntelOneMono);
         assert_eq!(dl.font_family(), FontFamily::IntelOneMono);
         dl.text(
             Rect::new(10.0, 10.0, 200.0, 30.0),
@@ -1840,6 +1874,19 @@ mod tests {
             TextAlign::Left,
         );
         let io_glyphs = dl.base.glyphs.clone();
+
+        dl.clear();
+        dl.set_font_family(FontFamily::JetBrainsMono);
+        assert_eq!(dl.font_family(), FontFamily::JetBrainsMono);
+        dl.text(
+            Rect::new(10.0, 10.0, 200.0, 30.0),
+            "Cadence 08g",
+            16.0,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+        let jb_glyphs = dl.base.glyphs.clone();
         assert_eq!(jb_glyphs.len(), io_glyphs.len());
         assert!(jb_glyphs
             .iter()

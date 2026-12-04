@@ -1,712 +1,899 @@
-//! Four symmetrical floating Corner Moons (`TL`, `TR`, `BL`, `BR`) anchored to the
-//! workspace corners in `BaseFloat`:
-//! - `TL`: Transport, Master Peak Meter, Vamp state, Capo & Active Section Roadmap
-//! - `TR`: Harmony & Neo-Riemannian Tonnetz (`P` / `L` / `R` triad flips + beat orbit ring)
-//! - `BL`: Contextual Downstream Chain (Auto-Follow `Filter` / `Env` / `Group Bus`) & Pins
-//! - `BR`: Performance Macros & Pinned Controls
-//!
-//! Honors auto-ghosting (`alpha == 0.14`) in `Map` mode whenever `focus_id` overlaps a corner
-//! and tucked compact glass badges (`scale == 0.75`, `0.0 px` Lens overlap) in `Lens` mode.
+//! 4 Symmetrical Circular Orbital Corner Moon Medallions (`TL`, `TR`, `BL`, `BR`)
+//! rendered in `BaseFloat` cleanly hugging the 4 corners of the Starfield sky:
+//! - `TL` arc (`Alt+1`): `§ Section`, `Transport / Vamp`, and `Master / Capo` glowing circular rings
+//! - `TR` arc (`Alt+2`): `△ Tonnetz` (live triad triangle), `Orbit / Scale` (concentric beat clock),
+//!   and `Pocket / Swing` circular rings
+//! - `BL` arc (`Alt+3`): Contextual Downstream Auto-Follow (`Filter`, `Env`, `Bus`) & Pins radial dials
+//! - `BR` arc (`Alt+4`): Performance Macros & Pins radial dials
+//! - Auto-ghosting (`0.14` alpha in `Map` when overlapped by `focus_id`) & tucked `~0.75×` radius
+//!   in `Lens` mode with `0.0 px` overlap against the centered full-stage Lens and Arrangement Ribbon.
 
-use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
-use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::{
-    draw_mono_text, draw_norm_gauge, draw_pill, measure_pill_width, NormGaugeSpec, PillStyle,
-};
+use crate::widgets::primitives::draw_mono_text;
 use cadence_app::view::prelude::MoonCorner;
-use cadence_app::view::{CornerMoonCardView, CornerMoonsView, MoonControlView, TonnetzMoonView};
-use std::f32::consts::{FRAC_PI_2, TAU};
+use cadence_app::view::{CornerMoonCardView, CornerMoonsView, TonnetzMoonView};
+use std::f32::consts::{PI, TAU};
 
-/// Outer margin separating Corner Moons from the workspace edges (logical px).
-pub const MOON_MARGIN_PX: f32 = 8.0;
-/// Full-scale Corner Moon card width in `Map` mode at `ui_scale = 1.0`.
-pub const MOON_FULL_W_PX: f32 = 198.0;
-/// Full-scale Corner Moon card height in `Map` mode at `ui_scale = 1.0`.
-pub const MOON_FULL_H_PX: f32 = 132.0;
-/// Compact tucked Corner Moon card width in `Lens` mode at `ui_scale = 1.0`.
-pub const MOON_TUCKED_W_PX: f32 = 136.0;
-/// Compact tucked Corner Moon card height in `Lens` mode at `ui_scale = 1.0`.
-pub const MOON_TUCKED_H_PX: f32 = 86.0;
+/// Resting medallion radius in `Map` mode (`60 px` diameter glowing circular glass ring).
+const MOON_RADIUS_MAP_PX: f32 = 30.0;
+/// Tucked medallion radius in `Lens` mode (`~0.75×`, `45 px` diameter, zero Lens overlap).
+const MOON_RADIUS_LENS_PX: f32 = 22.5;
+/// Compact tucked radius on narrower (`< 1360 px`) viewports so Lens margins remain unobstructed.
+const MOON_RADIUS_COMPACT_LENS_PX: f32 = 20.5;
+/// Maximum circular medallions rendered along one corner arc.
+const MAX_MEDALLIONS_PER_CORNER: usize = 4;
+/// Open-bottom studio dial start angle (`135°` = bottom-left) and sweep (`270°`).
+const DIAL_START_RAD: f32 = PI * 0.75;
+const DIAL_SWEEP_RAD: f32 = PI * 1.50;
+/// Circle outline tessellation segments.
+const RING_SEGMENTS: usize = 32;
+/// Dial arc tessellation segments.
+const ARC_SEGMENTS: usize = 24;
+/// Viewport width threshold below which tucked medallions tighten inward slightly.
+const COMPACT_TUCK_WIDTH_PX: f32 = 1360.0;
+/// Extra margin added around each medallion circle when computing hit/layout union bounds.
+const FOCUS_RING_EXPAND_PX: f32 = 4.5;
 
-const MOON_MAX_W_RATIO_FULL: f32 = 0.24;
-const MOON_MAX_W_RATIO_TUCKED: f32 = 0.16;
-const MOON_MAX_H_RATIO: f32 = 0.28;
-const MOON_UI_SCALE_MIN: f32 = 0.85;
-const MOON_UI_SCALE_MAX: f32 = 1.20;
-const MOON_CORNER_RADIUS_FULL: f32 = 10.0;
-const MOON_CORNER_RADIUS_TUCKED: f32 = 8.0;
-const MOON_HEADER_H_FULL: f32 = 24.0;
-const MOON_HEADER_H_TUCKED: f32 = 20.0;
-const MOON_ROW_H_FULL: f32 = 20.0;
-const MOON_ROW_GAP_PX: f32 = 3.0;
-const MOON_ARC_SEGMENTS: usize = 20;
-const MOON_ORBIT_SEGMENTS: usize = 24;
-const MOON_TONNETZ_TRIANGLE_R_PX: f32 = 18.0;
-const MOON_ALPHA_MIN_RENDER: f32 = 0.04;
-const MOON_FOCUS_BORDER_W: f32 = 2.0;
-const MOON_REST_BORDER_W: f32 = 1.0;
-
-/// Compute the deterministic screen rectangle for one Corner Moon strictly inside `workspace`.
-pub fn corner_moon_rect(workspace: Rect, corner: MoonCorner, tucked: bool, ui: &UiMetrics) -> Rect {
-    if workspace.is_empty() {
-        return Rect::default();
-    }
-    let s = ui.ui_scale.clamp(MOON_UI_SCALE_MIN, MOON_UI_SCALE_MAX);
-    let (base_w, base_h, max_w_ratio) = if tucked {
-        (MOON_TUCKED_W_PX, MOON_TUCKED_H_PX, MOON_MAX_W_RATIO_TUCKED)
-    } else {
-        (MOON_FULL_W_PX, MOON_FULL_H_PX, MOON_MAX_W_RATIO_FULL)
-    };
-    let w = (base_w * s)
-        .min((workspace.w * max_w_ratio).max(92.0))
-        .min((workspace.w - MOON_MARGIN_PX * 2.0).max(0.0));
-    let h = (base_h * s)
-        .min((workspace.h * MOON_MAX_H_RATIO).max(62.0))
-        .min((workspace.h - MOON_MARGIN_PX * 2.0).max(0.0));
-
-    let x = match corner {
-        MoonCorner::TopLeft | MoonCorner::BottomLeft => workspace.x + MOON_MARGIN_PX,
-        MoonCorner::TopRight | MoonCorner::BottomRight => workspace.right() - MOON_MARGIN_PX - w,
-    };
-    let y = match corner {
-        MoonCorner::TopLeft | MoonCorner::TopRight => workspace.y + MOON_MARGIN_PX,
-        MoonCorner::BottomLeft | MoonCorner::BottomRight => workspace.bottom() - MOON_MARGIN_PX - h,
-    };
-    Rect::new(x, y, w, h)
+/// Screen-space geometry of one circular corner medallion.
+#[derive(Clone, Copy, Debug)]
+struct MedallionSlot {
+    center: [f32; 2],
+    radius: f32,
 }
 
-/// Render all four symmetrical Corner Moons in `BaseFloat` and co-emit their [`HitTarget::CornerMoon`] regions.
+impl MedallionSlot {
+    #[inline]
+    fn bounds(self) -> Rect {
+        Rect::new(
+            self.center[0] - self.radius,
+            self.center[1] - self.radius,
+            self.radius * 2.0,
+            self.radius * 2.0,
+        )
+    }
+}
+
+/// Visual payload rendered inside one circular medallion.
+enum MedallionGlyph<'a> {
+    /// Glowing `270°` radial progress arc gauge + two-line centered title/value.
+    RadialDial {
+        top: String,
+        bottom: String,
+        norm: f32,
+        effective_norm: Option<f32>,
+    },
+    /// Live Neo-Riemannian Tonnetz triangle + triad name.
+    TonnetzTriangle {
+        triad_label: &'a str,
+        plr_hint: Option<String>,
+    },
+    /// Concentric mini-orbit beat clock + scale/meter readout.
+    MiniOrbit { beat_phase: f32, label: String },
+}
+
+struct MedallionSpec<'a> {
+    item_index: u16,
+    accent: Color,
+    selected: bool,
+    glyph: MedallionGlyph<'a>,
+}
+
+/// Compute the bounding union rectangle for a single [`MoonCorner`]'s circular medallion arc.
+#[inline]
+pub fn corner_moon_rect(
+    workspace_rect: Rect,
+    corner: MoonCorner,
+    tucked: bool,
+    ui: &UiMetrics,
+) -> Rect {
+    corner_moon_rects(workspace_rect, tucked, ui)[corner.index()]
+}
+
+/// Compute the bounding union rectangle of each corner's circular medallion arc `[TL, TR, BL, BR]`.
+/// Used by both rendering and layout invariant tests verifying `0.0 px` Lens overlap.
+pub fn corner_moon_rects(workspace_rect: Rect, tucked: bool, ui: &UiMetrics) -> [Rect; 4] {
+    let scale = ui.ui_scale.clamp(0.88, 1.15);
+    [
+        union_slots(&compute_arc_slots(
+            workspace_rect,
+            MoonCorner::TopLeft,
+            3,
+            tucked,
+            scale,
+        )),
+        union_slots(&compute_arc_slots(
+            workspace_rect,
+            MoonCorner::TopRight,
+            3,
+            tucked,
+            scale,
+        )),
+        union_slots(&compute_arc_slots(
+            workspace_rect,
+            MoonCorner::BottomLeft,
+            3,
+            tucked,
+            scale,
+        )),
+        union_slots(&compute_arc_slots(
+            workspace_rect,
+            MoonCorner::BottomRight,
+            3,
+            tucked,
+            scale,
+        )),
+    ]
+}
+
+fn union_slots(slots: &[MedallionSlot]) -> Rect {
+    let Some(first) = slots.first() else {
+        return Rect::ZERO;
+    };
+    let mut b = first.bounds();
+    for s in &slots[1..] {
+        let r = s.bounds();
+        let x = b.x.min(r.x);
+        let y = b.y.min(r.y);
+        let right = b.right().max(r.right());
+        let bottom = b.bottom().max(r.bottom());
+        b = Rect::new(x, y, right - x, bottom - y);
+    }
+    b
+}
+
+/// Compute symmetrical quarter-circle orbital arc coordinates hugging `corner` of `workspace_rect`.
+fn compute_arc_slots(
+    workspace_rect: Rect,
+    corner: MoonCorner,
+    count: usize,
+    tucked: bool,
+    ui_scale: f32,
+) -> Vec<MedallionSlot> {
+    let n = count.clamp(1, MAX_MEDALLIONS_PER_CORNER);
+    let compact = tucked && workspace_rect.w < COMPACT_TUCK_WIDTH_PX;
+    let base_r = if compact {
+        MOON_RADIUS_COMPACT_LENS_PX
+    } else if tucked {
+        MOON_RADIUS_LENS_PX
+    } else {
+        MOON_RADIUS_MAP_PX
+    };
+    let r = (base_r * ui_scale.clamp(0.90, 1.10)).clamp(18.0, 34.0);
+
+    // Relative `(dx, dy)` offsets from the chosen corner inward along a graceful quarter-circle arc.
+    // Tucked offsets strictly respect `dx + r < workspace_rect.w * 0.098` so centered Lenses never collide!
+    let offsets: &[(f32, f32)] = if tucked {
+        if compact {
+            match n {
+                1 => &[(42.0, 58.0)],
+                2 => &[(34.0, 108.0), (84.0, 56.0)],
+                3 => &[(32.0, 150.0), (54.0, 100.0), (92.0, 54.0)],
+                _ => &[(30.0, 184.0), (48.0, 134.0), (74.0, 86.0), (102.0, 44.0)],
+            }
+        } else {
+            match n {
+                1 => &[(46.0, 62.0)],
+                2 => &[(38.0, 118.0), (96.0, 58.0)],
+                3 => &[(36.0, 156.0), (64.0, 100.0), (110.0, 48.0)],
+                _ => &[(34.0, 194.0), (56.0, 140.0), (86.0, 88.0), (118.0, 44.0)],
+            }
+        }
+    } else {
+        match n {
+            1 => &[(54.0, 72.0)],
+            2 => &[(48.0, 138.0), (118.0, 72.0)],
+            3 => &[(48.0, 188.0), (90.0, 122.0), (146.0, 68.0)],
+            _ => &[(46.0, 224.0), (82.0, 160.0), (128.0, 104.0), (184.0, 62.0)],
+        }
+    };
+
+    let (min_x, max_x) = (workspace_rect.x + r + 8.0, workspace_rect.right() - r - 8.0);
+    let (min_y, max_y) = (
+        workspace_rect.y + r + 8.0,
+        workspace_rect.bottom() - r - 8.0,
+    );
+
+    let mut slots: Vec<MedallionSlot> = offsets
+        .iter()
+        .take(n)
+        .map(|&(dx, dy)| {
+            let (cx, cy) = match corner {
+                MoonCorner::TopLeft => (workspace_rect.x + dx, workspace_rect.y + dy),
+                MoonCorner::TopRight => (workspace_rect.right() - dx, workspace_rect.y + dy),
+                MoonCorner::BottomLeft => (workspace_rect.x + dx, workspace_rect.bottom() - dy),
+                MoonCorner::BottomRight => {
+                    (workspace_rect.right() - dx, workspace_rect.bottom() - dy)
+                }
+            };
+            MedallionSlot {
+                center: [
+                    cx.clamp(min_x, max_x.max(min_x)),
+                    cy.clamp(min_y, max_y.max(min_y)),
+                ],
+                radius: r,
+            }
+        })
+        .collect();
+    // Top-right orders primary Tonnetz medallion highest (closest to top corner), descending to Pocket.
+    if matches!(corner, MoonCorner::TopRight) {
+        slots.reverse();
+    }
+    slots
+}
+
+/// Render all 4 circular orbital Corner Moon medallion arcs cleanly inside `workspace_rect` (`BaseFloat`).
 pub fn draw_corner_moons(
     dl: &mut DisplayList,
-    workspace: Rect,
+    workspace_rect: Rect,
     moons: &CornerMoonsView,
     ui: &UiMetrics,
     theme: &Theme,
 ) {
-    if workspace.is_empty() {
-        return;
-    }
-    draw_single_moon(dl, workspace, &moons.top_left, None, ui, theme);
-    draw_single_moon(
-        dl,
-        workspace,
-        &moons.top_right,
-        Some(&moons.tonnetz),
-        ui,
-        theme,
-    );
-    draw_single_moon(dl, workspace, &moons.bottom_left, None, ui, theme);
-    draw_single_moon(dl, workspace, &moons.bottom_right, None, ui, theme);
-}
-
-fn moon_accent(corner: MoonCorner, theme: &Theme) -> Color {
-    match corner {
-        MoonCorner::TopLeft => theme.accent.playhead,
-        MoonCorner::TopRight => theme.accent.focus,
-        MoonCorner::BottomLeft => theme.accent.routing,
-        MoonCorner::BottomRight => theme.accent.modulation,
-    }
-}
-
-fn moon_icon(corner: MoonCorner) -> IconId {
-    match corner {
-        MoonCorner::TopLeft => IconId::Play,
-        MoonCorner::TopRight => IconId::Diamond,
-        MoonCorner::BottomLeft => IconId::Pin,
-        MoonCorner::BottomRight => IconId::Flash,
-    }
-}
-
-fn moon_hotkey(corner: MoonCorner) -> &'static str {
-    match corner {
-        MoonCorner::TopLeft => "Alt+1",
-        MoonCorner::TopRight => "Alt+2",
-        MoonCorner::BottomLeft => "Alt+3",
-        MoonCorner::BottomRight => "Alt+4",
-    }
-}
-
-fn draw_single_moon(
-    dl: &mut DisplayList,
-    workspace: Rect,
-    card: &CornerMoonCardView,
-    tonnetz: Option<&TonnetzMoonView>,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let rect = corner_moon_rect(workspace, card.corner, card.tucked, ui);
-    if rect.is_empty() {
+    if workspace_rect.is_empty() {
         return;
     }
 
-    let alpha = if card.alpha.is_finite() {
-        card.alpha.clamp(MOON_ALPHA_MIN_RENDER, 1.0)
-    } else {
-        1.0
-    };
-    let accent = moon_accent(card.corner, theme);
-    let quadrant = card.corner.index() as u8;
+    dl.with_clip(workspace_rect, |dl| {
+        let tl_specs = build_tl_specs(&moons.top_left, theme);
+        draw_corner_arc(dl, workspace_rect, &moons.top_left, &tl_specs, ui, theme);
 
-    dl.with_clip(rect, |dl| {
-        let (fill_top, fill_bot, base_border) = theme.glass_surface(alpha);
-        let border = if card.focused {
-            theme.dimmed(theme.focus_ring(accent), alpha)
-        } else {
-            base_border
-        };
-        let border_w = if card.focused {
-            MOON_FOCUS_BORDER_W
-        } else {
-            MOON_REST_BORDER_W
-        };
-        let radius = if card.tucked {
-            MOON_CORNER_RADIUS_TUCKED
-        } else {
-            MOON_CORNER_RADIUS_FULL
-        };
-        let emissive = if card.focused && !card.ghosted {
-            theme.glow.focus_border * 1.1
-        } else {
-            0.0
-        };
+        let tr_specs = build_tr_specs(&moons.top_right, &moons.tonnetz, theme);
+        draw_corner_arc(dl, workspace_rect, &moons.top_right, &tr_specs, ui, theme);
 
-        dl.quad_full(
-            rect,
-            QuadStyle {
-                color_top: fill_top,
-                color_bottom: fill_bot,
-                radius,
-                border_color: border,
-                border_width: border_w,
-                emissive,
-                hatch_period: 0.0,
-            },
-        );
+        let bl_specs = build_bl_specs(&moons.bottom_left, theme);
+        draw_corner_arc(dl, workspace_rect, &moons.bottom_left, &bl_specs, ui, theme);
 
-        // Subtle 1 px glass top specular highlight.
-        dl.fill(
-            Rect::new(
-                rect.x + radius * 0.6,
-                rect.y + 1.0,
-                (rect.w - radius * 1.2).max(1.0),
-                1.0,
-            ),
-            theme.dimmed(theme.starfield.glass_highlight, alpha),
-        );
-
-        // Subtle orbital corner arc motif anchoring the moon radially to its viewport corner.
-        draw_corner_arc_motif(dl, rect, card.corner, accent, alpha, theme);
-
-        // Co-emit whole-moon hit target first so per-item targets win on top.
-        dl.push_hit(
-            HitTarget::CornerMoon { quadrant, index: 0 },
-            HitShape::Rect(rect),
-        );
-
-        let pad = if card.tucked { 6.0 } else { 8.0 };
-        let inner = rect.inset(pad, pad * 0.8);
-        if inner.is_empty() {
-            return;
-        }
-
-        // Header row: micro-icon + short corner title + [Alt+N] hint pill.
-        let hdr_h = if card.tucked {
-            MOON_HEADER_H_TUCKED
-        } else {
-            MOON_HEADER_H_FULL
-        };
-        let (hdr_rect, body_rect) = inner.split_top(hdr_h);
-
-        let icon_sz = if card.tucked { 10.0 } else { 12.0 };
-        dl.icon(
-            Rect::new(
-                hdr_rect.x,
-                hdr_rect.y + (hdr_rect.h - icon_sz) * 0.5,
-                icon_sz,
-                icon_sz,
-            ),
-            moon_icon(card.corner),
-            theme.dimmed(accent, alpha),
-            0.0,
-            if card.focused && !card.ghosted {
-                theme.glow.focus_border * 0.6
-            } else {
-                0.0
-            },
-        );
-
-        let hotkey = moon_hotkey(card.corner);
-        let mut hk_st = if card.focused {
-            PillStyle::badge(accent, theme)
-        } else {
-            PillStyle::subtle(theme)
-        };
-        hk_st.font_size = ui.font.micro;
-        hk_st.pad_x = 4.0;
-        hk_st.fill = theme.dimmed(hk_st.fill, alpha);
-        hk_st.border = theme.dimmed(hk_st.border, alpha);
-        hk_st.text_color = theme.dimmed(hk_st.text_color, alpha);
-        let hk_w = measure_pill_width(hotkey, hk_st, theme);
-        let hk_h = (hdr_rect.h - 4.0).clamp(13.0, 16.0);
-        if hdr_rect.w > hk_w + icon_sz + 24.0 {
-            draw_pill(
-                dl,
-                Rect::new(
-                    hdr_rect.right() - hk_w,
-                    hdr_rect.y + (hdr_rect.h - hk_h) * 0.5,
-                    hk_w,
-                    hk_h,
-                ),
-                hotkey,
-                hk_st,
-                theme,
-            );
-        }
-
-        let title_x = hdr_rect.x + icon_sz + 5.0;
-        let title_w = (hdr_rect.right() - hk_w - 4.0 - title_x).max(20.0);
-        let title_label = if card.tucked {
-            card.corner.short_label()
-        } else {
-            card.title.as_str()
-        };
-        draw_mono_text(
+        let br_specs = build_br_specs(&moons.bottom_right, theme);
+        draw_corner_arc(
             dl,
-            Rect::new(title_x, hdr_rect.y, title_w, hdr_rect.h),
-            title_label,
-            if card.tucked {
-                ui.font.caption
-            } else {
-                ui.font.small
-            },
-            true,
-            theme.dimmed(theme.text.primary, alpha),
-            TextAlign::Left,
+            workspace_rect,
+            &moons.bottom_right,
+            &br_specs,
+            ui,
             theme,
         );
-
-        // Subtitle readout line (`Verse¹`, `Cm · C Minor`, `Auto-Follow · Motif`, `2 Macros`).
-        let sub_h = if card.tucked { 14.0 } else { 16.0 };
-        let (sub_rect, content_rect) = body_rect.split_top(sub_h);
-        draw_mono_text(
-            dl,
-            sub_rect,
-            &card.subtitle,
-            ui.font.micro,
-            false,
-            theme.dimmed(
-                if card.focused {
-                    accent
-                } else {
-                    theme.text.secondary
-                },
-                alpha,
-            ),
-            TextAlign::Left,
-            theme,
-        );
-
-        if content_rect.is_empty() {
-            return;
-        }
-
-        if let Some(ton) = tonnetz {
-            draw_tonnetz_body(
-                dl,
-                content_rect,
-                ton,
-                card,
-                quadrant,
-                accent,
-                alpha,
-                ui,
-                theme,
-            );
-        } else if card.tucked {
-            draw_tucked_summary(dl, content_rect, card, quadrant, accent, alpha, ui, theme);
-        } else {
-            draw_moon_items(dl, content_rect, card, quadrant, accent, alpha, ui, theme);
-        }
     });
 }
 
-fn draw_corner_arc_motif(
-    dl: &mut DisplayList,
-    rect: Rect,
-    corner: MoonCorner,
-    accent: Color,
-    alpha: f32,
-    theme: &Theme,
-) {
-    let r = (rect.w.min(rect.h) * 0.42).clamp(18.0, 48.0);
-    let (cx, cy, start_a, end_a) = match corner {
-        MoonCorner::TopLeft => (rect.x, rect.y, 0.0, FRAC_PI_2),
-        MoonCorner::TopRight => (rect.right(), rect.y, FRAC_PI_2, std::f32::consts::PI),
-        MoonCorner::BottomLeft => (rect.x, rect.bottom(), -FRAC_PI_2, 0.0),
-        MoonCorner::BottomRight => (
-            rect.right(),
-            rect.bottom(),
-            std::f32::consts::PI,
-            std::f32::consts::PI + FRAC_PI_2,
-        ),
-    };
-    let pts: Vec<(f32, f32)> = (0..=MOON_ARC_SEGMENTS)
-        .map(|i| {
-            let t = i as f32 / MOON_ARC_SEGMENTS as f32;
-            let a = start_a + (end_a - start_a) * t;
-            (cx + r * a.cos(), cy + r * a.sin())
-        })
-        .collect();
-    dl.polyline(&pts, 1.0, theme.dimmed(accent, 0.22 * alpha), 0.0, None);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_tonnetz_body(
-    dl: &mut DisplayList,
-    rect: Rect,
-    ton: &TonnetzMoonView,
-    card: &CornerMoonCardView,
-    quadrant: u8,
-    accent: Color,
-    alpha: f32,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let badge_h = if card.tucked { 17.0 } else { 20.0 };
-    let (visual_area, plr_row) = rect.split_bottom(badge_h + 2.0);
-
-    // Compact Tonnetz Triad Triangle + Beat Orbit Ring when full-scale (and simplified in tucked mode).
-    if !card.tucked && visual_area.h >= 28.0 {
-        let cx = visual_area.x + visual_area.w * 0.28;
-        let cy = visual_area.y + visual_area.h * 0.50;
-        let rad = (visual_area.h * 0.40).min(MOON_TONNETZ_TRIANGLE_R_PX);
-
-        // Beat-phase orbit ring.
-        let ring: Vec<(f32, f32)> = (0..=MOON_ORBIT_SEGMENTS)
-            .map(|i| {
-                let a = (i as f32 / MOON_ORBIT_SEGMENTS as f32) * TAU - FRAC_PI_2;
-                (cx + rad * a.cos(), cy + rad * a.sin())
-            })
-            .collect();
-        dl.polyline(
-            &ring,
-            1.1,
-            theme.dimmed(theme.starfield.tonnetz_edge, alpha),
-            0.0,
-            None,
-        );
-
-        // Tonnetz triad vertices mapped onto the chromatic clock.
-        let mut tri_pts: Vec<(f32, f32)> = ton
-            .pitch_classes
-            .iter()
-            .map(|&pc| {
-                let a = (f32::from(pc % 12) / 12.0) * TAU - FRAC_PI_2;
-                (cx + rad * 0.86 * a.cos(), cy + rad * 0.86 * a.sin())
-            })
-            .collect();
-        if let Some(&first) = tri_pts.first() {
-            tri_pts.push(first);
-        }
-        dl.polyline(
-            &tri_pts,
-            1.6,
-            theme.dimmed(theme.starfield.tonnetz_active, alpha),
-            if card.ghosted {
-                0.0
+fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<MedallionSpec<'a>> {
+    let mut specs = Vec::with_capacity(3);
+    // 0: Active Section ring (`§ Intro` / `§ Verse¹`)
+    let sec_lbl = format!("§ {}", short_moon_token(&moon.subtitle, 6));
+    let transport_val = moon
+        .items
+        .first()
+        .map_or("READY", |it| it.value_text.as_str());
+    specs.push(MedallionSpec {
+        item_index: 0,
+        accent: theme.accent.routing,
+        selected: moon.items.first().is_some_and(|i| i.selected),
+        glyph: MedallionGlyph::RadialDial {
+            top: sec_lbl,
+            bottom: if transport_val.eq_ignore_ascii_case("PLAYING") {
+                "PLAY".into()
             } else {
-                theme.glow.focus_border * 0.7
+                "STOP".into()
             },
-            None,
-        );
+            norm: moon.items.first().and_then(|i| i.norm).unwrap_or(0.35),
+            effective_norm: None,
+        },
+    });
 
-        // Beat-phase pulse dot orbiting the ring.
-        let beat_a = ton.beat_phase.clamp(0.0, 1.0) * TAU - FRAC_PI_2;
-        let bx = cx + rad * beat_a.cos();
-        let by = cy + rad * beat_a.sin();
-        dl.rounded_glow(
-            Rect::new(bx - 2.5, by - 2.5, 5.0, 5.0),
-            theme.dimmed(theme.accent.playhead, alpha),
-            2.5,
-            if card.ghosted {
-                0.0
+    // 1: Vamp / Volta ring
+    if let Some(vamp) = moon.items.get(2) {
+        let vamp_on = vamp.value_text.eq_ignore_ascii_case("ON");
+        specs.push(MedallionSpec {
+            item_index: 2,
+            accent: if vamp_on {
+                theme.accent.edit
             } else {
-                theme.glow.playhead * 0.45
+                theme.accent.warning_key
             },
-        );
-
-        // Right-side Triad & Swing readout.
-        let info_x = visual_area.x + visual_area.w * 0.52;
-        let info_w = (visual_area.right() - info_x).max(20.0);
-        draw_mono_text(
-            dl,
-            Rect::new(info_x, visual_area.y + 4.0, info_w, 18.0),
-            &ton.triad_label,
-            ui.font.title,
-            true,
-            theme.dimmed(theme.text.primary, alpha),
-            TextAlign::Left,
-            theme,
-        );
-        draw_mono_text(
-            dl,
-            Rect::new(info_x, visual_area.y + 23.0, info_w, 14.0),
-            &format!("Swing {}", ton.swing_label),
-            ui.font.micro,
-            false,
-            theme.dimmed(theme.text.muted, alpha),
-            TextAlign::Left,
-            theme,
-        );
+            selected: vamp.selected,
+            glyph: MedallionGlyph::RadialDial {
+                top: "Vamp".into(),
+                bottom: vamp.value_text.clone(),
+                norm: if vamp_on { 1.0 } else { 0.18 },
+                effective_norm: None,
+            },
+        });
     }
 
-    // Direct P / L / R Neo-Riemannian transformation badges.
-    let gap = 4.0;
-    let bw = ((plr_row.w - gap * 2.0) / 3.0).max(20.0);
-    let specs = [
-        ("P", ton.p_label.as_str(), 0usize),
-        ("L", ton.l_label.as_str(), 1usize),
-        ("R", ton.r_label.as_str(), 2usize),
+    // 2: Master level or Capo ring
+    if let Some(capo) = moon.items.get(3) {
+        specs.push(MedallionSpec {
+            item_index: 3,
+            accent: theme.accent.modulation,
+            selected: capo.selected,
+            glyph: MedallionGlyph::RadialDial {
+                top: "Capo".into(),
+                bottom: capo.value_text.clone(),
+                norm: 0.65,
+                effective_norm: None,
+            },
+        });
+    } else if let Some(master) = moon.items.get(1) {
+        specs.push(MedallionSpec {
+            item_index: 1,
+            accent: theme.accent.focus,
+            selected: master.selected,
+            glyph: MedallionGlyph::RadialDial {
+                top: "Master".into(),
+                bottom: short_moon_token(&master.value_text, 7),
+                norm: master.norm.unwrap_or(0.5),
+                effective_norm: master.effective_norm,
+            },
+        });
+    }
+    specs
+}
+
+fn build_tr_specs<'a>(
+    moon: &'a CornerMoonCardView,
+    tonnetz: &'a TonnetzMoonView,
+    theme: &Theme,
+) -> Vec<MedallionSpec<'a>> {
+    let plr_hint = moon.focused.then(|| {
+        format!(
+            "P:{} L:{} R:{}",
+            tonnetz.p_label, tonnetz.l_label, tonnetz.r_label
+        )
+    });
+    // Swing normalized `0..0.5` -> `0..1`
+    let swing_pct: f32 = tonnetz
+        .swing_label
+        .trim_end_matches('%')
+        .parse::<f32>()
+        .unwrap_or(8.0);
+    let swing_norm = (swing_pct / 50.0).clamp(0.10, 1.0);
+
+    vec![
+        // 0: Live Neo-Riemannian Tonnetz Triangle ring
+        MedallionSpec {
+            item_index: 0,
+            accent: theme.starfield.tonnetz_active,
+            selected: moon.items.first().is_some_and(|i| i.selected),
+            glyph: MedallionGlyph::TonnetzTriangle {
+                triad_label: &tonnetz.triad_label,
+                plr_hint,
+            },
+        },
+        // 1: Concentric Beat-Phase Orbit + Scale ring
+        MedallionSpec {
+            item_index: 1,
+            accent: theme.accent.routing,
+            selected: moon.items.get(1).is_some_and(|i| i.selected),
+            glyph: MedallionGlyph::MiniOrbit {
+                beat_phase: tonnetz.beat_phase,
+                label: compact_scale_label(&tonnetz.scale_label),
+            },
+        },
+        // 2: Pocket / Swing dial ring
+        MedallionSpec {
+            item_index: 2,
+            accent: theme.accent.playhead,
+            selected: moon.items.get(2).is_some_and(|i| i.selected),
+            glyph: MedallionGlyph::RadialDial {
+                top: "Pocket".into(),
+                bottom: format!("Sw {}", tonnetz.swing_label),
+                norm: swing_norm,
+                effective_norm: None,
+            },
+        },
+    ]
+}
+
+fn build_bl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<MedallionSpec<'a>> {
+    if moon.items.is_empty() {
+        return vec![MedallionSpec {
+            item_index: 0,
+            accent: theme.accent.routing,
+            selected: false,
+            glyph: MedallionGlyph::RadialDial {
+                top: "Chain".into(),
+                bottom: "[z] Pin".into(),
+                norm: 0.25,
+                effective_norm: None,
+            },
+        }];
+    }
+    let palette = [
+        theme.accent.edit,
+        theme.accent.warning_key,
+        theme.accent.modulation,
+        theme.accent.focus,
     ];
-    for (i, (key, target_lbl, item_idx)) in specs.into_iter().enumerate() {
-        let bx = plr_row.x + i as f32 * (bw + gap);
-        let br = Rect::new(bx, plr_row.y + 1.0, bw, badge_h);
-        let is_sel = card.focused && card.items.get(item_idx).is_some_and(|it| it.selected);
-        let mut st = if is_sel {
-            PillStyle::solid_accent(accent, 0.25, theme)
-        } else {
-            PillStyle::badge(accent, theme)
-        };
-        st.font_size = ui.font.micro;
-        st.pad_x = 3.0;
-        st.fill = theme.dimmed(st.fill, alpha);
-        st.border = theme.dimmed(st.border, alpha);
-        st.text_color = theme.dimmed(st.text_color, alpha);
-        let label = if card.tucked {
-            format!("{key}:{target_lbl}")
-        } else {
-            format!("{key} {target_lbl}")
-        };
-        draw_pill(dl, br, &label, st, theme);
-        dl.push_hit(
-            HitTarget::CornerMoon {
-                quadrant,
-                index: item_idx + 1,
-            },
-            HitShape::Rect(br),
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_tucked_summary(
-    dl: &mut DisplayList,
-    rect: Rect,
-    card: &CornerMoonCardView,
-    quadrant: u8,
-    accent: Color,
-    alpha: f32,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    if card.items.is_empty() {
-        draw_mono_text(
-            dl,
-            rect,
-            "No pins",
-            ui.font.micro,
-            false,
-            theme.dimmed(theme.text.muted, alpha),
-            TextAlign::Left,
-            theme,
-        );
-        return;
-    }
-    let row_h = 16.0_f32.min(rect.h * 0.5);
-    for (idx, item) in card.items.iter().take(2).enumerate() {
-        let ry = rect.y + idx as f32 * (row_h + 2.0);
-        if ry + row_h > rect.bottom() + 1.0 {
-            break;
-        }
-        let rr = Rect::new(rect.x, ry, rect.w, row_h);
-        draw_moon_control_row(dl, rr, item, card.focused, accent, alpha, true, ui, theme);
-        dl.push_hit(
-            HitTarget::CornerMoon {
-                quadrant,
-                index: idx + 1,
-            },
-            HitShape::Rect(rr),
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_moon_items(
-    dl: &mut DisplayList,
-    rect: Rect,
-    card: &CornerMoonCardView,
-    quadrant: u8,
-    accent: Color,
-    alpha: f32,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    if card.items.is_empty() {
-        draw_mono_text(
-            dl,
-            Rect::new(rect.x, rect.y + 4.0, rect.w, 16.0),
-            "Pin controls with [z]",
-            ui.font.micro,
-            false,
-            theme.dimmed(theme.text.muted, alpha),
-            TextAlign::Left,
-            theme,
-        );
-        return;
-    }
-    let max_rows = (((rect.h + MOON_ROW_GAP_PX) / (MOON_ROW_H_FULL + MOON_ROW_GAP_PX)).floor()
-        as usize)
-        .clamp(1, 4);
-    for (idx, item) in card.items.iter().take(max_rows).enumerate() {
-        let ry = rect.y + idx as f32 * (MOON_ROW_H_FULL + MOON_ROW_GAP_PX);
-        if ry + MOON_ROW_H_FULL > rect.bottom() + 1.0 {
-            break;
-        }
-        let rr = Rect::new(rect.x, ry, rect.w, MOON_ROW_H_FULL);
-        draw_moon_control_row(dl, rr, item, card.focused, accent, alpha, false, ui, theme);
-        dl.push_hit(
-            HitTarget::CornerMoon {
-                quadrant,
-                index: idx + 1,
-            },
-            HitShape::Rect(rr),
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_moon_control_row(
-    dl: &mut DisplayList,
-    rect: Rect,
-    item: &MoonControlView,
-    moon_focused: bool,
-    accent: Color,
-    alpha: f32,
-    compact: bool,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let is_active = moon_focused && item.selected;
-    if is_active {
-        dl.panel(
-            rect,
-            theme.dimmed(theme.surface.selection, alpha),
-            theme.dimmed(theme.focus_ring(accent), alpha),
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-    }
-    let inner = rect.inset(3.0, 1.0);
-    if inner.is_empty() {
-        return;
-    }
-
-    let has_bar = item.norm.is_some() && !compact && inner.h >= 16.0;
-    let text_h = if has_bar {
-        (inner.h - 5.0).max(10.0)
-    } else {
-        inner.h
-    };
-    let val_w = (inner.w * 0.44).clamp(34.0, 68.0);
-    let lbl_w = (inner.w - val_w - 4.0).max(18.0);
-
-    draw_mono_text(
-        dl,
-        Rect::new(inner.x, inner.y, lbl_w, text_h),
-        &item.label,
-        ui.font.micro,
-        is_active,
-        theme.dimmed(
-            if is_active {
-                theme.text.primary
-            } else {
-                theme.text.secondary
-            },
-            alpha,
-        ),
-        TextAlign::Left,
-        theme,
-    );
-    draw_mono_text(
-        dl,
-        Rect::new(inner.right() - val_w, inner.y, val_w, text_h),
-        &item.value_text,
-        ui.font.micro,
-        true,
-        theme.dimmed(
-            if item.value_text.starts_with('!') {
-                theme.meter.clip
-            } else if is_active {
-                accent
-            } else {
-                theme.text.primary
-            },
-            alpha,
-        ),
-        TextAlign::Right,
-        theme,
-    );
-
-    if has_bar {
-        if let Some(base_norm) = item.norm {
-            let eff_norm = item.effective_norm.unwrap_or(base_norm);
-            draw_norm_gauge(
-                dl,
-                Rect::new(inner.x, inner.bottom() - 4.0, inner.w, 4.0),
-                NormGaugeSpec {
-                    base_norm,
-                    effective_norm: eff_norm,
-                    default_norm: None,
-                    bipolar: false,
-                    accent: theme.dimmed(accent, alpha),
-                    emissive: 0.0,
+    moon.items
+        .iter()
+        .take(MAX_MEDALLIONS_PER_CORNER)
+        .enumerate()
+        .map(|(idx, item)| {
+            // Shorten `"Poly Filter · Cutoff"` -> `"Poly Flt"` cleanly for circular ring fit.
+            let node_part = item.label.split('·').next().unwrap_or(&item.label).trim();
+            MedallionSpec {
+                item_index: idx as u16,
+                accent: palette[idx % palette.len()],
+                selected: item.selected,
+                glyph: MedallionGlyph::RadialDial {
+                    top: compact_node_label(node_part),
+                    bottom: short_moon_token(&item.value_text, 7),
+                    norm: item.norm.unwrap_or(0.5),
+                    effective_norm: item.effective_norm,
                 },
+            }
+        })
+        .collect()
+}
+
+fn build_br_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<MedallionSpec<'a>> {
+    if moon.items.is_empty() {
+        return vec![MedallionSpec {
+            item_index: 0,
+            accent: theme.accent.modulation,
+            selected: false,
+            glyph: MedallionGlyph::RadialDial {
+                top: "Macros".into(),
+                bottom: "0".into(),
+                norm: 0.15,
+                effective_norm: None,
+            },
+        }];
+    }
+    let palette = [
+        theme.accent.playhead,
+        theme.accent.alert,
+        theme.accent.routing,
+        theme.accent.modulation,
+    ];
+    moon.items
+        .iter()
+        .take(MAX_MEDALLIONS_PER_CORNER)
+        .enumerate()
+        .map(|(idx, item)| {
+            let short = item.label.split_whitespace().next().unwrap_or(&item.label);
+            MedallionSpec {
+                item_index: idx as u16,
+                accent: palette[idx % palette.len()],
+                selected: item.selected,
+                glyph: MedallionGlyph::RadialDial {
+                    top: short_moon_token(short, 7),
+                    bottom: short_moon_token(&item.value_text, 7),
+                    norm: item.norm.unwrap_or(0.5),
+                    effective_norm: item.effective_norm,
+                },
+            }
+        })
+        .collect()
+}
+
+fn draw_corner_arc(
+    dl: &mut DisplayList,
+    workspace_rect: Rect,
+    moon: &CornerMoonCardView,
+    specs: &[MedallionSpec<'_>],
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let alpha = moon.alpha.clamp(0.14, 1.0);
+    let slots = compute_arc_slots(
+        workspace_rect,
+        moon.corner,
+        specs.len(),
+        moon.tucked,
+        ui.ui_scale,
+    );
+
+    // 1. Delicate dashed crescent tether linking the corner's circular satellites.
+    if slots.len() >= 2 {
+        let tether_col = if moon.focused {
+            theme.accent.edit.with_alpha(0.42 * alpha)
+        } else {
+            theme.starfield.moon_tether.with_alpha(alpha)
+        };
+        for pair in slots.windows(2) {
+            draw_dashed_segment(
+                dl,
+                pair[0].center,
+                pair[1].center,
+                1.15,
+                tether_col,
+                2.5,
+                5.5,
+            );
+        }
+    }
+
+    // 2. Render each circular orbital glass medallion & co-emit exact `HitShape::Circle`.
+    let corner_idx = moon.corner.index() as u8;
+    for (slot, spec) in slots.iter().zip(specs.iter()) {
+        draw_single_medallion(dl, *slot, spec, moon.focused, alpha, ui, theme);
+        dl.push_hit(
+            HitTarget::CornerMoon {
+                quadrant: corner_idx,
+                index: usize::from(spec.item_index),
+            },
+            HitShape::Circle {
+                center: slot.center,
+                radius: slot.radius + 3.0,
+            },
+        );
+    }
+
+    // 3. If focused via `Alt+1..4` / `Tab`, show a whisper-subtle corner badge for Tonnetz P/L/R if applicable.
+    if moon.focused {
+        if let Some((
+            slot,
+            MedallionSpec {
+                glyph:
+                    MedallionGlyph::TonnetzTriangle {
+                        plr_hint: Some(hint),
+                        ..
+                    },
+                ..
+            },
+        )) = slots.first().zip(specs.first())
+        {
+            let fz = (ui.font.micro * 0.90).clamp(8.0, 9.5);
+            let hw = (ui.text_width(hint, fz) + 10.0).ceil();
+            let hh = fz + 6.0;
+            let hx = (slot.center[0] - hw * 0.5)
+                .clamp(workspace_rect.x + 8.0, workspace_rect.right() - hw - 8.0);
+            let hy = (slot.center[1] + slot.radius + 5.0).min(workspace_rect.bottom() - hh - 6.0);
+            dl.quad(
+                Rect::new(hx, hy, hw, hh),
+                QuadStyle::solid(theme.starfield.moon_fill.with_alpha(alpha))
+                    .with_radius(hh * 0.5)
+                    .with_border(theme.accent.edit.with_alpha(0.70 * alpha), 1.0),
+            );
+            draw_mono_text(
+                dl,
+                Rect::new(hx + 4.0, hy, hw - 8.0, hh),
+                hint,
+                fz,
+                true,
+                theme.text.primary.with_alpha(alpha),
+                TextAlign::Center,
                 theme,
             );
         }
+    }
+}
+
+fn draw_single_medallion(
+    dl: &mut DisplayList,
+    slot: MedallionSlot,
+    spec: &MedallionSpec<'_>,
+    corner_focused: bool,
+    alpha: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let [cx, cy] = slot.center;
+    let r = slot.radius;
+    let m_scale = (r / MOON_RADIUS_MAP_PX).clamp(0.68, 1.10);
+    let is_sel = corner_focused && spec.selected;
+
+    // Focus outer glowing ring when focused via `Alt+1..4` / `Tab`.
+    if is_sel || corner_focused {
+        let outer_r = r + if is_sel { FOCUS_RING_EXPAND_PX } else { 2.8 };
+        let ring_col = if is_sel {
+            theme.accent.edit.with_alpha(0.92 * alpha)
+        } else {
+            spec.accent.with_alpha(0.42 * alpha)
+        };
+        draw_circle_ring(
+            dl,
+            [cx, cy],
+            outer_r,
+            if is_sel { 2.0 } else { 1.15 },
+            ring_col,
+        );
+    }
+
+    // Circular obsidian-glass disc body + domain-colored hairline rim.
+    dl.quad(
+        Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
+        QuadStyle::solid(theme.starfield.moon_fill.with_alpha(alpha * 0.94))
+            .with_radius(r)
+            .with_border(
+                spec.accent
+                    .with_alpha((if is_sel { 0.95 } else { 0.62 }) * alpha),
+                if is_sel { 1.6 } else { 1.25 },
+            ),
+    );
+
+    match &spec.glyph {
+        MedallionGlyph::TonnetzTriangle { triad_label, .. } => {
+            // Crisp glowing Tonnetz triangle inside top two-thirds of the circular ring
+            let top = [cx, cy - 12.5 * m_scale];
+            let left = [cx - 10.5 * m_scale, cy + 4.5 * m_scale];
+            let right = [cx + 10.5 * m_scale, cy + 4.5 * m_scale];
+            let tri_col = spec.accent.with_alpha(alpha);
+            dl.stroke_pts(&[top, left, right, top], 1.45 * m_scale, tri_col, 0.25);
+            for pt in [top, left, right] {
+                let dr = 2.0 * m_scale;
+                dl.quad(
+                    Rect::new(pt[0] - dr, pt[1] - dr, dr * 2.0, dr * 2.0),
+                    QuadStyle::solid(tri_col).with_radius(dr),
+                );
+            }
+            let fz = (ui.font.micro * 0.90 * m_scale).clamp(7.2, 9.6);
+            draw_mono_text(
+                dl,
+                Rect::new(
+                    cx - r + 4.0,
+                    cy + 8.0 * m_scale,
+                    (r - 4.0) * 2.0,
+                    12.0 * m_scale,
+                ),
+                triad_label,
+                fz,
+                true,
+                theme.text.primary.with_alpha(alpha),
+                TextAlign::Center,
+                theme,
+            );
+        }
+        MedallionGlyph::MiniOrbit { beat_phase, label } => {
+            // Concentric dual rings + emerald beat-phase clock hand
+            let ocy = cy - 4.0 * m_scale;
+            let r1 = 11.5 * m_scale;
+            let r2 = 7.0 * m_scale;
+            draw_circle_ring(
+                dl,
+                [cx, ocy],
+                r1,
+                1.15,
+                spec.accent.with_alpha(0.55 * alpha),
+            );
+            draw_circle_ring(
+                dl,
+                [cx, ocy],
+                r2,
+                1.0,
+                theme.accent.modulation.with_alpha(0.45 * alpha),
+            );
+            let ang = beat_phase.fract() * TAU - PI * 0.5;
+            dl.stroke_pts(
+                &[[cx, ocy], [cx + ang.cos() * r1, ocy + ang.sin() * r1]],
+                1.6 * m_scale,
+                theme.accent.playhead.with_alpha(alpha),
+                0.35,
+            );
+            let fz = (ui.font.micro * 0.86 * m_scale).clamp(7.0, 9.0);
+            draw_mono_text(
+                dl,
+                Rect::new(
+                    cx - r + 4.0,
+                    cy + 9.0 * m_scale,
+                    (r - 4.0) * 2.0,
+                    11.0 * m_scale,
+                ),
+                label,
+                fz,
+                true,
+                theme.text.secondary.with_alpha(alpha),
+                TextAlign::Center,
+                theme,
+            );
+        }
+        MedallionGlyph::RadialDial {
+            top,
+            bottom,
+            norm,
+            effective_norm,
+        } => {
+            // `270°` radial progress arc gauge hugging the inner circumference!
+            let gauge_r = (r - 3.6 * m_scale).max(10.0);
+            let track_col = spec.accent.with_alpha(0.18 * alpha);
+            draw_arc(
+                dl,
+                [cx, cy],
+                gauge_r,
+                DIAL_START_RAD,
+                DIAL_START_RAD + DIAL_SWEEP_RAD,
+                2.2 * m_scale,
+                track_col,
+                0.0,
+            );
+            let base_n = norm.clamp(0.04, 1.0);
+            draw_arc(
+                dl,
+                [cx, cy],
+                gauge_r,
+                DIAL_START_RAD,
+                DIAL_START_RAD + DIAL_SWEEP_RAD * base_n,
+                2.4 * m_scale,
+                spec.accent.with_alpha(alpha),
+                0.24,
+            );
+            if let Some(eff) = effective_norm {
+                if (eff - norm).abs() > 0.015 {
+                    draw_arc(
+                        dl,
+                        [cx, cy],
+                        (gauge_r - 3.2 * m_scale).max(6.0),
+                        DIAL_START_RAD,
+                        DIAL_START_RAD + DIAL_SWEEP_RAD * eff.clamp(0.04, 1.0),
+                        1.6 * m_scale,
+                        theme.accent.modulation.with_alpha(alpha * 0.90),
+                        0.28,
+                    );
+                }
+            }
+
+            let inner_w = (r * 1.62).max(20.0);
+            let top_fz = (ui.font.micro * 0.88 * m_scale).clamp(7.0, 9.4);
+            let bot_fz = (ui.font.micro * 0.86 * m_scale).clamp(6.8, 9.2);
+            draw_mono_text(
+                dl,
+                Rect::new(
+                    cx - inner_w * 0.5,
+                    cy - 10.5 * m_scale,
+                    inner_w,
+                    11.0 * m_scale,
+                ),
+                top,
+                top_fz,
+                true,
+                theme.text.primary.with_alpha(alpha),
+                TextAlign::Center,
+                theme,
+            );
+            draw_mono_text(
+                dl,
+                Rect::new(
+                    cx - inner_w * 0.5,
+                    cy + 1.5 * m_scale,
+                    inner_w,
+                    11.0 * m_scale,
+                ),
+                bottom,
+                bot_fz,
+                true,
+                spec.accent.with_alpha(alpha),
+                TextAlign::Center,
+                theme,
+            );
+        }
+    }
+}
+
+fn compact_scale_label(scale: &str) -> String {
+    let abbreviated = scale
+        .replace("Minor", "min")
+        .replace("Major", "maj")
+        .replace("Dorian", "dor")
+        .replace("Phrygian", "phr")
+        .replace("Lydian", "lyd")
+        .replace("Mixolydian", "mix")
+        .replace("Pentatonic", "pent");
+    short_moon_token(&abbreviated, 7)
+}
+
+fn compact_node_label(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.chars().count() <= 8 {
+        return trimmed.to_string();
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() >= 2 {
+        let a = short_moon_token(words[0], 4);
+        let b = short_moon_token(words[1], 3);
+        return format!("{a} {b}");
+    }
+    trim_label(trimmed, 8)
+}
+
+fn short_moon_token(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        text.to_string()
+    } else {
+        text.chars().take(max_chars).collect()
+    }
+}
+
+fn draw_circle_ring(dl: &mut DisplayList, center: [f32; 2], radius: f32, width: f32, color: Color) {
+    let mut pts = Vec::with_capacity(RING_SEGMENTS + 1);
+    for i in 0..=RING_SEGMENTS {
+        let ang = (i as f32 / RING_SEGMENTS as f32) * TAU;
+        pts.push([
+            center[0] + ang.cos() * radius,
+            center[1] + ang.sin() * radius,
+        ]);
+    }
+    dl.stroke_pts(&pts, width, color, 0.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_arc(
+    dl: &mut DisplayList,
+    center: [f32; 2],
+    radius: f32,
+    start_rad: f32,
+    end_rad: f32,
+    width: f32,
+    color: Color,
+    emissive: f32,
+) {
+    let mut pts = Vec::with_capacity(ARC_SEGMENTS + 1);
+    for i in 0..=ARC_SEGMENTS {
+        let u = i as f32 / ARC_SEGMENTS as f32;
+        let ang = start_rad + (end_rad - start_rad) * u;
+        pts.push([
+            center[0] + ang.cos() * radius,
+            center[1] + ang.sin() * radius,
+        ]);
+    }
+    dl.stroke_pts(&pts, width, color, emissive);
+}
+
+fn draw_dashed_segment(
+    dl: &mut DisplayList,
+    a: [f32; 2],
+    b: [f32; 2],
+    width: f32,
+    color: Color,
+    dash: f32,
+    gap: f32,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len < 1.0 {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let mut d = 0.0;
+    while d < len {
+        let d1 = (d + dash).min(len);
+        dl.stroke_pts(
+            &[
+                [a[0] + ux * d, a[1] + uy * d],
+                [a[0] + ux * d1, a[1] + uy * d1],
+            ],
+            width,
+            color,
+            0.0,
+        );
+        d += dash + gap;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_app::view::prelude::FontFamily;
+    use cadence_app::view::AudioTelemetry;
+    use cadence_app::{App, MemoryHostIo};
+    use std::sync::Arc;
 
     #[test]
-    fn corner_moons_never_overlap_across_studio_and_compact_viewports() {
-        for (w, h) in [(800.0, 520.0), (1440.0, 900.0), (2560.0, 1440.0)] {
-            let vp = Rect::new(0.0, 0.0, w, h);
-            let ws = Rect::new(0.0, 36.0, w, h - 62.0);
-            let ui = UiMetrics::for_family(vp, 1.0, FontFamily::JetBrainsMono);
-            for tucked in [false, true] {
-                let rects: Vec<Rect> = MoonCorner::ALL
-                    .into_iter()
-                    .map(|c| corner_moon_rect(ws, c, tucked, &ui))
-                    .collect();
-                for i in 0..rects.len() {
-                    assert!(!rects[i].is_empty());
-                    for j in (i + 1)..rects.len() {
-                        assert!(
-                            rects[i].intersect(rects[j]).is_empty(),
-                            "moons {i} and {j} overlap at {w}x{h} (tucked={tucked})"
-                        );
-                    }
-                }
-            }
+    fn corner_moons_render_circular_medallions_and_co_emit_circle_hit_targets() {
+        let app = App::with_host_io(Arc::new(MemoryHostIo::new("/virtual")));
+        let view = app.workspace_view(&AudioTelemetry::default());
+        let theme = Theme::cadence_dark();
+        let mut dl = DisplayList::new(1440.0, 900.0, 1.0);
+        let ui = UiMetrics::for_family(dl.viewport, 1.0, view.font_family);
+        let ws = Rect::new(0.0, 36.0, 1440.0, 838.0);
+        draw_corner_moons(&mut dl, ws, &view.moons, &ui, &theme);
+
+        assert_eq!(dl.clip_depth(), 1);
+        for corner_idx in 0..4u8 {
+            assert!(
+                dl.hits.regions().iter().any(|h| matches!(
+                    (&h.target, &h.shape),
+                    (
+                        HitTarget::CornerMoon { quadrant, .. },
+                        HitShape::Circle { .. }
+                    ) if *quadrant == corner_idx
+                )),
+                "Corner {corner_idx} must emit HitShape::Circle HitTarget::CornerMoon"
+            );
         }
     }
 }

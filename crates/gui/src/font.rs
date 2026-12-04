@@ -36,7 +36,7 @@ const fn family_index(family: FontFamily) -> usize {
 }
 
 /// Canonical default embedded monospace family name.
-pub const EMBEDDED_FONT_FAMILY: &str = "JetBrains Mono";
+pub const EMBEDDED_FONT_FAMILY: &str = "Intel One Mono";
 
 /// Number of horizontal and vertical Slug acceleration bands per compiled glyph.
 pub const BAND_COUNT: usize = 8;
@@ -729,14 +729,45 @@ impl SlugFontAtlas {
         let mut builder =
             SlugBuilder::with_capacity(INITIAL_BUILDER_CURVES_CAP, INITIAL_BUILDER_BANDS_CAP);
 
-        let jetbrains = FontFaceAtlas::compile(&mut builder, primary.0, primary.1, None);
+        let mut jetbrains = FontFaceAtlas::compile(&mut builder, primary.0, primary.1, None);
         let intel_one =
             FontFaceAtlas::compile(&mut builder, secondary.0, secondary.1, Some(&jetbrains));
 
+        // Symmetrical precompiled symbol backfill: any symbol native to `intel_one` that was
+        // absent from `jetbrains` (e.g. `'↵'`) inherits a metric-aligned compiled outline cleanly.
+        for (&ch, &src_g) in &intel_one.symbols_regular {
+            if !src_g.is_missing {
+                if let Some(dst) = jetbrains.symbols_regular.get_mut(&ch) {
+                    if dst.is_missing {
+                        *dst = CompiledGlyph {
+                            advance_em: jetbrains.metrics_regular.advance_em,
+                            ..src_g
+                        };
+                    }
+                }
+            }
+        }
+        for (&ch, &src_g) in &intel_one.symbols_bold {
+            if !src_g.is_missing {
+                if let Some(dst) = jetbrains.symbols_bold.get_mut(&ch) {
+                    if dst.is_missing {
+                        *dst = CompiledGlyph {
+                            advance_em: jetbrains.metrics_bold.advance_em,
+                            ..src_g
+                        };
+                    }
+                }
+            }
+        }
+
+        let default_icon_metrics = match FontFamily::default() {
+            FontFamily::JetBrainsMono => &jetbrains.metrics_regular,
+            FontFamily::IntelOneMono => &intel_one.metrics_regular,
+        };
         let icons: [CompiledGlyph; IconId::COUNT] = std::array::from_fn(|idx| {
             let icon = IconId::ALL[idx];
             let quads = icon_unit_quads(icon);
-            builder.compile_unit_quads(&quads, &jetbrains.metrics_regular)
+            builder.compile_unit_quads(&quads, default_icon_metrics)
         });
 
         let curves_len = AtomicUsize::new(builder.curves.len());
@@ -761,10 +792,10 @@ impl SlugFontAtlas {
         self.faces[family_index(family)].metrics(bold)
     }
 
-    /// Exact font metrics for the default `JetBrains Mono` family.
+    /// Exact font metrics for the default `Intel One Mono` family.
     #[inline]
     pub fn metrics(&self, bold: bool) -> &FontMetrics {
-        self.metrics_for(FontFamily::JetBrainsMono, bold)
+        self.metrics_for(FontFamily::default(), bold)
     }
 
     /// Lock-free `O(1)` lookup for a pre-compiled vector micro-icon.
@@ -838,14 +869,12 @@ impl SlugFontAtlas {
                 Some(guard.builder.compile_glyph(&font, metrics, gid, false))
             })
             .or_else(|| {
-                if family == FontFamily::JetBrainsMono {
-                    return None;
-                }
-                let primary = &self.faces[family_index(FontFamily::JetBrainsMono)];
+                let peer_idx = 1 - fidx;
+                let peer = &self.faces[peer_idx];
                 let (p_bytes, p_metrics) = if bold {
-                    (primary.bold_bytes, &primary.metrics_bold)
+                    (peer.bold_bytes, &peer.metrics_bold)
                 } else {
-                    (primary.regular_bytes, &primary.metrics_regular)
+                    (peer.regular_bytes, &peer.metrics_regular)
                 };
                 FontRef::new(p_bytes).ok().and_then(|font| {
                     let gid = font.charmap().map(ch).filter(|&g| g != GlyphId::NOTDEF)?;
@@ -869,10 +898,10 @@ impl SlugFontAtlas {
         compiled
     }
 
-    /// Look up `ch` for the default `JetBrains Mono` face and `bold` weight.
+    /// Look up `ch` for the default `Intel One Mono` face and `bold` weight.
     #[inline]
     pub fn ensure_char(&self, ch: char, bold: bool) -> CompiledGlyph {
-        self.ensure_char_for(FontFamily::JetBrainsMono, ch, bold)
+        self.ensure_char_for(FontFamily::default(), ch, bold)
     }
 
     /// Return the first character in `text` that has no native glyph in `(family, bold)`.
@@ -896,7 +925,7 @@ impl SlugFontAtlas {
     /// Return the first character in `text` that has no native glyph in the default face.
     #[inline]
     pub fn first_missing_glyph(&self, text: &str, bold: bool) -> Option<char> {
-        self.first_missing_glyph_for(FontFamily::JetBrainsMono, text, bold)
+        self.first_missing_glyph_for(FontFamily::default(), text, bold)
     }
 
     /// Lock-free atomic snapshot of `(curves_len, bands_len)` for GPU upload watermark checks.

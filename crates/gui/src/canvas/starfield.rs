@@ -1,73 +1,97 @@
 //! Stationary Derived 4-Quadrant Causal Starfield Canvas (`StarfieldView`):
-//! - World-locked subtle dot matrix & rank guide columns (`MATERIAL`, `VOICES`, `PROCESSING`, `OUTPUT`, South `SCORE`)
-//! - Continuous `cam_zoom` + `(pan_x, pan_y)` world-to-screen transform with local Hero `±X`/`±Y` breathing
-//! - Living Hero faceplate (`center_id`) with live parameter chips, miniature modulation/activity gauges,
-//!   domain accent rails, and micro-icons (`IconId`) vs. compact sibling cards + distinct roaming `focus_id` ring
-//! - Smart Bezier cables (`CausalBezier`, `WestMarginArc`, `ScoreRoadmap`, `CollapsedBroadcast` endpoint stubs,
-//!   staggered parallel fan-out, offset self-loops with `xN` badges, and live signal pulses)
-//! - Inline `f` Flash 1/2-char lowercase pills on `BaseFloat`
-//! - Co-emitted [`HitMap`] targets (`EmptySky`, `Wire`, `Node`, `Port`)
+//! - Open obsidian night sky with subtle world-locked dots and floating region watermarks (zero column slabs)
+//! - Depth-of-Field dimming: active Living Hero + 1-hop causal neighborhood glow at `1.0` alpha while
+//!   distant unrelated nodes & cables recede calmly into the sky
+//! - Commanding Living Hero faceplate (`~270 × 140 px` at `1.00×`) with soft radial ambient halo,
+//!   real embedded mini faceplate graphic (Bode curve, stereo L/R bars, ADSR, scope, waveform, piano strip),
+//!   double-rim amber focus reticle, and floating `↵ Lens · e Sculpt` capsule
+//! - Generous rounded obsidian-glass resting cards (`radius: 9.5 px`) with inline micro-graphic sparks
+//! - Smart Bezier cables (`CausalBezier`, vertical modulator stems, `WestMarginArc`, `ScoreRoadmap`,
+//!   `CollapsedBroadcast` stubs) and co-emitted [`HitMap`] targets (`EmptySky`, `Wire`, `Node`, `Port`)
 
-use crate::display::{DisplayList, Rect, TextAlign};
+use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
-use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::bezier_wire::eval_cubic_bezier;
-use crate::widgets::primitives::{
-    draw_card_frame, draw_mono_text, draw_norm_gauge, draw_pill, draw_safe_tag, measure_pill_width,
-    CardFrameSpec, NormGaugeSpec, PillStyle,
-};
+use crate::widgets::primitives::{draw_mono_text, draw_pill, measure_pill_width, PillStyle};
 use cadence_app::view::prelude::{
     CausalRank, ClusterEndpoint, LensKind, PortCoercion, SignalKind, WireRouteKind,
 };
 use cadence_app::view::{StarfieldNodeView, StarfieldView, StarfieldWireView};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::{PI, TAU};
 
 /// Minimum continuous zoom clamped during projection.
 const STARFIELD_ZOOM_MIN: f32 = 0.35;
 /// Maximum continuous zoom clamped during projection.
 const STARFIELD_ZOOM_MAX: f32 = 2.20;
 /// World-space pitch between subtle Starfield backdrop grid dots.
-const DOT_GRID_WORLD_STEP_PX: f32 = 48.0;
+const DOT_GRID_WORLD_STEP_PX: f32 = 56.0;
 /// Minimum screen-space dot pitch before doubling world stride (avoids aliasing at Fit zoom).
-const DOT_GRID_MIN_SCREEN_STEP_PX: f32 = 22.0;
-/// Radius of subtle backdrop dots in logical pixels.
-const DOT_SIZE_PX: f32 = 1.6;
-/// Vertical clearance below the top of the Starfield for floating Arrangement Ribbon before rank headers.
-const RANK_HEADER_TOP_OFFSET_PX: f32 = 38.0;
-/// Height of rank guide header strip.
-const RANK_HEADER_H_PX: f32 = 15.0;
-/// Horizontal padding around each rank column guide wash in world pixels.
-const RANK_GUIDE_PAD_WORLD_PX: f32 = 24.0;
+const DOT_GRID_MIN_SCREEN_STEP_PX: f32 = 26.0;
+/// Subtle backdrop dot diameter in logical pixels.
+const DOT_SIZE_PX: f32 = 1.4;
+/// Number of faint deterministic ambient sky starlight specks.
+const AMBIENT_STAR_COUNT: usize = 42;
 /// Number of polyline samples along each cubic Bezier Starfield cable.
 const WIRE_BEZIER_STEPS: usize = 24;
-/// Half-width hit tolerance (`<= 9 px` per spec) for clickable Bezier wires.
+/// Half-width hit tolerance (`<= 9 px`) for clickable Bezier wires.
 pub const WIRE_HIT_HALF_TOL_PX: f32 = 9.0;
 /// Dash cadence for modulation (`SignalKind::Control`) and `"z-1"` feedback wires.
-const DASH_LEN_PX: f32 = 7.0;
+const DASH_LEN_PX: f32 = 6.0;
 const DASH_GAP_PX: f32 = 5.0;
 /// Staggered parallel wire bow offset (logical px).
-const PARALLEL_WIRE_BOW_PX: f32 = 20.0;
+const PARALLEL_WIRE_BOW_PX: f32 = 18.0;
 /// Maximum self-loop arc expansion per stacked loop (logical px).
 const SELF_LOOP_STEP_PX: f32 = 12.0;
 /// Endpoint stub length for collapsed large-graph broadcast wires.
 const COLLAPSED_STUB_LEN_PX: f32 = 18.0;
 /// Port socket diameter at `1.0x` zoom.
-const PORT_DOT_DIAMETER_PX: f32 = 7.5;
+const PORT_DOT_DIAMETER_PX: f32 = 7.0;
 /// Clickable port hit radius in logical pixels.
 const PORT_HIT_RADIUS_PX: f32 = 10.0;
-/// Hero outer glow halo expansion (logical px).
-const HERO_HALO_EXPAND_PX: f32 = 4.0;
-/// Zoom threshold below which cards switch to high-legibility compact typography.
-const LOW_ZOOM_THRESHOLD: f32 = 0.62;
-/// Minimum screen-space card height to render Hero parameter chips.
-const HERO_CHIP_MIN_CARD_H_PX: f32 = 56.0;
 /// Arrowhead chevron size along destination ports.
-const ARROW_HEAD_LEN_PX: f32 = 7.0;
-const ARROW_HEAD_HALF_W_PX: f32 = 3.8;
-/// Tolerance treating an uninitialized `(0, 0)` camera pan as auto-centered on graph bounds.
+const ARROW_HEAD_LEN_PX: f32 = 6.5;
+const ARROW_HEAD_HALF_W_PX: f32 = 3.4;
+/// Zoom threshold below which resting cards switch to ultra-clean single-line labels.
+const LOW_ZOOM_THRESHOLD: f32 = 0.56;
+/// Zoom threshold above which inline micro-graphic sparks render on resting cards.
+const MICRO_SPARK_MIN_ZOOM: f32 = 0.66;
+/// Minimum screen height to render the Hero's embedded graphic viewport.
+const HERO_GRAPHIC_MIN_H_PX: f32 = 68.0;
+/// Resting card corner radius at `1.0x` zoom.
+const RESTING_CARD_RADIUS_PX: f32 = 9.5;
+/// Living Hero card corner radius at `1.0x` zoom.
+const HERO_CARD_RADIUS_PX: f32 = 11.5;
+/// Depth-of-Field resting alpha for distant non-1-hop nodes in dark themes.
+const DOF_DISTANT_NODE_ALPHA_DARK: f32 = 0.36;
+/// Depth-of-Field resting alpha for distant non-1-hop nodes in light themes.
+const DOF_DISTANT_NODE_ALPHA_LIGHT: f32 = 0.52;
+/// Depth-of-Field resting alpha for distant non-1-hop wires in dark themes.
+const DOF_DISTANT_WIRE_ALPHA_DARK: f32 = 0.24;
+/// Depth-of-Field resting alpha for distant non-1-hop wires in light themes.
+const DOF_DISTANT_WIRE_ALPHA_LIGHT: f32 = 0.34;
+/// Alpha for 1-hop causal neighbors of the Hero.
+const DOF_ONE_HOP_ALPHA: f32 = 0.96;
+/// Alpha for Hero-connected or focused wires.
+const DOF_ACTIVE_WIRE_ALPHA: f32 = 0.92;
+/// Tolerance treating an uninitialized `(0, 0)` camera pan as auto-centered.
 const DEFAULT_PAN_EPS: f32 = 1e-4;
+/// Zoom threshold above which an uninitialized pan auto-centers on the Hero instead of bounds.
+const AUTO_CENTER_HERO_MIN_ZOOM: f32 = 0.85;
+/// Concentric soft ambient glow halo layers behind the Living Hero: `(expand_px, alpha_mul)`.
+const HERO_AMBIENT_HALO_LAYERS: [(f32, f32); 7] = [
+    (56.0, 0.012),
+    (46.0, 0.015),
+    (36.0, 0.018),
+    (27.0, 0.022),
+    (19.0, 0.026),
+    (12.0, 0.032),
+    (6.0, 0.038),
+];
+/// World-space vertical clearance above a region's top card for its floating sky watermark.
+const REGION_WATERMARK_OFFSET_Y_PX: f32 = 22.0;
 
 /// World-to-screen projection transform and placed screen rectangles for one Starfield frame.
 #[derive(Clone, Debug)]
@@ -93,10 +117,24 @@ impl StarfieldTransform {
         };
 
         let bounds_center = starfield.bounds.center();
+        let hero_center = starfield
+            .nodes
+            .iter()
+            .find(|n| n.is_hero)
+            .map(|n| [n.rect.x + n.rect.w * 0.5, n.rect.y + n.rect.h * 0.5]);
         let uninitialized_pan =
             starfield.pan_x.abs() < DEFAULT_PAN_EPS && starfield.pan_y.abs() < DEFAULT_PAN_EPS;
+
         let (pan_x, pan_y) = if uninitialized_pan && starfield.bounds.width() > 1.0 {
-            (bounds_center[0], bounds_center[1])
+            if zoom >= AUTO_CENTER_HERO_MIN_ZOOM {
+                if let Some([hx, hy]) = hero_center {
+                    (hx, hy)
+                } else {
+                    (bounds_center[0], bounds_center[1])
+                }
+            } else {
+                (bounds_center[0], bounds_center[1])
+            }
         } else {
             (
                 if starfield.pan_x.is_finite() {
@@ -161,8 +199,111 @@ impl StarfieldTransform {
     }
 }
 
-/// Render the Causal Starfield `Base` layer (backdrop, rank columns, Bezier wires, port sockets,
-/// compact sibling cards, and expanded Living Hero faceplate), returning [`StarfieldTransform`].
+/// Derived Depth-of-Field causal neighborhood around the active Living Hero.
+struct DofContext {
+    hero_ep: Option<ClusterEndpoint>,
+    one_hop: HashMap<ClusterEndpoint, &'static str>,
+    has_ribbon_hover: bool,
+    is_light: bool,
+}
+
+impl DofContext {
+    fn build(starfield: &StarfieldView, theme: &Theme) -> Self {
+        let hero_node = starfield.nodes.iter().find(|n| n.is_hero);
+        let hero_ep = hero_node.map(|n| n.endpoint);
+        let mut one_hop: HashMap<ClusterEndpoint, &'static str> = HashMap::new();
+
+        if let (Some(hep), Some(hn)) = (hero_ep, hero_node) {
+            let hcx = hn.rect.x + hn.rect.w * 0.5;
+            let hcy = hn.rect.y + hn.rect.h * 0.5;
+            let mut peer_eps: HashSet<ClusterEndpoint> = HashSet::new();
+            for w in &starfield.wires {
+                if w.from == hep && w.to != hep {
+                    peer_eps.insert(w.to);
+                } else if w.to == hep && w.from != hep {
+                    peer_eps.insert(w.from);
+                }
+            }
+            for node in &starfield.nodes {
+                if peer_eps.contains(&node.endpoint) {
+                    let dx = (node.rect.x + node.rect.w * 0.5) - hcx;
+                    let dy = (node.rect.y + node.rect.h * 0.5) - hcy;
+                    let badge = if dx.abs() >= dy.abs() {
+                        if dx < 0.0 {
+                            "W ←"
+                        } else {
+                            "→ E"
+                        }
+                    } else if dy < 0.0 {
+                        "↑ N"
+                    } else {
+                        "↓ S"
+                    };
+                    one_hop.insert(node.endpoint, badge);
+                }
+            }
+        }
+
+        let has_ribbon_hover = starfield.nodes.iter().any(|n| n.is_illuminated);
+        let is_light = theme.surface.canvas.luma() > 0.5;
+        Self {
+            hero_ep,
+            one_hop,
+            has_ribbon_hover,
+            is_light,
+        }
+    }
+
+    #[inline]
+    fn node_alpha(&self, node: &StarfieldNodeView) -> f32 {
+        if node.is_hero || node.is_focused {
+            return 1.0;
+        }
+        if self.has_ribbon_hover && node.is_illuminated {
+            return DOF_ONE_HOP_ALPHA;
+        }
+        if self.one_hop.contains_key(&node.endpoint) {
+            return DOF_ONE_HOP_ALPHA;
+        }
+        let distant = if self.is_light {
+            DOF_DISTANT_NODE_ALPHA_LIGHT
+        } else {
+            DOF_DISTANT_NODE_ALPHA_DARK
+        };
+        if node.is_active_context {
+            (distant + 0.08).min(0.65)
+        } else {
+            distant
+        }
+    }
+
+    #[inline]
+    fn is_wire_foreground(&self, wire: &StarfieldWireView) -> bool {
+        wire.is_focused
+            || wire.is_illuminated
+            || self
+                .hero_ep
+                .is_some_and(|hep| wire.from == hep || wire.to == hep)
+    }
+
+    #[inline]
+    fn wire_alpha(&self, wire: &StarfieldWireView) -> f32 {
+        if wire.muted {
+            return 0.20;
+        }
+        if self.is_wire_foreground(wire) {
+            DOF_ACTIVE_WIRE_ALPHA
+        } else if self.is_light {
+            DOF_DISTANT_WIRE_ALPHA_LIGHT
+        } else {
+            DOF_DISTANT_WIRE_ALPHA_DARK
+        }
+    }
+}
+
+/// Render the Causal Starfield `Base` layer (open obsidian sky, floating region watermarks,
+/// depth-of-field Bezier cables, resting glass cards, and commanding Living Hero faceplate),
+/// returning [`StarfieldTransform`].
 pub fn draw_starfield_canvas(
     dl: &mut DisplayList,
     canvas_rect: Rect,
@@ -175,28 +316,42 @@ pub fn draw_starfield_canvas(
         return xform;
     }
 
+    let dof = DofContext::build(starfield, theme);
+
     dl.with_clip(canvas_rect, |dl| {
-        // 1. Empty sky hit target + subtle world-locked dot matrix & causal rank columns.
+        // 1. Empty sky hit target + open obsidian night sky + floating astronomical watermarks.
         dl.push_hit(HitTarget::EmptySky, HitShape::Rect(canvas_rect));
-        draw_starfield_backdrop(dl, canvas_rect, starfield, &xform, ui, theme);
+        draw_starfield_backdrop(dl, canvas_rect, starfield, &xform, ui, theme, dof.is_light);
 
-        // 2. Smart Bezier cables & collapsed broadcast stubs behind node cards.
-        draw_starfield_wires(dl, starfield, &xform, ui, theme);
+        // 2. Soft radial ambient glow halo behind the Living Hero (underneath cables & cards).
+        if let Some(hero) = starfield.nodes.iter().find(|n| n.is_hero) {
+            if let Some(hr) = xform.screen_rect_for(hero.endpoint) {
+                draw_hero_ambient_halo(dl, hr, theme.domain_color(hero.domain), xform.zoom);
+            }
+        }
 
-        // 3. Node cards in painter's order: compact siblings -> focused cursor -> Living Hero on top.
+        // 3. Smart Bezier cables in two depth passes: calm distant wires first, foreground Hero/1-hop wires on top.
+        draw_starfield_wires(dl, starfield, &xform, &dof, ui, theme);
+
+        // 4. Node cards in painter's order: distant siblings -> 1-hop neighbors -> roaming focus -> Living Hero.
         for node in &starfield.nodes {
-            if !node.is_hero && !node.is_focused {
-                draw_starfield_node(dl, node, &xform, ui, theme);
+            if !node.is_hero && !node.is_focused && !dof.one_hop.contains_key(&node.endpoint) {
+                draw_starfield_node(dl, node, &xform, &dof, ui, theme);
+            }
+        }
+        for node in &starfield.nodes {
+            if !node.is_hero && !node.is_focused && dof.one_hop.contains_key(&node.endpoint) {
+                draw_starfield_node(dl, node, &xform, &dof, ui, theme);
             }
         }
         for node in &starfield.nodes {
             if node.is_focused && !node.is_hero {
-                draw_starfield_node(dl, node, &xform, ui, theme);
+                draw_starfield_node(dl, node, &xform, &dof, ui, theme);
             }
         }
         for node in &starfield.nodes {
             if node.is_hero {
-                draw_starfield_node(dl, node, &xform, ui, theme);
+                draw_starfield_node(dl, node, &xform, &dof, ui, theme);
             }
         }
     });
@@ -204,8 +359,8 @@ pub fn draw_starfield_canvas(
     xform
 }
 
-/// Render floating Starfield badges in `BaseFloat` (inline `f` Flash 1/2-char lowercase pills,
-/// wire modifier pills, and collapsed broadcast counter badge).
+/// Render floating Starfield badges in `BaseFloat` (floating `↵ Lens · e Sculpt` reticle tag above
+/// focused card, crisp foreground wire modifier pills, `f` Flash pills, and broadcast counter).
 pub fn draw_starfield_float_layer(
     dl: &mut DisplayList,
     canvas_rect: Rect,
@@ -217,16 +372,17 @@ pub fn draw_starfield_float_layer(
     if canvas_rect.is_empty() {
         return;
     }
+    let dof = DofContext::build(starfield, theme);
+
     dl.with_clip(canvas_rect, |dl| {
-        // 1. Wire summary / coercion pills strictly on focused wires, self-loops, or Score roadmap
-        //    wires — never cluttering background wires or occluding node card interiors.
+        // 1. Wire summary / coercion pills strictly on foreground Hero/focused/self-loop/Score wires.
         let mut placed_pills: Vec<Rect> = Vec::new();
         for (idx, wire) in starfield.wires.iter().enumerate() {
             if wire.collapsed {
                 continue;
             }
             let is_score = wire.route_kind == WireRouteKind::ScoreRoadmap;
-            let show_label = wire.is_focused || wire.from == wire.to || is_score;
+            let show_label = dof.is_wire_foreground(wire) || wire.from == wire.to || is_score;
             if !show_label {
                 continue;
             }
@@ -234,94 +390,159 @@ pub fn draw_starfield_float_layer(
                 continue;
             };
             let geom = resolve_wire_screen_geom(starfield, idx, xform);
-            let mut st = if wire.from == wire.to || wire.is_focused {
+            let mut st = if wire.from == wire.to || dof.is_wire_foreground(wire) {
                 PillStyle::badge(theme.domain_color(wire.domain), theme)
             } else {
                 PillStyle::subtle(theme)
             };
-            st.font_size = (ui.font.micro * xform.zoom.clamp(0.82, 1.05)).clamp(8.5, 11.0);
-            st.pad_x = 4.5;
-            st.fill = theme.translucent_overlay(0.92);
+            st.font_size = (ui.font.micro * xform.zoom.clamp(0.82, 1.02)).clamp(8.5, 10.5);
+            st.pad_x = 5.5;
+            st.radius = 7.5;
+            st.fill = theme.starfield.card_fill;
             let pw = measure_pill_width(&label, st, theme);
-            let ph = (st.font_size + 6.0).clamp(15.0, 19.0);
+            let ph = (st.font_size + 6.0).clamp(15.0, 18.5);
             let mut pr = Rect::new(
                 geom.midpoint[0] - pw * 0.5,
                 geom.midpoint[1] - ph * 0.5,
                 pw,
                 ph,
             );
-            // Stagger vertically when colliding with an already-placed wire pill.
-            for other in &placed_pills {
-                if !pr.intersect(*other).is_empty() {
-                    pr.y = other.bottom() + 2.0;
+            for _ in 0..4 {
+                if placed_pills.iter().any(|p| rects_intersect(*p, pr)) {
+                    pr.y += ph + 3.0;
+                } else {
+                    break;
                 }
             }
-            // Never stamp a floating wire pill on top of a Starfield node card's interior.
-            let overlaps_card = xform
-                .node_rects
-                .values()
-                .any(|nr| !pr.intersect(*nr).is_empty());
-            if overlaps_card {
-                continue;
-            }
-            if !pr.intersect(canvas_rect).is_empty() {
+            let hits_node = xform.node_rects.values().any(|nr| rects_intersect(*nr, pr));
+            if !hits_node && rects_intersect(canvas_rect, pr) {
                 draw_pill(dl, pr, &label, st, theme);
                 placed_pills.push(pr);
             }
         }
 
-        // 2. Inline `f` Flash lowercase 1-char / 2-char target pills directly on visible cards.
-        if starfield.flash_active {
-            for node in &starfield.nodes {
-                let Some(tag) = &node.flash_tag else {
-                    continue;
-                };
-                let Some(sr) = xform.screen_rect_for(node.endpoint) else {
-                    continue;
-                };
-                if sr.intersect(canvas_rect).is_empty() {
-                    continue;
-                }
-                let matches_prefix = starfield.flash_prefix.is_some_and(|p| tag.starts_with(p));
-                let tag_h = (20.0 * xform.zoom.clamp(0.85, 1.15)).clamp(17.0, 22.0);
-                let accent = if matches_prefix {
-                    theme.accent.edit
-                } else {
-                    theme.accent.warning_key
-                };
-                let _w = draw_safe_tag(
-                    dl,
-                    sr.x - 4.0,
-                    sr.y - 6.0,
-                    tag_h,
-                    tag,
-                    matches_prefix || starfield.flash_prefix.is_none(),
-                    accent,
-                    theme,
-                );
+        // 2. Floating Action Tag (`↵ Lens · e Sculpt` / `↵ Activate · e Sculpt`) centered above focused card.
+        if let Some(foc) = starfield.nodes.iter().find(|n| n.is_focused) {
+            if let Some(fr) = xform.screen_rect_for(foc.endpoint) {
+                draw_floating_focus_action_tag(dl, canvas_rect, foc, fr, ui, theme);
             }
         }
 
-        // 3. Collapsed large-graph broadcast summary badge (only when `> 50` nodes collapsed wires).
+        // 3. Inline `f` Flash 1/2-char lowercase pills stamped cleanly on card top-right edges.
+        if starfield.flash_active {
+            let prefix = starfield.flash_prefix;
+            for node in &starfield.nodes {
+                let Some(tag) = node.flash_tag.as_deref() else {
+                    continue;
+                };
+                if let Some(ch) = prefix {
+                    if !tag.starts_with(ch) {
+                        continue;
+                    }
+                }
+                let Some(nr) = xform.screen_rect_for(node.endpoint) else {
+                    continue;
+                };
+                if !rects_intersect(canvas_rect, nr) {
+                    continue;
+                }
+                let mut pill_style = PillStyle::solid_accent(theme.accent.edit, 0.0, theme);
+                pill_style.font_size = ui.font.small.clamp(10.0, 12.5);
+                pill_style.pad_x = 5.5;
+                pill_style.radius = 6.0;
+                pill_style.fill = theme.accent.edit;
+                pill_style.text_color = theme.text.inverted;
+                pill_style.border = theme.starfield.sky_void;
+                pill_style.emissive = 0.0;
+                let pw = measure_pill_width(tag, pill_style, theme).max(20.0);
+                let ph = (pill_style.font_size + 6.0).clamp(17.0, 22.0);
+                let pr = Rect::new(
+                    (nr.right() - pw + 4.0)
+                        .clamp(canvas_rect.x + 4.0, canvas_rect.right() - pw - 4.0),
+                    (nr.y - ph * 0.40).clamp(canvas_rect.y + 4.0, canvas_rect.bottom() - ph - 4.0),
+                    pw,
+                    ph,
+                );
+                draw_pill(dl, pr, tag, pill_style, theme);
+            }
+        }
+
+        // 4. Broadcast wire collapse indicator badge on large graphs (`> 50` nodes).
         if starfield.broadcast_collapsed_count > 0 {
-            let txt = format!(
-                "{} distant broadcast wires collapsed · focus node to reveal",
+            let label = format!(
+                "{} distant wires collapsed (hover/focus to reveal)",
                 starfield.broadcast_collapsed_count
             );
             let mut st = PillStyle::subtle(theme);
             st.font_size = ui.font.micro;
-            st.fill = theme.translucent_overlay(0.90);
-            let pw = measure_pill_width(&txt, st, theme);
-            let ph = 18.0;
+            st.radius = 9.0;
+            st.fill = theme.starfield.card_fill;
+            let pw = measure_pill_width(&label, st, theme);
+            let ph = (ui.font.micro + 8.0).clamp(18.0, 22.0);
             let pr = Rect::new(
                 canvas_rect.center()[0] - pw * 0.5,
-                canvas_rect.bottom() - ph - 10.0,
+                canvas_rect.bottom() - ph - ui.pad_sm,
                 pw,
                 ph,
             );
-            draw_pill(dl, pr, &txt, st, theme);
+            draw_pill(dl, pr, &label, st, theme);
         }
     });
+}
+
+fn draw_floating_focus_action_tag(
+    dl: &mut DisplayList,
+    canvas_rect: Rect,
+    node: &StarfieldNodeView,
+    fr: Rect,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let tag_txt = if node.is_hero {
+        if node.rank == CausalRank::Score {
+            "↵ Conduct · e Sculpt"
+        } else {
+            "↵ Lens · e Sculpt"
+        }
+    } else {
+        "↵ Activate · e Sculpt"
+    };
+    let mut st = PillStyle::subtle(theme);
+    st.font_size = ui.font.micro.clamp(8.8, 10.5);
+    st.pad_x = 8.0;
+    st.radius = 9.0;
+    st.fill = theme.starfield.action_tag_fill;
+    st.border = theme.accent.edit.with_alpha(0.88);
+    st.text_color = if theme.surface.canvas.luma() > 0.5 {
+        theme.accent.edit
+    } else {
+        theme.accent.warning_key
+    };
+    st.bold = true;
+    let pw = measure_pill_width(tag_txt, st, theme);
+    let ph = (st.font_size + 7.5).clamp(16.0, 20.0);
+    let tx =
+        (fr.center()[0] - pw * 0.5).clamp(canvas_rect.x + 12.0, canvas_rect.right() - pw - 12.0);
+    let above_y = fr.y - ph - 9.0;
+    let ty = if above_y >= canvas_rect.y + 44.0 {
+        above_y
+    } else {
+        (fr.bottom() + 9.0).min(canvas_rect.bottom() - ph - 8.0)
+    };
+    draw_pill(dl, Rect::new(tx, ty, pw, ph), tag_txt, st, theme);
+}
+
+fn draw_hero_ambient_halo(dl: &mut DisplayList, hr: Rect, accent: Color, zoom: f32) {
+    let scale = zoom.clamp(0.55, 1.35);
+    for (expand, alpha_mul) in HERO_AMBIENT_HALO_LAYERS {
+        let e = expand * scale;
+        let r = hr.expand(e);
+        let radius = (r.h * 0.42).min(r.w * 0.36);
+        dl.quad(
+            r,
+            QuadStyle::solid(accent.with_alpha(alpha_mul)).with_radius(radius),
+        );
+    }
 }
 
 fn draw_starfield_backdrop(
@@ -331,259 +552,202 @@ fn draw_starfield_backdrop(
     xform: &StarfieldTransform,
     ui: &UiMetrics,
     theme: &Theme,
+    is_light: bool,
 ) {
-    // 1. Subtle rank column guide bands & uppercase headers (`MATERIAL`, `VOICES`, `PROCESSING`, `OUTPUT`, South `SCORE`).
-    let mut rank_bounds: [(f32, f32, f32, f32); 4] = [(
-        f32::INFINITY,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::NEG_INFINITY,
-    ); 4];
-    let mut score_bounds: (f32, f32, f32, f32) = (
-        f32::INFINITY,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::NEG_INFINITY,
-    );
+    // 1. Deep open obsidian night sky (or airy daylight canvas in Studio Light).
+    dl.quad(canvas_rect, QuadStyle::solid(theme.starfield.sky_void));
 
-    for node in &starfield.nodes {
-        let r = node.rect;
-        match node.rank {
-            CausalRank::Score => {
-                score_bounds.0 = score_bounds.0.min(r.x);
-                score_bounds.1 = score_bounds.1.min(r.y);
-                score_bounds.2 = score_bounds.2.max(r.x + r.w);
-                score_bounds.3 = score_bounds.3.max(r.y + r.h);
-            }
-            rank => {
-                let idx = usize::from(rank.index()).min(3);
-                rank_bounds[idx].0 = rank_bounds[idx].0.min(r.x);
-                rank_bounds[idx].1 = rank_bounds[idx].1.min(r.y);
-                rank_bounds[idx].2 = rank_bounds[idx].2.max(r.x + r.w);
-                rank_bounds[idx].3 = rank_bounds[idx].3.max(r.y + r.h);
-            }
-        }
-    }
-
-    let rank_headers = ["MATERIAL", "VOICES", "PROCESSING", "OUTPUT"];
-    let score_band_top_screen = if score_bounds.1.is_finite() {
-        xform.world_to_screen([0.0, score_bounds.1 - 44.0])[1]
-    } else {
-        canvas_rect.bottom() - 8.0
-    };
-
-    let min_header_y = canvas_rect.y + RANK_HEADER_TOP_OFFSET_PX;
-    for (idx, &(min_x, min_y, max_x, max_y)) in rank_bounds.iter().enumerate() {
-        if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() {
-            continue;
-        }
-        let sx0 = xform.world_to_screen([min_x - RANK_GUIDE_PAD_WORLD_PX, 0.0])[0];
-        let sx1 = xform.world_to_screen([max_x + RANK_GUIDE_PAD_WORLD_PX, 0.0])[0];
-        let top_card_y = xform.world_to_screen([0.0, min_y])[1];
-        let bot_card_y = xform.world_to_screen([0.0, max_y])[1];
-        let guide_top = (top_card_y - RANK_HEADER_H_PX - 5.0).max(min_header_y);
-        let guide_bottom = (bot_card_y + 16.0)
-            .min(score_band_top_screen)
-            .max(guide_top + 40.0);
-        let band = Rect::new(
-            sx0,
-            guide_top,
-            (sx1 - sx0).max(0.0),
-            guide_bottom - guide_top,
-        );
-        if !band.intersect(canvas_rect).is_empty() {
-            dl.rounded(band, theme.starfield.rank_guide_bg, theme.radii.panel);
-            // Draw subtle rank header strictly above the top card so cards never occlude header prose.
-            let hdr_y = (top_card_y - RANK_HEADER_H_PX - 2.0).max(min_header_y);
-            if hdr_y + RANK_HEADER_H_PX <= top_card_y + 1.0 {
-                draw_mono_text(
-                    dl,
-                    Rect::new(
-                        band.x + 8.0,
-                        hdr_y,
-                        (band.w - 16.0).max(0.0),
-                        RANK_HEADER_H_PX,
-                    ),
-                    rank_headers[idx],
-                    ui.font.micro,
-                    true,
-                    theme.starfield.rank_header_text,
-                    TextAlign::Left,
-                    theme,
-                );
-            }
-        }
-    }
-
-    // Dedicated South `SCORE` horizon wash + header strictly clear above Section cards.
-    if score_bounds.0.is_finite() && score_bounds.2.is_finite() {
-        let sx0 = xform.world_to_screen([score_bounds.0 - RANK_GUIDE_PAD_WORLD_PX, 0.0])[0];
-        let sx1 = xform.world_to_screen([score_bounds.2 + RANK_GUIDE_PAD_WORLD_PX, 0.0])[0];
-        let top_sec_y = xform.world_to_screen([0.0, score_bounds.1])[1];
-        let bot_sec_y = xform.world_to_screen([0.0, score_bounds.3])[1];
-        let sy0 = top_sec_y - RANK_HEADER_H_PX - 12.0;
-        let sy1 = bot_sec_y + 24.0;
-        let score_rect = Rect::new(sx0, sy0, (sx1 - sx0).max(0.0), (sy1 - sy0).max(0.0));
-        if !score_rect.intersect(canvas_rect).is_empty() {
-            dl.panel(
-                score_rect,
-                theme.starfield.score_horizon_bg,
-                theme.dimmed(theme.domain_color(SignalKind::Score), 0.24),
-                theme.radii.panel,
-                1.0,
-                0.0,
-            );
-            draw_mono_text(
-                dl,
-                Rect::new(
-                    score_rect.x + 10.0,
-                    score_rect.y + 3.0,
-                    (score_rect.w - 20.0).max(0.0),
-                    RANK_HEADER_H_PX,
-                ),
-                "SCORE ROADMAP",
-                ui.font.micro,
-                true,
-                theme.dimmed(theme.domain_color(SignalKind::Score), 0.85),
-                TextAlign::Left,
-                theme,
-            );
-        }
-    }
-
-    // 2. World-locked subtle dot matrix (coarsens cleanly at low Fit zoom to stay whisper-quiet).
+    // 2. Subtle deterministic world-locked dot lattice.
     let mut world_step = DOT_GRID_WORLD_STEP_PX;
     while world_step * xform.zoom < DOT_GRID_MIN_SCREEN_STEP_PX {
         world_step *= 2.0;
     }
-    let screen_step = world_step * xform.zoom;
     let [cx, cy] = canvas_rect.center();
-    let origin_x = cx - xform.pan_x * xform.zoom;
-    let origin_y = cy - xform.pan_y * xform.zoom;
+    let min_wx = xform.pan_x - (cx - canvas_rect.x) / xform.zoom;
+    let max_wx = xform.pan_x + (canvas_rect.right() - cx) / xform.zoom;
+    let min_wy = xform.pan_y - (cy - canvas_rect.y) / xform.zoom;
+    let max_wy = xform.pan_y + (canvas_rect.bottom() - cy) / xform.zoom;
 
-    let first_ix = ((canvas_rect.x - origin_x) / screen_step).floor() as i32;
-    let last_ix = ((canvas_rect.right() - origin_x) / screen_step).ceil() as i32;
-    let first_iy = ((canvas_rect.y - origin_y) / screen_step).floor() as i32;
-    let last_iy = ((canvas_rect.bottom() - origin_y) / screen_step).ceil() as i32;
+    let start_ix = (min_wx / world_step).floor() as i32;
+    let end_ix = (max_wx / world_step).ceil() as i32;
+    let start_iy = (min_wy / world_step).floor() as i32;
+    let end_iy = (max_wy / world_step).ceil() as i32;
 
     let dot_col = theme.starfield.backdrop_dot;
     let half_dot = DOT_SIZE_PX * 0.5;
-    for iy in first_iy..=last_iy {
-        let sy = origin_y + iy as f32 * screen_step;
-        if sy < canvas_rect.y || sy > canvas_rect.bottom() {
+    if (end_ix - start_ix) * (end_iy - start_iy) <= 3_000 {
+        for iy in start_iy..=end_iy {
+            let wy = (iy as f32) * world_step;
+            for ix in start_ix..=end_ix {
+                let wx = (ix as f32) * world_step;
+                let [sx, sy] = xform.world_to_screen([wx, wy]);
+                if sx >= canvas_rect.x
+                    && sx <= canvas_rect.right()
+                    && sy >= canvas_rect.y
+                    && sy <= canvas_rect.bottom()
+                {
+                    dl.quad(
+                        Rect::new(sx - half_dot, sy - half_dot, DOT_SIZE_PX, DOT_SIZE_PX),
+                        QuadStyle::solid(dot_col).with_radius(half_dot),
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Faint astronomical ambient starlight specks in dark themes (screen-space, zero distraction).
+    if !is_light {
+        for i in 0..AMBIENT_STAR_COUNT {
+            let h1 = (((i as u32).wrapping_mul(2_654_435_761)) >> 16) as f32 / 65535.0;
+            let h2 =
+                (((i as u32).wrapping_mul(2_246_822_519).wrapping_add(17)) >> 16) as f32 / 65535.0;
+            let sx = canvas_rect.x + h1 * canvas_rect.w;
+            let sy = canvas_rect.y + h2 * canvas_rect.h;
+            let sz = if i % 5 == 0 { 2.0 } else { 1.3 };
+            let alpha = if i % 5 == 0 { 0.22 } else { 0.11 };
+            dl.quad(
+                Rect::new(sx, sy, sz, sz),
+                QuadStyle::solid(theme.text.secondary.with_alpha(alpha)).with_radius(sz * 0.5),
+            );
+        }
+    }
+
+    // 4. Whisper-faint floating world-space region watermarks (ZERO boxes or column walls!).
+    draw_floating_region_watermarks(dl, canvas_rect, starfield, xform, ui, theme);
+}
+
+fn draw_floating_region_watermarks(
+    dl: &mut DisplayList,
+    canvas_rect: Rect,
+    starfield: &StarfieldView,
+    xform: &StarfieldTransform,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let wm_font = (ui.font.micro * xform.zoom.clamp(0.80, 1.05)).clamp(8.5, 10.5);
+    let mut drawn_rects: Vec<Rect> = Vec::new();
+    let mut emit_watermark = |wx: f32, wy: f32, label: &str, col: Color| {
+        let [sx, sy] = xform.world_to_screen([wx, wy]);
+        let w = (ui.text_width(label, wm_font) + 8.0).ceil();
+        let h = wm_font + 4.0;
+        let r = Rect::new(sx, sy - h, w, h);
+        if !rects_intersect(canvas_rect, r)
+            || drawn_rects.iter().any(|p| rects_intersect(*p, r))
+            || xform.node_rects.values().any(|nr| rects_intersect(*nr, r))
+        {
+            return;
+        }
+        draw_mono_text(dl, r, label, wm_font, true, col, TextAlign::Left, theme);
+        drawn_rects.push(r);
+    };
+
+    // Derive Rig Group watermarks cleanly from actual `group_badge` metadata on voice cards!
+    let mut group_anchors: HashMap<String, (f32, f32, SignalKind)> = HashMap::new();
+    for node in &starfield.nodes {
+        let Some(raw) = node.group_badge.as_deref() else {
+            continue;
+        };
+        let clean = raw.trim_start_matches('⊞').trim();
+        if clean.is_empty() || clean == "GRP" {
             continue;
         }
-        for ix in first_ix..=last_ix {
-            let sx = origin_x + ix as f32 * screen_step;
-            if sx < canvas_rect.x || sx > canvas_rect.right() {
-                continue;
-            }
-            dl.rounded(
-                Rect::new(sx - half_dot, sy - half_dot, DOT_SIZE_PX, DOT_SIZE_PX),
-                dot_col,
-                half_dot,
+        let key = clean.to_ascii_uppercase();
+        group_anchors
+            .entry(key)
+            .and_modify(|(min_x, min_y, _)| {
+                if node.rect.y < *min_y {
+                    *min_y = node.rect.y;
+                }
+                if node.rect.x < *min_x && node.rank == CausalRank::Voices {
+                    *min_x = node.rect.x;
+                }
+            })
+            .or_insert((node.rect.x, node.rect.y, node.domain));
+    }
+    let mut sorted_groups: Vec<(String, f32, f32, SignalKind)> = group_anchors
+        .into_iter()
+        .map(|(k, (x, y, d))| (k, x, y, d))
+        .collect();
+    sorted_groups.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+    for (label, wx, wy, dom) in sorted_groups {
+        let col = theme.domain_color(dom).with_alpha(0.32);
+        emit_watermark(wx + 4.0, wy - REGION_WATERMARK_OFFSET_Y_PX, &label, col);
+    }
+
+    // Subtle Material, Buses & Master, and Score horizon watermarks (pure text, zero slabs).
+    for (rank, title) in [
+        (CausalRank::Material, "◆ MATERIAL"),
+        (CausalRank::Buses, "MIX & RETURNS"),
+        (CausalRank::Score, "§ SCORE ROADMAP"),
+    ] {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        for node in starfield.nodes.iter().filter(|n| n.rank == rank) {
+            min_x = min_x.min(node.rect.x);
+            min_y = min_y.min(node.rect.y);
+        }
+        if min_x.is_finite() && min_y.is_finite() {
+            let col = theme.starfield.rank_header_text.with_alpha(0.45);
+            emit_watermark(
+                min_x + 4.0,
+                min_y - REGION_WATERMARK_OFFSET_Y_PX,
+                title,
+                col,
             );
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ScreenWireGeom {
+struct WireScreenGeom {
     p0: [f32; 2],
-    ctrl1: [f32; 2],
-    ctrl2: [f32; 2],
+    c1: [f32; 2],
+    c2: [f32; 2],
     p3: [f32; 2],
     midpoint: [f32; 2],
 }
 
 fn resolve_wire_screen_geom(
     starfield: &StarfieldView,
-    idx: usize,
+    wire_idx: usize,
     xform: &StarfieldTransform,
-) -> ScreenWireGeom {
-    let w = &starfield.wires[idx];
-    let p0 = xform.world_to_screen(w.p0);
-    let ctrl1 = xform.world_to_screen(w.ctrl1);
-    let ctrl2 = xform.world_to_screen(w.ctrl2);
-    let p3 = xform.world_to_screen(w.p3);
+) -> WireScreenGeom {
+    let wire = &starfield.wires[wire_idx];
+    let mut p0 = xform.world_to_screen(wire.p0);
+    let mut c1 = xform.world_to_screen(wire.ctrl1);
+    let mut c2 = xform.world_to_screen(wire.ctrl2);
+    let mut p3 = xform.world_to_screen(wire.p3);
 
-    // Self-loop offset arc cleanly outside the card's top-right corner.
-    if w.from == w.to {
-        if let Some(sr) = xform.screen_rect_for(w.from) {
-            let self_rank = starfield.wires[..idx]
-                .iter()
-                .filter(|prev| prev.from == prev.to && prev.from == w.from)
-                .count() as f32;
-            let spread = self_rank * SELF_LOOP_STEP_PX * xform.zoom.clamp(0.6, 1.2);
-            let lp0 = [sr.right() - 18.0 * xform.zoom, sr.y];
-            let lp3 = [sr.right(), sr.y + 18.0 * xform.zoom];
-            let lc1 = [
-                sr.right() + 18.0 * xform.zoom + spread,
-                sr.y - 36.0 * xform.zoom - spread,
-            ];
-            let lc2 = [
-                sr.right() + 44.0 * xform.zoom + spread,
-                sr.y + 4.0 * xform.zoom + spread,
-            ];
-            let mid = eval_cubic_bezier(lp0, lc1, lc2, lp3, 0.5);
-            return ScreenWireGeom {
-                p0: lp0,
-                ctrl1: lc1,
-                ctrl2: lc2,
-                p3: lp3,
-                midpoint: mid,
-            };
+    // Separate parallel wires between the same endpoint pair cleanly without hiding either cable.
+    let mut peer_index = 0_usize;
+    let mut peer_total = 0_usize;
+    for (i, other) in starfield.wires.iter().enumerate() {
+        if other.from == wire.from && other.to == wire.to && !other.collapsed {
+            if i == wire_idx {
+                peer_index = peer_total;
+            }
+            peer_total += 1;
+        }
+    }
+    if peer_total > 1 {
+        let offset = (peer_index as f32 - (peer_total as f32 - 1.0) * 0.5)
+            * PARALLEL_WIRE_BOW_PX
+            * xform.zoom.clamp(0.6, 1.2);
+        if wire.from == wire.to {
+            c1[1] += offset.abs() + (peer_index as f32) * SELF_LOOP_STEP_PX * xform.zoom;
+            c2[1] += offset.abs() + (peer_index as f32) * SELF_LOOP_STEP_PX * xform.zoom;
+        } else {
+            p0[1] += offset * 0.35;
+            p3[1] += offset * 0.35;
+            c1[1] += offset;
+            c2[1] += offset;
         }
     }
 
-    // Parallel or reverse same-endpoint wires fan out cleanly along perpendicular normal.
-    let has_reverse =
-        starfield.wires.iter().enumerate().any(|(j, other)| {
-            j != idx && !other.collapsed && other.from == w.to && other.to == w.from
-        });
-    let same_total = starfield
-        .wires
-        .iter()
-        .filter(|other| !other.collapsed && other.from == w.from && other.to == w.to)
-        .count();
-    let same_rank = starfield.wires[..idx]
-        .iter()
-        .filter(|other| !other.collapsed && other.from == w.from && other.to == w.to)
-        .count();
-
-    let bow = if has_reverse {
-        (PARALLEL_WIRE_BOW_PX + same_rank as f32 * 14.0) * xform.zoom.clamp(0.65, 1.15)
-    } else if same_total > 1 {
-        ((same_rank as f32) - (same_total as f32 - 1.0) * 0.5)
-            * PARALLEL_WIRE_BOW_PX
-            * xform.zoom.clamp(0.65, 1.15)
-    } else {
-        0.0
-    };
-
-    if bow.abs() > 0.5 {
-        let dx = p3[0] - p0[0];
-        let dy = p3[1] - p0[1];
-        let len = dx.hypot(dy).max(1.0);
-        let nx = -dy / len;
-        let ny = dx / len;
-        let c1 = [ctrl1[0] + nx * bow, ctrl1[1] + ny * bow];
-        let c2 = [ctrl2[0] + nx * bow, ctrl2[1] + ny * bow];
-        let mid = eval_cubic_bezier(p0, c1, c2, p3, 0.5);
-        return ScreenWireGeom {
-            p0,
-            ctrl1: c1,
-            ctrl2: c2,
-            p3,
-            midpoint: mid,
-        };
-    }
-
-    let midpoint = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, 0.5);
-    ScreenWireGeom {
+    let midpoint = eval_cubic_bezier(p0, c1, c2, p3, 0.5);
+    WireScreenGeom {
         p0,
-        ctrl1,
-        ctrl2,
+        c1,
+        c2,
         p3,
         midpoint,
     }
@@ -593,203 +757,1151 @@ fn draw_starfield_wires(
     dl: &mut DisplayList,
     starfield: &StarfieldView,
     xform: &StarfieldTransform,
+    dof: &DofContext,
     ui: &UiMetrics,
     theme: &Theme,
 ) {
-    // Track collapsed broadcast endpoint counts per node for compact `→ N` / `← N` badges.
-    let mut collapsed_out: HashMap<ClusterEndpoint, (usize, Color)> = HashMap::new();
-    let mut collapsed_in: HashMap<ClusterEndpoint, (usize, Color)> = HashMap::new();
+    // Pass 1: Distant background cables; Pass 2: Hero / 1-hop / focused / illuminated cables on top.
+    for foreground_pass in [false, true] {
+        for (idx, wire) in starfield.wires.iter().enumerate() {
+            let is_fg = dof.is_wire_foreground(wire);
+            if is_fg != foreground_pass {
+                continue;
+            }
+            let base_col = theme.domain_color(wire.domain);
+            let alpha = dof.wire_alpha(wire);
+            let col = if wire.muted {
+                theme.starfield.wire_dim.with_alpha(alpha)
+            } else {
+                base_col.with_alpha(alpha)
+            };
 
-    for (idx, wire) in starfield.wires.iter().enumerate() {
-        let dom_col = theme.domain_color(wire.domain);
-        if wire.collapsed || wire.route_kind == WireRouteKind::CollapsedBroadcast {
-            collapsed_out
-                .entry(wire.from)
-                .and_modify(|e| e.0 += 1)
-                .or_insert((1, dom_col));
-            collapsed_in
-                .entry(wire.to)
-                .and_modify(|e| e.0 += 1)
-                .or_insert((1, dom_col));
-            continue;
-        }
+            if wire.collapsed {
+                draw_collapsed_broadcast_wire(dl, wire, xform, col, ui, theme);
+                continue;
+            }
 
-        let geom = resolve_wire_screen_geom(starfield, idx, xform);
-        let emphasized = wire.is_focused || wire.is_illuminated;
-        let stroke_w = if emphasized {
-            2.4
-        } else if wire.route_kind == WireRouteKind::ScoreRoadmap {
-            1.8
-        } else {
-            1.6
-        } * xform.zoom.clamp(0.72, 1.15);
+            let geom = resolve_wire_screen_geom(starfield, idx, xform);
+            let is_dashed = matches!(wire.domain, SignalKind::Control)
+                || wire.muted
+                || matches!(wire.coercion, Some(PortCoercion::AudioToModulation));
+            let base_w = if is_fg {
+                (2.1 * xform.zoom.clamp(0.75, 1.25)).clamp(1.6, 2.8)
+            } else {
+                (1.3 * xform.zoom.clamp(0.75, 1.15)).clamp(1.0, 1.6)
+            };
+            let emissive = if is_fg && !wire.muted {
+                0.28 + wire.pulse.clamp(0.0, 1.0) * 0.38
+            } else {
+                0.0
+            };
 
-        let color = if wire.muted {
-            theme.dimmed(theme.badges.bypass, 0.48)
-        } else if emphasized {
-            dom_col
-        } else if wire.route_kind == WireRouteKind::WestMarginArc {
-            theme.dimmed(dom_col, 0.72)
-        } else {
-            theme.dimmed(dom_col, 0.58)
-        };
+            // Sample cubic Bezier polyline cleanly.
+            let mut pts = Vec::with_capacity(WIRE_BEZIER_STEPS + 1);
+            for step in 0..=WIRE_BEZIER_STEPS {
+                let t = step as f32 / WIRE_BEZIER_STEPS as f32;
+                pts.push(eval_cubic_bezier(geom.p0, geom.c1, geom.c2, geom.p3, t));
+            }
 
-        let pulse = if starfield.transport_active && !wire.muted {
-            wire.pulse.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let emissive = if wire.muted {
-            0.0
-        } else if emphasized {
-            theme.glow.focus_border * 0.9 + pulse * 0.35
-        } else if pulse > 0.04 {
-            pulse * 0.45
-        } else {
-            0.0
-        };
+            if is_fg && !wire.muted && !dof.is_light {
+                dl.stroke_pts(&pts, base_w + 2.8, base_col.with_alpha(0.14), 0.16);
+            }
+            if is_dashed {
+                draw_dashed_polyline(dl, &pts, base_w, col, emissive);
+            } else {
+                dl.stroke_pts(&pts, base_w, col, emissive);
+            }
 
-        let pts: Vec<(f32, f32)> = (0..=WIRE_BEZIER_STEPS)
-            .map(|i| {
-                let t = i as f32 / WIRE_BEZIER_STEPS as f32;
-                let [x, y] = eval_cubic_bezier(geom.p0, geom.ctrl1, geom.ctrl2, geom.p3, t);
-                (x, y)
-            })
-            .collect();
+            // Crisp destination directional chevron on foreground wires (or Score roadmap).
+            if is_fg || wire.route_kind == WireRouteKind::ScoreRoadmap {
+                let prev = pts[pts.len().saturating_sub(2)];
+                draw_wire_arrowhead(dl, prev, geom.p3, col, xform.zoom.clamp(0.65, 1.2));
+            }
 
-        let is_feedback = wire
-            .summary
-            .as_deref()
-            .is_some_and(|s| s.contains("z-1") || s.contains("z⁻¹"));
-        let is_dashed = matches!(wire.domain, SignalKind::Control)
-            || matches!(
-                wire.coercion,
-                Some(PortCoercion::ControlToCv | PortCoercion::AudioToModulation)
-            )
-            || is_feedback
-            || wire.muted;
+            // Live animated signal pulse orb when transport is active on foreground cables.
+            if starfield.transport_active && !wire.muted && is_fg && wire.pulse > 0.04 {
+                let t = (starfield.beat_phase + (idx as f32 * 0.17)).fract();
+                let pos = eval_cubic_bezier(geom.p0, geom.c1, geom.c2, geom.p3, t);
+                let r = (2.6 + wire.pulse.clamp(0.0, 1.0) * 2.0) * xform.zoom.clamp(0.7, 1.2);
+                dl.quad(
+                    Rect::new(pos[0] - r, pos[1] - r, r * 2.0, r * 2.0),
+                    QuadStyle::solid(base_col.brighten(0.25))
+                        .with_radius(r)
+                        .with_emissive(0.65),
+                );
+            }
 
-        if is_dashed {
-            draw_dashed_polyline(dl, &pts, stroke_w, color, emissive);
-        } else {
-            dl.polyline(&pts, stroke_w, color, emissive, None);
-        }
-
-        // Crisp destination arrowhead chevron.
-        if pts.len() >= 2 {
-            let tip = pts[pts.len() - 1];
-            let prev = pts[pts.len() - 2];
-            draw_arrow_chevron(dl, prev, tip, color, xform.zoom.clamp(0.7, 1.1), emissive);
-        }
-
-        // Animated signal pulse orb riding the cable while transport/audition is active.
-        if pulse > 0.03 {
-            let orb_t = (starfield.beat_phase + (idx as f32 * 0.19)).fract();
-            let [ox, oy] = eval_cubic_bezier(geom.p0, geom.ctrl1, geom.ctrl2, geom.p3, orb_t);
-            let r = (3.4 + pulse * 2.0) * xform.zoom.clamp(0.7, 1.15);
-            dl.rounded_glow(
-                Rect::new(ox - r, oy - r, r * 2.0, r * 2.0),
-                dom_col,
-                r,
-                theme.glow.playhead * (0.65 + pulse * 0.4),
+            // Co-emit cubic Bezier hit curve split cleanly into two quadratic halves (`<= 9 px` tol).
+            let wire_id_raw = wire.wire_id.get();
+            let q1_ctrl = [
+                (geom.p0[0] + geom.c1[0]) * 0.5,
+                (geom.p0[1] + geom.c1[1]) * 0.5,
+            ];
+            let q2_ctrl = [
+                (geom.c2[0] + geom.p3[0]) * 0.5,
+                (geom.c2[1] + geom.p3[1]) * 0.5,
+            ];
+            dl.push_hit(
+                HitTarget::Wire(wire_id_raw),
+                HitShape::QuadBezier {
+                    p0: geom.p0,
+                    p1: q1_ctrl,
+                    p2: geom.midpoint,
+                    half_tol: WIRE_HIT_HALF_TOL_PX,
+                },
             );
-        }
-
-        // Co-emit clickable `HitShape::QuadBezier` split cleanly at `t = 0.5` for exact S-curve hit accuracy.
-        emit_cubic_wire_hit(dl, HitTarget::Wire(wire.wire_id.get()), geom);
-    }
-
-    // Draw subtle collapsed broadcast endpoint stubs + `→N` / `←N` pills for dense `> 50` node graphs.
-    for (ep, (count, col)) in collapsed_out {
-        if let Some(sr) = xform.screen_rect_for(ep) {
-            let y = sr.center()[1];
-            let x0 = sr.right();
-            let x1 = x0 + COLLAPSED_STUB_LEN_PX * xform.zoom.clamp(0.7, 1.1);
-            dl.polyline(
-                &[(x0, y), (x1, y)],
-                1.4,
-                theme.starfield.wire_dim,
-                0.0,
-                None,
+            dl.push_hit(
+                HitTarget::Wire(wire_id_raw),
+                HitShape::QuadBezier {
+                    p0: geom.midpoint,
+                    p1: q2_ctrl,
+                    p2: geom.p3,
+                    half_tol: WIRE_HIT_HALF_TOL_PX,
+                },
             );
-            let lbl = format!("→{count}");
-            let mut st = PillStyle::badge(col, theme);
-            st.font_size = ui.font.micro;
-            st.pad_x = 3.5;
-            let pw = measure_pill_width(&lbl, st, theme);
-            draw_pill(dl, Rect::new(x1 + 2.0, y - 7.5, pw, 15.0), &lbl, st, theme);
         }
     }
-    for (ep, (count, col)) in collapsed_in {
-        if let Some(sr) = xform.screen_rect_for(ep) {
-            let y = sr.center()[1];
-            let x1 = sr.x;
-            let x0 = x1 - COLLAPSED_STUB_LEN_PX * xform.zoom.clamp(0.7, 1.1);
-            dl.polyline(
-                &[(x0, y), (x1, y)],
-                1.4,
-                theme.starfield.wire_dim,
-                0.0,
-                None,
+}
+
+fn draw_collapsed_broadcast_wire(
+    dl: &mut DisplayList,
+    wire: &StarfieldWireView,
+    xform: &StarfieldTransform,
+    col: Color,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let p0 = xform.world_to_screen(wire.p0);
+    let p3 = xform.world_to_screen(wire.p3);
+    let stub = COLLAPSED_STUB_LEN_PX * xform.zoom.clamp(0.6, 1.1);
+    let stub_out = [p0[0] + stub, p0[1]];
+    let stub_in = [p3[0] - stub, p3[1]];
+
+    dl.stroke_pts(&[p0, stub_out], 1.5, col.with_alpha(0.55), 0.0);
+    dl.stroke_pts(&[stub_in, p3], 1.5, col.with_alpha(0.55), 0.0);
+
+    let badge_r = 4.2 * xform.zoom.clamp(0.7, 1.1);
+    for pt in [stub_out, stub_in] {
+        dl.quad(
+            Rect::new(
+                pt[0] - badge_r,
+                pt[1] - badge_r,
+                badge_r * 2.0,
+                badge_r * 2.0,
+            ),
+            QuadStyle::solid(theme.starfield.card_fill)
+                .with_radius(badge_r)
+                .with_border(col.with_alpha(0.75), 1.2),
+        );
+    }
+
+    let wire_id_raw = wire.wire_id.get();
+    dl.push_hit(
+        HitTarget::Wire(wire_id_raw),
+        HitShape::Circle {
+            center: stub_out,
+            radius: PORT_HIT_RADIUS_PX,
+        },
+    );
+    dl.push_hit(
+        HitTarget::Wire(wire_id_raw),
+        HitShape::Circle {
+            center: stub_in,
+            radius: PORT_HIT_RADIUS_PX,
+        },
+    );
+
+    if xform.zoom >= 0.72 {
+        let mut st = PillStyle::subtle(theme);
+        st.font_size = ui.font.micro * 0.90;
+        st.pad_x = 3.5;
+        let tag = "⋯";
+        let pw = measure_pill_width(tag, st, theme);
+        let ph = (st.font_size + 4.0).max(12.0);
+        draw_pill(
+            dl,
+            Rect::new(stub_out[0] + 2.0, stub_out[1] - ph * 0.5, pw, ph),
+            tag,
+            st,
+            theme,
+        );
+    }
+}
+
+fn draw_starfield_node(
+    dl: &mut DisplayList,
+    node: &StarfieldNodeView,
+    xform: &StarfieldTransform,
+    dof: &DofContext,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let Some(sr) = xform.screen_rect_for(node.endpoint) else {
+        return;
+    };
+    if !rects_intersect(xform.canvas_rect.expand(48.0), sr) {
+        return;
+    }
+
+    let accent = theme.domain_color(node.domain);
+    let alpha = dof.node_alpha(node);
+    let is_one_hop = dof.one_hop.contains_key(&node.endpoint);
+    let scale = xform.zoom.clamp(0.42, 1.35);
+
+    if node.is_hero {
+        draw_living_hero_card(dl, node, sr, accent, scale, ui, theme);
+    } else {
+        draw_resting_glass_card(
+            dl,
+            node,
+            sr,
+            accent,
+            alpha,
+            is_one_hop,
+            dof.one_hop.get(&node.endpoint).copied(),
+            scale,
+            xform.zoom,
+            ui,
+            theme,
+        );
+    }
+
+    // Crisp double-rim amber Focus Reticle when `focus_id` sits on this card.
+    if node.is_focused {
+        let base_r = if node.is_hero {
+            HERO_CARD_RADIUS_PX * scale.clamp(0.70, 1.15)
+        } else {
+            RESTING_CARD_RADIUS_PX * scale.clamp(0.68, 1.12)
+        };
+        // Inner high-contrast focus rim
+        dl.quad(
+            sr.expand(2.0),
+            QuadStyle::solid(Color::TRANSPARENT)
+                .with_radius(base_r + 2.0)
+                .with_border(theme.accent.edit, if node.is_hero { 2.0 } else { 2.2 })
+                .with_emissive(0.18),
+        );
+        // Outer soft glowing double-rim reticle (dashed around Hero, solid around roaming focus)
+        let outer = sr.expand(5.5);
+        if node.is_hero {
+            draw_dashed_rect_outline(dl, outer, 1.2, theme.accent.edit.with_alpha(0.54), 6.0, 5.0);
+        } else {
+            dl.quad(
+                outer,
+                QuadStyle::solid(Color::TRANSPARENT)
+                    .with_radius(base_r + 5.0)
+                    .with_border(theme.accent.edit.with_alpha(0.72), 1.25),
             );
-            let lbl = format!("{count}→");
-            let mut st = PillStyle::badge(col, theme);
-            st.font_size = ui.font.micro;
-            st.pad_x = 3.5;
-            let pw = measure_pill_width(&lbl, st, theme);
+        }
+    }
+
+    // Glowing East output port dot (and subtle West input dot for 1-hop / Hero cards).
+    let port_d = (PORT_DOT_DIAMETER_PX * scale.clamp(0.68, 1.15)).clamp(4.8, 8.5);
+    let port_r = port_d * 0.5;
+    let out_pos = [sr.right(), sr.center()[1]];
+    let in_pos = [sr.x, sr.center()[1]];
+
+    let port_alpha = (alpha * 1.05).clamp(0.28, 1.0);
+    dl.quad(
+        Rect::new(out_pos[0] - port_r, out_pos[1] - port_r, port_d, port_d),
+        QuadStyle::solid(accent.with_alpha(port_alpha))
+            .with_radius(port_r)
+            .with_border(theme.starfield.sky_void, 1.2),
+    );
+    if node.is_hero || is_one_hop || node.is_focused {
+        let in_r = port_r * 0.78;
+        dl.quad(
+            Rect::new(in_pos[0] - in_r, in_pos[1] - in_r, in_r * 2.0, in_r * 2.0),
+            QuadStyle::solid(theme.starfield.port_fill)
+                .with_radius(in_r)
+                .with_border(accent.with_alpha(port_alpha * 0.85), 1.15),
+        );
+    }
+
+    // Co-emit HitMap targets for node body and input/output port sockets.
+    if let Some(nid) = node.endpoint.as_node() {
+        dl.push_hit(HitTarget::Node(nid), HitShape::Rect(sr));
+        dl.push_hit(
+            HitTarget::Port {
+                node: nid,
+                port_index: 0,
+                is_output: false,
+            },
+            HitShape::Circle {
+                center: in_pos,
+                radius: PORT_HIT_RADIUS_PX,
+            },
+        );
+        dl.push_hit(
+            HitTarget::Port {
+                node: nid,
+                port_index: 0,
+                is_output: true,
+            },
+            HitShape::Circle {
+                center: out_pos,
+                radius: PORT_HIT_RADIUS_PX,
+            },
+        );
+    }
+}
+
+/// Commanding Living Hero Faceplate (`~270 × 140 px` at `1.00×`) with real embedded mini faceplate graphic.
+fn draw_living_hero_card(
+    dl: &mut DisplayList,
+    node: &StarfieldNodeView,
+    sr: Rect,
+    accent: Color,
+    scale: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let radius = (HERO_CARD_RADIUS_PX * scale.clamp(0.70, 1.15)).max(6.0);
+    let fill = if node.muted {
+        theme.starfield.hero_fill.with_alpha(0.72)
+    } else {
+        theme.starfield.hero_fill
+    };
+    dl.quad(
+        sr,
+        QuadStyle::solid(fill)
+            .with_radius(radius)
+            .with_border(accent.with_alpha(0.90), 1.8),
+    );
+    // Subtle top specular hairline sheen
+    let sheen = Rect::new(
+        sr.x + radius,
+        sr.y + 1.0,
+        (sr.w - radius * 2.0).max(0.0),
+        1.0,
+    );
+    if sheen.w > 4.0 {
+        dl.quad(sheen, QuadStyle::solid(theme.starfield.glass_highlight));
+    }
+
+    // Left vertical studio domain accent rail
+    let bar_w = (3.4 * scale).clamp(2.4, 4.2);
+    let bar_inset_y = (7.0 * scale).clamp(4.0, 9.0);
+    dl.quad(
+        Rect::new(
+            sr.x + 4.0 * scale,
+            sr.y + bar_inset_y,
+            bar_w,
+            (sr.h - bar_inset_y * 2.0).max(6.0),
+        ),
+        QuadStyle::solid(accent).with_radius(bar_w * 0.5),
+    );
+
+    let pad_x = (11.0 * scale).clamp(7.0, 14.0);
+    let pad_y = (6.0 * scale).clamp(4.0, 8.0);
+    let header_h = (19.0 * scale).clamp(14.0, 24.0);
+
+    // Top-right KIND badge pill (soft domain-tinted glass)
+    let kind_badge = if node.rank == CausalRank::Score {
+        "§ SECTION".to_string()
+    } else {
+        node.kind_label.to_ascii_uppercase()
+    };
+    let mut k_st = PillStyle::badge(accent, theme);
+    k_st.font_size = (ui.font.micro * scale.clamp(0.78, 1.04)).clamp(7.8, 10.2);
+    k_st.pad_x = (5.0 * scale).clamp(3.5, 6.5);
+    k_st.radius = 4.0;
+    k_st.fill = accent.with_alpha(0.16);
+    k_st.border = accent.with_alpha(0.38);
+    let kw = measure_pill_width(&kind_badge, k_st, theme).min(sr.w * 0.36);
+    let kh = (k_st.font_size + 5.0).clamp(12.0, 16.5);
+    let badge_rect = Rect::new(
+        sr.right() - kw - 8.0 * scale,
+        sr.y + pad_y + (header_h - kh) * 0.5,
+        kw,
+        kh,
+    );
+    draw_pill(dl, badge_rect, &kind_badge, k_st, theme);
+
+    // Optional unhydrated Sampler `[NO SAMPLE]` amber pill
+    let is_unhydrated_sampler = node.lens_kind == Some(LensKind::WaveformSlice)
+        && node.summary_line.to_ascii_lowercase().contains("empty");
+    let mut title_right = badge_rect.x - 6.0 * scale;
+    if is_unhydrated_sampler {
+        let mut ns = PillStyle::solid_accent(theme.starfield.no_sample_pill, 0.0, theme);
+        ns.font_size = k_st.font_size;
+        ns.pad_x = 4.0;
+        let nw = measure_pill_width("NO SAMPLE", ns, theme);
+        if title_right - nw > sr.x + pad_x + 48.0 {
+            let nr = Rect::new(title_right - nw, badge_rect.y, nw, kh);
+            draw_pill(dl, nr, "NO SAMPLE", ns, theme);
+            title_right = nr.x - 4.0;
+        }
+    }
+
+    // Bold Hero Title
+    let title_font = (ui.font.body * scale.clamp(0.82, 1.12)).clamp(10.0, 14.5);
+    let title_rect = Rect::new(
+        sr.x + pad_x + 2.0,
+        sr.y + pad_y,
+        (title_right - (sr.x + pad_x + 2.0)).max(24.0),
+        header_h,
+    );
+    draw_mono_text(
+        dl,
+        title_rect,
+        &node.title,
+        title_font,
+        true,
+        theme.text.primary,
+        TextAlign::Left,
+        theme,
+    );
+
+    // Embedded Living Mini Faceplate Graphic Viewport!
+    let foot_h = (17.0 * scale).clamp(12.0, 20.0);
+    let plot_y = sr.y + pad_y + header_h + 3.0 * scale;
+    let plot_h = (sr.bottom() - foot_h - 4.0 * scale - plot_y).max(0.0);
+    if sr.h >= HERO_GRAPHIC_MIN_H_PX && plot_h >= 24.0 {
+        let plot_rect = Rect::new(sr.x + pad_x, plot_y, (sr.w - pad_x * 2.0).max(24.0), plot_h);
+        draw_hero_living_graphic(dl, node, plot_rect, accent, scale, ui, theme);
+    }
+
+    // Bottom live parameter readout + optional M/S status flags
+    let foot_font = (ui.font.micro * scale.clamp(0.80, 1.02)).clamp(8.0, 10.5);
+    let mut foot_right = sr.right() - pad_x;
+    if node.muted || node.solo {
+        let mut tag_x = foot_right;
+        let tag_h = (foot_font + 4.0).clamp(12.0, 15.0);
+        let tag_y = sr.bottom() - foot_h + (foot_h - tag_h) * 0.5;
+        if node.muted {
+            let tw = 16.0 * scale.clamp(0.85, 1.05);
+            tag_x -= tw;
+            let mut ms = PillStyle::solid_accent(theme.accent.alert, 0.0, theme);
+            ms.font_size = foot_font * 0.90;
+            ms.pad_x = 3.0;
+            ms.radius = 3.5;
+            draw_pill(dl, Rect::new(tag_x, tag_y, tw, tag_h), "M", ms, theme);
+            tag_x -= 3.0;
+        }
+        if node.solo {
+            let tw = 16.0 * scale.clamp(0.85, 1.05);
+            tag_x -= tw;
+            let mut ss = PillStyle::solid_accent(theme.accent.warning_key, 0.0, theme);
+            ss.font_size = foot_font * 0.90;
+            ss.pad_x = 3.0;
+            ss.radius = 3.5;
+            draw_pill(dl, Rect::new(tag_x, tag_y, tw, tag_h), "S", ss, theme);
+            tag_x -= 3.0;
+        }
+        foot_right = tag_x;
+    }
+
+    let footer_text = format_hero_footer(node);
+    let foot_rect = Rect::new(
+        sr.x + pad_x,
+        sr.bottom() - foot_h - 2.0 * scale,
+        (foot_right - (sr.x + pad_x)).max(16.0),
+        foot_h,
+    );
+    draw_mono_text(
+        dl,
+        foot_rect,
+        &footer_text,
+        foot_font,
+        false,
+        theme.text.secondary,
+        TextAlign::Left,
+        theme,
+    );
+}
+
+fn format_hero_footer(node: &StarfieldNodeView) -> String {
+    if node.params.is_empty() {
+        return node.summary_line.clone();
+    }
+    let parts: Vec<String> = node
+        .params
+        .iter()
+        .take(2)
+        .map(|p| format!("{}: {}", p.label, p.value_text))
+        .collect();
+    parts.join(" · ")
+}
+
+/// Real embedded analytical faceplate graphic inside the Living Hero card.
+fn draw_hero_living_graphic(
+    dl: &mut DisplayList,
+    node: &StarfieldNodeView,
+    plot: Rect,
+    accent: Color,
+    scale: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    // Recessed dark faceplate screen with subtle hairline grid
+    dl.quad(
+        plot,
+        QuadStyle::solid(theme.starfield.hero_plot_bg)
+            .with_radius(6.0 * scale.clamp(0.7, 1.1))
+            .with_border(theme.border.subtle.with_alpha(0.65), 1.0),
+    );
+    let grid_col = theme.border.grid_step.with_alpha(0.42);
+    for frac in [0.33_f32, 0.67] {
+        let gy = plot.y + plot.h * frac;
+        dl.stroke_pts(
+            &[[plot.x + 2.0, gy], [plot.right() - 2.0, gy]],
+            0.8,
+            grid_col,
+            0.0,
+        );
+    }
+    for frac in [0.25_f32, 0.50, 0.75] {
+        let gx = plot.x + plot.w * frac;
+        dl.stroke_pts(
+            &[[gx, plot.y + 2.0], [gx, plot.bottom() - 2.0]],
+            0.8,
+            grid_col,
+            0.0,
+        );
+    }
+
+    let pad = 6.0 * scale.clamp(0.7, 1.1);
+    let inner = plot.inset(pad, pad);
+    if inner.w < 12.0 || inner.h < 10.0 {
+        return;
+    }
+
+    let p0 = node.params.first().map_or(0.55, |p| p.effective_norm);
+    let p1 = node.params.get(1).map_or(0.35, |p| p.effective_norm);
+    let p2 = node.params.get(2).map_or(0.45, |p| p.effective_norm);
+    let kind = node.lens_kind.unwrap_or(LensKind::BodeEq);
+
+    match kind {
+        LensKind::BodeEq => {
+            // Smooth resonant Bode curve driven by Cutoff/Freq and Resonance/Q parameters!
+            let cut_norm = node
+                .params
+                .iter()
+                .find(|p| {
+                    let l = p.label.to_ascii_lowercase();
+                    l.contains("cut") || l.contains("freq")
+                })
+                .map_or(p1, |p| p.effective_norm);
+            let res_norm = node
+                .params
+                .iter()
+                .find(|p| {
+                    let l = p.label.to_ascii_lowercase();
+                    l.contains("res") || l == "q"
+                })
+                .map_or(p2, |p| p.effective_norm);
+            let cut = cut_norm.clamp(0.22, 0.82);
+            let res = res_norm.clamp(0.08, 0.92);
+            let steps = 32;
+            let mut pts = Vec::with_capacity(steps + 1);
+            let baseline_y = inner.y + inner.h * 0.44;
+            let floor_y = inner.bottom() - 2.0;
+            let peak_boost = res * inner.h * 0.40;
+            let mut peak_pt = [inner.x + cut * inner.w, baseline_y];
+            for i in 0..=steps {
+                let u = i as f32 / steps as f32;
+                let x = inner.x + u * inner.w;
+                let slope = 1.0 / (1.0 + ((u / cut).powf(5.5)));
+                let bump = (-((u - cut) / 0.075).powi(2)).exp() * peak_boost;
+                let y =
+                    (floor_y - slope * (floor_y - baseline_y) - bump).clamp(inner.y + 3.0, floor_y);
+                pts.push([x, y]);
+                if (u - cut).abs() < 0.5 / steps as f32 {
+                    peak_pt = [x, y];
+                }
+            }
+            // Translucent fill strips underneath Bode curve
+            let step_w = (inner.w / steps as f32).ceil() + 0.5;
+            for pt in &pts {
+                let fh = (floor_y - pt[1]).max(0.0);
+                if fh > 1.0 {
+                    dl.quad(
+                        Rect::new(pt[0] - step_w * 0.5, pt[1], step_w, fh),
+                        QuadStyle::solid(accent.with_alpha(0.14)),
+                    );
+                }
+            }
+            // Subtle vertical cutoff line
+            dl.stroke_pts(
+                &[[peak_pt[0], inner.y + 2.0], [peak_pt[0], floor_y]],
+                1.0,
+                accent.with_alpha(0.32),
+                0.0,
+            );
+            dl.stroke_pts(&pts, 2.0, accent, 0.40);
+            // Glowing white-rimmed cutoff handle dot
+            let hr = 3.6 * scale.clamp(0.8, 1.15);
+            dl.quad(
+                Rect::new(peak_pt[0] - hr, peak_pt[1] - hr, hr * 2.0, hr * 2.0),
+                QuadStyle::solid(theme.text.primary)
+                    .with_radius(hr)
+                    .with_border(accent, 1.4)
+                    .with_emissive(0.55),
+            );
+        }
+        LensKind::SoundstageMacro => {
+            // Stereo L / R level bars (Bus) or macro fan-out bars (Macro) matching `final_step_498.png`!
+            let level = (0.34 + node.activity.clamp(0.0, 0.62).max(p0 * 0.48)).clamp(0.18, 0.94);
+            let bar_h = (inner.h * 0.24).clamp(6.0, 12.0);
+            let gap = (bar_h * 0.45).max(4.0);
+            let top_y = inner.center()[1] - bar_h - gap * 0.5;
+            let lbl_w = 14.0 * scale.clamp(0.8, 1.1);
+            let track_x = inner.x + lbl_w;
+            let track_w = (inner.right() - track_x).max(20.0);
+            let lbl_font = (ui.font.micro * 0.92).clamp(8.0, 10.0);
+            for (idx, (ch_lbl, frac, col)) in [
+                ("L", level, theme.meter.mid),
+                ("R", (level * 0.92).clamp(0.14, 0.90), theme.meter.low),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let by = top_y + (idx as f32) * (bar_h + gap);
+                draw_mono_text(
+                    dl,
+                    Rect::new(inner.x, by, lbl_w - 2.0, bar_h),
+                    ch_lbl,
+                    lbl_font,
+                    true,
+                    theme.text.secondary,
+                    TextAlign::Left,
+                    theme,
+                );
+                dl.quad(
+                    Rect::new(track_x, by, track_w, bar_h),
+                    QuadStyle::solid(theme.meter.track_bg).with_radius(2.5),
+                );
+                dl.quad(
+                    Rect::new(track_x, by, (track_w * frac).max(3.0), bar_h),
+                    QuadStyle::solid(col).with_radius(2.5).with_emissive(0.22),
+                );
+            }
+        }
+        LensKind::AdsrCurve => {
+            // Smooth shaded ADSR envelope or LFO curve
+            let a = (0.08 + p0 * 0.22).clamp(0.06, 0.30);
+            let d = (a + 0.16 + p1 * 0.24).clamp(a + 0.12, 0.62);
+            let s_level = p2.clamp(0.12, 0.88);
+            let r_start = 0.78_f32;
+            let floor_y = inner.bottom() - 2.0;
+            let peak_y = inner.y + 4.0;
+            let sus_y = floor_y - s_level * (floor_y - peak_y);
+            let pts = [
+                [inner.x, floor_y],
+                [inner.x + a * inner.w, peak_y],
+                [inner.x + d * inner.w, sus_y],
+                [inner.x + r_start * inner.w, sus_y],
+                [inner.right(), floor_y],
+            ];
+            dl.stroke_pts(&pts, 2.0, accent, 0.35);
+            for pt in &pts[1..4] {
+                let dr = 3.0;
+                dl.quad(
+                    Rect::new(pt[0] - dr, pt[1] - dr, dr * 2.0, dr * 2.0),
+                    QuadStyle::solid(theme.text.primary)
+                        .with_radius(dr)
+                        .with_border(accent, 1.2),
+                );
+            }
+        }
+        LensKind::Oscilloscope => {
+            // Trigger-locked synth saw/sine wave with glowing phosphor stroke
+            let steps = 40;
+            let mut pts = Vec::with_capacity(steps + 1);
+            let mid_y = inner.center()[1];
+            let amp = inner.h * 0.38;
+            let is_noise = node.kind_label.eq_ignore_ascii_case("Noise");
+            for i in 0..=steps {
+                let u = i as f32 / steps as f32;
+                let x = inner.x + u * inner.w;
+                let v = if is_noise {
+                    (((i * 37 + 13) % 19) as f32 / 9.5 - 1.0) * 0.85
+                } else {
+                    let phase = (u * 3.0).fract();
+                    (1.0 - 2.0 * phase) * 0.72 + (u * 3.0 * TAU).sin() * 0.28
+                };
+                pts.push([x, mid_y - v * amp]);
+            }
+            dl.stroke_pts(&pts, 1.9, accent, 0.40);
+        }
+        LensKind::WaveformSlice => {
+            // Symmetric peak waveform bars with slice ticks
+            let bars = 28;
+            let mid_y = inner.center()[1];
+            let max_amp = inner.h * 0.44;
+            let step_x = inner.w / bars as f32;
+            for i in 0..bars {
+                let u = i as f32 / bars as f32;
+                let env =
+                    (1.0 - (u * 3.0).fract()).powf(1.6) * (0.45 + 0.55 * (u * 13.0).sin().abs());
+                let h = (env * max_amp).max(2.0);
+                let x = inner.x + (i as f32) * step_x;
+                dl.quad(
+                    Rect::new(x, mid_y - h, (step_x - 1.5).max(1.5), h * 2.0),
+                    QuadStyle::solid(accent.with_alpha(0.84)).with_radius(1.0),
+                );
+            }
+            for frac in [0.33_f32, 0.66] {
+                let sx = inner.x + inner.w * frac;
+                dl.stroke_pts(
+                    &[[sx, inner.y], [sx, inner.bottom()]],
+                    1.0,
+                    theme.accent.edit.with_alpha(0.65),
+                    0.0,
+                );
+            }
+        }
+        LensKind::PhraseBloom => {
+            // Mini polyphonic rounded-pill piano roll preview
+            let notes: [(f32, f32, f32); 6] = [
+                (0.02, 0.24, 0.72),
+                (0.02, 0.24, 0.42),
+                (0.28, 0.16, 0.56),
+                (0.46, 0.20, 0.24),
+                (0.68, 0.28, 0.36),
+                (0.68, 0.28, 0.66),
+            ];
+            let nh = (inner.h * 0.16).clamp(4.0, 7.5);
+            for (u0, uw, py) in notes {
+                let nr = Rect::new(
+                    inner.x + u0 * inner.w,
+                    inner.y + py * (inner.h - nh),
+                    (uw * inner.w).max(6.0),
+                    nh,
+                );
+                dl.quad(
+                    nr,
+                    QuadStyle::solid(accent.with_alpha(0.86))
+                        .with_radius(nh * 0.5)
+                        .with_emissive(0.22),
+                );
+            }
+        }
+        LensKind::PolyrhythmMatrix | LensKind::ConductorOrbit => {
+            // Concentric orbital rings with active step/beat dots
+            let [cx, cy] = inner.center();
+            let r_outer = (inner.w.min(inner.h) * 0.44).max(8.0);
+            draw_circle_outline(dl, [cx, cy], r_outer, 1.3, accent.with_alpha(0.58), 28);
+            draw_circle_outline(
+                dl,
+                [cx, cy],
+                r_outer * 0.62,
+                1.2,
+                theme.accent.focus.with_alpha(0.45),
+                22,
+            );
+            let hits = 5;
+            for k in 0..hits {
+                let ang = -PI * 0.5 + (k as f32 / hits as f32) * TAU;
+                let px = cx + ang.cos() * r_outer;
+                let py = cy + ang.sin() * r_outer;
+                let dr = 2.6;
+                dl.quad(
+                    Rect::new(px - dr, py - dr, dr * 2.0, dr * 2.0),
+                    QuadStyle::solid(accent).with_radius(dr).with_emissive(0.4),
+                );
+            }
+        }
+        LensKind::TransferGr => {
+            // Smooth waveshaper / compressor transfer curve with unity diagonal
+            dl.stroke_pts(
+                &[[inner.x, inner.bottom()], [inner.right(), inner.y]],
+                0.9,
+                theme.border.hairline.with_alpha(0.55),
+                0.0,
+            );
+            let drive = 1.4 + p0 * 3.2;
+            let steps = 24;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let u = i as f32 / steps as f32;
+                let x = inner.x + u * inner.w;
+                let s = (u * 2.0 - 1.0) * drive;
+                let y_norm = (s.tanh() / drive.tanh()) * 0.5 + 0.5;
+                let y = inner.bottom() - y_norm * inner.h;
+                pts.push([x, y]);
+            }
+            dl.stroke_pts(&pts, 2.0, accent, 0.35);
+        }
+        LensKind::SpaceTapModal => {
+            // Decaying stereo tap / RT60 tail bars
+            let taps = 12;
+            let gap = 2.5;
+            let bw = ((inner.w - gap * (taps - 1) as f32) / taps as f32).max(2.0);
+            for i in 0..taps {
+                let u = i as f32 / (taps - 1) as f32;
+                let amp = (-u * (2.6 - p0 * 1.4)).exp();
+                let h = (amp * inner.h * 0.90).max(2.0);
+                let x = inner.x + (i as f32) * (bw + gap);
+                dl.quad(
+                    Rect::new(x, inner.bottom() - h, bw, h),
+                    QuadStyle::solid(accent.with_alpha(0.42 + amp * 0.50)).with_radius(1.5),
+                );
+            }
+        }
+        LensKind::TransformDiff => {
+            // Stepped arpeggio/transform staircase
+            let steps = 6;
+            let sw = inner.w / steps as f32;
+            let mut pts = Vec::with_capacity(steps * 2);
+            for i in 0..steps {
+                let lvl = ((i % 4) as f32 + 0.5) / 4.0;
+                let y = inner.bottom() - lvl * inner.h * 0.85;
+                pts.push([inner.x + (i as f32) * sw, y]);
+                pts.push([inner.x + ((i + 1) as f32) * sw, y]);
+            }
+            dl.stroke_pts(&pts, 1.8, accent, 0.32);
+        }
+    }
+}
+
+/// Generous rounded obsidian-glass resting card (`~184 × 54 px` at `1.00×`) with inline micro-graphic spark.
+#[allow(clippy::too_many_arguments)]
+fn draw_resting_glass_card(
+    dl: &mut DisplayList,
+    node: &StarfieldNodeView,
+    sr: Rect,
+    accent: Color,
+    alpha: f32,
+    is_one_hop: bool,
+    quadrant_badge: Option<&'static str>,
+    scale: f32,
+    zoom: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let radius = (RESTING_CARD_RADIUS_PX * scale.clamp(0.68, 1.12)).max(5.0);
+    let fill_alpha = if node.muted { alpha * 0.65 } else { alpha };
+    let border_alpha = if node.is_illuminated || is_one_hop || node.is_focused {
+        (0.72 * alpha).clamp(0.30, 0.95)
+    } else {
+        (0.40 * alpha).clamp(0.18, 0.55)
+    };
+    let border_w = if is_one_hop || node.is_illuminated {
+        1.35
+    } else {
+        1.0
+    };
+
+    dl.quad(
+        sr,
+        QuadStyle::solid(theme.starfield.card_fill.with_alpha(fill_alpha * 0.94))
+            .with_radius(radius)
+            .with_border(accent.with_alpha(border_alpha), border_w),
+    );
+
+    // Slim left studio domain accent rail
+    let bar_w = (2.6 * scale).clamp(2.0, 3.2);
+    let bar_inset = (6.0 * scale).clamp(4.0, 8.0);
+    dl.quad(
+        Rect::new(
+            sr.x + 3.5 * scale,
+            sr.y + bar_inset,
+            bar_w,
+            (sr.h - bar_inset * 2.0).max(6.0),
+        ),
+        QuadStyle::solid(accent.with_alpha(alpha)).with_radius(bar_w * 0.5),
+    );
+
+    let text_x = sr.x + (10.5 * scale).clamp(6.5, 13.0);
+    let title_col = theme.text.primary.with_alpha(alpha);
+    let sub_col = theme.text.secondary.with_alpha(alpha * 0.88);
+    let display_title = if node.rank == CausalRank::Score {
+        format!("§ {}", node.title)
+    } else {
+        node.title.clone()
+    };
+
+    if zoom < LOW_ZOOM_THRESHOLD {
+        // Ultra-clean single-line Fit-zoom label so every node reads crisply with zero truncation!
+        let fz = (ui.font.small * scale.clamp(0.78, 1.0)).clamp(8.5, 11.0);
+        draw_mono_text(
+            dl,
+            Rect::new(
+                text_x,
+                sr.y + 2.0,
+                (sr.right() - text_x - 6.0).max(12.0),
+                sr.h - 4.0,
+            ),
+            &display_title,
+            fz,
+            true,
+            title_col,
+            TextAlign::Left,
+            theme,
+        );
+        return;
+    }
+
+    // Inline miniature graphic spark on right when zoomed comfortably (`>= 0.66×`)
+    let show_spark = zoom >= MICRO_SPARK_MIN_ZOOM && sr.w >= 112.0 && sr.h >= 34.0;
+    let spark_w = if show_spark {
+        (30.0 * scale).clamp(22.0, 34.0)
+    } else {
+        0.0
+    };
+    let text_right = sr.right() - (8.0 * scale) - spark_w;
+    let text_w = (text_right - text_x).max(24.0);
+
+    let title_fz = (ui.font.small * scale.clamp(0.84, 1.05)).clamp(9.2, 12.2);
+    let sub_fz = (ui.font.micro * scale.clamp(0.82, 1.02)).clamp(8.0, 10.2);
+
+    // Top row: Crisp node title
+    draw_mono_text(
+        dl,
+        Rect::new(text_x, sr.y + sr.h * 0.14, text_w, sr.h * 0.40),
+        &display_title,
+        title_fz,
+        true,
+        title_col,
+        TextAlign::Left,
+        theme,
+    );
+
+    // Bottom row: Primary live parameter readout (or kind label)
+    let sub_text = node.params.first().map_or_else(
+        || node.kind_label.clone(),
+        |p| format!("{} {}", p.label, p.value_text),
+    );
+    draw_mono_text(
+        dl,
+        Rect::new(text_x, sr.y + sr.h * 0.54, text_w, sr.h * 0.36),
+        &sub_text,
+        sub_fz,
+        false,
+        sub_col,
+        TextAlign::Left,
+        theme,
+    );
+
+    // Miniature inline graphic spark on right matching `final_step_498.png` & `step_518_shot_1`!
+    if show_spark {
+        let spark_rect = Rect::new(
+            sr.right() - spark_w - 6.0 * scale,
+            sr.y + sr.h * 0.28,
+            spark_w - 3.0 * scale,
+            sr.h * 0.44,
+        );
+        draw_inline_micro_spark(dl, node, spark_rect, accent.with_alpha(alpha * 0.90), theme);
+    }
+
+    // Subtle Quadrant Port Badge (`W ←`, `→ E`, `↑ N`, `↓ S`) on 1-hop wired neighbors!
+    if is_one_hop && zoom >= MICRO_SPARK_MIN_ZOOM {
+        if let Some(q_lbl) = quadrant_badge {
+            let mut q_st = PillStyle::subtle(theme);
+            q_st.font_size = (ui.font.micro * 0.80 * scale.clamp(0.85, 1.05)).clamp(7.0, 8.6);
+            q_st.pad_x = 3.5;
+            q_st.radius = 4.0;
+            q_st.fill = theme.starfield.sky_void.with_alpha(0.90);
+            q_st.border = accent.with_alpha(0.55);
+            q_st.text_color = theme.text.secondary;
+            let qw = measure_pill_width(q_lbl, q_st, theme);
+            let qh = (q_st.font_size + 4.0).clamp(11.0, 14.0);
             draw_pill(
                 dl,
-                Rect::new(x0 - pw - 2.0, y - 7.5, pw, 15.0),
-                &lbl,
-                st,
+                Rect::new(sr.right() - qw - 5.0 * scale, sr.y + 3.5 * scale, qw, qh),
+                q_lbl,
+                q_st,
                 theme,
             );
         }
     }
+
+    // Compact M/S indicator dots on muted/soloed resting cards
+    if node.muted {
+        draw_mono_text(
+            dl,
+            Rect::new(sr.right() - 16.0, sr.y + 2.0, 12.0, 12.0),
+            "M",
+            8.5,
+            true,
+            theme.accent.alert.with_alpha(alpha),
+            TextAlign::Right,
+            theme,
+        );
+    }
 }
 
-fn emit_cubic_wire_hit(dl: &mut DisplayList, target: HitTarget, g: ScreenWireGeom) {
-    // De Casteljau split at t = 0.5 into two accurate quadratic Bézier hit segments.
-    let mid = |a: [f32; 2], b: [f32; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-    let m01 = mid(g.p0, g.ctrl1);
-    let m12 = mid(g.ctrl1, g.ctrl2);
-    let m23 = mid(g.ctrl2, g.p3);
-    let m012 = mid(m01, m12);
-    let m123 = mid(m12, m23);
-    let split = mid(m012, m123);
+/// Miniature inline vector graphic glyph inside resting Starfield cards.
+fn draw_inline_micro_spark(
+    dl: &mut DisplayList,
+    node: &StarfieldNodeView,
+    r: Rect,
+    col: Color,
+    theme: &Theme,
+) {
+    if r.w < 10.0 || r.h < 8.0 {
+        return;
+    }
+    let kind = node.lens_kind.unwrap_or(LensKind::SoundstageMacro);
+    match kind {
+        LensKind::BodeEq => {
+            let pts = [
+                [r.x, r.y + r.h * 0.45],
+                [r.x + r.w * 0.42, r.y + r.h * 0.42],
+                [r.x + r.w * 0.56, r.y + r.h * 0.14],
+                [r.x + r.w * 0.72, r.bottom() - 1.0],
+                [r.right(), r.bottom() - 1.0],
+            ];
+            dl.stroke_pts(&pts, 1.35, col, 0.18);
+        }
+        LensKind::AdsrCurve => {
+            let pts = [
+                [r.x, r.bottom() - 1.0],
+                [r.x + r.w * 0.22, r.y + 1.5],
+                [r.x + r.w * 0.48, r.y + r.h * 0.50],
+                [r.x + r.w * 0.76, r.y + r.h * 0.50],
+                [r.right(), r.bottom() - 1.0],
+            ];
+            dl.stroke_pts(&pts, 1.35, col, 0.18);
+        }
+        LensKind::Oscilloscope | LensKind::WaveformSlice => {
+            let steps = 12;
+            let mid_y = r.center()[1];
+            let amp = r.h * 0.42;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let u = i as f32 / steps as f32;
+                pts.push([r.x + u * r.w, mid_y - (u * TAU * 1.5).sin() * amp]);
+            }
+            dl.stroke_pts(&pts, 1.35, col, 0.18);
+        }
+        LensKind::TransferGr => {
+            let pts = [
+                [r.x, r.bottom() - 1.0],
+                [r.x + r.w * 0.30, r.y + r.h * 0.65],
+                [r.x + r.w * 0.70, r.y + r.h * 0.30],
+                [r.right(), r.y + 1.5],
+            ];
+            dl.stroke_pts(&pts, 1.35, col, 0.18);
+        }
+        LensKind::PhraseBloom | LensKind::TransformDiff => {
+            for (u0, uw, py) in [
+                (0.0, 0.35, 0.25_f32),
+                (0.38, 0.28, 0.58),
+                (0.68, 0.32, 0.36),
+            ] {
+                dl.quad(
+                    Rect::new(r.x + u0 * r.w, r.y + py * r.h, (uw * r.w).max(3.0), 2.2),
+                    QuadStyle::solid(col).with_radius(1.1),
+                );
+            }
+        }
+        _ => {
+            // Clean circular radial arc gauge (Buses, Sections, Space FX, Polyrhythm)
+            let [cx, cy] = r.center();
+            let rad = (r.w.min(r.h) * 0.42).clamp(4.5, 8.0);
+            draw_circle_outline(
+                dl,
+                [cx, cy],
+                rad,
+                1.4,
+                theme.border.hairline.with_alpha(0.35),
+                16,
+            );
+            let norm = node
+                .params
+                .first()
+                .map_or(0.55, |p| p.effective_norm)
+                .clamp(0.15, 0.95);
+            draw_arc_polyline(
+                dl,
+                [cx, cy],
+                rad,
+                [-PI * 0.5, -PI * 0.5 + norm * TAU],
+                1.6,
+                col,
+                14,
+            );
+        }
+    }
+}
 
-    let q1_a = [
-        0.75 * (m01[0] + m012[0]) - 0.25 * (g.p0[0] + split[0]),
-        0.75 * (m01[1] + m012[1]) - 0.25 * (g.p0[1] + split[1]),
+fn draw_dashed_rect_outline(
+    dl: &mut DisplayList,
+    r: Rect,
+    width: f32,
+    color: Color,
+    dash: f32,
+    gap: f32,
+) {
+    let edges = [
+        ([r.x, r.y], [r.right(), r.y]),
+        ([r.right(), r.y], [r.right(), r.bottom()]),
+        ([r.right(), r.bottom()], [r.x, r.bottom()]),
+        ([r.x, r.bottom()], [r.x, r.y]),
     ];
-    let q1_b = [
-        0.75 * (m123[0] + m23[0]) - 0.25 * (split[0] + g.p3[0]),
-        0.75 * (m123[1] + m23[1]) - 0.25 * (split[1] + g.p3[1]),
-    ];
+    for (a, b) in edges {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len = dx.hypot(dy);
+        if len < 1.0 {
+            continue;
+        }
+        let ux = dx / len;
+        let uy = dy / len;
+        let mut d = 0.0;
+        while d < len {
+            let d1 = (d + dash).min(len);
+            dl.stroke_pts(
+                &[
+                    [a[0] + ux * d, a[1] + uy * d],
+                    [a[0] + ux * d1, a[1] + uy * d1],
+                ],
+                width,
+                color,
+                0.0,
+            );
+            d += dash + gap;
+        }
+    }
+}
 
-    dl.push_hit(
-        target,
-        HitShape::QuadBezier {
-            p0: g.p0,
-            p1: q1_a,
-            p2: split,
-            half_tol: WIRE_HIT_HALF_TOL_PX,
-        },
-    );
-    dl.push_hit(
-        target,
-        HitShape::QuadBezier {
-            p0: split,
-            p1: q1_b,
-            p2: g.p3,
-            half_tol: WIRE_HIT_HALF_TOL_PX,
-        },
-    );
+fn draw_circle_outline(
+    dl: &mut DisplayList,
+    center: [f32; 2],
+    radius: f32,
+    width: f32,
+    color: Color,
+    steps: usize,
+) {
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let ang = (i as f32 / steps as f32) * TAU;
+        pts.push([
+            center[0] + ang.cos() * radius,
+            center[1] + ang.sin() * radius,
+        ]);
+    }
+    dl.stroke_pts(&pts, width, color, 0.0);
+}
+
+fn draw_arc_polyline(
+    dl: &mut DisplayList,
+    center: [f32; 2],
+    radius: f32,
+    angles: [f32; 2],
+    width: f32,
+    color: Color,
+    steps: usize,
+) {
+    let [start_ang, end_ang] = angles;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        let ang = start_ang + (end_ang - start_ang) * u;
+        pts.push([
+            center[0] + ang.cos() * radius,
+            center[1] + ang.sin() * radius,
+        ]);
+    }
+    dl.stroke_pts(&pts, width, color, 0.16);
 }
 
 fn draw_dashed_polyline(
     dl: &mut DisplayList,
-    pts: &[(f32, f32)],
+    pts: &[[f32; 2]],
     width: f32,
     color: Color,
     emissive: f32,
@@ -798,655 +1910,131 @@ fn draw_dashed_polyline(
         return;
     }
     let period = DASH_LEN_PX + DASH_GAP_PX;
-    let mut dist = 0.0_f32;
-    let mut seg_buf: Vec<(f32, f32)> = Vec::with_capacity(8);
-
-    for win in pts.windows(2) {
-        let a = win[0];
-        let b = win[1];
-        let dx = b.0 - a.0;
-        let dy = b.1 - a.1;
+    let mut dist_acc = 0.0_f32;
+    for seg in pts.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
         let seg_len = dx.hypot(dy);
-        if seg_len < 1e-4 {
+        if seg_len <= 1e-3 {
             continue;
         }
-        let mut t_cur = 0.0_f32;
-        while t_cur < seg_len {
-            let phase = dist % period;
-            let in_dash = phase < DASH_LEN_PX;
-            let remain_phase = if in_dash {
-                DASH_LEN_PX - phase
+        let ux = dx / seg_len;
+        let uy = dy / seg_len;
+        let mut cursor = 0.0_f32;
+        while cursor < seg_len {
+            let phase = (dist_acc + cursor) % period;
+            if phase < DASH_LEN_PX {
+                let take = (DASH_LEN_PX - phase).min(seg_len - cursor);
+                let p0 = [a[0] + ux * cursor, a[1] + uy * cursor];
+                let p1 = [a[0] + ux * (cursor + take), a[1] + uy * (cursor + take)];
+                dl.stroke_pts(&[p0, p1], width, color, emissive);
+                cursor += take;
             } else {
-                period - phase
-            };
-            let step = remain_phase.min(seg_len - t_cur);
-            let f0 = t_cur / seg_len;
-            let f1 = (t_cur + step) / seg_len;
-            if in_dash {
-                let p0 = (a.0 + dx * f0, a.1 + dy * f0);
-                let p1 = (a.0 + dx * f1, a.1 + dy * f1);
-                if seg_buf.is_empty() {
-                    seg_buf.push(p0);
-                }
-                seg_buf.push(p1);
-            } else if seg_buf.len() >= 2 {
-                dl.polyline(&seg_buf, width, color, emissive, None);
-                seg_buf.clear();
-            } else {
-                seg_buf.clear();
+                let skip = (period - phase).min(seg_len - cursor);
+                cursor += skip;
             }
-            t_cur += step;
-            dist += step;
         }
-    }
-    if seg_buf.len() >= 2 {
-        dl.polyline(&seg_buf, width, color, emissive, None);
+        dist_acc += seg_len;
     }
 }
 
-fn draw_arrow_chevron(
+fn draw_wire_arrowhead(
     dl: &mut DisplayList,
-    prev: (f32, f32),
-    tip: (f32, f32),
+    from: [f32; 2],
+    tip: [f32; 2],
     color: Color,
     scale: f32,
-    emissive: f32,
 ) {
-    let dx = tip.0 - prev.0;
-    let dy = tip.1 - prev.1;
+    let dx = tip[0] - from[0];
+    let dy = tip[1] - from[1];
     let len = dx.hypot(dy);
-    if len < 1e-4 {
+    if len < 1e-3 {
         return;
     }
-    let tx = dx / len;
-    let ty = dy / len;
-    let nx = -ty;
-    let ny = tx;
-    let back_len = ARROW_HEAD_LEN_PX * scale;
-    let wing = ARROW_HEAD_HALF_W_PX * scale;
-    let p_left = (
-        tip.0 - tx * back_len + nx * wing,
-        tip.1 - ty * back_len + ny * wing,
-    );
-    let p_right = (
-        tip.0 - tx * back_len - nx * wing,
-        tip.1 - ty * back_len - ny * wing,
-    );
-    dl.polyline(&[p_left, tip, p_right], 1.5 * scale, color, emissive, None);
+    let ux = dx / len;
+    let uy = dy / len;
+    let px = -uy;
+    let py = ux;
+    let head_len = ARROW_HEAD_LEN_PX * scale;
+    let half_w = ARROW_HEAD_HALF_W_PX * scale;
+    let base = [tip[0] - ux * head_len, tip[1] - uy * head_len];
+    let left = [base[0] + px * half_w, base[1] + py * half_w];
+    let right = [base[0] - px * half_w, base[1] - py * half_w];
+    dl.stroke_pts(&[left, tip, right], 1.5 * scale, color, 0.14);
 }
 
 fn wire_pill_label(wire: &StarfieldWireView) -> Option<String> {
-    if wire.from == wire.to {
-        return Some(wire.summary.clone().unwrap_or_else(|| "×2".to_string()));
+    if let Some(summary) = wire.summary.as_deref().filter(|s| !s.is_empty()) {
+        return Some(summary.to_string());
     }
-    if let Some(summary) = &wire.summary {
-        if !summary.is_empty() {
-            return Some(summary.clone());
-        }
+    if wire.from == wire.to {
+        return Some("×2".into());
     }
     match wire.coercion {
-        Some(PortCoercion::EventsToPitchCv) => Some("1V/Oct".into()),
+        Some(PortCoercion::EventsToPitchCv) => Some("Pitch".into()),
         Some(PortCoercion::EventsToTrigGate) => Some("Trig".into()),
         Some(PortCoercion::EventsToChoke) => Some("Choke".into()),
         Some(PortCoercion::EventsToSidechain) => Some("SC".into()),
         Some(PortCoercion::ControlToCv) => Some("CV".into()),
-        Some(PortCoercion::AudioToModulation) => Some("FM/Mod".into()),
+        Some(PortCoercion::AudioToModulation) => Some("z⁻¹".into()),
         Some(PortCoercion::Identity(_)) | None => None,
     }
 }
 
-fn node_icon(node: &StarfieldNodeView) -> IconId {
-    match node.lens_kind {
-        Some(LensKind::ConductorOrbit) => IconId::Segno,
-        Some(LensKind::PhraseBloom) | Some(LensKind::PolyrhythmMatrix) => IconId::Grid,
-        Some(LensKind::WaveformSlice) => IconId::Play,
-        Some(LensKind::BodeEq) | Some(LensKind::TransferGr) | Some(LensKind::SpaceTapModal) => {
-            IconId::Diamond
-        }
-        Some(LensKind::AdsrCurve) => IconId::Flash,
-        Some(LensKind::Oscilloscope) => IconId::Dot,
-        Some(LensKind::TransformDiff) => IconId::ArrowRight,
-        Some(LensKind::SoundstageMacro) => {
-            if node.muted {
-                IconId::SpeakerMuted
-            } else {
-                IconId::Speaker
-            }
-        }
-        None => IconId::Grid,
-    }
-}
-
-fn is_unhydrated_sampler(node: &StarfieldNodeView) -> bool {
-    if !node.kind_label.eq_ignore_ascii_case("Sampler") {
-        return false;
-    }
-    let lower = node.summary_line.to_ascii_lowercase();
-    lower.contains("no sample") || lower.contains("unloaded") || lower.contains("empty")
-}
-
-fn draw_starfield_node(
-    dl: &mut DisplayList,
-    node: &StarfieldNodeView,
-    xform: &StarfieldTransform,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let Some(sr) = xform.screen_rect_for(node.endpoint) else {
-        return;
-    };
-    if sr.is_empty() || sr.intersect(xform.canvas_rect).is_empty() {
-        return;
-    }
-
-    let dom_col = theme.domain_color(node.domain);
-    let alpha = if node.muted { 0.68 } else { 1.0 };
-    let (fill_top, fill_bot, base_border) =
-        theme.card_surface(dom_col, node.is_hero, node.is_focused);
-
-    // Subtle ambient halo behind the active Living Hero faceplate.
-    if node.is_hero {
-        let halo = Rect::new(
-            sr.x - HERO_HALO_EXPAND_PX,
-            sr.y - HERO_HALO_EXPAND_PX,
-            sr.w + HERO_HALO_EXPAND_PX * 2.0,
-            sr.h + HERO_HALO_EXPAND_PX * 2.0,
-        );
-        dl.panel(
-            halo,
-            theme.starfield.hero_halo,
-            theme.dimmed(dom_col, 0.35),
-            theme.radii.panel + 3.0,
-            1.0,
-            theme.glow.focus_border * 0.9,
-        );
-    }
-
-    let (border, border_w, emissive) = if node.is_focused && !node.is_hero {
-        (
-            theme.focus_ring(theme.accent.focus),
-            2.2,
-            theme.glow.focus_border * 1.45,
-        )
-    } else if node.is_hero {
-        (
-            theme.focus_ring(dom_col),
-            2.0,
-            theme.glow.focus_border * 1.25,
-        )
-    } else if node.is_illuminated {
-        (
-            theme.focus_ring(dom_col),
-            1.8,
-            theme.glow.focus_border * 0.85,
-        )
-    } else if node.is_active_context {
-        (theme.subtle_border(dom_col), 1.3, 0.0)
-    } else {
-        (base_border, 1.0, 0.0)
-    };
-
-    let card_fill_top = if node.is_illuminated && !node.is_hero {
-        theme.tint_surface(dom_col, 0.36)
-    } else {
-        fill_top
-    };
-
-    draw_card_frame(
-        dl,
-        sr,
-        CardFrameSpec {
-            fill_top: theme.dimmed(card_fill_top, alpha),
-            fill_bottom: theme.dimmed(fill_bot, alpha),
-            border: theme.dimmed(border, alpha),
-            border_width: border_w,
-            radius: theme.radii.panel,
-            emissive,
-            left_rail: Some(if node.muted {
-                theme.dimmed(theme.badges.bypass, 0.7)
-            } else {
-                theme.dimmed(dom_col, alpha)
-            }),
-            top_rail: node.is_hero.then_some(theme.dimmed(dom_col, 0.85)),
-        },
-        theme,
-    );
-
-    // Distinct corner focus brackets when roaming cursor `focus_id != center_id`.
-    if node.is_focused && !node.is_hero {
-        draw_focus_brackets(
-            dl,
-            sr,
-            theme.focus_ring(theme.accent.focus),
-            theme.glow.focus_border,
-        );
-    }
-
-    // Co-emit interactive card hit target + West/East port sockets.
-    if let ClusterEndpoint::Node(nid) = node.endpoint {
-        dl.push_hit(HitTarget::Node(nid), HitShape::Rect(sr));
-        draw_node_ports(dl, sr, nid, dom_col, xform.zoom, theme);
-    }
-
-    dl.with_clip(sr, |dl| {
-        if node.is_hero {
-            draw_hero_faceplate_body(dl, sr, node, dom_col, xform.zoom, ui, theme);
-        } else {
-            draw_compact_sibling_body(dl, sr, node, dom_col, xform.zoom, ui, theme);
-        }
-    });
-}
-
-fn draw_focus_brackets(dl: &mut DisplayList, sr: Rect, color: Color, glow: f32) {
-    let arm = (sr.h * 0.24).clamp(6.0, 12.0);
-    let pad = 2.5;
-    let x0 = sr.x - pad;
-    let y0 = sr.y - pad;
-    let x1 = sr.right() + pad;
-    let y1 = sr.bottom() + pad;
-    dl.polyline(
-        &[(x0, y0 + arm), (x0, y0), (x0 + arm, y0)],
-        1.8,
-        color,
-        glow,
-        None,
-    );
-    dl.polyline(
-        &[(x1 - arm, y0), (x1, y0), (x1, y0 + arm)],
-        1.8,
-        color,
-        glow,
-        None,
-    );
-    dl.polyline(
-        &[(x0, y1 - arm), (x0, y1), (x0 + arm, y1)],
-        1.8,
-        color,
-        glow,
-        None,
-    );
-    dl.polyline(
-        &[(x1 - arm, y1), (x1, y1), (x1, y1 - arm)],
-        1.8,
-        color,
-        glow,
-        None,
-    );
-}
-
-fn draw_node_ports(
-    dl: &mut DisplayList,
-    sr: Rect,
-    nid: cadence_app::view::prelude::NodeId,
-    dom_col: Color,
-    zoom: f32,
-    theme: &Theme,
-) {
-    let d = (PORT_DOT_DIAMETER_PX * zoom.clamp(0.65, 1.15)).clamp(4.5, 9.0);
-    let r = d * 0.5;
-    let cy = sr.center()[1];
-    let left_pt = [sr.x, cy];
-    let right_pt = [sr.right(), cy];
-
-    for (pt, is_output) in [(left_pt, false), (right_pt, true)] {
-        dl.panel(
-            Rect::new(pt[0] - r, pt[1] - r, d, d),
-            theme.starfield.port_fill,
-            if is_output {
-                dom_col
-            } else {
-                theme.starfield.port_ring
-            },
-            r,
-            1.2,
-            0.0,
-        );
-        dl.push_hit(
-            HitTarget::Port {
-                node: nid,
-                port_index: 0,
-                is_output,
-            },
-            HitShape::Circle {
-                center: pt,
-                radius: PORT_HIT_RADIUS_PX,
-            },
-        );
-    }
-}
-
-fn draw_hero_faceplate_body(
-    dl: &mut DisplayList,
-    sr: Rect,
-    node: &StarfieldNodeView,
-    dom_col: Color,
-    zoom: f32,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let z = zoom.clamp(0.55, 1.25);
-    let pad_l = 10.0 * z;
-    let pad_r = 8.0 * z;
-    let top_y = sr.y + 6.0 * z;
-    let row1_h = (18.0 * z).clamp(13.0, 22.0);
-    let title_sz = (ui.font.body * z).clamp(9.5, 16.0);
-    let small_sz = (ui.font.micro * z).clamp(8.0, 11.5);
-
-    // Leading micro-icon.
-    let icon_sz = (12.0 * z).clamp(8.5, 14.0);
-    dl.icon(
-        Rect::new(
-            sr.x + pad_l,
-            top_y + (row1_h - icon_sz) * 0.5,
-            icon_sz,
-            icon_sz,
-        ),
-        node_icon(node),
-        dom_col,
-        0.0,
-        theme.glow.focus_border * 0.5,
-    );
-
-    // Right-aligned status pills (`[NO SAMPLE]`, `M`, `S`, kind badge).
-    let mut rx = sr.right() - pad_r;
-    let badge_h = (15.0 * z).clamp(12.0, 17.0);
-    let badge_y = top_y + (row1_h - badge_h) * 0.5;
-    let mut push_badge = |txt: &str, mut st: PillStyle| {
-        st.font_size = (small_sz - 0.5).max(8.0);
-        st.pad_x = 4.0 * z.clamp(0.7, 1.0);
-        let w = measure_pill_width(txt, st, theme);
-        if rx - w > sr.x + pad_l + icon_sz + 32.0 {
-            rx -= w;
-            draw_pill(dl, Rect::new(rx, badge_y, w, badge_h), txt, st, theme);
-            rx -= 4.0;
-        }
-    };
-
-    if is_unhydrated_sampler(node) {
-        push_badge(
-            "NO SAMPLE",
-            PillStyle::badge(theme.starfield.no_sample_pill, theme),
-        );
-    }
-    if node.solo {
-        push_badge(
-            "S",
-            PillStyle::solid_accent(theme.accent.warning_key, 0.3, theme),
-        );
-    }
-    if node.muted {
-        push_badge("M", PillStyle::badge(theme.badges.bypass, theme));
-    }
-    if zoom >= LOW_ZOOM_THRESHOLD {
-        push_badge(&node.kind_label, PillStyle::badge(dom_col, theme));
-    }
-
-    let title_x = sr.x + pad_l + icon_sz + 5.0;
-    let title_w = (rx - title_x - 4.0).max(16.0);
-    draw_mono_text(
-        dl,
-        Rect::new(title_x, top_y, title_w, row1_h),
-        &node.title,
-        title_sz,
-        true,
-        theme.text.primary,
-        TextAlign::Left,
-        theme,
-    );
-
-    // Live parameter chips or compact readout depending on projected height / zoom.
-    let body_y = top_y + row1_h + 4.0 * z;
-    let meter_h = 3.0;
-    let body_h = (sr.bottom() - meter_h - 6.0 - body_y).max(0.0);
-
-    if sr.h >= HERO_CHIP_MIN_CARD_H_PX && !node.params.is_empty() && body_h >= 18.0 {
-        let max_chips = if zoom < LOW_ZOOM_THRESHOLD {
-            1
-        } else {
-            node.params.len().min(3)
-        };
-        let gap = 4.0 * z;
-        let inner_w = (sr.w - pad_l - pad_r).max(20.0);
-        let chip_w =
-            ((inner_w - gap * (max_chips.saturating_sub(1) as f32)) / max_chips as f32).max(24.0);
-        let chip_h = body_h.min(34.0 * z).max(18.0);
-        for (i, p) in node.params.iter().take(max_chips).enumerate() {
-            let cr = Rect::new(
-                sr.x + pad_l + i as f32 * (chip_w + gap),
-                body_y,
-                chip_w,
-                chip_h,
-            );
-            dl.panel(
-                cr,
-                theme.surface.recessed.with_alpha(0.85),
-                if p.modulated {
-                    theme.dimmed(theme.accent.modulation, 0.72)
-                } else {
-                    theme.border.subtle
-                },
-                theme.radii.badge,
-                1.0,
-                0.0,
-            );
-            let ci = cr.inset(3.5, 2.0);
-            if !ci.is_empty() {
-                draw_mono_text(
-                    dl,
-                    Rect::new(ci.x, ci.y, ci.w, (ci.h * 0.45).max(8.0)),
-                    &p.label,
-                    (small_sz - 1.0).max(7.5),
-                    false,
-                    theme.text.muted,
-                    TextAlign::Left,
-                    theme,
-                );
-                draw_mono_text(
-                    dl,
-                    Rect::new(ci.x, ci.y + ci.h * 0.36, ci.w, (ci.h * 0.42).max(8.0)),
-                    &p.value_text,
-                    small_sz,
-                    true,
-                    if p.modulated {
-                        theme.accent.modulation
-                    } else {
-                        theme.text.primary
-                    },
-                    TextAlign::Left,
-                    theme,
-                );
-                if ci.h >= 20.0 {
-                    draw_norm_gauge(
-                        dl,
-                        Rect::new(ci.x, ci.bottom() - 3.5, ci.w, 3.5),
-                        NormGaugeSpec {
-                            base_norm: p.base_norm,
-                            effective_norm: p.effective_norm,
-                            default_norm: Some(p.default_norm),
-                            bipolar: p.bipolar,
-                            accent: dom_col,
-                            emissive: 0.0,
-                        },
-                        theme,
-                    );
-                }
-            }
-        }
-    } else if body_h >= 10.0 {
-        draw_mono_text(
-            dl,
-            Rect::new(
-                sr.x + pad_l,
-                body_y,
-                (sr.w - pad_l - pad_r).max(16.0),
-                body_h,
-            ),
-            &node.summary_line,
-            small_sz,
-            false,
-            theme.text.secondary,
-            TextAlign::Left,
-            theme,
-        );
-    }
-
-    // Bottom live activity energy bar across the Hero faceplate.
-    let bar_w = (sr.w - pad_l - pad_r).max(8.0);
-    let bar_rect = Rect::new(sr.x + pad_l, sr.bottom() - meter_h - 3.5, bar_w, meter_h);
-    dl.rounded(bar_rect, theme.meter.track_bg, 1.5);
-    let act = node.activity.clamp(0.0, 1.0);
-    if act > 0.02 {
-        dl.rounded_glow(
-            Rect::new(bar_rect.x, bar_rect.y, (bar_rect.w * act).max(3.0), meter_h),
-            dom_col,
-            1.5,
-            theme.glow.active_note * act,
-        );
-    }
-}
-
-fn draw_compact_sibling_body(
-    dl: &mut DisplayList,
-    sr: Rect,
-    node: &StarfieldNodeView,
-    dom_col: Color,
-    zoom: f32,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    let z = zoom.clamp(0.55, 1.20);
-    let pad_l = 9.0 * z;
-    let pad_r = 7.0 * z;
-    let title_sz = (ui.font.small * z).clamp(8.5, 13.5);
-    let sub_sz = (ui.font.micro * z).clamp(7.5, 10.5);
-
-    // Live activity LED dot on the far right.
-    let led_d = (6.0 * z).clamp(4.0, 7.0);
-    let act = node.activity.clamp(0.0, 1.0);
-    let mut rx = sr.right() - pad_r;
-    if act > 0.05 {
-        rx -= led_d;
-        dl.rounded_glow(
-            Rect::new(rx, sr.y + 8.0 * z, led_d, led_d),
-            dom_col,
-            led_d * 0.5,
-            theme.glow.active_note * act,
-        );
-        rx -= 4.0;
-    }
-
-    // Optional compact badge (`NO SAMPLE`, folded group `⊞ GRP`, `M`/`S`).
-    let badge_h = (13.0 * z).clamp(10.0, 15.0);
-    let badge_y = sr.y + 5.0 * z;
-    let mut push_right_pill = |txt: &str, mut st: PillStyle| {
-        st.font_size = (sub_sz - 0.5).max(7.5);
-        st.pad_x = 3.5;
-        let w = measure_pill_width(txt, st, theme);
-        if rx - w > sr.x + pad_l + 34.0 {
-            rx -= w;
-            draw_pill(dl, Rect::new(rx, badge_y, w, badge_h), txt, st, theme);
-            rx -= 3.0;
-        }
-    };
-
-    if is_unhydrated_sampler(node) {
-        push_right_pill(
-            "NO SAMPLE",
-            PillStyle::badge(theme.starfield.no_sample_pill, theme),
-        );
-    } else if let Some(gb) = &node.group_badge {
-        if matches!(node.endpoint, ClusterEndpoint::FoldedGroup(_)) {
-            push_right_pill(gb, PillStyle::badge(theme.badges.pointer, theme));
-        }
-    }
-    if node.muted {
-        push_right_pill("M", PillStyle::badge(theme.badges.bypass, theme));
-    } else if node.solo {
-        push_right_pill(
-            "S",
-            PillStyle::solid_accent(theme.accent.warning_key, 0.2, theme),
-        );
-    }
-
-    let top_h = (sr.h * 0.50).max(12.0);
-    let title_w = (rx - (sr.x + pad_l) - 2.0).max(14.0);
-    draw_mono_text(
-        dl,
-        Rect::new(sr.x + pad_l, sr.y + 3.0 * z, title_w, top_h),
-        &node.title,
-        title_sz,
-        node.is_focused || node.is_illuminated,
-        if node.muted {
-            theme.text.muted
-        } else {
-            theme.text.primary
-        },
-        TextAlign::Left,
-        theme,
-    );
-
-    if sr.h >= 28.0 {
-        let sub_y = sr.y + top_h + 1.0;
-        let sub_h = (sr.bottom() - sub_y - 3.0).max(8.0);
-        let summary = if zoom < LOW_ZOOM_THRESHOLD {
-            node.kind_label.as_str()
-        } else {
-            node.summary_line.as_str()
-        };
-        draw_mono_text(
-            dl,
-            Rect::new(sr.x + pad_l, sub_y, (sr.w - pad_l - pad_r).max(14.0), sub_h),
-            summary,
-            sub_sz,
-            false,
-            if node.is_illuminated {
-                dom_col
-            } else {
-                theme.text.secondary
-            },
-            TextAlign::Left,
-            theme,
-        );
-    }
+#[inline]
+fn rects_intersect(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_app::view::prelude::FontFamily;
-    use cadence_app::{App, MemoryHostIo};
+    use cadence_app::view::AudioTelemetry;
+    use cadence_app::{App, KeySequence, KeyStep, MemoryHostIo};
     use std::sync::Arc;
 
     #[test]
     fn starfield_canvas_co_emits_sky_nodes_ports_and_wires_in_hit_map() {
-        let io = Arc::new(MemoryHostIo::default());
-        let app = App::with_host_io(io);
-        let tel = cadence_app::view::AudioTelemetry::default();
-        let view = app.workspace_view(&tel);
+        let mut app = App::with_host_io(Arc::new(MemoryHostIo::new("/virtual")));
+        // Spawn a connected starter Synth Voice rig via `a -> l -> g -> v` without importing `cadence_core`.
+        let seq = KeySequence::from_steps([
+            KeyStep::stroke("a"),
+            KeyStep::stroke("l"),
+            KeyStep::stroke("g"),
+            KeyStep::stroke("v"),
+        ])
+        .expect("valid starter rig sequence");
+        app.handle_key_sequence(&seq);
+        let view = app.workspace_view(&AudioTelemetry::default());
         let theme = Theme::cadence_dark();
         let mut dl = DisplayList::new(1440.0, 900.0, 1.0);
-        let ui = UiMetrics::for_family(dl.viewport, 1.0, FontFamily::JetBrainsMono);
-        let ws = Rect::new(
-            0.0,
-            ui.top_chrome_h,
-            1440.0,
-            900.0 - ui.top_chrome_h - ui.bottom_chrome_h,
-        );
+        let ui = UiMetrics::for_family(dl.viewport, 1.0, view.font_family);
+        let canvas = Rect::new(0.0, 36.0, 1440.0, 838.0);
+        let xform = draw_starfield_canvas(&mut dl, canvas, &view.starfield, &ui, &theme);
+        draw_starfield_float_layer(&mut dl, canvas, &view.starfield, &xform, &ui, &theme);
 
-        let xform = draw_starfield_canvas(&mut dl, ws, &view.starfield, &ui, &theme);
         assert_eq!(dl.clip_depth(), 1);
-        assert!(!xform.node_rects.is_empty());
-
-        // Hero node center must hit-test as HitTarget::Node(center_id).
-        let [hx, hy] = xform.hero_screen_center;
-        assert_eq!(
-            dl.hit_test(hx, hy),
-            Some(HitTarget::Node(view.starfield.center_id))
-        );
-        // Far corner of canvas hits EmptySky.
-        assert_eq!(
-            dl.hit_test(ws.x + 2.0, ws.y + 2.0),
-            Some(HitTarget::EmptySky)
-        );
+        assert!(dl
+            .hits
+            .regions()
+            .iter()
+            .any(|h| matches!(h.target, HitTarget::EmptySky)));
+        assert!(dl
+            .hits
+            .regions()
+            .iter()
+            .any(|h| matches!(h.target, HitTarget::Node(_))));
+        assert!(dl
+            .hits
+            .regions()
+            .iter()
+            .any(|h| matches!(h.target, HitTarget::Port { .. })));
+        assert!(dl
+            .hits
+            .regions()
+            .iter()
+            .any(|h| matches!(h.target, HitTarget::Wire(_))));
     }
 }

@@ -31,7 +31,7 @@ use cadence_app::view::{
     DspPlotView, LensBodyView, LensView, PhraseBloomLensView, PolyrhythmMatrixLensView,
     SoundstageMacroLensView, TransformDiffLensView, WaveformSliceLensView,
 };
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Typed [`HitTarget::LensHandle`] kind identifiers for pointer and trackpad dispatch.
 pub const LENS_HANDLE_CLOSE: u16 = 0;
@@ -54,11 +54,20 @@ const LENS_TARGET_H_FRAC: f32 = 0.78;
 const LENS_MOON_CLEARANCE_PX: f32 = 10.0;
 const LENS_RIBBON_CLEARANCE_PX: f32 = 10.0;
 const LENS_BOTTOM_MARGIN_PX: f32 = 16.0;
-const LENS_CORNER_RADIUS_PX: f32 = 10.0;
-const LENS_HEADER_H_PX: f32 = 42.0;
-const LENS_BODY_PAD_PX: f32 = 12.0;
-const LENS_COLUMN_GAP_PX: f32 = 12.0;
+const LENS_CORNER_RADIUS_PX: f32 = 14.0;
+const LENS_HEADER_H_PX: f32 = 44.0;
+const LENS_BODY_PAD_PX: f32 = 14.0;
+const LENS_COLUMN_GAP_PX: f32 = 14.0;
 const LENS_HANDLE_HIT_R_PX: f32 = 12.0;
+
+#[inline]
+fn pluralize(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
 
 const ORBIT_RING_SEGMENTS: usize = 64;
 const ORBIT_PART_NODE_W_PX: f32 = 112.0;
@@ -76,10 +85,6 @@ const WAVEFORM_RULER_H_PX: f32 = 18.0;
 
 const EUCLID_RING_SEGMENTS: usize = 64;
 const EUCLID_STEP_DOT_R_PX: f32 = 11.0;
-
-const SOUNDSTAGE_ARC_SEGMENTS: usize = 36;
-const SOUNDSTAGE_FADER_W_PX: f32 = 52.0;
-const SOUNDSTAGE_METER_W_PX: f32 = 34.0;
 
 /// Compute the centered full-stage Option A Lens [`Rect`] inside `workspace`,
 /// mathematically guaranteed to have `0.0 px` overlap with the 4 tucked Corner Moons
@@ -142,21 +147,20 @@ pub fn draw_full_stage_lens(
     let accent = lens_kind_accent(lens.kind, theme);
 
     dl.with_clip(stage, |dl| {
-        let (fill_top, fill_bot, base_border) = theme.glass_surface(1.0);
-        let border = base_border.mix(accent, 0.45);
+        let border = theme.starfield.glass_border.mix(accent, 0.45);
         dl.quad_full(
             stage,
             QuadStyle {
-                color_top: fill_top,
-                color_bottom: fill_bot,
+                color_top: theme.starfield.lens_stage_top,
+                color_bottom: theme.starfield.lens_stage_bottom,
                 radius: LENS_CORNER_RADIUS_PX,
                 border_color: border,
-                border_width: 1.5,
-                emissive: theme.glow.focus_border * 0.65,
+                border_width: 1.15,
+                emissive: 0.0,
                 hatch_period: 0.0,
             },
         );
-        // Subtle 1 px top specular highlight + domain top rail.
+        // Subtle 1 px top specular glass highlight (matching sheets, zero thick neon top bars).
         dl.fill(
             Rect::new(
                 stage.x + LENS_CORNER_RADIUS_PX,
@@ -166,23 +170,17 @@ pub fn draw_full_stage_lens(
             ),
             theme.starfield.glass_highlight,
         );
-        dl.rounded_glow(
-            Rect::new(
-                stage.x + 14.0,
-                stage.y + 1.5,
-                (stage.w - 28.0).max(4.0),
-                2.5,
-            ),
-            accent,
-            1.25,
-            theme.glow.focus_border * 0.45,
-        );
 
         let (header, rest) = stage.split_top(LENS_HEADER_H_PX);
         draw_lens_header(dl, header, lens, accent, ui, theme);
         dl.fill(
-            Rect::new(stage.x + 1.0, header.bottom() - 1.0, stage.w - 2.0, 1.0),
-            theme.border.hairline,
+            Rect::new(
+                stage.x + 14.0,
+                header.bottom() - 1.0,
+                (stage.w - 28.0).max(1.0),
+                1.0,
+            ),
+            theme.border.hairline.with_alpha(0.45),
         );
 
         let body = rest.inset(LENS_BODY_PAD_PX, LENS_BODY_PAD_PX);
@@ -225,24 +223,10 @@ fn lens_kind_accent(kind: LensKind, theme: &Theme) -> Color {
             theme.accent.focus
         }
         LensKind::WaveformSlice | LensKind::Oscilloscope => theme.accent.playhead,
-        LensKind::BodeEq => theme.accent.focus,
+        LensKind::BodeEq => theme.accent.edit,
         LensKind::AdsrCurve => theme.accent.modulation,
         LensKind::TransferGr => theme.accent.warning_key,
-        LensKind::SpaceTapModal | LensKind::SoundstageMacro => theme.accent.routing,
-    }
-}
-
-fn lens_kind_icon(kind: LensKind) -> IconId {
-    match kind {
-        LensKind::ConductorOrbit => IconId::Segno,
-        LensKind::PhraseBloom | LensKind::PolyrhythmMatrix => IconId::Grid,
-        LensKind::WaveformSlice => IconId::Play,
-        LensKind::BodeEq | LensKind::SpaceTapModal => IconId::Diamond,
-        LensKind::AdsrCurve => IconId::Flash,
-        LensKind::Oscilloscope => IconId::Dot,
-        LensKind::TransferGr => IconId::Warning,
-        LensKind::TransformDiff => IconId::ArrowRight,
-        LensKind::SoundstageMacro => IconId::Speaker,
+        LensKind::SpaceTapModal | LensKind::SoundstageMacro => theme.accent.focus,
     }
 }
 
@@ -254,56 +238,21 @@ fn draw_lens_header(
     ui: &UiMetrics,
     theme: &Theme,
 ) {
-    let pill_h = 22.0;
+    let pill_h = 23.0;
     let pill_y = header.y + (header.h - pill_h) * 0.5;
-    let mut lx = header.x + 12.0;
+    let mut lx = header.x + 14.0;
 
-    // Leading Lens icon.
-    let icon_sz = 14.0;
-    dl.icon(
-        Rect::new(lx, header.y + (header.h - icon_sz) * 0.5, icon_sz, icon_sz),
-        lens_kind_icon(lens.kind),
-        accent,
-        0.0,
-        theme.glow.focus_border * 0.5,
-    );
-    lx += icon_sz + 8.0;
-
-    // Lens subtitle / kind pill (`Conductor Orbit`, `Phrase Bloom`, etc.).
-    let mut sub_st = PillStyle::solid_accent(accent, 0.20, theme);
-    sub_st.font_size = ui.font.caption;
-    sub_st.pad_x = 7.0;
-    let sub_w = measure_pill_width(&lens.subtitle, sub_st, theme);
-    draw_pill(
-        dl,
-        Rect::new(lx, pill_y, sub_w, pill_h),
-        &lens.subtitle,
-        sub_st,
-        theme,
-    );
-    lx += sub_w + 8.0;
-
-    // Node kind pill (`Filter`, `Sampler`, `Bus`, etc.).
-    let mut kind_st = PillStyle::badge(accent, theme);
-    kind_st.font_size = ui.font.caption;
-    kind_st.pad_x = 6.0;
-    let kind_w = measure_pill_width(&lens.kind_label, kind_st, theme);
-    draw_pill(
-        dl,
-        Rect::new(lx, pill_y, kind_w, pill_h),
-        &lens.kind_label,
-        kind_st,
-        theme,
-    );
-    lx += kind_w + 10.0;
-
-    // Right-aligned Back / Close pill (`[⌫] Map`).
-    let close_lbl = "⌫ Back to Map";
+    // Left capsule button (`← Back to Map`) matching the glass capsule language.
+    let close_lbl = "← Back to Map";
     let mut close_st = PillStyle::subtle(theme);
     close_st.font_size = ui.font.caption;
-    close_st.pad_x = 8.0;
+    close_st.pad_x = 10.0;
+    close_st.radius = pill_h * 0.5;
+    close_st.fill = theme.starfield.card_fill;
+    close_st.border = theme.starfield.glass_border;
+    close_st.text_color = theme.text.primary;
     let close_w = measure_pill_width(close_lbl, close_st, theme);
-    let close_rect = Rect::new(header.right() - close_w - 12.0, pill_y, close_w, pill_h);
+    let close_rect = Rect::new(lx, pill_y, close_w, pill_h);
     draw_pill(dl, close_rect, close_lbl, close_st, theme);
     dl.push_hit(
         HitTarget::LensHandle {
@@ -312,13 +261,51 @@ fn draw_lens_header(
         },
         HitShape::Rect(close_rect),
     );
+    lx += close_w + 10.0;
 
-    // Centered/left bold node title filling remaining width cleanly.
-    let title_w = (close_rect.x - lx - 10.0).max(40.0);
+    // Soft domain-tinted Lens category badge (`SAMPLER WAVEFORM`, `2D BODE & SPECTRUM`, etc.).
+    let badge_lbl = lens.subtitle.to_ascii_uppercase();
+    let mut sub_st = PillStyle::badge(accent, theme);
+    sub_st.font_size = ui.font.micro;
+    sub_st.pad_x = 7.0;
+    sub_st.radius = 5.5;
+    sub_st.fill = accent.with_alpha(0.16);
+    sub_st.border = accent.with_alpha(0.36);
+    let sub_w = measure_pill_width(&badge_lbl, sub_st, theme);
+    draw_pill(
+        dl,
+        Rect::new(lx, pill_y + 1.5, sub_w, pill_h - 3.0),
+        &badge_lbl,
+        sub_st,
+        theme,
+    );
+    lx += sub_w + 10.0;
+
+    // Right-aligned amber `[e] Sculpt` capsule button.
+    let sculpt_lbl = "[e] Sculpt";
+    let mut sculpt_st = PillStyle::subtle(theme);
+    sculpt_st.font_size = ui.font.caption;
+    sculpt_st.pad_x = 10.0;
+    sculpt_st.radius = pill_h * 0.5;
+    sculpt_st.fill = theme.accent.edit.with_alpha(0.14);
+    sculpt_st.border = theme.accent.edit.with_alpha(0.72);
+    sculpt_st.text_color = if theme.surface.canvas.luma() > 0.5 {
+        theme.accent.edit
+    } else {
+        theme.accent.warning_key
+    };
+    sculpt_st.bold = true;
+    let sculpt_w = measure_pill_width(sculpt_lbl, sculpt_st, theme);
+    let sculpt_rect = Rect::new(header.right() - sculpt_w - 14.0, pill_y, sculpt_w, pill_h);
+    draw_pill(dl, sculpt_rect, sculpt_lbl, sculpt_st, theme);
+
+    // Bold primary node title + kind label cleanly filling center-left span.
+    let title_str = format!("{} · {}", lens.title, lens.kind_label);
+    let title_w = (sculpt_rect.x - lx - 12.0).max(40.0);
     draw_mono_text(
         dl,
         Rect::new(lx, header.y, title_w, header.h),
-        &lens.title,
+        &title_str,
         ui.font.title,
         true,
         theme.text.primary,
@@ -364,7 +351,7 @@ fn draw_conductor_orbit_lens(
     let py = left_rect.y + 10.0;
     let ph = 20.0;
     let mut badges: Vec<(String, Color)> = vec![
-        (format!("{} Bars", v.bars), accent),
+        (pluralize(usize::from(v.bars), "Bar", "Bars"), accent),
         (format!("{:.1} BPM", v.bpm), theme.accent.playhead),
         (v.meter_label.clone(), theme.accent.routing),
         (v.scale_label.clone(), theme.accent.focus),
@@ -694,7 +681,10 @@ fn draw_phrase_bloom_lens(
         (v.scale_label.clone(), accent),
         (format!("Grid {}", v.grid_label), theme.accent.routing),
         (
-            format!("{} Bars · 960 PPQ", v.length_bars),
+            format!(
+                "{} · 960 PPQ",
+                pluralize(usize::from(v.length_bars), "Bar", "Bars")
+            ),
             theme.badges.conductor,
         ),
         (
@@ -1103,31 +1093,39 @@ fn draw_waveform_slice_lens(
         (format!("{} Hz", v.sample_rate), theme.accent.routing),
         (format!("Root {}", v.root_note_name), theme.accent.focus),
         (loop_str.to_string(), theme.accent.modulation),
-        (format!("{} Slices", v.slices.len()), theme.badges.conductor),
+        (
+            pluralize(v.slices.len(), "Slice", "Slices"),
+            theme.badges.conductor,
+        ),
     ] {
         let mut st = PillStyle::subtle(theme);
         st.font_size = ui.font.caption;
+        st.radius = ph * 0.5;
         st.text_color = col;
         let w = measure_pill_width(&txt, st, theme);
-        if lx + w > toolbar.right() - 150.0 {
+        if lx + w > toolbar.right() - 160.0 {
             break;
         }
         draw_pill(dl, Rect::new(lx, py, w, ph), &txt, st, theme);
-        lx += w + 5.0;
+        lx += w + 6.0;
     }
 
-    // Prominent clickable `[Z] ZERO-SNAP` indicator pill on the right!
+    // Prominent clickable `[Z] Zero-Snap: ON/OFF` glass capsule pill on the right!
     let zsnap_lbl = if v.zero_snap {
-        "[Z] ZERO-SNAP ON"
+        "[Z] Zero-Snap: ON"
     } else {
-        "[Z] ZERO-SNAP OFF"
+        "[Z] Zero-Snap: OFF"
     };
-    let mut z_st = if v.zero_snap {
-        PillStyle::solid_accent(theme.accent.focus, 0.25, theme)
-    } else {
-        PillStyle::subtle(theme)
-    };
+    let mut z_st = PillStyle::subtle(theme);
     z_st.font_size = ui.font.caption;
+    z_st.pad_x = 10.0;
+    z_st.radius = ph * 0.5;
+    if v.zero_snap {
+        z_st.fill = theme.accent.playhead.with_alpha(0.16);
+        z_st.border = theme.accent.playhead.with_alpha(0.88);
+        z_st.text_color = theme.accent.playhead;
+        z_st.bold = true;
+    }
     let zw = measure_pill_width(zsnap_lbl, z_st, theme);
     let z_rect = Rect::new(toolbar.right() - zw, py, zw, ph);
     draw_pill(dl, z_rect, zsnap_lbl, z_st, theme);
@@ -1226,18 +1224,16 @@ fn draw_waveform_slice_lens(
         inner.x + rel * inner.w
     };
 
-    // Loop region shading when loop is enabled.
+    // Delicate translucent loop region wash (`~0.08` alpha, never an opaque block).
     if v.loop_mode != SampleLoopMode::Off && v.loop_end > v.loop_start {
         let lx0 = frame_to_x(v.loop_start).clamp(inner.x, inner.right());
         let lx1 = frame_to_x(v.loop_end).clamp(inner.x, inner.right());
         if lx1 > lx0 + 1.0 {
-            dl.panel(
+            dl.quad(
                 Rect::new(lx0, inner.y, lx1 - lx0, inner.h),
-                theme.translucent_tint(theme.accent.modulation, 0.35),
-                theme.dimmed(theme.accent.modulation, 0.65),
-                2.0,
-                1.0,
-                0.0,
+                QuadStyle::solid(theme.starfield.lens_loop_wash)
+                    .with_radius(4.0)
+                    .with_border(theme.accent.routing.with_alpha(0.32), 1.0),
             );
         }
     }
@@ -1299,19 +1295,24 @@ fn draw_waveform_slice_lens(
             .label
             .clone()
             .unwrap_or_else(|| format!("S{}", sl.index + 1));
-        let mut st = if sl.selected {
-            PillStyle::solid_accent(col, 0.25, theme)
-        } else {
-            PillStyle::badge(col, theme)
-        };
+        let mut st = PillStyle::subtle(theme);
         st.font_size = ui.font.micro;
-        st.pad_x = 4.0;
+        st.pad_x = 6.0;
+        st.radius = 5.0;
+        st.fill = if sl.selected {
+            col.with_alpha(0.24)
+        } else {
+            theme.starfield.card_fill
+        };
+        st.border = col.with_alpha(if sl.selected { 0.95 } else { 0.65 });
+        st.text_color = col;
+        st.bold = true;
         let tw = measure_pill_width(&tag, st, theme);
         let tr = Rect::new(
-            sx.clamp(inner.x, (inner.right() - tw).max(inner.x)),
-            inner.y + 2.0,
+            (sx - tw * 0.5).clamp(inner.x + 2.0, (inner.right() - tw - 2.0).max(inner.x)),
+            inner.bottom() - 20.0,
             tw,
-            16.0,
+            17.0,
         );
         draw_pill(dl, tr, &tag, st, theme);
         dl.push_hit(
@@ -1655,7 +1656,12 @@ fn draw_shared_dsp_lens(
     theme: &Theme,
 ) -> [f32; 2] {
     let dsp = &v.plot;
-    let right_w = (body.w * 0.38).clamp(290.0, 460.0).min(body.w * 0.46);
+    let is_bode = matches!(dsp.kind, DspPlotKind::Filter | DspPlotKind::Eq);
+    let right_w = if is_bode {
+        (body.w * 0.28).clamp(240.0, 310.0).min(body.w * 0.36)
+    } else {
+        (body.w * 0.34).clamp(260.0, 400.0).min(body.w * 0.42)
+    };
     let left_w = (body.w - right_w - LENS_COLUMN_GAP_PX).max(200.0);
     let left_rect = Rect::new(body.x, body.y, left_w, body.h);
     let right_rect = Rect::new(
@@ -1861,18 +1867,49 @@ fn draw_dsp_response_plot(
         );
     }
 
-    // Extra luminous modulation sweep halo when modulation reference curve is present on BodeEq.
-    if matches!(dsp.kind, DspPlotKind::Filter | DspPlotKind::Eq) && dsp.reference_samples.len() >= 2
-    {
-        let ref_pts = build_curve_pts(layout.inner_plot, &dsp.reference_samples);
-        if ref_pts.len() >= 2 {
-            dl.polyline(
-                &ref_pts,
-                4.0,
-                theme.dimmed(theme.accent.modulation, 0.24),
-                theme.glow.override_bar * 0.5,
-                None,
+    // Soft translucent background harmonic spectrum bars & vertical modulation sweep band on BodeEq.
+    if matches!(dsp.kind, DspPlotKind::Filter | DspPlotKind::Eq) && !layout.inner_plot.is_empty() {
+        let ip = layout.inner_plot;
+        let bars = 26_usize;
+        let gap = 5.0_f32;
+        let bw = ((ip.w - gap * (bars.saturating_sub(1) as f32)) / bars as f32).max(2.0);
+        for i in 0..bars {
+            let u = i as f32 / (bars.saturating_sub(1).max(1) as f32);
+            // Sample curve height at u so background spectrum respects the filter rolloff!
+            let curve_idx = ((u * (curve_samples.len().saturating_sub(1) as f32)).round() as usize)
+                .min(curve_samples.len().saturating_sub(1));
+            let c_norm = curve_samples
+                .get(curve_idx)
+                .map_or(0.3, |pt| pt[1].clamp(0.0, 1.0));
+            let harmonic = 0.25 + 0.55 * ((u * 9.0 + 0.6).sin().abs()) * (1.0 - u * 0.35);
+            let h = (ip.h * (c_norm * harmonic * 0.72)).clamp(2.0, ip.h * 0.62);
+            let bx = ip.x + (i as f32) * (bw + gap);
+            dl.quad(
+                Rect::new(bx, ip.bottom() - h, bw, h),
+                QuadStyle::solid(accent.with_alpha(0.14)).with_radius(1.5),
             );
+        }
+        // Soft vertical violet modulation sweep band around the primary filter cutoff handle.
+        if let Some(h0) = dsp.handles.first() {
+            let hx = ip.x + ip.w * h0.x_norm.clamp(0.0, 1.0);
+            let band_w = (ip.w * 0.036).clamp(14.0, 32.0);
+            let band_x = (hx - band_w * 0.35).clamp(ip.x, (ip.right() - band_w).max(ip.x));
+            dl.quad(
+                Rect::new(band_x, ip.y, band_w, ip.h),
+                QuadStyle::solid(theme.starfield.lens_mod_band),
+            );
+        }
+        if dsp.reference_samples.len() >= 2 {
+            let ref_pts = build_curve_pts(ip, &dsp.reference_samples);
+            if ref_pts.len() >= 2 {
+                dl.polyline(
+                    &ref_pts,
+                    3.0,
+                    theme.dimmed(theme.accent.modulation, 0.28),
+                    theme.glow.override_bar * 0.4,
+                    None,
+                );
+            }
         }
     }
 
@@ -2537,98 +2574,153 @@ fn draw_bus_soundstage(
 ) -> [f32; 2] {
     let is_master = role == BusRole::Master;
     let role_col = match role {
-        BusRole::Master => theme.accent.warning_key,
+        BusRole::Master => theme.accent.playhead,
         BusRole::Return => theme.accent.modulation,
         BusRole::Group => accent,
     };
 
-    // Split into left Soundstage Field (42%), center Console Fader + Stereo Meter (24%),
-    // and right Role-Specific Stage (34%: Master `L / R / Ceiling` vs Group/Return `Reverb / Delay Sends`).
-    let center_w = (body.w * 0.22).clamp(160.0, 230.0);
-    let right_w = (body.w * 0.36).clamp(240.0, 420.0);
-    let left_w = (body.w - center_w - right_w - LENS_COLUMN_GAP_PX * 2.0).max(180.0);
-    let left_rect = Rect::new(body.x, body.y, left_w, body.h);
-    let center_rect = Rect::new(
-        left_rect.right() + LENS_COLUMN_GAP_PX,
-        body.y,
-        center_w,
-        body.h,
+    // Clean top readout strip (`Gain`, `Pan`, `Width`, role badge, headroom status) + spacious 2-pane studio console!
+    let (top_strip, main_area) = body.split_top(26.0);
+    let console = Rect::new(
+        main_area.x,
+        main_area.y + 8.0,
+        main_area.w,
+        (main_area.h - 26.0).max(120.0),
     );
-    let right_rect = Rect::new(
-        center_rect.right() + LENS_COLUMN_GAP_PX,
-        body.y,
-        right_w,
-        body.h,
-    );
+    let footer_rect = Rect::new(main_area.x, console.bottom() + 4.0, main_area.w, 18.0);
 
-    // 1. Left Stereo Soundstage Arc (Pan & Width visualization).
-    dl.panel(
-        left_rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let li = left_rect.inset(12.0, 10.0);
-    draw_mono_text(
+    let pan_pct = ((pan_norm - 0.5) * 200.0).round() as i32;
+    let pan_str = if pan_pct == 0 {
+        "Pan C".to_string()
+    } else if pan_pct < 0 {
+        format!("Pan L{}", -pan_pct)
+    } else {
+        format!("Pan R{pan_pct}")
+    };
+    let role_badge = match role {
+        BusRole::Master => "32F MASTER CONSOLE",
+        BusRole::Group => "GROUP BUS",
+        BusRole::Return => "FX RETURN",
+    };
+    let mut sx = top_strip.x;
+    for (lbl, col, filled) in [
+        (role_badge.to_string(), role_col, true),
+        (format!("Gain {gain_label}"), theme.text.primary, false),
+        (pan_str, theme.text.secondary, false),
+        (
+            format!("Width {:.0}%", width_norm * 200.0),
+            theme.text.secondary,
+            false,
+        ),
+        (controls_hint.to_string(), role_col, false),
+    ] {
+        let mut st = if filled {
+            PillStyle::solid_accent(col, 0.16, theme)
+        } else {
+            PillStyle::subtle(theme)
+        };
+        st.font_size = ui.font.caption;
+        st.pad_x = 8.0;
+        st.radius = 10.5;
+        if !filled {
+            st.text_color = col;
+        }
+        let pw = measure_pill_width(&lbl, st, theme);
+        if sx + pw > top_strip.right() - 80.0 {
+            break;
+        }
+        draw_pill(
+            dl,
+            Rect::new(sx, top_strip.y + 2.0, pw, 21.0),
+            &lbl,
+            st,
+            theme,
+        );
+        sx += pw + 6.0;
+    }
+
+    // Status pill on top-right (`HEADROOM OK` / `HOT` / `!CLIP`).
+    let (status_lbl, status_col) = if clipped {
+        ("!CLIP", theme.meter.clip)
+    } else if hot {
+        ("HOT (>0dBFS)", theme.meter.hot)
+    } else {
+        ("HEADROOM OK", theme.meter.mid)
+    };
+    let mut s_st = PillStyle::solid_accent(status_col, 0.14, theme);
+    s_st.font_size = ui.font.micro;
+    s_st.pad_x = 8.0;
+    s_st.radius = 10.0;
+    let sw = measure_pill_width(status_lbl, s_st, theme);
+    draw_pill(
         dl,
-        Rect::new(li.x, li.y, li.w, 18.0),
-        "STEREO SOUNDSTAGE FIELD",
-        ui.font.caption,
-        true,
-        theme.text.muted,
-        TextAlign::Left,
+        Rect::new(top_strip.right() - sw, top_strip.y + 3.0, sw, 19.0),
+        status_lbl,
+        s_st,
         theme,
     );
-    let cx = li.center()[0];
-    let base_y = li.bottom() - 78.0;
-    let rad = (li.w * 0.42)
-        .min((li.h - 110.0).max(40.0))
-        .clamp(48.0, 180.0);
 
-    for r_scale in [1.0, 0.66, 0.33] {
-        let r = rad * r_scale;
-        let arc: Vec<(f32, f32)> = (0..=SOUNDSTAGE_ARC_SEGMENTS)
-            .map(|i| {
-                let a = PI + (i as f32 / SOUNDSTAGE_ARC_SEGMENTS as f32) * PI;
-                (cx + r * a.cos(), base_y + r * a.sin())
-            })
-            .collect();
-        dl.polyline(&arc, 1.1, theme.border.grid_bar, 0.0, None);
-    }
+    // Spacious 2-panel studio console: Left 54% 2D Stereo Soundstage Puck Field, Right 46% Bold Vertical Console Bars!
+    let left_w = (console.w * 0.54).max(200.0);
+    let right_w = (console.w - left_w - LENS_COLUMN_GAP_PX).max(180.0);
+    let left_rect = Rect::new(console.x, console.y, left_w, console.h);
+    let right_rect = Rect::new(
+        left_rect.right() + LENS_COLUMN_GAP_PX,
+        console.y,
+        right_w,
+        console.h,
+    );
+
+    // 1. Left 2D Stereo Soundstage Puck Field (`X = Pan L..R`, `Y = Gain`, Halo = Stereo Width).
+    dl.quad(
+        left_rect,
+        QuadStyle::solid(theme.starfield.hero_plot_bg)
+            .with_radius(10.0)
+            .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
+    );
+    let stage_in = left_rect.inset(16.0, 16.0);
+    let center_x = stage_in.center()[0];
+    let unity_y = stage_in.bottom() - stage_in.h * CHANNEL_GAIN_UNITY_NORM;
+    // Center pan vertical axis + unity 0dB subtle horizontal hairline
     dl.polyline(
-        &[(cx, base_y), (cx, base_y - rad)],
+        &[(center_x, stage_in.y), (center_x, stage_in.bottom())],
         1.0,
-        theme.border.grid_step,
+        theme.border.grid_bar.with_alpha(0.45),
+        0.0,
+        None,
+    );
+    dl.polyline(
+        &[(stage_in.x, unity_y), (stage_in.right(), unity_y)],
+        1.0,
+        theme.border.grid_step.with_alpha(0.45),
         0.0,
         None,
     );
 
-    // Stereo source wedge driven by `pan_norm` and `width_norm`.
-    let pan_angle = -FRAC_PI_2 + (pan_norm.clamp(0.0, 1.0) - 0.5) * (PI * 0.85);
-    let spread = (width_norm.clamp(0.0, 1.0) * 0.52).max(0.04);
-    let a_l = pan_angle - spread;
-    let a_r = pan_angle + spread;
-    let src_r = rad * (0.45 + 0.48 * gain_norm.clamp(0.0, 1.0));
-    let pt_l = (cx + src_r * a_l.cos(), base_y + src_r * a_l.sin());
-    let pt_c = (
-        cx + src_r * pan_angle.cos(),
-        base_y + src_r * pan_angle.sin(),
+    let puck_x = stage_in.x + stage_in.w * pan_norm.clamp(0.05, 0.95);
+    let puck_y = stage_in.bottom() - stage_in.h * gain_norm.clamp(0.08, 0.92);
+    let halo_rx = (18.0 + width_norm.clamp(0.0, 1.0) * 56.0).min(stage_in.w * 0.42);
+    let halo_ry = (halo_rx * 0.55).clamp(14.0, 44.0);
+    // Soft translucent stereo width halo ellipse + crisp rim
+    dl.quad(
+        Rect::new(
+            puck_x - halo_rx,
+            puck_y - halo_ry,
+            halo_rx * 2.0,
+            halo_ry * 2.0,
+        ),
+        QuadStyle::solid(role_col.with_alpha(0.10))
+            .with_radius(halo_ry)
+            .with_border(role_col.with_alpha(0.48), 1.1),
     );
-    let pt_r = (cx + src_r * a_r.cos(), base_y + src_r * a_r.sin());
-    dl.polyline(
-        &[(cx, base_y), pt_l, pt_c, pt_r, (cx, base_y)],
-        2.2,
-        role_col,
-        theme.glow.scope * 0.7,
-        None,
-    );
-    dl.rounded_glow(
-        Rect::new(pt_c.0 - 6.0, pt_c.1 - 6.0, 12.0, 12.0),
-        role_col,
-        6.0,
-        theme.glow.focus_border,
+    // Glowing white-rimmed draggable 2D Soundstage puck
+    let puck_r = 9.0;
+    dl.quad(
+        Rect::new(puck_x - puck_r, puck_y - puck_r, puck_r * 2.0, puck_r * 2.0),
+        QuadStyle::solid(role_col)
+            .with_radius(puck_r)
+            .with_border(theme.text.primary, 2.0)
+            .with_emissive(0.32),
     );
     dl.push_hit(
         HitTarget::LensHandle {
@@ -2636,374 +2728,242 @@ fn draw_bus_soundstage(
             index: 0,
         },
         HitShape::Circle {
-            center: [pt_c.0, pt_c.1],
-            radius: 16.0,
+            center: [puck_x, puck_y],
+            radius: 18.0,
         },
     );
-
-    let pan_pct = ((pan_norm - 0.5) * 200.0).round() as i32;
-    let pan_str = if pan_pct == 0 {
-        "C".to_string()
-    } else if pan_pct < 0 {
-        format!("L{}", -pan_pct)
-    } else {
-        format!("R{pan_pct}")
-    };
-    ControlRow {
-        tag: None,
-        label: "Pan",
-        value_label: &pan_str,
-        selected: false,
-        focused: false,
-        accent: Some(role_col),
-        kind: ControlRowKind::Bar {
-            base_norm: pan_norm,
-            effective_norm: pan_norm,
-            default_norm: Some(0.5),
-            bipolar: true,
-            modulated: false,
-        },
-    }
-    .draw(dl, Rect::new(li.x, li.bottom() - 62.0, li.w, 28.0), theme);
-    ControlRow {
-        tag: None,
-        label: "Width",
-        value_label: &format!("{:.0}%", width_norm * 200.0),
-        selected: false,
-        focused: false,
-        accent: Some(role_col),
-        kind: ControlRowKind::Bar {
-            base_norm: width_norm,
-            effective_norm: width_norm,
-            default_norm: Some(0.5),
-            bipolar: false,
-            modulated: false,
-        },
-    }
-    .draw(dl, Rect::new(li.x, li.bottom() - 30.0, li.w, 28.0), theme);
-
-    // 2. Center Vertical Studio Gain Fader + Stereo L/R Peak Meter.
-    dl.panel(
-        center_rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let ci = center_rect.inset(12.0, 10.0);
-    let role_badge = match role {
-        BusRole::Master => "MASTER OUT",
-        BusRole::Group => "GROUP BUS",
-        BusRole::Return => "FX RETURN",
-    };
-    let mut r_st = PillStyle::badge(role_col, theme);
-    r_st.font_size = ui.font.caption;
-    let rw = measure_pill_width(role_badge, r_st, theme).min(ci.w);
-    draw_pill(
-        dl,
-        Rect::new(ci.center()[0] - rw * 0.5, ci.y, rw, 20.0),
-        role_badge,
-        r_st,
-        theme,
-    );
-
-    let track_top = ci.y + 30.0;
-    let track_h = (ci.h - 74.0).max(60.0);
-    let pair_w = SOUNDSTAGE_FADER_W_PX + 14.0 + SOUNDSTAGE_METER_W_PX;
-    let start_x = ci.center()[0] - pair_w * 0.5;
-    let fader_rect = Rect::new(start_x, track_top, SOUNDSTAGE_FADER_W_PX, track_h);
-    let meter_rect = Rect::new(
-        fader_rect.right() + 14.0,
-        track_top,
-        SOUNDSTAGE_METER_W_PX,
-        track_h,
-    );
-
-    // Vertical Fader track + 0 dB unity notch + cap.
-    let slot = Rect::new(
-        fader_rect.center()[0] - 4.0,
-        fader_rect.y,
-        8.0,
-        fader_rect.h,
-    );
-    dl.panel(
-        slot,
-        theme.meter.track_bg,
-        theme.border.subtle,
-        4.0,
-        1.0,
-        0.0,
-    );
-    let unity_y = fader_rect.bottom() - fader_rect.h * CHANNEL_GAIN_UNITY_NORM;
-    dl.fill(
-        Rect::new(fader_rect.x + 2.0, unity_y - 0.5, fader_rect.w - 4.0, 1.0),
-        theme.dimmed(theme.meter.zero_db, 0.55),
-    );
-    let fill_h = (fader_rect.h * gain_norm.clamp(0.0, 1.0)).max(2.0);
-    dl.rounded_glow(
-        Rect::new(
-            slot.x + 1.0,
-            fader_rect.bottom() - fill_h,
-            slot.w - 2.0,
-            fill_h,
-        ),
-        role_col,
-        3.0,
-        theme.glow.focus_border * 0.4,
-    );
-    let cap_h = 16.0;
-    let cap_y = (fader_rect.bottom() - fill_h - cap_h * 0.5).clamp(
-        fader_rect.y,
-        (fader_rect.bottom() - cap_h).max(fader_rect.y),
-    );
-    dl.panel(
-        Rect::new(fader_rect.x + 4.0, cap_y, fader_rect.w - 8.0, cap_h),
-        theme.surface.elevated,
-        role_col,
-        4.0,
-        1.5,
-        0.0,
-    );
-    dl.fill(
-        Rect::new(
-            fader_rect.x + 10.0,
-            cap_y + cap_h * 0.5 - 0.5,
-            fader_rect.w - 20.0,
-            1.5,
-        ),
-        theme.text.primary,
-    );
+    // Also expose vertical fader hit region along center gain axis for pointer drag.
     dl.push_hit(
         HitTarget::LensHandle {
             kind: LENS_HANDLE_FADER,
             index: 0,
         },
-        HitShape::Rect(fader_rect),
+        HitShape::Rect(Rect::new(puck_x - 24.0, stage_in.y, 48.0, stage_in.h)),
     );
 
-    StereoMeter::new(peak_norm, peak_hold_norm)
-        .hot(hot)
-        .clipped(clipped)
-        .orientation(MeterOrientation::Vertical)
-        .channel_gap(4.0)
-        .draw(dl, meter_rect, theme);
-
-    draw_mono_text(
-        dl,
-        Rect::new(ci.x, ci.bottom() - 34.0, ci.w, 18.0),
-        gain_label,
-        ui.font.body,
-        true,
-        theme.text.primary,
-        TextAlign::Center,
-        theme,
+    // 2. Right Tall Bold Vertical Console Bars:
+    //    - `Master Out`: bold `L` (emerald) | `R` (cyan) | wide amber `Ceiling` bar (`-0.3 dB` / GR)
+    //    - `Group` / `Return` Bus: bold `L` | `R` | vertical `Reverb` / `Delay` Send Bars!
+    dl.quad(
+        right_rect,
+        QuadStyle::solid(theme.starfield.hero_plot_bg)
+            .with_radius(10.0)
+            .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
     );
-    let status_lbl = if clipped {
-        "!CLIP"
-    } else if hot {
-        "HOT (>0dBFS)"
-    } else {
-        "HEADROOM OK"
-    };
-    draw_mono_text(
-        dl,
-        Rect::new(ci.x, ci.bottom() - 15.0, ci.w, 14.0),
-        status_lbl,
-        ui.font.micro,
-        clipped || hot,
-        if clipped {
+    let ri = right_rect.inset(18.0, 14.0);
+    let bar_top = ri.y + 22.0;
+    let bar_h = (ri.h - 44.0).max(60.0);
+    let lr_w = (ri.w * 0.095).clamp(16.0, 28.0);
+    let lr_gap = 10.0;
+    let lr_x = ri.x + 12.0;
+
+    // L & R vertical peak bars (emerald L + cyan R matching `step_498`)
+    for (ch_idx, (lbl, val, hold, col)) in [
+        ("L", peak_norm[0], peak_hold_norm[0], theme.meter.mid),
+        ("R", peak_norm[1], peak_hold_norm[1], theme.meter.low),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bx = lr_x + (ch_idx as f32) * (lr_w + lr_gap);
+        let track = Rect::new(bx, bar_top, lr_w, bar_h);
+        dl.quad(
+            track,
+            QuadStyle::solid(theme.meter.track_bg).with_radius(4.0),
+        );
+        let fh = (bar_h * val.clamp(0.0, 1.0)).max(2.0);
+        let bar_col = if clipped {
             theme.meter.clip
         } else if hot {
             theme.meter.hot
         } else {
-            theme.text.muted
-        },
+            col
+        };
+        dl.quad(
+            Rect::new(bx, track.bottom() - fh, lr_w, fh),
+            QuadStyle::solid(bar_col)
+                .with_radius(4.0)
+                .with_emissive(0.16),
+        );
+        if hold > 0.02 {
+            let hy = track.bottom() - bar_h * hold.clamp(0.0, 1.0);
+            dl.fill(Rect::new(bx, hy, lr_w, 2.0), theme.meter.hold_tick);
+        }
+        draw_mono_text(
+            dl,
+            Rect::new(bx - 4.0, track.bottom() + 4.0, lr_w + 8.0, 16.0),
+            lbl,
+            ui.font.caption,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+            theme,
+        );
+    }
+
+    let extra_x = lr_x + lr_w * 2.0 + lr_gap + 24.0;
+    let extra_w = (ri.right() - extra_x - 8.0).max(48.0);
+
+    if is_master {
+        // Bold wide amber `Ceiling` bar (`-0.3 dB` / Limiter GR) matching `step_498`!
+        let ceil_w = (extra_w * 0.44).clamp(42.0, 74.0);
+        let ceil_x = extra_x;
+        let ceil_track = Rect::new(ceil_x, bar_top, ceil_w, bar_h);
+        draw_mono_text(
+            dl,
+            Rect::new(ceil_x - 12.0, ri.y, ceil_w + 24.0, 18.0),
+            "Ceiling",
+            ui.font.caption,
+            true,
+            theme.text.primary,
+            TextAlign::Center,
+            theme,
+        );
+        dl.quad(
+            ceil_track,
+            QuadStyle::solid(theme.meter.track_bg)
+                .with_radius(6.0)
+                .with_border(theme.accent.edit.with_alpha(0.55), 1.1),
+        );
+        let ceil_norm = (1.0 - (gr_db / 24.0).clamp(0.0, 0.85)).clamp(0.15, 0.96);
+        let ch = (bar_h * ceil_norm).max(8.0);
+        dl.quad(
+            Rect::new(
+                ceil_x + 2.0,
+                ceil_track.bottom() - ch,
+                ceil_w - 4.0,
+                ch - 2.0,
+            ),
+            QuadStyle::solid(theme.accent.edit.with_alpha(0.86)).with_radius(4.5),
+        );
+        let ceil_lbl = if gr_db > 0.05 {
+            format!("-{:.1}dB", gr_db)
+        } else {
+            "-0.3dB".to_string()
+        };
+        draw_mono_text(
+            dl,
+            Rect::new(
+                ceil_x - 14.0,
+                ceil_track.bottom() + 4.0,
+                ceil_w + 28.0,
+                16.0,
+            ),
+            &ceil_lbl,
+            ui.font.caption,
+            true,
+            theme.text.primary,
+            TextAlign::Center,
+            theme,
+        );
+
+        // Clean 32-bit float headroom callout beside Ceiling bar if space permits
+        let note_x = ceil_x + ceil_w + 18.0;
+        let note_w = ri.right() - note_x;
+        if note_w >= 86.0 {
+            dl.text(
+                Rect::new(note_x, bar_top + 12.0, note_w, bar_h - 24.0),
+                "32-bit float\nunclipped mix.\n\nDAC clamp at\nMaster output.",
+                ui.font.micro,
+                false,
+                theme.text.muted,
+                TextAlign::Left,
+            );
+        }
+    } else if sends.is_empty() {
+        dl.text(
+            Rect::new(extra_x, bar_top + 20.0, extra_w, bar_h - 24.0),
+            "No Reverb / Delay sends patched.\nPatch East to a Return or FX node to add a Send bar.",
+            ui.font.caption,
+            false,
+            theme.text.muted,
+            TextAlign::Left,
+        );
+    } else {
+        // Bold vertical Reverb / Delay Send bars for Group & Return Buses!
+        let n_sends = sends.len().min(3);
+        let s_gap = 16.0;
+        let s_w = (((extra_w - s_gap * (n_sends.saturating_sub(1) as f32)) / n_sends as f32)
+            .clamp(32.0, 62.0))
+        .min(extra_w);
+        let send_palette = [
+            theme.accent.modulation,
+            theme.accent.routing,
+            theme.accent.focus,
+        ];
+        for (idx, send) in sends.iter().take(n_sends).enumerate() {
+            let sx = extra_x + (idx as f32) * (s_w + s_gap);
+            let s_col = if send.muted {
+                theme.badges.bypass
+            } else {
+                send_palette[idx % send_palette.len()]
+            };
+            let track = Rect::new(sx, bar_top, s_w, bar_h);
+            let top_lbl = crate::display::trim_label(&send.target_name, 11);
+            draw_mono_text(
+                dl,
+                Rect::new(sx - 16.0, ri.y, s_w + 32.0, 18.0),
+                &top_lbl,
+                ui.font.micro,
+                true,
+                theme.text.primary,
+                TextAlign::Center,
+                theme,
+            );
+            dl.quad(
+                track,
+                QuadStyle::solid(theme.meter.track_bg)
+                    .with_radius(6.0)
+                    .with_border(s_col.with_alpha(0.50), 1.1),
+            );
+            let sh = (bar_h * send.amount_norm.clamp(0.0, 1.0)).max(3.0);
+            dl.quad(
+                Rect::new(
+                    sx + 2.0,
+                    track.bottom() - sh,
+                    s_w - 4.0,
+                    (sh - 2.0).max(2.0),
+                ),
+                QuadStyle::solid(s_col.with_alpha(if send.muted { 0.35 } else { 0.85 }))
+                    .with_radius(4.5),
+            );
+            draw_mono_text(
+                dl,
+                Rect::new(sx - 10.0, track.bottom() + 4.0, s_w + 20.0, 16.0),
+                if send.muted {
+                    "MUTE"
+                } else {
+                    &send.amount_label
+                },
+                ui.font.caption,
+                true,
+                s_col,
+                TextAlign::Center,
+                theme,
+            );
+            dl.push_hit(
+                HitTarget::LensHandle {
+                    kind: LENS_HANDLE_SEND_BAR,
+                    index: idx as u32,
+                },
+                HitShape::Rect(track),
+            );
+        }
+    }
+
+    // Whisper shortcut hint along bottom of stage
+    draw_mono_text(
+        dl,
+        footer_rect,
+        "Drag 2D Soundstage Puck (X = Pan L..R, Y = Gain) · Wheel = Stereo Width · Drag Console Bars · u Undo",
+        ui.font.micro,
+        false,
+        theme.text.muted,
         TextAlign::Center,
         theme,
     );
 
-    // 3. Right Role-Specific Panel:
-    //    - `Master Out`: `L / R / Ceiling` meters + Master Limiter/Ceiling GR + Output diagnostics
-    //    - `Group` / `Return` Bus: `Reverb / Delay Sends` horizontal send bars!
-    dl.panel(
-        right_rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let ri = right_rect.inset(12.0, 10.0);
-    let mut hint_st = PillStyle::badge(role_col, theme);
-    hint_st.font_size = ui.font.caption;
-    let hw = measure_pill_width(controls_hint, hint_st, theme).min(ri.w);
-    draw_pill(
-        dl,
-        Rect::new(ri.x, ri.y, hw, 21.0),
-        controls_hint,
-        hint_st,
-        theme,
-    );
-
-    let panel_y = ri.y + 30.0;
-    if is_master {
-        // Master Out strictly displays `L / R / Ceiling` controls & meters (zero aux sends).
-        draw_mono_text(
-            dl,
-            Rect::new(ri.x, panel_y, ri.w, 16.0),
-            "LEFT / RIGHT OUTPUT BUS",
-            ui.font.micro,
-            true,
-            theme.text.muted,
-            TextAlign::Left,
-            theme,
-        );
-        StereoMeter::new(peak_norm, peak_hold_norm)
-            .hot(hot)
-            .clipped(clipped)
-            .orientation(MeterOrientation::Horizontal)
-            .channel_gap(5.0)
-            .draw(dl, Rect::new(ri.x, panel_y + 20.0, ri.w, 30.0), theme);
-
-        let ceil_y = panel_y + 66.0;
-        draw_mono_text(
-            dl,
-            Rect::new(ri.x, ceil_y, ri.w * 0.55, 16.0),
-            "CEILING / LIMITER GR",
-            ui.font.micro,
-            true,
-            theme.text.muted,
-            TextAlign::Left,
-            theme,
-        );
-        draw_mono_text(
-            dl,
-            Rect::new(ri.x + ri.w * 0.55, ceil_y, ri.w * 0.45, 16.0),
-            &format!("0.0 dBFS · -{:.1} dB", gr_db),
-            ui.font.caption,
-            true,
-            if gr_db > 0.5 {
-                theme.meter.gr
-            } else {
-                theme.text.primary
-            },
-            TextAlign::Right,
-            theme,
-        );
-        GrMeter::new(gr_db, gr_db)
-            .orientation(MeterOrientation::Horizontal)
-            .draw(dl, Rect::new(ri.x, ceil_y + 20.0, ri.w, 22.0), theme);
-
-        let diag_y = ceil_y + 58.0;
-        dl.text(
-            Rect::new(ri.x, diag_y, ri.w, 44.0),
-            "32-bit float unclipped internal mix path.\nDAC clamp strictly at final Master output.",
-            ui.font.micro,
-            false,
-            theme.text.secondary,
-            TextAlign::Left,
-        );
-    } else {
-        // Group / Return Bus strictly displays Reverb / Delay Send Bars!
-        draw_mono_text(
-            dl,
-            Rect::new(ri.x, panel_y, ri.w, 16.0),
-            "AUX FX SEND ROUTING",
-            ui.font.micro,
-            true,
-            theme.text.muted,
-            TextAlign::Left,
-            theme,
-        );
-        let list_y = panel_y + 22.0;
-        if sends.is_empty() {
-            draw_mono_text(
-                dl,
-                Rect::new(ri.x, list_y, ri.w, 48.0),
-                "No Reverb / Delay sends patched.\nPatch East to a Return or FX node to create a Send.",
-                ui.font.caption,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-                theme,
-            );
-        } else {
-            let row_h = 44.0;
-            let gap = 6.0;
-            for (idx, send) in sends.iter().enumerate() {
-                let ry = list_y + idx as f32 * (row_h + gap);
-                if ry + row_h > ri.bottom() {
-                    break;
-                }
-                let rr = Rect::new(ri.x, ry, ri.w, row_h);
-                let send_col = if send.muted {
-                    theme.badges.bypass
-                } else {
-                    theme.accent.modulation
-                };
-                dl.panel(
-                    rr,
-                    theme.surface.elevated,
-                    theme.subtle_border(send_col),
-                    theme.radii.pill,
-                    1.1,
-                    0.0,
-                );
-                let si = rr.inset(8.0, 5.0);
-                draw_mono_text(
-                    dl,
-                    Rect::new(si.x, si.y, si.w * 0.65, 16.0),
-                    &format!("{} ({})", send.target_name, send.target_kind),
-                    ui.font.caption,
-                    true,
-                    if send.muted {
-                        theme.text.muted
-                    } else {
-                        theme.text.primary
-                    },
-                    TextAlign::Left,
-                    theme,
-                );
-                draw_mono_text(
-                    dl,
-                    Rect::new(si.x + si.w * 0.65, si.y, si.w * 0.35, 16.0),
-                    if send.muted {
-                        "MUTE"
-                    } else {
-                        &send.amount_label
-                    },
-                    ui.font.caption,
-                    true,
-                    send_col,
-                    TextAlign::Right,
-                    theme,
-                );
-                draw_norm_gauge(
-                    dl,
-                    Rect::new(si.x, si.bottom() - 9.0, si.w, 8.0),
-                    NormGaugeSpec {
-                        base_norm: send.amount_norm,
-                        effective_norm: send.amount_norm,
-                        default_norm: None,
-                        bipolar: false,
-                        accent: send_col,
-                        emissive: if send.muted { 0.0 } else { 0.18 },
-                    },
-                    theme,
-                );
-                dl.push_hit(
-                    HitTarget::LensHandle {
-                        kind: LENS_HANDLE_SEND_BAR,
-                        index: idx as u32,
-                    },
-                    HitShape::Rect(rr),
-                );
-            }
-        }
-    }
-
-    center_rect.center()
+    [puck_x, puck_y]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3387,7 +3347,7 @@ mod tests {
         for (w, h) in [(800.0, 520.0), (1440.0, 900.0), (2560.0, 1440.0)] {
             let vp = Rect::new(0.0, 0.0, w, h);
             let ws = Rect::new(0.0, 36.0, w, h - 62.0);
-            let ui = UiMetrics::for_family(vp, 1.0, FontFamily::JetBrainsMono);
+            let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
             let stage = lens_stage_rect(ws, true, &ui);
             let ribbon = arrangement_ribbon_rect(ws, true, &ui);
             assert!(!stage.is_empty());

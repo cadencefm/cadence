@@ -1,14 +1,15 @@
 //! Pure deterministic Stationary 4-Quadrant Causal Starfield layout solver
-//! (`solve_starfield`) with zero persisted world coordinates, local `±X`/`±Y`
-//! Hero breathing, West-margin Rank-0 Material routing, South `Score` subgraph,
-//! and large-graph (`> 50` nodes) broadcast wire collapsing.
+//! (`solve_starfield`) with zero persisted world coordinates, widescreen
+//! topological horizontal sub-columns & Rig Rows, tucked modulator envelopes,
+//! local `±X`/`±Y` Hero breathing, West-margin Rank-0 Material routing,
+//! South `Score` subgraph, and large-graph (`> 50` nodes) broadcast wire collapsing.
 
 use super::{StarfieldState, CAM_FIT_PADDING_PX, CAM_ZOOM_MAX, CAM_ZOOM_MIN};
 use crate::cluster::{body_kind_rank, endpoint_domain, LayoutRect};
 use crate::keys::CompassDir;
 use crate::score_walk::{walk_score, ScoreTimeline};
 use cadence_core::graph::{
-    coerce_port, out_port_signal, BusRole, ClusterEndpoint, GroupId, NodeBody, NodeId,
+    coerce_port, out_port_signal, BusRole, ClusterEndpoint, GroupId, InPort, NodeBody, NodeId,
     PortCoercion, Project, ProjectGraph, ScoreTransition, SignalKind, SmartWire, WireId,
     WirePayload,
 };
@@ -16,28 +17,36 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// World-space card width for resting Starfield nodes (logical px).
-pub const STARFIELD_CARD_W: f32 = 204.0;
+pub const STARFIELD_CARD_W: f32 = 184.0;
 /// World-space card height for resting Starfield nodes (logical px).
-pub const STARFIELD_CARD_H: f32 = 56.0;
+pub const STARFIELD_CARD_H: f32 = 54.0;
 /// World-space card width for the active Living Hero faceplate (logical px).
-pub const STARFIELD_HERO_W: f32 = 244.0;
+pub const STARFIELD_HERO_W: f32 = 270.0;
 /// World-space card height for the active Living Hero faceplate (logical px).
-pub const STARFIELD_HERO_H: f32 = 84.0;
-/// Horizontal column pitch between adjacent causal ranks (logical px).
-/// Guarantees `>= 116 px` baseline corridor (`320 - 204`) before Hero breathing.
-pub const RANK_COL_STEP_X: f32 = 320.0;
-/// Extra horizontal offset separating `Master Out` to the East of `Group`/`Return` buses.
-pub const MASTER_SUBCOL_OFFSET_X: f32 = 296.0;
-/// Vertical lane pitch between cards in the same causal rank (logical px).
-pub const LANE_STEP_Y: f32 = 96.0;
+pub const STARFIELD_HERO_H: f32 = 140.0;
+/// Horizontal column pitch between adjacent topological signal columns (logical px).
+/// Baseline corridor = `252 - 184 = 68 px`; with `HERO_BREATH_X_PX = 60` and Hero expansion
+/// `(270 - 184)/2 = 43 px`, Hero flanking corridors are guaranteed `>= 85 px` (`>= 80 px`).
+pub const RANK_COL_STEP_X: f32 = 252.0;
+/// Extra horizontal offset separating `Master Out` to the East of `Group`/`Return` buses
+/// (retained as a named spacing constant for direct bus columns).
+pub const MASTER_SUBCOL_OFFSET_X: f32 = 252.0;
+/// Vertical lane pitch between stacked resting cards in the same column (logical px).
+pub const LANE_STEP_Y: f32 = 72.0;
+/// Compact vertical offset placing a tucked `Env` modulator directly beneath its target (logical px).
+pub const ENV_TUCK_OFFSET_Y: f32 = 66.0;
+/// Extra vertical gap separating distinct voice Rig Groups (logical px).
+pub const RIG_GROUP_GAP_Y: f32 = 22.0;
+/// Intra-group vertical gap between adjacent parallel Rig Rows (e.g. drum kit lanes, logical px).
+pub const RIG_ROW_GAP_Y: f32 = 18.0;
 /// Vertical separation between the causal signal field and the dedicated South `Score` subgraph.
-pub const SCORE_BAND_GAP_Y: f32 = 128.0;
+pub const SCORE_BAND_GAP_Y: f32 = 118.0;
 /// Horizontal spacing between `Section` cards along the South `Score` subgraph.
-pub const SCORE_COL_STEP_X: f32 = 264.0;
+pub const SCORE_COL_STEP_X: f32 = 248.0;
 /// Local `±X` Hero breathing offset opening `>= 80 px` clickable wire corridors around the Hero.
-pub const HERO_BREATH_X_PX: f32 = 48.0;
-/// Local `±Y` Hero breathing offset clearing vertical neighbors around the Hero.
-pub const HERO_BREATH_Y_PX: f32 = 26.0;
+pub const HERO_BREATH_X_PX: f32 = 60.0;
+/// Local `±Y` Hero breathing offset clearing vertical neighbors (including tucked Envs) around Hero.
+pub const HERO_BREATH_Y_PX: f32 = 48.0;
 /// Guaranteed minimum clickable horizontal wire corridor flanking the active Living Hero.
 pub const HERO_WIRE_CORRIDOR_MIN_PX: f32 = 80.0;
 /// Outward bow offset along the West margin for Rank-0 internal Material-to-Material links.
@@ -56,6 +65,10 @@ pub const BROADCAST_COLLAPSE_MIN_RANK_SPAN: u8 = 3;
 const ROAM_OFF_AXIS_WEIGHT: f32 = 2.4;
 /// Minimum primary-axis displacement (px) to consider a candidate in a compass direction.
 const ROAM_MIN_PRIMARY_DELTA_PX: f32 = 8.0;
+/// Maximum topological column bump depth inside pre-bus `Processing` chains.
+const MAX_PRE_BUS_PROC_STAGE: u8 = 2;
+/// Threshold in world X below which two endpoints are considered vertically stacked in one column.
+const SAME_COLUMN_EPS_X: f32 = 1.0;
 
 /// Four causal West -> East signal ranks plus the dedicated South `Score` subgraph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -124,6 +137,32 @@ pub const fn classify_causal_rank(body: &NodeBody) -> CausalRank {
         NodeBody::Bus(_) => CausalRank::Buses,
 
         NodeBody::Section(_) => CausalRank::Score,
+    }
+}
+
+/// Fine-grained West -> East horizontal stage key compacted into contiguous columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum ColumnStage {
+    Material,
+    VoiceSplitter,
+    VoiceSource,
+    ToneFilter,
+    DynamicsVca,
+    PostVoiceFx,
+    GroupReturnBus,
+    PostBusFx,
+    MasterBus,
+}
+
+impl ColumnStage {
+    #[inline]
+    const fn sub_col(self) -> u8 {
+        match self {
+            Self::Material | Self::VoiceSplitter | Self::ToneFilter | Self::GroupReturnBus => 0,
+            Self::VoiceSource | Self::DynamicsVca | Self::MasterBus => 1,
+            Self::PostVoiceFx => 2,
+            Self::PostBusFx => 3,
+        }
     }
 }
 
@@ -405,83 +444,477 @@ pub fn solve_starfield_with_timeline(
         score_order.entry(sp.section_id).or_insert(sp.index as u32);
     }
 
-    // 1. Collect unique visible endpoints honoring ephemeral fold peeks.
+    // 1. Collect unique visible endpoints honoring ephemeral fold peeks and build adjacency maps.
     let mut visible_endpoints: BTreeSet<ClusterEndpoint> = BTreeSet::new();
     for &nid in graph.nodes().keys() {
         visible_endpoints.insert(effective_starfield_endpoint(graph, nid, state));
     }
 
-    // 2. Partition endpoints into causal ranks (0..=3) + South Score subgraph.
-    let mut rank_buckets: [Vec<(u8, ClusterEndpoint)>; 4] = Default::default();
+    let mut rank_of: BTreeMap<ClusterEndpoint, CausalRank> = BTreeMap::new();
     let mut score_bucket: Vec<ClusterEndpoint> = Vec::new();
+    let mut causal_endpoints: Vec<ClusterEndpoint> = Vec::new();
 
     for ep in visible_endpoints {
-        let (rank, sub_col) = classify_endpoint_rank(graph, ep);
-        match rank {
-            CausalRank::Score => score_bucket.push(ep),
-            r => rank_buckets[usize::from(r.index())].push((sub_col, ep)),
+        let rank = classify_endpoint_rank(graph, ep);
+        rank_of.insert(ep, rank);
+        if rank == CausalRank::Score {
+            score_bucket.push(ep);
+        } else {
+            causal_endpoints.push(ep);
         }
     }
 
-    // Sort causal lanes deterministically: active-in-section first, then kind_rank, then ID.
-    for bucket in &mut rank_buckets {
-        bucket.sort_by_key(|&(sub_col, ep)| {
-            let is_active = match ep {
-                ClusterEndpoint::Node(nid) => active_nodes_in_sec.contains(&nid),
-                ClusterEndpoint::FoldedGroup(gid) => graph
-                    .group(gid)
-                    .is_some_and(|g| g.members.iter().any(|m| active_nodes_in_sec.contains(m))),
-            };
-            let kind_rk = match ep {
-                ClusterEndpoint::Node(nid) => {
-                    graph.node(nid).map_or(255, |n| body_kind_rank(&n.body))
-                }
-                ClusterEndpoint::FoldedGroup(_) => 15,
-            };
-            (sub_col, !is_active, kind_rk, endpoint_sort_id(ep))
-        });
+    // Directed endpoint adjacency for topological stage & Rig Row derivation (ignoring Score/self).
+    let mut out_audio: BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>> = BTreeMap::new();
+    let mut in_audio: BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>> = BTreeMap::new();
+    let mut out_all: BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>> = BTreeMap::new();
+    let mut in_all: BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>> = BTreeMap::new();
+
+    for wire in graph.wires().values() {
+        if matches!(wire.payload, WirePayload::Score(_) | WirePayload::Activate) {
+            continue;
+        }
+        let from_ep = effective_starfield_endpoint(graph, wire.from.0, state);
+        let to_ep = effective_starfield_endpoint(graph, wire.to.0, state);
+        if from_ep == to_ep {
+            continue;
+        }
+        if rank_of.get(&from_ep) == Some(&CausalRank::Score)
+            || rank_of.get(&to_ep) == Some(&CausalRank::Score)
+        {
+            continue;
+        }
+        push_unique(&mut out_all, from_ep, to_ep);
+        push_unique(&mut in_all, to_ep, from_ep);
+        if matches!(wire.to.1, InPort::AudioIn | InPort::MainIn) {
+            push_unique(&mut out_audio, from_ep, to_ep);
+            push_unique(&mut in_audio, to_ep, from_ep);
+        }
     }
 
-    // Sort South Score sections by deterministic timeline visit order then NodeId.
-    score_bucket.sort_by_key(|&ep| {
-        let ord = ep
-            .as_node()
-            .and_then(|nid| score_order.get(&nid).copied())
-            .unwrap_or(u32::MAX);
-        (ord, endpoint_sort_id(ep))
+    // 2. Classify each causal endpoint into a horizontal `ColumnStage` (plus identify tucked `Env`s).
+    let mut stage_of: BTreeMap<ClusterEndpoint, ColumnStage> = BTreeMap::new();
+    let mut env_endpoints: Vec<ClusterEndpoint> = Vec::new();
+
+    for &ep in &causal_endpoints {
+        let rank = rank_of[&ep];
+        match rank {
+            CausalRank::Material => {
+                stage_of.insert(ep, ColumnStage::Material);
+            }
+            CausalRank::Voices => {
+                let is_split = matches!(
+                    ep.as_node()
+                        .and_then(|nid| graph.node(nid))
+                        .map(|n| &n.body),
+                    Some(NodeBody::Split(_))
+                );
+                let feeds_another_voice = out_all.get(&ep).is_some_and(|outs| {
+                    outs.iter()
+                        .any(|dst| rank_of.get(dst) == Some(&CausalRank::Voices))
+                });
+                let st = if is_split || feeds_another_voice {
+                    ColumnStage::VoiceSplitter
+                } else {
+                    ColumnStage::VoiceSource
+                };
+                stage_of.insert(ep, st);
+            }
+            CausalRank::Processing => {
+                let body = ep
+                    .as_node()
+                    .and_then(|nid| graph.node(nid))
+                    .map(|n| &n.body);
+                if matches!(body, Some(NodeBody::Env(_))) {
+                    env_endpoints.push(ep);
+                    // Provisional stage until tucked onto its modulated target's exact column.
+                    stage_of.insert(ep, ColumnStage::DynamicsVca);
+                } else {
+                    let fed_by_bus = in_audio.get(&ep).is_some_and(|ins| {
+                        ins.iter()
+                            .any(|src| rank_of.get(src) == Some(&CausalRank::Buses))
+                    });
+                    let st = if fed_by_bus {
+                        ColumnStage::PostBusFx
+                    } else if matches!(body, Some(NodeBody::Filter(_) | NodeBody::Eq(_))) {
+                        ColumnStage::ToneFilter
+                    } else {
+                        ColumnStage::DynamicsVca
+                    };
+                    stage_of.insert(ep, st);
+                }
+            }
+            CausalRank::Buses => {
+                let is_master = matches!(
+                    ep.as_node().and_then(|nid| graph.node(nid)).map(|n| &n.body),
+                    Some(NodeBody::Bus(b)) if b.role == BusRole::Master
+                );
+                stage_of.insert(
+                    ep,
+                    if is_master {
+                        ColumnStage::MasterBus
+                    } else {
+                        ColumnStage::GroupReturnBus
+                    },
+                );
+            }
+            CausalRank::Score => {}
+        }
+    }
+
+    // Promote 2nd-stage pre-bus processing nodes fed by a peer `DynamicsVca` (e.g. `VCA -> Drive`)
+    // into `ColumnStage::PostVoiceFx` so horizontal voice chains never fold back onto one column.
+    let mut pre_bus_bumps: BTreeMap<ClusterEndpoint, u8> = BTreeMap::new();
+    for _pass in 0..MAX_PRE_BUS_PROC_STAGE {
+        let mut changed = false;
+        for &ep in &causal_endpoints {
+            let Some(&cur_st) = stage_of.get(&ep) else {
+                continue;
+            };
+            if !matches!(
+                cur_st,
+                ColumnStage::ToneFilter | ColumnStage::DynamicsVca | ColumnStage::PostVoiceFx
+            ) || env_endpoints.contains(&ep)
+            {
+                continue;
+            }
+            let Some(ins) = in_audio.get(&ep) else {
+                continue;
+            };
+            let mut min_stage_idx = match cur_st {
+                ColumnStage::ToneFilter => 0_u8,
+                ColumnStage::DynamicsVca => 1_u8,
+                ColumnStage::PostVoiceFx => 2_u8,
+                _ => 1_u8,
+            };
+            for src in ins {
+                let Some(&src_st) = stage_of.get(src) else {
+                    continue;
+                };
+                if env_endpoints.contains(src) {
+                    continue;
+                }
+                let src_idx = match src_st {
+                    ColumnStage::ToneFilter => 0_u8,
+                    ColumnStage::DynamicsVca => 1_u8,
+                    ColumnStage::PostVoiceFx => 2_u8,
+                    _ => continue,
+                };
+                min_stage_idx = min_stage_idx.max((src_idx + 1).min(MAX_PRE_BUS_PROC_STAGE));
+            }
+            let next_st = match min_stage_idx {
+                0 => ColumnStage::ToneFilter,
+                1 => ColumnStage::DynamicsVca,
+                _ => ColumnStage::PostVoiceFx,
+            };
+            if next_st != cur_st {
+                stage_of.insert(ep, next_st);
+                pre_bus_bumps.insert(ep, min_stage_idx);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let _ = pre_bus_bumps;
+
+    // Resolve each `Env` modulator's tucked target (preferring West-most modulated target in
+    // Processing/Voices so every secondary modulation wire flows strictly forward East).
+    let mut env_tuck_target: BTreeMap<ClusterEndpoint, ClusterEndpoint> = BTreeMap::new();
+    let mut tucked_envs_of: BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>> = BTreeMap::new();
+    for &env_ep in &env_endpoints {
+        let best_target = out_all.get(&env_ep).and_then(|targets| {
+            targets
+                .iter()
+                .copied()
+                .filter(|t| {
+                    matches!(
+                        rank_of.get(t),
+                        Some(CausalRank::Processing | CausalRank::Voices)
+                    ) && !env_endpoints.contains(t)
+                })
+                .min_by_key(|t| (stage_of.get(t).copied(), endpoint_sort_id(*t)))
+        });
+        if let Some(target) = best_target {
+            if let Some(&target_stage) = stage_of.get(&target) {
+                stage_of.insert(env_ep, target_stage);
+            }
+            env_tuck_target.insert(env_ep, target);
+            tucked_envs_of.entry(target).or_default().push(env_ep);
+        }
+    }
+
+    // Compact occupied `ColumnStage`s into contiguous horizontal columns `0..num_cols`.
+    let occupied_stages: BTreeSet<ColumnStage> = stage_of.values().copied().collect();
+    let col_index_of_stage: BTreeMap<ColumnStage, usize> = occupied_stages
+        .into_iter()
+        .enumerate()
+        .map(|(idx, st)| (st, idx))
+        .collect();
+
+    // 3. Organize Voice Chains into clean horizontal Rig Rows (Poly Synth, Sub Bass, Modal, Drum Kit).
+    let mut y_of: BTreeMap<ClusterEndpoint, f32> = BTreeMap::new();
+    let voice_sources: Vec<ClusterEndpoint> = causal_endpoints
+        .iter()
+        .copied()
+        .filter(|ep| stage_of.get(ep) == Some(&ColumnStage::VoiceSource))
+        .collect();
+
+    // Group voice sources by Rig cluster (`GroupId` if present, else downstream `Group` bus, else self).
+    let mut rig_clusters: BTreeMap<(u8, u64), Vec<ClusterEndpoint>> = BTreeMap::new();
+    for &vs in &voice_sources {
+        let cluster_key = rig_cluster_key(graph, vs, &out_audio, &rank_of);
+        rig_clusters.entry(cluster_key).or_default().push(vs);
+    }
+
+    // Order clusters deterministically: single-voice melodic/poly rigs first, multi-voice kits below.
+    let mut ordered_clusters: Vec<((u8, u64), Vec<ClusterEndpoint>)> =
+        rig_clusters.into_iter().collect();
+    for (_, members) in &mut ordered_clusters {
+        members.sort_by_key(|&ep| endpoint_sort_id(ep));
+    }
+    ordered_clusters.sort_by_key(|(key, members)| {
+        let multi_voice = u8::from(members.len() > 1);
+        let first_id = members.first().map_or((0, 0), |&ep| endpoint_sort_id(ep));
+        (multi_voice, key.0, first_id, key.1)
     });
 
-    // 3. Place canonical stationary `(world_x, world_y)` coordinates.
-    let mut nodes: Vec<StarfieldNode> = Vec::new();
+    let mut cursor_y = 0.0_f32;
+    let mut first_cluster = true;
+    for (_, members) in ordered_clusters {
+        if !first_cluster {
+            cursor_y += RIG_GROUP_GAP_Y;
+        }
+        first_cluster = false;
+
+        for (m_idx, vs) in members.into_iter().enumerate() {
+            if m_idx > 0 {
+                cursor_y += RIG_ROW_GAP_Y;
+            }
+            let row_y = cursor_y;
+            let mut row_chain: Vec<ClusterEndpoint> = Vec::new();
+            let mut cur = vs;
+            let mut visited: BTreeSet<ClusterEndpoint> = BTreeSet::new();
+            while visited.insert(cur) {
+                row_chain.push(cur);
+                // Follow unique/primary forward audio edge while it stays in pre-Master voice chain
+                // and doesn't jump into a shared fan-in Bus (`in_audio >= 2`).
+                let next = out_audio.get(&cur).and_then(|outs| {
+                    outs.iter()
+                        .copied()
+                        .filter(|dst| {
+                            let st = stage_of.get(dst).copied();
+                            let is_master = st == Some(ColumnStage::MasterBus);
+                            let is_fan_in_downstream =
+                                matches!(
+                                    st,
+                                    Some(ColumnStage::GroupReturnBus | ColumnStage::PostBusFx)
+                                ) && in_audio.get(dst).is_some_and(|ins| ins.len() > 1);
+                            !is_master && !is_fan_in_downstream && !y_of.contains_key(dst)
+                        })
+                        .min_by_key(|dst| (stage_of.get(dst).copied(), endpoint_sort_id(*dst)))
+                });
+                let Some(nxt) = next else {
+                    break;
+                };
+                cur = nxt;
+            }
+
+            // Pull a 1-to-1 voice exciter directly upstream (e.g. `Modal Exciter -> Modal Resonator`).
+            if let Some(ins) = in_audio.get(&vs) {
+                for &src in ins {
+                    if stage_of.get(&src) == Some(&ColumnStage::VoiceSplitter)
+                        && !y_of.contains_key(&src)
+                        && out_all.get(&src).is_some_and(|o| o.len() <= 1)
+                    {
+                        y_of.insert(src, row_y);
+                    }
+                }
+            }
+
+            let mut max_env_depth = 0_usize;
+            for ep in &row_chain {
+                y_of.entry(*ep).or_insert(row_y);
+                if let Some(envs) = tucked_envs_of.get(ep) {
+                    max_env_depth = max_env_depth.max(envs.len());
+                    for (e_idx, &env_ep) in envs.iter().enumerate() {
+                        let ey = row_y + ENV_TUCK_OFFSET_Y * ((e_idx + 1) as f32);
+                        y_of.entry(env_ep).or_insert(ey);
+                    }
+                }
+            }
+
+            let row_bottom = row_y
+                + if max_env_depth > 0 {
+                    ENV_TUCK_OFFSET_Y * (max_env_depth as f32) + STARFIELD_CARD_H
+                } else {
+                    STARFIELD_CARD_H
+                };
+            cursor_y = row_bottom;
+        }
+    }
+
+    // Place remaining VoiceSplitters (e.g. `Kit Split`) at the vertical midpoint of their targets.
+    for &ep in &causal_endpoints {
+        if stage_of.get(&ep) == Some(&ColumnStage::VoiceSplitter) && !y_of.contains_key(&ep) {
+            let mid = avg_placed_y(out_all.get(&ep), &y_of).unwrap_or(cursor_y);
+            y_of.insert(ep, mid);
+        }
+    }
+
+    // Place remaining Group/Return Buses at the vertical midpoint of their audio feeders.
+    let mut unplaced_buses: Vec<ClusterEndpoint> = causal_endpoints
+        .iter()
+        .copied()
+        .filter(|ep| {
+            stage_of.get(ep) == Some(&ColumnStage::GroupReturnBus) && !y_of.contains_key(ep)
+        })
+        .collect();
+    unplaced_buses.sort_by_key(|&ep| {
+        let is_return = matches!(
+            ep.as_node().and_then(|nid| graph.node(nid)).map(|n| &n.body),
+            Some(NodeBody::Bus(b)) if b.role == BusRole::Return
+        );
+        (is_return, endpoint_sort_id(ep))
+    });
+    for ep in unplaced_buses {
+        let is_return = matches!(
+            ep.as_node().and_then(|nid| graph.node(nid)).map(|n| &n.body),
+            Some(NodeBody::Bus(b)) if b.role == BusRole::Return
+        );
+        let y = if is_return {
+            // Place Return buses cleanly below existing Group buses so Return FX forms its own clear lane.
+            let max_bus_y = causal_endpoints
+                .iter()
+                .filter(|o| stage_of.get(o) == Some(&ColumnStage::GroupReturnBus))
+                .filter_map(|o| y_of.get(o).copied())
+                .fold(0.0_f32, f32::max);
+            (max_bus_y + LANE_STEP_Y + RIG_ROW_GAP_Y)
+                .max(avg_placed_y(in_audio.get(&ep), &y_of).unwrap_or(0.0))
+        } else {
+            avg_placed_y(in_audio.get(&ep), &y_of).unwrap_or(cursor_y)
+        };
+        y_of.insert(ep, y);
+    }
+
+    // Place remaining Post-Bus FX aligned horizontally with their feeding Bus.
+    for &ep in &causal_endpoints {
+        if stage_of.get(&ep) == Some(&ColumnStage::PostBusFx) && !y_of.contains_key(&ep) {
+            let y = avg_placed_y(in_audio.get(&ep), &y_of)
+                .or_else(|| avg_placed_y(in_all.get(&ep), &y_of))
+                .unwrap_or(cursor_y);
+            y_of.insert(ep, y);
+        }
+    }
+
+    // Place Master Bus at the vertical midpoint of all its incoming buses/FX.
+    for &ep in &causal_endpoints {
+        if stage_of.get(&ep) == Some(&ColumnStage::MasterBus) && !y_of.contains_key(&ep) {
+            let y = avg_placed_y(in_audio.get(&ep), &y_of)
+                .or_else(|| avg_placed_y(in_all.get(&ep), &y_of))
+                .unwrap_or((cursor_y - STARFIELD_CARD_H).max(0.0) * 0.5);
+            y_of.insert(ep, y);
+        }
+    }
+
+    // Place any standalone Processing / untucked Env nodes by neighbor barycenter.
+    for &ep in &causal_endpoints {
+        if !y_of.contains_key(&ep) && stage_of.get(&ep) != Some(&ColumnStage::Material) {
+            let y = avg_placed_y(in_all.get(&ep), &y_of)
+                .or_else(|| avg_placed_y(out_all.get(&ep), &y_of))
+                .unwrap_or_else(|| {
+                    let y = cursor_y;
+                    cursor_y += LANE_STEP_Y;
+                    y
+                });
+            y_of.insert(ep, y);
+        }
+    }
+
+    // Place Material endpoints aligned with their downstream target barycenters (resolving
+    // Material -> Material chains like `Notes -> Transform -> Voice` transitively).
+    let material_eps: Vec<ClusterEndpoint> = causal_endpoints
+        .iter()
+        .copied()
+        .filter(|ep| stage_of.get(ep) == Some(&ColumnStage::Material))
+        .collect();
+    let mut mat_bary: BTreeMap<ClusterEndpoint, f32> = BTreeMap::new();
+    for &ep in &material_eps {
+        if let Some(y) = resolve_downstream_barycenter_y(ep, &out_all, &y_of, 4) {
+            mat_bary.insert(ep, y);
+        }
+    }
+    let mut mat_sorted = material_eps;
+    mat_sorted.sort_by(|&a, &b| {
+        let ya = mat_bary.get(&a).copied().unwrap_or(f32::INFINITY);
+        let yb = mat_bary.get(&b).copied().unwrap_or(f32::INFINITY);
+        ya.total_cmp(&yb)
+            .then_with(|| {
+                let aa = is_endpoint_active(graph, a, &active_nodes_in_sec);
+                let ab = is_endpoint_active(graph, b, &active_nodes_in_sec);
+                ab.cmp(&aa)
+            })
+            .then_with(|| endpoint_kind_rank(graph, a).cmp(&endpoint_kind_rank(graph, b)))
+            .then_with(|| endpoint_sort_id(a).cmp(&endpoint_sort_id(b)))
+    });
+    for (idx, ep) in mat_sorted.into_iter().enumerate() {
+        let target_y = mat_bary
+            .get(&ep)
+            .copied()
+            .unwrap_or((idx as f32) * LANE_STEP_Y);
+        y_of.insert(ep, target_y);
+    }
+
+    // 4. Enforce guaranteed non-overlapping vertical separation inside every horizontal column.
+    let mut col_members: BTreeMap<usize, Vec<ClusterEndpoint>> = BTreeMap::new();
+    for &ep in &causal_endpoints {
+        let st = stage_of[&ep];
+        let col = col_index_of_stage[&st];
+        col_members.entry(col).or_default().push(ep);
+    }
+    for members in col_members.values_mut() {
+        members.sort_by(|&a, &b| {
+            let ya = y_of.get(&a).copied().unwrap_or(0.0);
+            let yb = y_of.get(&b).copied().unwrap_or(0.0);
+            ya.total_cmp(&yb)
+                .then_with(|| endpoint_sort_id(a).cmp(&endpoint_sort_id(b)))
+        });
+        let mut prev_y: Option<f32> = None;
+        for &ep in members.iter() {
+            let mut y = y_of.get(&ep).copied().unwrap_or(0.0).max(0.0);
+            if let Some(py) = prev_y {
+                let min_step = if env_tuck_target.contains_key(&ep) {
+                    ENV_TUCK_OFFSET_Y
+                } else {
+                    LANE_STEP_Y
+                };
+                if y < py + min_step {
+                    y = py + min_step;
+                }
+            }
+            y_of.insert(ep, y);
+            prev_y = Some(y);
+        }
+    }
+
+    // 5. Materialize canonical `StarfieldNode`s for the causal field.
+    let mut nodes: Vec<StarfieldNode> =
+        Vec::with_capacity(causal_endpoints.len() + score_bucket.len());
     let mut max_causal_bottom = 0.0_f32;
 
-    for (r_idx, bucket) in rank_buckets.iter().enumerate() {
-        let rank = match r_idx {
-            0 => CausalRank::Material,
-            1 => CausalRank::Voices,
-            2 => CausalRank::Processing,
-            _ => CausalRank::Buses,
-        };
-        let mut sub_lane_counters = [0_usize; 2];
-        for &(sub_col, ep) in bucket {
-            let sc = usize::from(sub_col.min(1));
-            let lane = sub_lane_counters[sc];
-            sub_lane_counters[sc] += 1;
-
+    for (col_idx, members) in col_members {
+        let world_x = (col_idx as f32) * RANK_COL_STEP_X;
+        for (lane, ep) in members.into_iter().enumerate() {
+            let rank = rank_of[&ep];
+            let stage = stage_of[&ep];
+            let world_y = y_of.get(&ep).copied().unwrap_or(0.0);
             let is_hero = ep == hero_ep;
             let (width, height) = if is_hero {
                 (STARFIELD_HERO_W, STARFIELD_HERO_H)
             } else {
                 (STARFIELD_CARD_W, STARFIELD_CARD_H)
             };
-            let base_x = (r_idx as f32) * RANK_COL_STEP_X
-                + if rank == CausalRank::Buses && sub_col == 1 {
-                    MASTER_SUBCOL_OFFSET_X
-                } else {
-                    0.0
-                };
-            let world_x = base_x;
-            let world_y = (lane as f32) * LANE_STEP_Y;
             let breath_dx = -(width - STARFIELD_CARD_W) * 0.5;
             let breath_dy = -(height - STARFIELD_CARD_H) * 0.5;
             max_causal_bottom = max_causal_bottom.max(world_y + STARFIELD_CARD_H);
@@ -493,7 +926,7 @@ pub fn solve_starfield_with_timeline(
             nodes.push(StarfieldNode {
                 endpoint: ep,
                 rank,
-                sub_col,
+                sub_col: stage.sub_col(),
                 lane,
                 world_x,
                 world_y,
@@ -509,7 +942,14 @@ pub fn solve_starfield_with_timeline(
         }
     }
 
-    // Place dedicated South `Score` subgraph horizontally Left -> Right below causal ranks.
+    // 6. Place dedicated South `Score` subgraph horizontally Left -> Right below causal ranks.
+    score_bucket.sort_by_key(|&ep| {
+        let ord = ep
+            .as_node()
+            .and_then(|nid| score_order.get(&nid).copied())
+            .unwrap_or(u32::MAX);
+        (ord, endpoint_sort_id(ep))
+    });
     let score_band_y = max_causal_bottom + SCORE_BAND_GAP_Y;
     for (idx, ep) in score_bucket.into_iter().enumerate() {
         let is_hero = ep == hero_ep;
@@ -540,35 +980,42 @@ pub fn solve_starfield_with_timeline(
         });
     }
 
-    // 4. Compute ephemeral local `±X` and `±Y` Hero breathing WITHOUT mutating `world_x`/`world_y`.
+    // 7. Compute ephemeral local `±X` and `±Y` Hero breathing WITHOUT mutating `world_x`/`world_y`.
     if let Some(hero_pos) = nodes.iter().position(|n| n.is_hero) {
-        let hero_cx = nodes[hero_pos].canonical_rect().center()[0];
+        let hero_wx = nodes[hero_pos].world_x;
         let hero_cy = nodes[hero_pos].canonical_rect().center()[1];
         let hero_rank = nodes[hero_pos].rank;
-        let hero_sub_col = nodes[hero_pos].sub_col;
         for (idx, node) in nodes.iter_mut().enumerate() {
             if idx == hero_pos {
                 continue;
             }
-            let [cx, cy] = node.canonical_rect().center();
-            let same_column = node.rank == hero_rank && node.sub_col == hero_sub_col;
-            if !same_column && node.rank != CausalRank::Score && hero_rank != CausalRank::Score {
-                if cx < hero_cx {
-                    node.breath_dx = -HERO_BREATH_X_PX;
-                } else if cx > hero_cx {
-                    node.breath_dx = HERO_BREATH_X_PX;
+            let [_, cy] = node.canonical_rect().center();
+            if hero_rank == CausalRank::Score {
+                if node.rank == CausalRank::Score {
+                    if node.world_x < hero_wx {
+                        node.breath_dx = -HERO_BREATH_X_PX;
+                    } else if node.world_x > hero_wx {
+                        node.breath_dx = HERO_BREATH_X_PX;
+                    }
                 }
-            } else if same_column {
-                if cy < hero_cy {
-                    node.breath_dy = -HERO_BREATH_Y_PX;
-                } else if cy > hero_cy {
-                    node.breath_dy = HERO_BREATH_Y_PX;
+            } else if node.rank != CausalRank::Score {
+                let same_column = (node.world_x - hero_wx).abs() < SAME_COLUMN_EPS_X;
+                if same_column {
+                    if cy < hero_cy {
+                        node.breath_dy = -HERO_BREATH_Y_PX;
+                    } else if cy > hero_cy {
+                        node.breath_dy = HERO_BREATH_Y_PX;
+                    }
+                } else if node.world_x < hero_wx {
+                    node.breath_dx = -HERO_BREATH_X_PX;
+                } else if node.world_x > hero_wx {
+                    node.breath_dx = HERO_BREATH_X_PX;
                 }
             }
         }
     }
 
-    // 5. Build node lookup map and compute canonical bounds.
+    // 8. Build node lookup map and compute canonical bounds.
     let node_index: BTreeMap<ClusterEndpoint, usize> = nodes
         .iter()
         .enumerate()
@@ -586,8 +1033,8 @@ pub fn solve_starfield_with_timeline(
         -WEST_MARGIN_ARC_OFFSET_PX
     };
 
-    // 6. Route wires with West-margin Rank-0 arcs, South Score roadmap curves,
-    //    and large-graph (`> 50` nodes) broadcast wire collapsing.
+    // 9. Route wires with West-margin Rank-0 arcs, South Score roadmap curves,
+    //    tucked vertical modulator wires, and large-graph (`> 50` nodes) broadcast wire collapsing.
     let large_graph = graph.nodes().len() > BROADCAST_COLLAPSE_NODE_THRESHOLD;
     let mut wires: Vec<StarfieldWire> = Vec::new();
     let mut broadcast_collapsed_count = 0_usize;
@@ -641,6 +1088,8 @@ pub fn solve_starfield_with_timeline(
             route_score_wire(wire, from_rect, to_rect)
         } else if from_node.rank == CausalRank::Material && to_node.rank == CausalRank::Material {
             route_west_margin_material_wire(from_rect, to_rect, west_margin_x)
+        } else if (from_node.world_x - to_node.world_x).abs() < SAME_COLUMN_EPS_X {
+            route_vertical_column_wire(from_rect, to_rect)
         } else {
             route_causal_wire(from_rect, to_rect)
         };
@@ -677,6 +1126,123 @@ pub fn solve_starfield_with_timeline(
     }
 }
 
+fn push_unique(
+    map: &mut BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>>,
+    key: ClusterEndpoint,
+    val: ClusterEndpoint,
+) {
+    let entry = map.entry(key).or_default();
+    if !entry.contains(&val) {
+        entry.push(val);
+    }
+}
+
+fn rig_cluster_key(
+    graph: &ProjectGraph,
+    ep: ClusterEndpoint,
+    out_audio: &BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>>,
+    rank_of: &BTreeMap<ClusterEndpoint, CausalRank>,
+) -> (u8, u64) {
+    if let ClusterEndpoint::Node(nid) = ep {
+        if let Some(gid) = graph.node(nid).and_then(|n| n.group) {
+            return (0, gid.get());
+        }
+    } else if let ClusterEndpoint::FoldedGroup(gid) = ep {
+        return (0, gid.get());
+    }
+    // Walk downstream audio edges to find the first Group Bus for ungrouped voices.
+    let mut cur = ep;
+    let mut seen: BTreeSet<ClusterEndpoint> = BTreeSet::new();
+    while seen.insert(cur) {
+        if rank_of.get(&cur) == Some(&CausalRank::Buses) {
+            let is_group = matches!(
+                cur.as_node().and_then(|nid| graph.node(nid)).map(|n| &n.body),
+                Some(NodeBody::Bus(b)) if b.role == BusRole::Group
+            );
+            if is_group {
+                return (1, endpoint_sort_id(cur).1);
+            }
+            break;
+        }
+        let Some(next) = out_audio.get(&cur).and_then(|outs| outs.first().copied()) else {
+            break;
+        };
+        cur = next;
+    }
+    (2, endpoint_sort_id(ep).1)
+}
+
+fn avg_placed_y(
+    peers: Option<&Vec<ClusterEndpoint>>,
+    y_of: &BTreeMap<ClusterEndpoint, f32>,
+) -> Option<f32> {
+    let peers = peers?;
+    let mut sum = 0.0_f32;
+    let mut count = 0_usize;
+    for ep in peers {
+        if let Some(&y) = y_of.get(ep) {
+            sum += y;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / (count as f32))
+}
+
+fn resolve_downstream_barycenter_y(
+    ep: ClusterEndpoint,
+    out_all: &BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>>,
+    y_of: &BTreeMap<ClusterEndpoint, f32>,
+    max_depth: usize,
+) -> Option<f32> {
+    let mut frontier: Vec<ClusterEndpoint> = vec![ep];
+    let mut visited: BTreeSet<ClusterEndpoint> = BTreeSet::from([ep]);
+    for _ in 0..max_depth {
+        let mut next_frontier = Vec::new();
+        let mut sum = 0.0_f32;
+        let mut count = 0_usize;
+        for cur in frontier {
+            if let Some(outs) = out_all.get(&cur) {
+                for &dst in outs {
+                    if let Some(&y) = y_of.get(&dst) {
+                        sum += y;
+                        count += 1;
+                    } else if visited.insert(dst) {
+                        next_frontier.push(dst);
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            return Some(sum / (count as f32));
+        }
+        if next_frontier.is_empty() {
+            break;
+        }
+        frontier = next_frontier;
+    }
+    None
+}
+
+fn is_endpoint_active(
+    graph: &ProjectGraph,
+    ep: ClusterEndpoint,
+    active_nodes: &BTreeSet<NodeId>,
+) -> bool {
+    match ep {
+        ClusterEndpoint::Node(nid) => active_nodes.contains(&nid),
+        ClusterEndpoint::FoldedGroup(gid) => graph
+            .group(gid)
+            .is_some_and(|g| g.members.iter().any(|m| active_nodes.contains(m))),
+    }
+}
+
+fn endpoint_kind_rank(graph: &ProjectGraph, ep: ClusterEndpoint) -> u8 {
+    match ep {
+        ClusterEndpoint::Node(nid) => graph.node(nid).map_or(255, |n| body_kind_rank(&n.body)),
+        ClusterEndpoint::FoldedGroup(_) => 15,
+    }
+}
+
 fn effective_starfield_endpoint(
     graph: &ProjectGraph,
     nid: NodeId,
@@ -692,26 +1258,18 @@ fn effective_starfield_endpoint(
     ClusterEndpoint::Node(nid)
 }
 
-fn classify_endpoint_rank(graph: &ProjectGraph, ep: ClusterEndpoint) -> (CausalRank, u8) {
+fn classify_endpoint_rank(graph: &ProjectGraph, ep: ClusterEndpoint) -> CausalRank {
     match ep {
-        ClusterEndpoint::Node(nid) => {
-            let Some(node) = graph.node(nid) else {
-                return (CausalRank::Processing, 0);
-            };
-            let rank = classify_causal_rank(&node.body);
-            let sub_col = match &node.body {
-                NodeBody::Bus(b) if b.role == BusRole::Master => 1,
-                _ => 0,
-            };
-            (rank, sub_col)
-        }
+        ClusterEndpoint::Node(nid) => graph
+            .node(nid)
+            .map_or(CausalRank::Processing, |n| classify_causal_rank(&n.body)),
         ClusterEndpoint::FoldedGroup(gid) => classify_group_rank(graph, gid),
     }
 }
 
-fn classify_group_rank(graph: &ProjectGraph, gid: GroupId) -> (CausalRank, u8) {
+fn classify_group_rank(graph: &ProjectGraph, gid: GroupId) -> CausalRank {
     let Some(group) = graph.group(gid) else {
-        return (CausalRank::Voices, 0);
+        return CausalRank::Voices;
     };
     let mut best = CausalRank::Processing;
     let mut found_voice = false;
@@ -727,9 +1285,9 @@ fn classify_group_rank(graph: &ProjectGraph, gid: GroupId) -> (CausalRank, u8) {
         }
     }
     if found_voice {
-        (CausalRank::Voices, 0)
+        CausalRank::Voices
     } else {
-        (best, 0)
+        best
     }
 }
 
@@ -778,6 +1336,38 @@ fn route_causal_wire(
     let tangent = (dx.abs() * CAUSAL_BEZIER_TANGENT_FACTOR).max(CAUSAL_BEZIER_MIN_TANGENT_PX);
     let ctrl1 = [p0[0] + tangent, p0[1]];
     let ctrl2 = [p3[0] - tangent, p3[1]];
+    (
+        WireRouteKind::CausalBezier,
+        p0,
+        ctrl1,
+        ctrl2,
+        p3,
+        corridor_px,
+    )
+}
+
+/// Route a vertical stem connecting a tucked modulator (e.g. `Env` directly beneath its `Filter`
+/// or `VCA`) cleanly from `North -> South` (or `South -> North`) with zero horizontal card crossings.
+fn route_vertical_column_wire(
+    from_rect: LayoutRect,
+    to_rect: LayoutRect,
+) -> (WireRouteKind, [f32; 2], [f32; 2], [f32; 2], [f32; 2], f32) {
+    let (p0, p3) = if from_rect.y >= to_rect.y {
+        (
+            from_rect.port_anchor(CompassDir::North),
+            to_rect.port_anchor(CompassDir::South),
+        )
+    } else {
+        (
+            from_rect.port_anchor(CompassDir::South),
+            to_rect.port_anchor(CompassDir::North),
+        )
+    };
+    let dy = p3[1] - p0[1];
+    let tangent_y = dy * 0.45;
+    let ctrl1 = [p0[0], p0[1] + tangent_y];
+    let ctrl2 = [p3[0], p3[1] - tangent_y];
+    let corridor_px = dy.abs();
     (
         WireRouteKind::CausalBezier,
         p0,
@@ -920,5 +1510,74 @@ fn format_starfield_wire_summary(wire: &SmartWire) -> Option<String> {
             Some(cadence_core::music::note_name(route.low_midi))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::graph::demo::canonical_open_graph_project;
+
+    #[test]
+    fn canonical_open_graph_solves_as_widescreen_constellation_with_zero_card_overlaps() {
+        let project = canonical_open_graph_project();
+        let start = project.start_section;
+
+        // Verify zero card overlaps when Hero sits on a Filter, Bus, Voice, Material, and Section.
+        let sample_heroes: Vec<NodeId> = project
+            .graph
+            .nodes()
+            .iter()
+            .filter(|(_, n)| {
+                matches!(
+                    n.body,
+                    NodeBody::Filter(_)
+                        | NodeBody::Bus(_)
+                        | NodeBody::Vco(_)
+                        | NodeBody::Notes(_)
+                        | NodeBody::Section(_)
+                )
+            })
+            .take(8)
+            .map(|(&id, _)| id)
+            .collect();
+
+        for hero in sample_heroes {
+            let mut st = StarfieldState::new(start, &project);
+            st.promote_center(hero);
+            let layout = solve_starfield(&project, start, &st);
+
+            // True widescreen bounding aspect ratio (wider than tall!).
+            assert!(
+                layout.bounds.width() > layout.bounds.height() * 1.4,
+                "Expected widescreen aspect ratio, got {:.1} x {:.1}",
+                layout.bounds.width(),
+                layout.bounds.height()
+            );
+
+            // Fit zoom at 1440x820 should stay comfortable (>= 0.55x).
+            let fit = layout.fit_zoom(1440.0, 820.0);
+            assert!(
+                fit >= 0.55,
+                "Expected comfortable widescreen Fit zoom >= 0.55x, got {fit:.3}x"
+            );
+
+            // Zero projected rectangle overlap across ALL pairs of nodes.
+            for (i, a) in layout.nodes.iter().enumerate() {
+                let ra = a.projected_rect();
+                for b in &layout.nodes[i + 1..] {
+                    let rb = b.projected_rect();
+                    let overlaps = ra.x < rb.right()
+                        && ra.right() > rb.x
+                        && ra.y < rb.bottom()
+                        && ra.bottom() > rb.y;
+                    assert!(
+                        !overlaps,
+                        "Hero {hero:?}: {:?} ({ra:?}) overlaps {:?} ({rb:?})",
+                        a.endpoint, b.endpoint
+                    );
+                }
+            }
+        }
     }
 }

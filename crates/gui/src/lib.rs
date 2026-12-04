@@ -83,11 +83,12 @@ pub fn populate_display_list_animated(
     dl.fill(viewport, frame_theme.surface.canvas);
 
     let (top_bar, rem) = viewport.split_top(ui.top_chrome_h);
-    let footer_h = if view.show_key_hints || view.status_banner.is_some() {
-        ui.bottom_chrome_h
-    } else {
-        0.0
-    };
+    let footer_h =
+        if view.show_key_hints || view.status_banner.is_some() || view.status_toast.is_some() {
+            ui.bottom_chrome_h
+        } else {
+            0.0
+        };
     let (workspace_area, bottom_bar) = rem.split_bottom(footer_h);
 
     let mut body_rect = workspace_area;

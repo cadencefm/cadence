@@ -374,9 +374,14 @@ fn build_font_comparison_dl(logical_w: f32, logical_h: f32, theme: &Theme) -> Di
         let x = panel.x + 18.0;
         let w = panel.w - 36.0;
 
+        let heading = if family == FontFamily::default() {
+            format!("{} (Default)", family.label())
+        } else {
+            family.label().to_string()
+        };
         dl.text(
             Rect::new(x, y, w, 34.0),
-            family.label(),
+            &heading,
             26.0,
             true,
             accent,
@@ -546,16 +551,17 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
     ];
 
     // -------------------------------------------------------------------------
-    // 1. Starfield Map (`canonical_open_graph_project()` — 9-span Ribbon, 4 Corner Moons, Living Hero)
+    // 1. Starfield Map (`canonical_open_graph_project()` — 1.00× Working View centered on Living Hero
+    //    `Poly Filter` + `0` Fit View + `2560×1440` QHD View + `e` Sculpt Radial Halo over 1.00× Map!)
     // -------------------------------------------------------------------------
     app.commit_center(poly_filter_id);
-    // Fit the full 4-quadrant open-graph cleanly inside the viewport (`0`), hover `Verse¹` span,
-    // and roam focus onto a sibling (`l`) so BOTH Living Hero faceplate AND distinct roaming cursor ring show!
-    press_steps(&mut app, &["0", "l"]);
-    app.set_hovered_ribbon_span(Some(1));
+    // Default `1.00×` zoom centered cleanly on the commanding Living Hero (`Poly Filter`).
+    press_steps(&mut app, &["1", "Home"]);
     {
         let v = app.workspace_view(&telemetry);
         assert_eq!(v.mode, WorkspaceMode::Map);
+        assert_eq!(v.font_family, FontFamily::IntelOneMono);
+        assert!((v.starfield.cam_zoom - 1.0).abs() < 1e-4);
         assert_eq!(v.arrangement_ribbon.spans.len(), 9);
         assert!(v.arrangement_ribbon.visible);
 
@@ -609,8 +615,20 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         );
     }
 
-    // Also render wide `2560×1440` Dark Starfield showcase comfortably framed (`~0.70×`)!
-    press_steps(&mut app, &["=", "=", "="]);
+    // 1b. Full-constellation `0` Fit zoom capture (`1440×900` Dark) verifying 16:9 widescreen Rig Rows!
+    press_steps(&mut app, &["0"]);
+    app.set_hovered_ribbon_span(Some(4));
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("01b_starfield_fit_dark_1440.png"),
+    );
+    app.set_hovered_ribbon_span(None);
+
+    // 1c. Wide `2560×1440` QHD Dark Starfield showcase at `1.00×` centered on Living Hero!
+    press_steps(&mut app, &["1", "Home"]);
     gpu.resize(WIDE_W, WIDE_H);
     render_and_save(
         &mut gpu,
@@ -619,9 +637,25 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         ThemeId::CadenceDark,
         &out_dir.join("01_starfield_map_dark_2560.png"),
     );
-    press_steps(&mut app, &["0"]);
     gpu.resize(WIN_W, WIN_H);
-    app.set_hovered_ribbon_span(None);
+
+    // 1d. `e` Sculpt Radial Halo floating over `1.00×` Starfield Living Hero + Circular Corner Moons + Top Chrome!
+    press_steps(&mut app, &["e"]);
+    {
+        let rv = app.workspace_view(&telemetry);
+        assert!(
+            rv.radial.is_some(),
+            "Pressing `e` over Living Hero must open the Sculpt Radial Halo"
+        );
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            ThemeId::CadenceDark,
+            &out_dir.join("08_starfield_radial_sculpt_dark.png"),
+        );
+    }
+    press_steps(&mut app, &["Esc"]);
 
     // -------------------------------------------------------------------------
     // 2. Lens: Conductor Orbit (`Verse` section)
