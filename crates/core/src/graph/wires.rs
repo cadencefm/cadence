@@ -121,6 +121,10 @@ pub enum ScoreTransition {
     LoopBack {
         repeats: u8,
     },
+    DalSegno,
+    DaCapo,
+    ToCoda,
+    Fine,
 }
 
 /// Score roadmap transition payload with optional anacrusis `pickup_steps`.
@@ -159,6 +163,38 @@ impl ScoreEdge {
     }
 
     #[inline]
+    pub const fn dal_segno() -> Self {
+        Self {
+            transition: ScoreTransition::DalSegno,
+            pickup_steps: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn da_capo() -> Self {
+        Self {
+            transition: ScoreTransition::DaCapo,
+            pickup_steps: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn to_coda() -> Self {
+        Self {
+            transition: ScoreTransition::ToCoda,
+            pickup_steps: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn fine() -> Self {
+        Self {
+            transition: ScoreTransition::Fine,
+            pickup_steps: 0,
+        }
+    }
+
+    #[inline]
     pub const fn with_pickup(mut self, pickup_steps: i8) -> Self {
         self.pickup_steps = pickup_steps;
         self
@@ -166,7 +202,11 @@ impl ScoreEdge {
 
     pub fn validate(self) -> Result<()> {
         match self.transition {
-            ScoreTransition::Next => {}
+            ScoreTransition::Next
+            | ScoreTransition::DalSegno
+            | ScoreTransition::DaCapo
+            | ScoreTransition::ToCoda
+            | ScoreTransition::Fine => {}
             ScoreTransition::VoltaPass { pass } => {
                 ensure!(
                     (1..=32).contains(&pass),
@@ -572,7 +612,15 @@ const WIRE_SCORE_SPECS: &[ParamSpec] = &[
         0,
         SafeTag::M,
         "Transition",
-        ValueScale::Choice(&["Next", "LoopBack", "VoltaPass"]),
+        ValueScale::Choice(&[
+            "Next",
+            "LoopBack",
+            "VoltaPass",
+            "DalSegno",
+            "DaCapo",
+            "ToCoda",
+            "Fine",
+        ]),
         0.0,
         UpdatePolicy::Structural,
     ),
@@ -671,11 +719,19 @@ impl SmartWire {
                     ScoreTransition::Next => 0.0,
                     ScoreTransition::LoopBack { .. } => 1.0,
                     ScoreTransition::VoltaPass { .. } => 2.0,
+                    ScoreTransition::DalSegno => 3.0,
+                    ScoreTransition::DaCapo => 4.0,
+                    ScoreTransition::ToCoda => 5.0,
+                    ScoreTransition::Fine => 6.0,
                 },
                 1 => match edge.transition {
-                    ScoreTransition::Next => 1.0,
                     ScoreTransition::LoopBack { repeats } => f32::from(repeats),
                     ScoreTransition::VoltaPass { pass } => f32::from(pass),
+                    ScoreTransition::Next
+                    | ScoreTransition::DalSegno
+                    | ScoreTransition::DaCapo
+                    | ScoreTransition::ToCoda
+                    | ScoreTransition::Fine => 1.0,
                 },
                 2 => f32::from(edge.pickup_steps),
                 _ => return None,
@@ -767,7 +823,7 @@ impl SmartWire {
                             let repeats = match edge.transition {
                                 ScoreTransition::LoopBack { repeats } => repeats,
                                 ScoreTransition::VoltaPass { pass } => pass.clamp(1, 64),
-                                ScoreTransition::Next => 2,
+                                _ => 2,
                             };
                             ScoreTransition::LoopBack { repeats }
                         }
@@ -775,10 +831,14 @@ impl SmartWire {
                             let pass = match edge.transition {
                                 ScoreTransition::VoltaPass { pass } => pass,
                                 ScoreTransition::LoopBack { repeats } => repeats.clamp(1, 32),
-                                ScoreTransition::Next => 1,
+                                _ => 1,
                             };
                             ScoreTransition::VoltaPass { pass }
                         }
+                        3 => ScoreTransition::DalSegno,
+                        4 => ScoreTransition::DaCapo,
+                        5 => ScoreTransition::ToCoda,
+                        6 => ScoreTransition::Fine,
                         _ => ScoreTransition::Next,
                     };
                 }
@@ -792,6 +852,10 @@ impl SmartWire {
                                 edge.transition = ScoreTransition::LoopBack { repeats: count };
                             }
                         }
+                        ScoreTransition::DalSegno
+                        | ScoreTransition::DaCapo
+                        | ScoreTransition::ToCoda
+                        | ScoreTransition::Fine => {}
                     }
                 }
                 2 => {

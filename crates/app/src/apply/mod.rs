@@ -191,11 +191,7 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
         }
         Action::Load { path } => {
             let (proj, resolved_project_path) = app.host_io.load_project_or_bundle(&path)?;
-            let start = proj.start_section;
-            app.doc
-                .replace_clean(proj, Some(resolved_project_path), true)?;
-            app.reset_transient_for_new_project(start);
-            app.hydrate_project_samples();
+            app.replace_project_clean(proj, Some(resolved_project_path), true)?;
             app.config.record_recent_project_canonical(path);
             out.samples_changed = true;
             out.commands
@@ -209,10 +205,7 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             let (proj, import_status) =
                 app.host_io
                     .import_external_with_context(&path, &[], &app.config)?;
-            let start = proj.start_section;
-            app.doc.replace_clean(proj, None, false)?;
-            app.reset_transient_for_new_project(start);
-            app.hydrate_project_samples();
+            app.replace_project_clean(proj, None, false)?;
             app.config.record_recent_project_canonical(path.clone());
             app.status = import_status.or_else(|| Some(format!("Imported {}", path.display())));
             out.samples_changed = true;

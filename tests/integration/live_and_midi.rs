@@ -172,11 +172,11 @@ fn jam_hud_live_notes_chord_latch_and_quantized_note_capture() {
         })
         .expect("Jam capture while record_armed must auto-create and populate a Notes node");
     let ev = &captured_notes.events[0];
-    assert_eq!(ev.step, 0);
+    assert_eq!(ev.step_index(), 0);
     assert!(
-        (ev.gate - 2.0).abs() < 0.25,
+        (ev.gate_steps() - 2.0).abs() < 0.25,
         "expected ~2.0 step gate, got {}",
-        ev.gate
+        ev.gate_steps()
     );
 }
 

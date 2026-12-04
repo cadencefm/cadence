@@ -5,8 +5,8 @@ use super::control::{resolve_signal_wire_payload, resolve_target_norm, ControlEv
 use crate::graph::{InPort, Node, NodeBody, NodeId, OutPort, ParamTarget, ProjectGraph, WireId};
 use crate::mixer::{Channel, ChannelKind};
 use crate::rack::{
-    cable_amount_range, cable_default_amount, InPort as RackInPort, ModuleKind, ModuleKindTag,
-    NoiseModule, OutModule, PatchCable, RackModule, RackZone, VcaModule, VoiceSettings,
+    InPort as RackInPort, ModuleKind, ModuleKindTag, NoiseModule, OutModule, PatchCable,
+    RackModule, RackZone, VcaModule, VoiceSettings,
 };
 use anyhow::{ensure, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -235,14 +235,7 @@ fn collect_boundary_emitters(
     out
 }
 
-pub(crate) fn scale_wire_to_cable_amount(
-    target_kind: ModuleKindTag,
-    to_port: RackInPort,
-    wire_amount: f32,
-) -> f32 {
-    let (lo, hi) = cable_amount_range(target_kind, to_port);
-    (wire_amount * cable_default_amount(target_kind, to_port)).clamp(lo, hi)
-}
+pub(crate) use crate::rack::scale_wire_to_cable_amount;
 
 pub(super) fn filter_modular_members(
     graph: &ProjectGraph,

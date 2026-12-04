@@ -28,9 +28,9 @@ pub use audition::{
 };
 pub use bar_map::{step_seconds_at_bpm, BarMap, BarSpan};
 pub use compile::{
-    compile_execution_plan, compile_execution_plan_with_context, compile_execution_plan_with_live,
-    compile_graph_project, compile_graph_project_in, compile_graph_project_with_live,
-    CompileContext, ExecutionPlan,
+    collect_section_bound_nodes, compile_execution_plan, compile_execution_plan_with_context,
+    compile_execution_plan_with_live, compile_graph_project, compile_graph_project_in,
+    compile_graph_project_with_live, CompileContext, ExecutionPlan,
 };
 pub use compile_mixer::StreamOp;
 pub use compile_rigs::CompiledVoiceGroup;
@@ -40,10 +40,13 @@ pub use control::{
 };
 pub use events::{
     evaluate_event_wire_window, evaluate_events_window, event_node_period_steps,
-    filter_events_by_route, EvalEvent, EvalPitch, EventEvalEnv,
+    event_node_period_steps_in, filter_events_by_route, EvalEvent, EvalPitch, EventEvalEnv,
 };
 pub use patch::{patch_execution_plan_param, PlanPatchOutcome};
-pub use walk::{walk_score, walk_score_with_live, ScoreTimeline, SectionSpan};
+pub use walk::{
+    walk_score, walk_score_with_live, PartRole, ScoreTimeline, SectionPartSummary, SectionSpan,
+    MAX_SCORE_SPANS,
+};
 
 /// 64-bit golden-ratio Weyl sequence constant (`floor(2^64 / phi)`).
 pub const GOLDEN_RATIO_64: u64 = 0x9e37_79b9_7f4a_7c15;

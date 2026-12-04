@@ -95,24 +95,17 @@ fn cross_port_pitch_and_trig_resonator_renders_pitch_shifts_without_false_retrig
         .insert_node(
             "Prog",
             NodeBody::Notes(NotesSpec {
-                length_steps: 32,
-                step_div: 4,
+                length_bars: 2,
                 events: vec![
-                    NoteSpan {
-                        gate: 5.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Midi(48))
-                    },
-                    NoteSpan {
-                        gate: 11.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(5, PitchSpec::Midi(55))
-                    },
-                    NoteSpan {
-                        gate: 16.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(16, PitchSpec::Midi(72))
-                    },
+                    NoteSpan::at_step(0, PitchSpec::Midi(48))
+                        .with_gate_steps(5.0)
+                        .with_velocity(0.9),
+                    NoteSpan::at_step(5, PitchSpec::Midi(55))
+                        .with_gate_steps(11.0)
+                        .with_velocity(0.9),
+                    NoteSpan::at_step(16, PitchSpec::Midi(72))
+                        .with_gate_steps(16.0)
+                        .with_velocity(0.9),
                 ],
             }),
         )
@@ -357,13 +350,10 @@ fn macro_inverse_fanout_and_live_runtime_hotswap_drive_opposite_audio_changes() 
         .insert_node(
             "Notes",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan {
-                    gate: 14.0,
-                    velocity: 0.9,
-                    ..NoteSpan::new(0, PitchSpec::Midi(55))
-                }],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(55))
+                    .with_gate_steps(14.0)
+                    .with_velocity(0.9)],
             }),
         )
         .expect("notes");
@@ -497,13 +487,12 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
         .insert_node(
             "Verse Low",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: (0..4)
-                    .map(|i| NoteSpan {
-                        gate: 3.0,
-                        velocity: 0.85,
-                        ..NoteSpan::new(i * 4, PitchSpec::Midi(48 + (i as u8) * 2))
+                    .map(|i| {
+                        NoteSpan::at_step(i * 4, PitchSpec::Midi(48 + (i as u8) * 2))
+                            .with_gate_steps(3.0)
+                            .with_velocity(0.85)
                     })
                     .collect(),
             }),
@@ -514,13 +503,12 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
         .insert_node(
             "Volta High",
             NodeBody::Notes(NotesSpec {
-                length_steps: 12,
-                step_div: 4,
+                length_bars: 1,
                 events: (0..3)
-                    .map(|i| NoteSpan {
-                        gate: 3.0,
-                        velocity: 0.90,
-                        ..NoteSpan::new(i * 4, PitchSpec::Midi(72 + (i as u8) * 2))
+                    .map(|i| {
+                        NoteSpan::at_step(i * 4, PitchSpec::Midi(72 + (i as u8) * 2))
+                            .with_gate_steps(3.0)
+                            .with_velocity(0.90)
                     })
                     .collect(),
             }),
@@ -543,6 +531,7 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
                 swing: None,
                 base_section: Some(verse),
                 deltas: Vec::new(),
+                ..SectionSpec::default()
             }),
         )
         .expect("volta1");
@@ -566,6 +555,7 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
                     inherited: low_pat,
                     replacement: high_pat,
                 }],
+                ..SectionSpec::default()
             }),
         )
         .expect("volta2");

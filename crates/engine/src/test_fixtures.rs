@@ -101,27 +101,23 @@ fn wire_amt(p: &mut Project, from: (NodeId, OutPort), to: (NodeId, InPort), amou
 }
 
 fn deg_span(step: u16, gate: f32, degree: i8, octave: i8, vel: f32) -> NoteSpan {
-    NoteSpan {
-        gate,
-        velocity: vel,
-        ..NoteSpan::new(
-            step,
-            PitchSpec::Degree {
-                degree,
-                accidental: 0,
-                octave,
-                chord: ChordVoicing::Single,
-            },
-        )
-    }
+    NoteSpan::at_step(
+        step,
+        PitchSpec::Degree {
+            degree,
+            accidental: 0,
+            octave,
+            chord: ChordVoicing::Single,
+        },
+    )
+    .with_gate_steps(gate)
+    .with_velocity(vel)
 }
 
 fn midi_span(step: u16, gate: f32, midi: u8, vel: f32) -> NoteSpan {
-    NoteSpan {
-        gate,
-        velocity: vel,
-        ..NoteSpan::new(step, PitchSpec::Midi(midi))
-    }
+    NoteSpan::at_step(step, PitchSpec::Midi(midi))
+        .with_gate_steps(gate)
+        .with_velocity(vel)
 }
 
 fn attach_clocked_air_filter(score: &mut ScoreWindow) {
@@ -902,8 +898,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         &mut p,
         "KitPat",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: kit_spans,
         }),
     );
@@ -933,8 +928,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         &mut p,
         "BassPat",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: vec![
                 bass_n0,
                 deg_span(2, 1.5, 3, 0, 0.78),
@@ -971,19 +965,14 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         &mut p,
         "AirPat",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: vec![
-                NoteSpan {
-                    gate: 3.5,
-                    velocity: 0.85,
-                    ..NoteSpan::new(0, air_chord_pitch)
-                },
-                NoteSpan {
-                    gate: 3.5,
-                    velocity: 0.85,
-                    ..NoteSpan::new(8, air_chord_pitch)
-                },
+                NoteSpan::at_step(0, air_chord_pitch)
+                    .with_gate_steps(3.5)
+                    .with_velocity(0.85),
+                NoteSpan::at_step(8, air_chord_pitch)
+                    .with_gate_steps(3.5)
+                    .with_velocity(0.85),
             ],
         }),
     );
@@ -993,8 +982,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         &mut p,
         "SamplerPat",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: vec![deg_span(0, 3.0, 1, 1, 0.85), deg_span(8, 2.5, 3, 1, 0.8)],
         }),
     );
@@ -1004,8 +992,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         &mut p,
         "MutedPat",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: vec![
                 deg_span(0, 1.0, 1, 1, 0.9),
                 deg_span(4, 1.0, 3, 1, 0.85),

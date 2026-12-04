@@ -220,6 +220,7 @@ fn section_delta_inheritance_resolves_overrides_swaps_pins_and_rejects_cycles() 
                     SectionDelta::activate(lead),
                     SectionDelta::pin(macro_val, 0.85),
                 ],
+                ..SectionSpec::default()
             }),
         )
         .unwrap();
@@ -378,11 +379,10 @@ fn remove_node_protects_master_and_atomically_prunes_all_references() {
         .insert_node(
             "Pattern",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![NoteSpan {
                     locks: vec![(cutoff_target, 0.8)],
-                    ..NoteSpan::new(0, PitchSpec::degree(1))
+                    ..NoteSpan::at_step(0, PitchSpec::degree(1))
                 }],
             }),
         )

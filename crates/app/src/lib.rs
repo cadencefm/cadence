@@ -195,7 +195,7 @@ impl App {
             host_io,
             status: None,
         };
-        app.hydrate_project_samples();
+        app.hydrate_loaded_samples();
         app
     }
 
@@ -221,6 +221,16 @@ impl App {
     #[inline]
     pub fn dirty(&self) -> bool {
         self.doc.dirty()
+    }
+
+    #[inline]
+    pub fn can_undo(&self) -> bool {
+        self.doc.can_undo()
+    }
+
+    #[inline]
+    pub fn undo_depth(&self) -> usize {
+        self.doc.undo_depth()
     }
 
     #[inline]
@@ -426,6 +436,7 @@ impl App {
         let start = project.start_section;
         let rev = self.doc.replace_clean(project, path, mark_clean)?;
         self.reset_transient_for_new_project(start);
+        self.hydrate_loaded_samples();
         Ok(rev)
     }
 
@@ -597,7 +608,6 @@ impl App {
         let title = take.header.title.clone();
         let event_count = take.events.len();
         self.replace_project_clean((*final_state.project).clone(), None, false)?;
-        self.hydrate_project_samples();
         if let Some(sec) = final_state.active_section {
             if self.doc.project().graph.node(sec).is_some() {
                 self.nav.commit_node(sec, self.doc.project());
@@ -1009,7 +1019,9 @@ impl App {
         bail!("Sample not found: {path_or_label}")
     }
 
-    pub(crate) fn hydrate_project_samples(&mut self) {
+    /// Non-destructively hydrate PCM sample buffers for all `Sampler` nodes in the active project
+    /// without applying sample defaults, pushing Undo entries, or marking the document dirty.
+    pub fn hydrate_loaded_samples(&mut self) {
         let sampler_paths: Vec<(NodeId, String)> = self
             .doc
             .project()
@@ -1021,11 +1033,13 @@ impl App {
                 _ => None,
             })
             .collect();
+        let mut loaded = BTreeMap::new();
         for (nid, path) in sampler_paths {
             if let Ok(sample) = self.load_sample_via_host(&path) {
-                self.doc.install_sample_non_undoable(nid, sample);
+                loaded.insert(nid, sample);
             }
         }
+        self.doc.hydrate_loaded_samples(loaded);
     }
 
     pub(crate) fn reset_transient_for_new_project(&mut self, start_section: NodeId) {

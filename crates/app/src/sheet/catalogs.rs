@@ -7,19 +7,8 @@ use crate::commands::{self, CommandCategory};
 use crate::host_io::HostIo;
 use cadence_core::config::UserConfig;
 use cadence_core::graph::{NodeId, Project};
+use cadence_core::store::is_native_project_path;
 use std::path::Path;
-
-fn is_native_project_path(path: &Path) -> bool {
-    path.is_dir()
-        || path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("cadence")
-                    || ext.eq_ignore_ascii_case("json")
-                    || ext.eq_ignore_ascii_case(cadence_core::bundle::BUNDLE_EXTENSION)
-            })
-}
 
 /// Build `g -> s` / `e -> b` Sample & Sub-Graph Preset Browser Sheet (List-Focused).
 pub fn build_browser_sheet(

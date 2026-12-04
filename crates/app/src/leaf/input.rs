@@ -107,7 +107,7 @@ fn handle_piano_roll(
     node_id: NodeId,
 ) -> LeafKeyOutcome {
     let len = match project.graph.node(node_id).map(|n| &n.body) {
-        Some(NodeBody::Notes(ns)) => ns.length_steps.max(1),
+        Some(NodeBody::Notes(ns)) => ns.total_steps(project.meta.time_signature).max(1),
         Some(NodeBody::Euclidean(eu)) => u16::from(eu.steps.max(1)),
         _ => 16,
     };
@@ -154,7 +154,7 @@ fn handle_piano_roll(
             if ns
                 .events
                 .iter()
-                .any(|ev| ev.step == leaf.cursor_step && ev.pitch == pitch)
+                .any(|ev| ev.step_index() == leaf.cursor_step && ev.primary_pitch() == pitch)
             {
                 LeafKeyOutcome::DispatchAction(Action::DeleteNote {
                     node: node_id,
@@ -164,7 +164,7 @@ fn handle_piano_roll(
             } else {
                 LeafKeyOutcome::DispatchAction(Action::SetNote {
                     node: node_id,
-                    note: NoteSpan::new(leaf.cursor_step, pitch),
+                    note: NoteSpan::at_step(leaf.cursor_step, pitch),
                 })
             }
         }
@@ -181,10 +181,15 @@ fn handle_piano_roll(
                     .events
                     .iter()
                     .find(|ev| {
-                        ev.step == leaf.cursor_step && ev.pitch == PitchSpec::Midi(leaf.cursor_midi)
+                        ev.step_index() == leaf.cursor_step
+                            && ev.primary_pitch() == PitchSpec::Midi(leaf.cursor_midi)
                     })
-                    .or_else(|| ns.events.iter().find(|ev| ev.step == leaf.cursor_step))
-                    .map_or(PitchSpec::Midi(leaf.cursor_midi), |ev| ev.pitch);
+                    .or_else(|| {
+                        ns.events
+                            .iter()
+                            .find(|ev| ev.step_index() == leaf.cursor_step)
+                    })
+                    .map_or(PitchSpec::Midi(leaf.cursor_midi), NoteSpan::primary_pitch);
                 LeafKeyOutcome::OpenNoteSculpt {
                     node: node_id,
                     step: leaf.cursor_step,

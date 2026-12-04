@@ -393,7 +393,7 @@ fn format_node_summary(
                 None => format!("▸ {op_expr}"),
             }
         }
-        NodeBody::Notes(ns) => format!("Notes · {} hits · {}st", ns.events.len(), ns.length_steps),
+        NodeBody::Notes(ns) => format!("Notes · {} hits · {}b", ns.events.len(), ns.length_bars),
         NodeBody::Euclidean(eu) => {
             format!("Euclid · {}/{} · rot {}", eu.pulses, eu.steps, eu.rotate)
         }

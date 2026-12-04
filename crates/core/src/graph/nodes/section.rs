@@ -1,9 +1,10 @@
 //! Score structure (`SectionSpec`), `Δ` section inheritance (`SectionDelta`, `ResolvedSection`),
 //! and musical key/scale specification (`ScaleSpec`).
 
-use super::{lin, param_table, NodeSpec};
+use super::{lin, param_table, semi, NodeSpec};
 use crate::graph::ids::{NodeId, ParamId, ParamTarget};
 use crate::graph::params::ParamSpec;
+use crate::graph::project::ProjectGraph;
 use crate::music::{named_scale, pitch_midi, scale_label, scale_name, TimeSignature, NAMED_SCALES};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_BARS: u16 = 2_048;
 pub const MAX_SECTION_INHERITANCE_DEPTH: usize = 8;
+pub const SECTION_CAPO_MIN: i8 = -12;
+pub const SECTION_CAPO_MAX: i8 = 12;
+pub const SECTION_PHASE_MIN: i16 = -64;
+pub const SECTION_PHASE_MAX: i16 = 64;
+pub const SECTION_TRANSPOSE_MIN: i8 = -24;
+pub const SECTION_TRANSPOSE_MAX: i8 = 24;
 
 /// Serializable musical root pitch and ascending semitone scale intervals composing [`crate::music`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +119,14 @@ pub enum SectionDelta {
         node: NodeId,
         muted: bool,
     },
+    PhaseOffset {
+        node: NodeId,
+        steps: i16,
+    },
+    Transpose {
+        node: NodeId,
+        semitones: i8,
+    },
 }
 
 impl SectionDelta {
@@ -142,9 +157,20 @@ impl SectionDelta {
     pub const fn mute_override(node: NodeId, muted: bool) -> Self {
         Self::MuteOverride { node, muted }
     }
+
+    #[inline]
+    pub const fn phase_offset(node: NodeId, steps: i16) -> Self {
+        Self::PhaseOffset { node, steps }
+    }
+
+    #[inline]
+    pub const fn transpose(node: NodeId, semitones: i8) -> Self {
+        Self::Transpose { node, semitones }
+    }
 }
 
-/// Score section definition with local conductor overrides and `Δ` inheritance.
+/// Score section definition with local conductor overrides, nonlinear roadmap markers,
+/// inherit-aware capo, and `Δ` orchestration deltas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SectionSpec {
@@ -157,6 +183,14 @@ pub struct SectionSpec {
     pub scale: Option<ScaleSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swing: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capo: Option<i8>,
+    #[serde(default)]
+    pub is_segno: bool,
+    #[serde(default)]
+    pub is_coda: bool,
+    #[serde(default)]
+    pub is_fine: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_section: Option<NodeId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -171,14 +205,19 @@ impl Default for SectionSpec {
             time_signature: None,
             scale: None,
             swing: None,
+            capo: None,
+            is_segno: false,
+            is_coda: false,
+            is_fine: false,
             base_section: None,
             deltas: Vec::new(),
         }
     }
 }
 
-/// Effective conductor state, active root generators, harmony source, pinned parameter
-/// overrides, and per-node mute overrides resolved across a section's `base_section` `Δ` chain.
+/// Effective conductor state, roadmap markers, active root generators, harmony source,
+/// pinned parameter overrides, per-node mute overrides, phase offsets, and transposes
+/// resolved across a section's `base_section` `Δ` chain by [`crate::graph::resolve_section_orchestration`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedSection {
     pub section_id: NodeId,
@@ -187,19 +226,47 @@ pub struct ResolvedSection {
     pub time_signature: TimeSignature,
     pub scale: ScaleSpec,
     pub swing: f32,
+    pub capo: i8,
+    pub is_segno: bool,
+    pub is_coda: bool,
+    pub is_fine: bool,
     pub active_nodes: BTreeSet<NodeId>,
     pub harmony_source: Option<NodeId>,
     pub pins: BTreeMap<ParamTarget, f32>,
     pub mute_overrides: BTreeMap<NodeId, bool>,
+    pub phase_offsets: BTreeMap<NodeId, i16>,
+    pub transposes: BTreeMap<NodeId, i8>,
+}
+
+impl ResolvedSection {
+    /// Sounding active node set after applying section-level muting and per-node `MuteOverride`s.
+    pub fn effective_active_nodes(&self, graph: &ProjectGraph) -> BTreeSet<NodeId> {
+        let sec_muted = self
+            .mute_overrides
+            .get(&self.section_id)
+            .copied()
+            .unwrap_or_else(|| graph.node(self.section_id).is_some_and(|n| n.muted));
+        if sec_muted {
+            return BTreeSet::new();
+        }
+        let mut active = self.active_nodes.clone();
+        for (&nid, &muted) in &self.mute_overrides {
+            if muted {
+                active.remove(&nid);
+            }
+        }
+        active
+    }
 }
 
 impl SectionSpec {
     pub const PARAM_BARS: ParamId = ParamId(0);
     pub const PARAM_BPM: ParamId = ParamId(1);
     pub const PARAM_SWING: ParamId = ParamId(2);
+    pub const PARAM_CAPO: ParamId = ParamId(3);
 
-    /// Read a `Section` parameter normalized in `[0.0, 1.0]`, resolving inherited `bpm` / `swing`
-    /// from `resolved` whenever the local optional override is `None`.
+    /// Read a `Section` parameter normalized in `[0.0, 1.0]`, resolving inherited `bpm`, `swing`,
+    /// and `capo` from `resolved` whenever the local optional override is `None`.
     pub fn read_resolved_param_norm(&self, id: ParamId, resolved: &ResolvedSection) -> Option<f32> {
         let spec = SECTION_SPECS
             .get(usize::from(id.0))
@@ -208,17 +275,19 @@ impl SectionSpec {
             0 => f32::from(self.bars),
             1 => self.bpm.unwrap_or(resolved.bpm) as f32,
             2 => self.swing.unwrap_or(resolved.swing),
+            3 => f32::from(self.capo.unwrap_or(resolved.capo)),
             _ => return None,
         };
         Some(spec.normalize(native))
     }
 
-    /// Clear an optional local conductor override (`BPM` or `Swing`) back to `None` (`inherit`).
+    /// Clear an optional local conductor override (`BPM`, `Swing`, or `Capo`) back to `None` (`inherit`).
     /// Returns `true` when an override was present and cleared.
     pub fn clear_param_override(&mut self, id: ParamId) -> bool {
         match id.0 {
             1 => self.bpm.take().is_some(),
             2 => self.swing.take().is_some(),
+            3 => self.capo.take().is_some(),
             _ => false,
         }
     }
@@ -243,6 +312,14 @@ param_table!(
             Continuous
         ),
         (2, S, "Swing", lin(0.0, 0.5, 0.01, ""), 0.0, Continuous),
+        (
+            3,
+            C,
+            "Capo",
+            semi(SECTION_CAPO_MIN as i16, SECTION_CAPO_MAX as i16),
+            0.5,
+            Structural
+        ),
     ]
 );
 
@@ -260,6 +337,7 @@ impl NodeSpec for SectionSpec {
             0 => Some(f32::from(self.bars)),
             1 => Some(self.bpm.unwrap_or(120.0) as f32),
             2 => Some(self.swing.unwrap_or(0.0)),
+            3 => Some(f32::from(self.capo.unwrap_or(0))),
             _ => None,
         }
     }
@@ -269,6 +347,13 @@ impl NodeSpec for SectionSpec {
             0 => self.bars = v.round().clamp(1.0, MAX_BARS as f32) as u16,
             1 => self.bpm = Some(f64::from(v)),
             2 => self.swing = Some(v),
+            3 => {
+                self.capo = Some(
+                    v.round()
+                        .clamp(f32::from(SECTION_CAPO_MIN), f32::from(SECTION_CAPO_MAX))
+                        as i8,
+                )
+            }
             _ => return false,
         }
         true
@@ -297,12 +382,36 @@ impl NodeSpec for SectionSpec {
                 "Section swing must be within 0.0..=0.5"
             );
         }
+        if let Some(capo) = self.capo {
+            ensure!(
+                (SECTION_CAPO_MIN..=SECTION_CAPO_MAX).contains(&capo),
+                "Section capo must be within {SECTION_CAPO_MIN}..={SECTION_CAPO_MAX}, got {capo}"
+            );
+        }
         for delta in &self.deltas {
-            if let SectionDelta::Pin { norm, .. } = delta {
-                ensure!(
-                    norm.is_finite() && (0.0..=1.0).contains(norm),
-                    "Section Pin norm must be within 0.0..=1.0"
-                );
+            match *delta {
+                SectionDelta::Pin { norm, .. } => {
+                    ensure!(
+                        norm.is_finite() && (0.0..=1.0).contains(&norm),
+                        "Section Pin norm must be within 0.0..=1.0"
+                    );
+                }
+                SectionDelta::PhaseOffset { steps, .. } => {
+                    ensure!(
+                        (SECTION_PHASE_MIN..=SECTION_PHASE_MAX).contains(&steps),
+                        "Section PhaseOffset steps must be within {SECTION_PHASE_MIN}..={SECTION_PHASE_MAX}, got {steps}"
+                    );
+                }
+                SectionDelta::Transpose { semitones, .. } => {
+                    ensure!(
+                        (SECTION_TRANSPOSE_MIN..=SECTION_TRANSPOSE_MAX).contains(&semitones),
+                        "Section Transpose semitones must be within {SECTION_TRANSPOSE_MIN}..={SECTION_TRANSPOSE_MAX}, got {semitones}"
+                    );
+                }
+                SectionDelta::Activate { .. }
+                | SectionDelta::Suppress { .. }
+                | SectionDelta::Swap { .. }
+                | SectionDelta::MuteOverride { .. } => {}
             }
         }
         Ok(())

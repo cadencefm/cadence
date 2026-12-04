@@ -1,5 +1,5 @@
 //! Persisted user preferences (`config.json`), loaded on startup and edited live
-//! via Cadence's Settings Sheet (`g,` or `:settings`).
+//! via Cadence's Settings Sheet (`g,`).
 
 use crate::graph::{Project, ScaleSpec};
 use crate::midi_map::{MidiMapping, MidiPadMode};

@@ -661,6 +661,9 @@ impl Engine {
             TransportIntent::Play { playing } => {
                 if playing {
                     self.shared.clear_overload_latch();
+                } else {
+                    self.voice_pool.release_all_sequencer();
+                    self.scheduler.clear_pending();
                 }
                 self.shared.ctrl.playing.store(playing, Ordering::Release);
             }
@@ -679,6 +682,10 @@ impl Engine {
         {
             self.mixer.clear_meters(None);
             self.clear_rack_activity_peaks();
+            self.publish_mixer_meters();
+        }
+        if self.shared.ctrl.clear_clips.swap(false, Ordering::AcqRel) {
+            self.mixer.clear_clips(None);
             self.publish_mixer_meters();
         }
         self.commit_pending();

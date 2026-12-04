@@ -273,19 +273,14 @@ fn split_choke_silences_open_hat_when_closed_hat_fires() {
         .insert_node(
             "Hat Pat",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan {
-                        gate: 1.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Midi(46))
-                    },
-                    NoteSpan {
-                        gate: 1.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(4, PitchSpec::Midi(42))
-                    },
+                    NoteSpan::at_step(0, PitchSpec::Midi(46))
+                        .with_gate_steps(1.0)
+                        .with_velocity(0.9),
+                    NoteSpan::at_step(4, PitchSpec::Midi(42))
+                        .with_gate_steps(1.0)
+                        .with_velocity(0.9),
                 ],
             }),
         )
@@ -423,13 +418,10 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
         .insert_node(
             "Pitch Hold",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan {
-                    gate: 16.0,
-                    velocity: 0.9,
-                    ..NoteSpan::new(0, PitchSpec::Midi(48))
-                }],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(48))
+                    .with_gate_steps(16.0)
+                    .with_velocity(0.9)],
             }),
         )
         .expect("prog");
@@ -437,11 +429,9 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
     // `Trig` fires `PortMask::TrigOnly` hits on `Env.TrigIn` at step 0 (unlocked warmup),
     // step 4 (locked to near-zero VCO level `norm = 0.02`), and step 8 (unlocked — must restore
     // and accept continuous Curve ModLane modulation!).
-    let mut locked_hit = NoteSpan {
-        gate: 2.0,
-        velocity: 0.95,
-        ..NoteSpan::new(4, PitchSpec::Trigger)
-    };
+    let mut locked_hit = NoteSpan::at_step(4, PitchSpec::Trigger)
+        .with_gate_steps(2.0)
+        .with_velocity(0.95);
     locked_hit.locks.push((
         cadence_core::graph::ParamTarget::node(vco, cadence_core::graph::ParamId(5)), // VCO Level
         0.02,
@@ -484,20 +474,15 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
         .insert_node(
             "Trig Stream",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan {
-                        gate: 2.0,
-                        velocity: 0.95,
-                        ..NoteSpan::new(0, PitchSpec::Trigger)
-                    },
+                    NoteSpan::at_step(0, PitchSpec::Trigger)
+                        .with_gate_steps(2.0)
+                        .with_velocity(0.95),
                     locked_hit,
-                    NoteSpan {
-                        gate: 2.0,
-                        velocity: 0.95,
-                        ..NoteSpan::new(8, PitchSpec::Trigger)
-                    },
+                    NoteSpan::at_step(8, PitchSpec::Trigger)
+                        .with_gate_steps(2.0)
+                        .with_velocity(0.95),
                 ],
             }),
         )

@@ -202,6 +202,11 @@ pub(super) fn transpose_pitch(
                 *t = scale.degree_to_midi(deg.saturating_add(amount), acc, 0);
             }
         }
+        (EvalPitch::Chord(items), mode) => {
+            for item in items {
+                transpose_pitch(item, amount, mode, scale);
+            }
+        }
     }
 }
 
@@ -249,15 +254,18 @@ pub(super) fn apply_follow_to_pitch(
     scale: &ScaleSpec,
 ) {
     if !voice_lead {
-        if let EvalPitch::Degree { degree, .. } = pitch {
-            *degree = degree.saturating_add(deg_shift);
-        }
+        pitch.apply_harmony_shift(deg_shift);
         return;
     }
 
-    let EvalPitch::Degree { .. } = pitch else {
-        return;
+    let has_degree = match pitch {
+        EvalPitch::Degree { .. } => true,
+        EvalPitch::Chord(items) => items.iter().any(|p| matches!(p, EvalPitch::Degree { .. })),
+        _ => false,
     };
+    if !has_degree {
+        return;
+    }
     let Some(orig_tones) = pitch.resolve_tones(scale, 0) else {
         return;
     };

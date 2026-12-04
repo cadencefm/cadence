@@ -712,8 +712,8 @@ pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueSca
                 NodeBody::Notes(ns) => ns
                     .events
                     .iter()
-                    .find(|ev| ev.step == step && ev.pitch == pitch)
-                    .or_else(|| ns.events.iter().find(|ev| ev.step == step))
+                    .find(|ev| ev.step_index() == step && ev.primary_pitch() == pitch)
+                    .or_else(|| ns.events.iter().find(|ev| ev.step_index() == step))
                     .and_then(|ev| {
                         ev.locks
                             .iter()

@@ -6,9 +6,8 @@
 //! (`cadence-take-journal`) with strict byte-cap and crash-recovery semantics.
 
 use crate::graph::{
-    NodeBody, NodeId, NoteSpan, ParamTarget, Project, MAX_RATCHET, MAX_STEPS_PER_PATTERN,
+    NodeBody, NodeId, NoteSpan, ParamTarget, Project, MAX_BARS_PER_PATTERN, MAX_PATTERN_TICKS,
 };
-use crate::music::{MAX_GATE_STEPS, MIN_GATE_STEPS};
 use crate::store;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -142,25 +141,7 @@ impl TakeChange {
             | Self::NodeMute { .. }
             | Self::NodeSolo { .. } => {}
             Self::RecordedNote { span, .. } => {
-                span.pitch.validate()?;
-                ensure!(
-                    span.step < MAX_STEPS_PER_PATTERN
-                        && (-45..=45).contains(&span.micro)
-                        && span.gate.is_finite()
-                        && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&span.gate)
-                        && span.velocity.is_finite()
-                        && (0.0..=1.0).contains(&span.velocity)
-                        && span.probability.is_finite()
-                        && (0.0..=1.0).contains(&span.probability)
-                        && (1..=MAX_RATCHET).contains(&span.ratchet)
-                        && span.locks.len() <= 32
-                        && span
-                            .locks
-                            .iter()
-                            .all(|&(_, x)| x.is_finite() && (0.0..=1.0).contains(&x)),
-                    "RecordedNote span at step {} out of bounds",
-                    span.step
-                );
+                span.validate(MAX_PATTERN_TICKS)?;
             }
             Self::ReplaceProject { project } => project.validate()?,
         }
@@ -289,6 +270,7 @@ impl TakeState {
                     .locks
                     .retain(|&(t, _)| param_target_valid(&self.project, t, true));
                 let proj = Arc::make_mut(&mut self.project);
+                let bar_ticks = proj.meta.time_signature.ticks_per_bar().max(1);
                 let target = proj
                     .graph
                     .node_mut(*node)
@@ -296,8 +278,11 @@ impl TakeState {
                 let NodeBody::Notes(notes) = &mut target.body else {
                     bail!("Take RecordedNote target {node} is not a Notes node");
                 };
-                if clean_span.step >= notes.length_steps {
-                    notes.length_steps = (clean_span.step + 1).min(MAX_STEPS_PER_PATTERN);
+                if clean_span.start_tick >= notes.total_ticks(proj.meta.time_signature) {
+                    let needed_bars = ((clean_span.start_tick / bar_ticks) + 1)
+                        .min(u32::from(MAX_BARS_PER_PATTERN))
+                        as u16;
+                    notes.length_bars = notes.length_bars.max(needed_bars);
                 }
                 notes.events.push(clean_span);
                 target.body.validate()?;
@@ -1096,7 +1081,7 @@ mod tests {
             "jam note",
             TakeChange::RecordedNote {
                 node: notes,
-                span: NoteSpan::new(4, PitchSpec::Midi(60)),
+                span: NoteSpan::at_step(4, PitchSpec::Midi(60)),
             },
         );
         journal.advance_to(32);
@@ -1205,15 +1190,15 @@ mod tests {
         let (project, sec_b, notes, mac, _, _) = sample_graph_project();
         let header = TakeHeader::new(&project, 0);
 
-        // 1. Out-of-bounds `gate = 0.0` or `ratchet = 0` or `locks.len() > 32` is rejected on load/validate!
-        let mut zero_gate = NoteSpan::new(0, PitchSpec::Midi(60));
-        zero_gate.gate = 0.0;
+        // 1. Out-of-bounds `dur_tick = 0` or `ratchet = 0` or `locks.len() > 32` is rejected on load/validate!
+        let mut zero_dur = NoteSpan::at_step(0, PitchSpec::Midi(60));
+        zero_dur.dur_tick = 0;
         let bad_ev = TakeEvent {
             at: 0,
-            label: "bad-gate".into(),
+            label: "bad-dur".into(),
             change: TakeChange::RecordedNote {
                 node: notes,
-                span: zero_gate,
+                span: zero_dur,
             },
         };
         assert!(bad_ev.change.validate().is_err());
@@ -1224,7 +1209,7 @@ mod tests {
         encode_jsonl_line(&mut raw_jsonl, &TakeEnd { end: 16 }).unwrap();
         assert!(Take::from_jsonl_bytes(&raw_jsonl, false).is_err());
 
-        let mut zero_ratchet = NoteSpan::new(0, PitchSpec::Midi(60));
+        let mut zero_ratchet = NoteSpan::at_step(0, PitchSpec::Midi(60));
         zero_ratchet.ratchet = 0;
         assert!(TakeChange::RecordedNote {
             node: notes,
@@ -1233,7 +1218,7 @@ mod tests {
         .validate()
         .is_err());
 
-        let mut too_many_locks = NoteSpan::new(0, PitchSpec::Midi(60));
+        let mut too_many_locks = NoteSpan::at_step(0, PitchSpec::Midi(60));
         for i in 0..33u64 {
             too_many_locks.locks.push((
                 ParamTarget::node(NodeId::new(100 + i).unwrap(), ParamId::new(0)),
@@ -1255,7 +1240,7 @@ mod tests {
             ParamTarget::node(NodeId::new(9_999).unwrap(), ParamId::new(0)),
             0.5,
         );
-        let mut span = NoteSpan::new(4, PitchSpec::Midi(64));
+        let mut span = NoteSpan::at_step(4, PitchSpec::Midi(64));
         span.locks = vec![valid_mod_lock, structural_lock, stale_lock];
 
         let mut state = TakeState::from_header(&header);

@@ -354,6 +354,16 @@ pub(super) fn install_isolated_section(
                         .iter()
                         .map(|(&node, &muted)| SectionDelta::MuteOverride { node, muted }),
                 )
+                .chain(
+                    r.phase_offsets
+                        .iter()
+                        .map(|(&node, &steps)| SectionDelta::PhaseOffset { node, steps }),
+                )
+                .chain(
+                    r.transposes
+                        .iter()
+                        .map(|(&node, &semitones)| SectionDelta::Transpose { node, semitones }),
+                )
                 .collect()
         })
         .unwrap_or_default();
@@ -363,6 +373,10 @@ pub(super) fn install_isolated_section(
         time_signature: resolved.map(|r| r.time_signature),
         scale: resolved.map(|r| r.scale.clone()),
         swing: resolved.map(|r| r.swing),
+        capo: resolved.map(|r| r.capo),
+        is_segno: false,
+        is_coda: false,
+        is_fine: false,
         base_section: None,
         deltas,
     };

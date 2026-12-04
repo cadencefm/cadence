@@ -5,7 +5,8 @@ use crate::graph::{
     ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
     EuclidSpec, EventRoute, GroupScope, InPort, MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort,
     ParamId, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge, SectionDelta, SectionSpec,
-    SegmentShape, SplitSpec, TransformOp, TransposeMode, WireCurve, WirePayload,
+    SegmentShape, SplitSpec, TransformOp, TupletGroup, WireCurve, WirePayload, TICKS_PER_BEAT,
+    TICKS_PER_STEP,
 };
 use crate::mixer::{CompressorPatch, ReverbPatch};
 use crate::music::{EndRule, TimeSignature};
@@ -15,15 +16,28 @@ use crate::rack::{
 };
 use std::collections::BTreeSet;
 
+/// Half-note tick span in `960 PPQ` (`2 * TICKS_PER_BEAT = 1920`).
+const HALF_NOTE_TICKS: u32 = TICKS_PER_BEAT * 2;
+/// Quarter-note tick span in `960 PPQ` (`960`).
+const QUARTER_NOTE_TICKS: u32 = TICKS_PER_BEAT;
+/// Eighth-note tick span in `960 PPQ` (`480`).
+const EIGHTH_NOTE_TICKS: u32 = TICKS_PER_BEAT / 2;
+/// Quarter-note triplet step (`960 / 3 = 320` ticks, exact rational integer).
+const TRIPLET_EIGHTH_TICKS: u32 = TICKS_PER_BEAT / 3;
+/// Master headroom gain keeping all simultaneous layers cleanly unclipped (`<= 1.0`).
+const DEMO_MASTER_GAIN: f32 = 0.62;
+/// Section capo shift (+3 semitones) applied in the `Bridge Delta` section.
+const BRIDGE_CAPO_SEMITONES: i8 = 3;
+
 /// Build the canonical deterministic 100% synthetic open-graph project:
-/// - `NodeBody::Split` 1:1 drum kit with cross-choke (`choke_group = 1`) + per-zone FX (`Drive`)
-/// - `GroupScope::Poly` polyphonic modular synth (`Vco -> Filter -> Vca -> Synth Bus`) with
-///   `Env`/`Lfo`, `TransformOp::{Arp, Transpose}`, and per-hit `NoteSpan.locks`
-/// - Cross-port modal rig (`Noise -> Resonator` driven independently on `PitchCv` + `TrigIn`,
-///   feeding a `BusRole::Return` `Reverb`)
-/// - Multi-section `Score` graph with 5-dimension `Section Δ` inheritance
-///   (`Intro -> Groove (LoopBack) -> Bridge (VoltaPass + BPM/Key/pin/mute Δ) -> Outro`)
-/// - Project `Macro` fan-out (`Macro -> Filter.Cutoff` & `Reverb.Mix`) and
+/// - Decoupled shared musical material (`Chord Harmony`, `Seed Motif`, `Chorus Hook`,
+///   `Sub Rolling`, `Pocket Swing`, `Kit Groove`, `Euclid Hats`, `Motif Xform`, `Rise Curve`)
+///   wired across four synthetic rigs (`Drum Kit`, `Poly Synth`, `Sub Bass`, `Modal Resonator`)
+/// - Exact rational `960 PPQ` polyphonic chords, triplets (`320t`), ties, ratchets, and `locks`
+/// - Nonlinear 6-section roadmap unrolling to 9 spans:
+///   `Intro -> Verse (Segno) -> Turnaround (Volta 1 / LoopBack) -> Chorus (Volta 2 / To Coda)
+///   -> Bridge Delta (Capo +3st / 3/4 / D.S.) -> Coda (Fine)`
+/// - Project `Macro` fan-out (`Tone Macro -> Poly Filter.Cutoff & Hall Reverb.Mix`) and
 ///   `BusRole::{Group, Return, Master}` console routing with kick-to-synth sidechain ducking.
 pub fn canonical_open_graph_project() -> Project {
     let mut project = Project::new("Canonical Open-Graph Studio");
@@ -39,7 +53,7 @@ pub fn canonical_open_graph_project() -> Project {
         .master_bus_id()
         .expect("new project contains Master bus");
     if let Some(NodeBody::Bus(mb)) = project.graph.node_mut(master).map(|n| &mut n.body) {
-        mb.gain = 0.72;
+        mb.gain = DEMO_MASTER_GAIN;
     }
     if let Some(sec_node) = project.graph.node_mut(intro) {
         sec_node.name = "Intro".into();
@@ -51,13 +65,13 @@ pub fn canonical_open_graph_project() -> Project {
     let g = &mut project.graph;
 
     // -------------------------------------------------------------------------
-    // 1. Console Buses (`Group`, `Return`, `Master`)
+    // 1. Console Buses (`Group`, `Return`, `Master`) & Dynamics/Space
     // -------------------------------------------------------------------------
     let drums_bus = g
         .insert_node(
             "Drums Bus",
             NodeBody::Bus(BusSpec {
-                gain: 0.78,
+                gain: 0.72,
                 ..BusSpec::group()
             }),
         )
@@ -66,16 +80,25 @@ pub fn canonical_open_graph_project() -> Project {
         .insert_node(
             "Synth Bus",
             NodeBody::Bus(BusSpec {
-                gain: 0.62,
+                gain: 0.54,
                 ..BusSpec::group()
             }),
         )
         .expect("insert synth bus");
+    let bass_bus = g
+        .insert_node(
+            "Bass Bus",
+            NodeBody::Bus(BusSpec {
+                gain: 0.56,
+                ..BusSpec::group()
+            }),
+        )
+        .expect("insert bass bus");
     let modal_bus = g
         .insert_node(
             "Modal Bus",
             NodeBody::Bus(BusSpec {
-                gain: 0.58,
+                gain: 0.52,
                 ..BusSpec::group()
             }),
         )
@@ -84,7 +107,7 @@ pub fn canonical_open_graph_project() -> Project {
         .insert_node(
             "Hall Return",
             NodeBody::Bus(BusSpec {
-                gain: 0.48,
+                gain: 0.44,
                 ..BusSpec::aux_return()
             }),
         )
@@ -130,11 +153,28 @@ pub fn canonical_open_graph_project() -> Project {
     )
     .expect("comp -> master");
     g.connect_wire(
+        (bass_bus, OutPort::Out),
+        (master, InPort::AudioIn),
+        WirePayload::signal_default(),
+    )
+    .expect("bass -> master");
+    g.connect_wire(
         (modal_bus, OutPort::Out),
         (master, InPort::AudioIn),
         WirePayload::signal_default(),
     )
     .expect("modal -> master");
+    g.connect_wire(
+        (synth_bus, OutPort::Out),
+        (hall_return, InPort::AudioIn),
+        WirePayload::Signal {
+            mode: CombineMode::Add,
+            amount: 0.22,
+            range: None,
+            curve: WireCurve::Linear,
+        },
+    )
+    .expect("synth send -> return");
     g.connect_wire(
         (modal_bus, OutPort::Out),
         (hall_return, InPort::AudioIn),
@@ -160,78 +200,19 @@ pub fn canonical_open_graph_project() -> Project {
     .expect("reverb -> master");
 
     // -------------------------------------------------------------------------
-    // 2. `NodeBody::Split` 1:1 Drum Kit + Cross-Choke (Group 1) + Per-Zone FX
+    // 2. `Drum Kit` (`NodeBody::Split` + Cross-Choke Group 1 + Per-Zone Drive)
     // -------------------------------------------------------------------------
-    let kit_pat = g
-        .insert_node(
-            "Kit Pattern",
-            NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![
-                    NoteSpan {
-                        gate: 0.75,
-                        velocity: 0.95,
-                        ..NoteSpan::new(0, PitchSpec::Midi(36))
-                    },
-                    NoteSpan {
-                        gate: 0.5,
-                        velocity: 0.65,
-                        ..NoteSpan::new(2, PitchSpec::Midi(42))
-                    },
-                    NoteSpan {
-                        gate: 0.75,
-                        velocity: 0.90,
-                        ..NoteSpan::new(4, PitchSpec::Midi(38))
-                    },
-                    NoteSpan {
-                        gate: 1.5,
-                        velocity: 0.75,
-                        ..NoteSpan::new(6, PitchSpec::Midi(46))
-                    },
-                    NoteSpan {
-                        gate: 0.75,
-                        velocity: 0.95,
-                        ..NoteSpan::new(8, PitchSpec::Midi(36))
-                    },
-                    NoteSpan {
-                        gate: 0.5,
-                        velocity: 0.70,
-                        ..NoteSpan::new(10, PitchSpec::Midi(42))
-                    },
-                    NoteSpan {
-                        gate: 0.75,
-                        velocity: 0.92,
-                        ..NoteSpan::new(12, PitchSpec::Midi(38))
-                    },
-                    NoteSpan {
-                        gate: 1.5,
-                        velocity: 0.72,
-                        ..NoteSpan::new(14, PitchSpec::Midi(46))
-                    },
-                ],
-            }),
-        )
-        .expect("insert kit pattern");
-
     let kit_split = g
         .insert_node("Kit Split", NodeBody::Split(SplitSpec::default()))
         .expect("insert kit split");
-    g.connect_wire(
-        (kit_pat, OutPort::Out),
-        (kit_split, InPort::Events),
-        WirePayload::events_default(),
-    )
-    .expect("kit pat -> split");
 
-    // Kick pad (C1 = 36) with dedicated per-zone Drive FX
     let kick_vco = g
         .insert_node(
             "Kick Body",
             NodeBody::Vco(VcoModule {
                 waveform: Waveform::Sine,
                 tune_semitones: -12.0,
-                level: 0.9,
+                level: 0.86,
                 ..VcoModule::default()
             }),
         )
@@ -300,13 +281,12 @@ pub fn canonical_open_graph_project() -> Project {
     )
     .expect("kick drive -> drums bus");
 
-    // Snare pad (D1 = 38)
     let sn_noise = g
         .insert_node(
             "Snare Noise",
             NodeBody::Noise(NoiseModule {
                 color: NoiseColor::White,
-                level: 0.75,
+                level: 0.72,
                 ..NoiseModule::default()
             }),
         )
@@ -368,13 +348,12 @@ pub fn canonical_open_graph_project() -> Project {
     )
     .expect("sn vca -> drums bus");
 
-    // Closed Hat (F#1 = 42, choke group 1) & Open Hat (A#1 = 46, choke group 1)
     let ch_noise = g
         .insert_node(
             "CH Noise",
             NodeBody::Noise(NoiseModule {
                 color: NoiseColor::White,
-                level: 0.5,
+                level: 0.48,
                 ..NoiseModule::default()
             }),
         )
@@ -441,7 +420,7 @@ pub fn canonical_open_graph_project() -> Project {
             "OH Noise",
             NodeBody::Noise(NoiseModule {
                 color: NoiseColor::White,
-                level: 0.45,
+                level: 0.42,
                 ..NoiseModule::default()
             }),
         )
@@ -462,7 +441,7 @@ pub fn canonical_open_graph_project() -> Project {
             "OH Env",
             NodeBody::Env(EnvModule {
                 attack_ms: 2.0,
-                decay_ms: 320.0,
+                decay_ms: 300.0,
                 sustain: 0.0,
                 release_ms: 60.0,
                 ..EnvModule::default()
@@ -514,14 +493,14 @@ pub fn canonical_open_graph_project() -> Project {
     .expect("wrap visual drum kit group");
 
     // -------------------------------------------------------------------------
-    // 3. `GroupScope::Poly` Polyphonic Modular Synth + `Env`/`Lfo` + `TransformOp`
+    // 3. `Poly Synth` (`GroupScope::Poly`) & `Sub Bass` (`GroupScope::Poly` Legato)
     // -------------------------------------------------------------------------
     let synth_vco = g
         .insert_node(
             "Poly VCO",
             NodeBody::Vco(VcoModule {
                 waveform: Waveform::Saw,
-                level: 0.65,
+                level: 0.60,
                 ..VcoModule::default()
             }),
         )
@@ -624,122 +603,89 @@ pub fn canonical_open_graph_project() -> Project {
     )
     .expect("wrap poly synth group");
 
-    let chord_pat = g
+    let sub_vco = g
         .insert_node(
-            "Chord Pattern",
-            NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![
-                    NoteSpan {
-                        gate: 3.5,
-                        velocity: 0.80,
-                        locks: vec![(ParamTarget::node(synth_flt, ParamId(1)), 0.72)],
-                        ..NoteSpan::new(
-                            0,
-                            PitchSpec::Degree {
-                                degree: 1,
-                                accidental: 0,
-                                octave: 0,
-                                chord: ChordVoicing::Triad,
-                            },
-                        )
-                    },
-                    NoteSpan {
-                        gate: 3.5,
-                        velocity: 0.78,
-                        locks: vec![(ParamTarget::node(synth_flt, ParamId(1)), 0.55)],
-                        ..NoteSpan::new(
-                            8,
-                            PitchSpec::Degree {
-                                degree: 6,
-                                accidental: 0,
-                                octave: -1,
-                                chord: ChordVoicing::Triad,
-                            },
-                        )
-                    },
-                ],
+            "Sub VCO",
+            NodeBody::Vco(VcoModule {
+                waveform: Waveform::Triangle,
+                tune_semitones: -12.0,
+                level: 0.72,
+                ..VcoModule::default()
             }),
         )
-        .expect("chord pat");
-    let arp_tx = g
+        .expect("sub vco");
+    let sub_flt = g
         .insert_node(
-            "Chord Arp",
-            NodeBody::Transform(TransformOp::Arp {
-                mode: ArpMode::UpDown,
-                rate_div: 2,
-                octaves: 1,
-                gate: 0.75,
+            "Sub Filter",
+            NodeBody::Filter(FilterModule {
+                mode: FilterMode::LowPass,
+                cutoff_hz: 540.0,
+                resonance: 0.18,
+                ..FilterModule::default()
             }),
         )
-        .expect("arp tx");
-    let tr_tx = g
+        .expect("sub flt");
+    let sub_env = g
         .insert_node(
-            "Octave Shift",
-            NodeBody::Transform(TransformOp::Transpose {
-                amount: 0,
-                mode: TransposeMode::Semitones,
+            "Sub Env",
+            NodeBody::Env(EnvModule {
+                attack_ms: 4.0,
+                decay_ms: 180.0,
+                sustain: 0.60,
+                release_ms: 110.0,
+                ..EnvModule::default()
             }),
         )
-        .expect("transpose tx");
+        .expect("sub env");
+    let sub_vca = g
+        .insert_node("Sub VCA", NodeBody::Vca(VcaModule::default()))
+        .expect("sub vca");
+
     g.connect_wire(
-        (chord_pat, OutPort::Out),
-        (arp_tx, InPort::MainIn),
-        WirePayload::events_default(),
+        (sub_vco, OutPort::Out),
+        (sub_flt, InPort::AudioIn),
+        WirePayload::signal_default(),
     )
-    .expect("chords -> arp");
+    .expect("sub vco -> flt");
     g.connect_wire(
-        (arp_tx, OutPort::Out),
-        (tr_tx, InPort::MainIn),
-        WirePayload::events_default(),
+        (sub_flt, OutPort::Out),
+        (sub_vca, InPort::AudioIn),
+        WirePayload::signal_default(),
     )
-    .expect("arp -> transpose");
+    .expect("sub flt -> vca");
     g.connect_wire(
-        (tr_tx, OutPort::Out),
-        (synth_vco, InPort::Events),
-        WirePayload::events_default(),
+        (sub_env, OutPort::Out),
+        (sub_vca, InPort::Cv),
+        WirePayload::signal_default(),
     )
-    .expect("transpose -> poly synth");
+    .expect("sub env -> vca");
+    g.connect_wire(
+        (sub_vca, OutPort::Out),
+        (bass_bus, InPort::AudioIn),
+        WirePayload::signal_default(),
+    )
+    .expect("sub vca -> bass bus");
+
+    g.create_group(
+        "Sub Bass",
+        GroupScope::Poly {
+            voices: 2,
+            legato: true,
+            glide_ms: 35.0,
+        },
+        BTreeSet::from([sub_vco, sub_flt, sub_env, sub_vca]),
+    )
+    .expect("wrap sub bass group");
 
     // -------------------------------------------------------------------------
     // 4. Cross-Port Modal Rig (`Noise -> Resonator` with separate `PitchCv` + `TrigIn`)
     // -------------------------------------------------------------------------
-    let modal_pitch = g
-        .insert_node(
-            "Modal Pitch",
-            NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![
-                    NoteSpan::new(0, PitchSpec::degree(1)),
-                    NoteSpan::new(4, PitchSpec::degree(3)),
-                    NoteSpan::new(8, PitchSpec::degree(5)),
-                    NoteSpan::new(12, PitchSpec::degree(4)),
-                ],
-            }),
-        )
-        .expect("modal pitch");
-    let modal_euclid = g
-        .insert_node(
-            "Modal Euclid",
-            NodeBody::Euclidean(EuclidSpec {
-                pulses: 5,
-                steps: 16,
-                rotate: 1,
-                pitch: PitchSpec::Trigger,
-                velocity: 0.80,
-                accent: 0.25,
-                gate: 0.5,
-            }),
-        )
-        .expect("modal euclid");
     let modal_exciter = g
         .insert_node(
             "Modal Exciter",
             NodeBody::Noise(NoiseModule {
                 color: NoiseColor::Pink,
-                level: 0.55,
+                level: 0.52,
                 ..NoiseModule::default()
             }),
         )
@@ -756,18 +702,6 @@ pub fn canonical_open_graph_project() -> Project {
         )
         .expect("modal resonator");
     g.connect_wire(
-        (modal_pitch, OutPort::Out),
-        (modal_res, InPort::PitchCv),
-        WirePayload::signal_default(),
-    )
-    .expect("modal pitch -> res PitchCv");
-    g.connect_wire(
-        (modal_euclid, OutPort::Out),
-        (modal_res, InPort::TrigIn),
-        WirePayload::signal_default(),
-    )
-    .expect("modal euclid -> res TrigIn");
-    g.connect_wire(
         (modal_exciter, OutPort::Out),
         (modal_res, InPort::AudioIn),
         WirePayload::signal_default(),
@@ -781,7 +715,328 @@ pub fn canonical_open_graph_project() -> Project {
     .expect("res -> modal bus");
 
     // -------------------------------------------------------------------------
-    // 5. Project `Macro` Fan-Out + Automation `Curve`
+    // 5. Decoupled Shared Musical Material (`960 PPQ` polyphonic, tuplets, ties)
+    //    `Chord Harmony`, `Seed Motif`, `Chorus Hook`, `Sub Rolling`,
+    //    `Pocket Swing`, `Kit Groove`, `Euclid Hats`, `Motif Xform`, `Rise Curve`
+    // -------------------------------------------------------------------------
+    let mut chord_ev_1 = NoteSpan::chord(
+        0,
+        HALF_NOTE_TICKS - TICKS_PER_STEP,
+        vec![
+            PitchSpec::Degree {
+                degree: 1,
+                accidental: 0,
+                octave: 0,
+                chord: ChordVoicing::Single,
+            },
+            PitchSpec::Degree {
+                degree: 3,
+                accidental: 0,
+                octave: 0,
+                chord: ChordVoicing::Single,
+            },
+            PitchSpec::Degree {
+                degree: 5,
+                accidental: 0,
+                octave: 0,
+                chord: ChordVoicing::Single,
+            },
+        ],
+    )
+    .with_velocity(0.78);
+    chord_ev_1.locks = vec![(ParamTarget::node(synth_flt, ParamId(1)), 0.72)];
+
+    let mut chord_ev_2 = NoteSpan::new(
+        HALF_NOTE_TICKS,
+        QUARTER_NOTE_TICKS,
+        PitchSpec::Degree {
+            degree: 6,
+            accidental: 0,
+            octave: -1,
+            chord: ChordVoicing::Triad,
+        },
+    )
+    .with_velocity(0.74)
+    .with_tie(true);
+    chord_ev_2.locks = vec![(ParamTarget::node(synth_flt, ParamId(1)), 0.56)];
+
+    let chord_ev_2_tie = NoteSpan::new(
+        HALF_NOTE_TICKS + QUARTER_NOTE_TICKS,
+        QUARTER_NOTE_TICKS - TICKS_PER_STEP,
+        PitchSpec::Degree {
+            degree: 6,
+            accidental: 0,
+            octave: -1,
+            chord: ChordVoicing::Triad,
+        },
+    )
+    .with_velocity(0.74);
+
+    let chord_harmony = g
+        .insert_node(
+            "Chord Harmony",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![chord_ev_1, chord_ev_2, chord_ev_2_tie],
+            }),
+        )
+        .expect("chord harmony");
+
+    // Exact rational quarter-note triplet (`320t` spacing = `960 / 3`) melodic seed motif
+    let seed_motif = g
+        .insert_node(
+            "Seed Motif",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::new(0, TRIPLET_EIGHTH_TICKS, PitchSpec::degree(1))
+                        .with_velocity(0.76)
+                        .with_tuplet(TupletGroup::triplet(0)),
+                    NoteSpan::new(
+                        TRIPLET_EIGHTH_TICKS,
+                        TRIPLET_EIGHTH_TICKS,
+                        PitchSpec::degree(3),
+                    )
+                    .with_velocity(0.70)
+                    .with_tuplet(TupletGroup::triplet(1)),
+                    NoteSpan::new(
+                        TRIPLET_EIGHTH_TICKS * 2,
+                        TRIPLET_EIGHTH_TICKS,
+                        PitchSpec::degree(5),
+                    )
+                    .with_velocity(0.74)
+                    .with_tuplet(TupletGroup::triplet(2)),
+                    NoteSpan::new(HALF_NOTE_TICKS, EIGHTH_NOTE_TICKS, PitchSpec::degree(4))
+                        .with_velocity(0.78),
+                    NoteSpan::new(
+                        HALF_NOTE_TICKS + QUARTER_NOTE_TICKS,
+                        TICKS_PER_STEP + TICKS_PER_STEP / 2,
+                        PitchSpec::degree(2),
+                    )
+                    .with_velocity(0.72),
+                ],
+            }),
+        )
+        .expect("seed motif");
+
+    let mut hook_ornament = NoteSpan::new(
+        HALF_NOTE_TICKS + QUARTER_NOTE_TICKS,
+        EIGHTH_NOTE_TICKS,
+        PitchSpec::degree(7),
+    )
+    .with_velocity(0.84);
+    hook_ornament.ratchet = 2;
+    hook_ornament.slide = true;
+
+    let chorus_hook = g
+        .insert_node(
+            "Chorus Hook",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::new(
+                        0,
+                        EIGHTH_NOTE_TICKS + TICKS_PER_STEP / 2,
+                        PitchSpec::degree(5),
+                    )
+                    .with_velocity(0.86),
+                    NoteSpan::new(
+                        QUARTER_NOTE_TICKS,
+                        TICKS_PER_STEP + TICKS_PER_STEP / 2,
+                        PitchSpec::degree(6),
+                    )
+                    .with_velocity(0.80),
+                    NoteSpan::new(
+                        HALF_NOTE_TICKS,
+                        EIGHTH_NOTE_TICKS + TICKS_PER_STEP,
+                        PitchSpec::degree(8),
+                    )
+                    .with_velocity(0.88),
+                    hook_ornament,
+                ],
+            }),
+        )
+        .expect("chorus hook");
+
+    let motif_xform = g
+        .insert_node(
+            "Motif Xform",
+            NodeBody::Transform(TransformOp::Arp {
+                mode: ArpMode::UpDown,
+                rate_div: 2,
+                octaves: 1,
+                gate: 0.75,
+            }),
+        )
+        .expect("motif xform");
+
+    let mut sub_slide = NoteSpan::new(
+        HALF_NOTE_TICKS + EIGHTH_NOTE_TICKS,
+        EIGHTH_NOTE_TICKS,
+        PitchSpec::Degree {
+            degree: 5,
+            accidental: 0,
+            octave: -1,
+            chord: ChordVoicing::Single,
+        },
+    )
+    .with_velocity(0.84);
+    sub_slide.slide = true;
+
+    let sub_rolling = g
+        .insert_node(
+            "Sub Rolling",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::new(
+                        0,
+                        EIGHTH_NOTE_TICKS + TICKS_PER_STEP,
+                        PitchSpec::Degree {
+                            degree: 1,
+                            accidental: 0,
+                            octave: -1,
+                            chord: ChordVoicing::Single,
+                        },
+                    )
+                    .with_velocity(0.88),
+                    NoteSpan::new(
+                        QUARTER_NOTE_TICKS + EIGHTH_NOTE_TICKS,
+                        TICKS_PER_STEP + TICKS_PER_STEP / 2,
+                        PitchSpec::Degree {
+                            degree: 1,
+                            accidental: 0,
+                            octave: -1,
+                            chord: ChordVoicing::Single,
+                        },
+                    )
+                    .with_velocity(0.78),
+                    NoteSpan::new(
+                        HALF_NOTE_TICKS,
+                        EIGHTH_NOTE_TICKS,
+                        PitchSpec::Degree {
+                            degree: 6,
+                            accidental: 0,
+                            octave: -2,
+                            chord: ChordVoicing::Single,
+                        },
+                    )
+                    .with_velocity(0.86),
+                    sub_slide,
+                ],
+            }),
+        )
+        .expect("sub rolling");
+
+    let kit_groove = g
+        .insert_node(
+            "Kit Groove",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::at_step(0, PitchSpec::Midi(36))
+                        .with_gate_steps(0.75)
+                        .with_velocity(0.95),
+                    NoteSpan::at_step(4, PitchSpec::Midi(38))
+                        .with_gate_steps(0.75)
+                        .with_velocity(0.90),
+                    NoteSpan::at_step(6, PitchSpec::Midi(46))
+                        .with_gate_steps(1.5)
+                        .with_velocity(0.72),
+                    NoteSpan::at_step(8, PitchSpec::Midi(36))
+                        .with_gate_steps(0.75)
+                        .with_velocity(0.95),
+                    NoteSpan::at_step(12, PitchSpec::Midi(38))
+                        .with_gate_steps(0.75)
+                        .with_velocity(0.92),
+                    NoteSpan::at_step(14, PitchSpec::Midi(46))
+                        .with_gate_steps(1.5)
+                        .with_velocity(0.70),
+                ],
+            }),
+        )
+        .expect("kit groove");
+
+    let pocket_swing = g
+        .insert_node(
+            "Pocket Swing",
+            NodeBody::Transform(TransformOp::Swing { amount: 0.14 }),
+        )
+        .expect("pocket swing");
+
+    let euclid_hats = g
+        .insert_node(
+            "Euclid Hats",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 7,
+                steps: 16,
+                rotate: 1,
+                pitch: PitchSpec::Midi(42),
+                velocity: 0.68,
+                accent: 0.24,
+                gate: 0.5,
+            }),
+        )
+        .expect("euclid hats");
+
+    // Wire decoupled musical material across instruments
+    g.connect_wire(
+        (chord_harmony, OutPort::Out),
+        (synth_vco, InPort::Events),
+        WirePayload::events_default(),
+    )
+    .expect("chord harmony -> poly synth");
+    g.connect_wire(
+        (seed_motif, OutPort::Out),
+        (motif_xform, InPort::MainIn),
+        WirePayload::events_default(),
+    )
+    .expect("seed motif -> motif xform");
+    g.connect_wire(
+        (chorus_hook, OutPort::Out),
+        (motif_xform, InPort::MainIn),
+        WirePayload::events_default(),
+    )
+    .expect("chorus hook -> motif xform");
+    g.connect_wire(
+        (motif_xform, OutPort::Out),
+        (modal_res, InPort::PitchCv),
+        WirePayload::signal_default(),
+    )
+    .expect("motif xform -> modal PitchCv");
+    g.connect_wire(
+        (sub_rolling, OutPort::Out),
+        (sub_vco, InPort::Events),
+        WirePayload::events_default(),
+    )
+    .expect("sub rolling -> sub bass");
+    g.connect_wire(
+        (kit_groove, OutPort::Out),
+        (pocket_swing, InPort::MainIn),
+        WirePayload::events_default(),
+    )
+    .expect("kit groove -> pocket swing");
+    g.connect_wire(
+        (pocket_swing, OutPort::Out),
+        (kit_split, InPort::Events),
+        WirePayload::events_default(),
+    )
+    .expect("pocket swing -> kit split");
+    g.connect_wire(
+        (euclid_hats, OutPort::Out),
+        (kit_split, InPort::Events),
+        WirePayload::events_default(),
+    )
+    .expect("euclid hats -> kit split");
+    g.connect_wire(
+        (euclid_hats, OutPort::Out),
+        (modal_res, InPort::TrigIn),
+        WirePayload::signal_default(),
+    )
+    .expect("euclid hats -> modal TrigIn");
+
+    // -------------------------------------------------------------------------
+    // 6. Project `Macro` Fan-Out + Automation `Rise Curve`
     // -------------------------------------------------------------------------
     let tone_macro = g
         .insert_node(
@@ -792,7 +1047,7 @@ pub fn canonical_open_graph_project() -> Project {
             }),
         )
         .expect("tone macro");
-    let sweep_curve = g
+    let rise_curve = g
         .insert_node(
             "Rise Curve",
             NodeBody::Curve(CurveSpec {
@@ -813,9 +1068,10 @@ pub fn canonical_open_graph_project() -> Project {
                 ],
             }),
         )
-        .expect("sweep curve");
+        .expect("rise curve");
+
     g.connect_wire(
-        (sweep_curve, OutPort::Out),
+        (rise_curve, OutPort::Out),
         (tone_macro, InPort::Param(MacroSpec::PARAM_VALUE)),
         WirePayload::Signal {
             mode: CombineMode::Add,
@@ -824,13 +1080,13 @@ pub fn canonical_open_graph_project() -> Project {
             curve: WireCurve::Linear,
         },
     )
-    .expect("curve -> macro");
+    .expect("rise curve -> macro");
     g.connect_wire(
         (tone_macro, OutPort::Out),
         (synth_flt, InPort::Param(ParamId(1))),
         WirePayload::Signal {
             mode: CombineMode::Add,
-            amount: 0.28,
+            amount: 0.26,
             range: None,
             curve: WireCurve::SCurve,
         },
@@ -849,52 +1105,71 @@ pub fn canonical_open_graph_project() -> Project {
     .expect("macro -> reverb mix");
 
     // -------------------------------------------------------------------------
-    // 6. Multi-Section `Score` Graph with 5-Dimension `Section Δ` Inheritance
-    //    Intro -> Groove (LoopBack self-loop ×2) -> Bridge (VoltaPass 2 + Δ) -> Outro
+    // 7. Nonlinear Musical Roadmap (6 Sections -> 9 Unrolled Spans)
+    //    Intro -> Verse (Segno) -> Turnaround (Volta 1 / LoopBack)
+    //    -> Chorus (Volta 2 / To Coda) -> Bridge Delta (Capo +3st / 3/4 / D.S.)
+    //    -> Coda (Fine)
     // -------------------------------------------------------------------------
-    g.connect_wire(
-        (intro, OutPort::Activate),
-        (chord_pat, InPort::ScoreActivate),
-        WirePayload::Activate,
-    )
-    .expect("intro activates chords");
-    g.connect_wire(
-        (intro, OutPort::Activate),
-        (modal_pitch, InPort::ScoreActivate),
-        WirePayload::Activate,
-    )
-    .expect("intro activates modal pitch");
-    g.connect_wire(
-        (intro, OutPort::Activate),
-        (modal_euclid, InPort::ScoreActivate),
-        WirePayload::Activate,
-    )
-    .expect("intro activates modal euclid");
-    g.connect_wire(
-        (intro, OutPort::Activate),
-        (sweep_curve, InPort::ScoreActivate),
-        WirePayload::Activate,
-    )
-    .expect("intro activates sweep curve");
+    for target in [chord_harmony, seed_motif, motif_xform, rise_curve] {
+        g.connect_wire(
+            (intro, OutPort::Activate),
+            (target, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .expect("intro activates material");
+    }
 
-    let groove = g
+    let verse = g
         .insert_node(
-            "Groove",
+            "Verse",
             NodeBody::Section(SectionSpec {
                 bars: 1,
-                bpm: None,
-                time_signature: None,
-                scale: None,
-                swing: None,
+                is_segno: true,
                 base_section: Some(intro),
-                deltas: vec![SectionDelta::activate(kit_pat)],
+                deltas: vec![
+                    SectionDelta::activate(kit_groove),
+                    SectionDelta::activate(pocket_swing),
+                    SectionDelta::activate(sub_rolling),
+                    SectionDelta::activate(euclid_hats),
+                ],
+                ..SectionSpec::default()
             }),
         )
-        .expect("insert groove section");
+        .expect("insert verse section");
 
-    let bridge = g
+    let turnaround = g
         .insert_node(
-            "Bridge",
+            "Turnaround",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                base_section: Some(verse),
+                deltas: vec![
+                    SectionDelta::phase_offset(euclid_hats, 2),
+                    SectionDelta::pin(ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE), 0.72),
+                ],
+                ..SectionSpec::default()
+            }),
+        )
+        .expect("insert turnaround section");
+
+    let chorus = g
+        .insert_node(
+            "Chorus",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                base_section: Some(verse),
+                deltas: vec![
+                    SectionDelta::swap(seed_motif, chorus_hook),
+                    SectionDelta::pin(ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE), 0.80),
+                ],
+                ..SectionSpec::default()
+            }),
+        )
+        .expect("insert chorus section");
+
+    let bridge_delta = g
+        .insert_node(
+            "Bridge Delta",
             NodeBody::Section(SectionSpec {
                 bars: 1,
                 bpm: Some(128.0),
@@ -906,54 +1181,78 @@ pub fn canonical_open_graph_project() -> Project {
                     ScaleSpec::from_named(62, "dorian").unwrap_or_else(|| ScaleSpec::major(62)),
                 ),
                 swing: Some(0.14),
-                base_section: Some(groove),
+                capo: Some(BRIDGE_CAPO_SEMITONES),
+                base_section: Some(chorus),
                 deltas: vec![
-                    SectionDelta::pin(ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE), 0.85),
-                    SectionDelta::mute_override(modal_euclid, true),
+                    SectionDelta::pin(ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE), 0.88),
+                    SectionDelta::mute_override(euclid_hats, true),
+                    SectionDelta::phase_offset(sub_rolling, 2),
+                    SectionDelta::transpose(chorus_hook, 5),
                 ],
+                ..SectionSpec::default()
             }),
         )
-        .expect("insert bridge section");
+        .expect("insert bridge delta section");
 
-    let outro = g
+    let coda = g
         .insert_node(
-            "Outro",
+            "Coda",
             NodeBody::Section(SectionSpec {
                 bars: 1,
-                bpm: None,
-                time_signature: None,
-                scale: None,
-                swing: None,
+                is_coda: true,
+                is_fine: true,
                 base_section: Some(intro),
-                deltas: vec![SectionDelta::suppress(modal_euclid)],
+                deltas: vec![
+                    SectionDelta::activate(sub_rolling),
+                    SectionDelta::suppress(euclid_hats),
+                ],
+                ..SectionSpec::default()
             }),
         )
-        .expect("insert outro section");
+        .expect("insert coda section");
 
     g.connect_wire(
         (intro, OutPort::Out),
-        (groove, InPort::ScoreIn),
+        (verse, InPort::ScoreIn),
         WirePayload::Score(ScoreEdge::next()),
     )
-    .expect("intro -> groove");
+    .expect("intro -> verse");
     g.connect_wire(
-        (groove, OutPort::Out),
-        (groove, InPort::ScoreIn),
+        (verse, OutPort::Out),
+        (turnaround, InPort::ScoreIn),
+        WirePayload::Score(ScoreEdge::volta(1)),
+    )
+    .expect("verse -> turnaround (volta 1)");
+    g.connect_wire(
+        (turnaround, OutPort::Out),
+        (verse, InPort::ScoreIn),
         WirePayload::Score(ScoreEdge::loop_back(1)),
     )
-    .expect("groove self-loop");
+    .expect("turnaround -> verse (loop back 1)");
     g.connect_wire(
-        (groove, OutPort::Out),
-        (bridge, InPort::ScoreIn),
+        (verse, OutPort::Out),
+        (chorus, InPort::ScoreIn),
         WirePayload::Score(ScoreEdge::volta(2)),
     )
-    .expect("groove -> bridge on pass 2");
+    .expect("verse -> chorus (volta 2)");
     g.connect_wire(
-        (bridge, OutPort::Out),
-        (outro, InPort::ScoreIn),
+        (chorus, OutPort::Out),
+        (bridge_delta, InPort::ScoreIn),
         WirePayload::Score(ScoreEdge::next()),
     )
-    .expect("bridge -> outro");
+    .expect("chorus -> bridge delta");
+    g.connect_wire(
+        (bridge_delta, OutPort::Out),
+        (verse, InPort::ScoreIn),
+        WirePayload::Score(ScoreEdge::dal_segno()),
+    )
+    .expect("bridge delta -> verse (D.S.)");
+    g.connect_wire(
+        (chorus, OutPort::Out),
+        (coda, InPort::ScoreIn),
+        WirePayload::Score(ScoreEdge::to_coda()),
+    )
+    .expect("chorus -> coda (To Coda)");
 
     project
         .validate()

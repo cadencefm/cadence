@@ -106,7 +106,9 @@ pub(super) fn retain_refs(
             NodeBody::Section(sec) => sec.deltas.retain(|d| match *d {
                 SectionDelta::Activate { node: n }
                 | SectionDelta::Suppress { node: n }
-                | SectionDelta::MuteOverride { node: n, .. } => keep_node(n),
+                | SectionDelta::MuteOverride { node: n, .. }
+                | SectionDelta::PhaseOffset { node: n, .. }
+                | SectionDelta::Transpose { node: n, .. } => keep_node(n),
                 SectionDelta::Swap {
                     inherited,
                     replacement,

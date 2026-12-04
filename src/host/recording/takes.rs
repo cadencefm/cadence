@@ -271,8 +271,7 @@ fn classify_project_change(prev: &Project, next: &Project) -> (&'static str, Tak
             }
             if pn.name == nn.name && pn.muted == nn.muted && pn.solo == nn.solo {
                 if let (NodeBody::Notes(pns), NodeBody::Notes(nns)) = (&pn.body, &nn.body) {
-                    if pns.step_div == nns.step_div
-                        && nns.events.len() == pns.events.len() + 1
+                    if nns.events.len() == pns.events.len() + 1
                         && nns.events[..pns.events.len()] == pns.events[..]
                     {
                         let span: NoteSpan = nns.events[pns.events.len()].clone();
@@ -374,7 +373,7 @@ mod tests {
 
         app.apply(Action::SetNote {
             node: notes,
-            note: NoteSpan::new(4, PitchSpec::Midi(64)),
+            note: NoteSpan::at_step(4, PitchSpec::Midi(64)),
         })
         .unwrap();
         rec.observe(&mut app, 20);

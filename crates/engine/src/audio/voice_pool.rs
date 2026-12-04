@@ -346,6 +346,18 @@ impl VoicePool {
         self.held_notes.fill(HeldNotes::default());
     }
 
+    /// Release all active sequencer-originated voices naturally into their release envelopes
+    /// and downstream reverb/delay tails without disturbing held live-keyboard voices.
+    pub(super) fn release_all_sequencer(&mut self) {
+        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+            let voice = &mut self.voices[slot_u16 as usize];
+            if voice.active && voice.origin == VoiceOrigin::Sequencer {
+                voice.gate = 0;
+                voice.begin_release();
+            }
+        }
+    }
+
     /// Re-index active voices and prune held-note stacks after a live score update.
     pub(super) fn remap_tracks(&mut self, project: &ScoreWindow) {
         self.controls_dirty = true;

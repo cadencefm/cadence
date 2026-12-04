@@ -186,15 +186,9 @@ pub(super) fn resolve_jam_pitches(
 
 /// Build an upserted [`NoteSpan`] for live recording into a `Notes` node.
 pub fn build_captured_note_span(step: u16, micro: i8, pitch: PitchSpec, velocity: f32) -> NoteSpan {
-    NoteSpan {
-        step,
-        micro: micro.clamp(-45, 45),
-        gate: DEFAULT_GATE,
-        pitch,
-        velocity: velocity.clamp(0.0, 1.0),
-        probability: 1.0,
-        ratchet: 1,
-        slide: false,
-        locks: Vec::new(),
-    }
+    let mut span = NoteSpan::at_step(step, pitch)
+        .with_gate_steps(DEFAULT_GATE)
+        .with_velocity(velocity.clamp(0.0, 1.0));
+    span.set_micro_percent(micro.clamp(-45, 45), cadence_core::graph::MAX_PATTERN_TICKS);
+    span
 }

@@ -2,7 +2,7 @@
 //! and continuous gesture coalescing (`CoalesceKey`).
 
 use anyhow::{bail, Result};
-use cadence_core::graph::{NodeId, ParamTarget, Project};
+use cadence_core::graph::{NodeBody, NodeId, ParamTarget, Project};
 use cadence_core::sampler::SampleData;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -162,6 +162,34 @@ impl Document {
 
     pub fn install_sample_non_undoable(&mut self, node: NodeId, sample: Arc<SampleData>) {
         self.samples.insert(node, sample);
+    }
+
+    /// Non-destructively hydrate decoded sample buffers for existing `Sampler` nodes on
+    /// project open/load/recovery: populates `self.samples` directly without applying
+    /// sample defaults, pushing onto the Undo stack, or marking the document dirty.
+    /// Clamps only out-of-range frame offsets (`sample_start`, `sample_end`, `loop_start`,
+    /// `loop_end`, `slices`) against each loaded buffer's actual frame count.
+    pub fn hydrate_loaded_samples(&mut self, loaded: BTreeMap<NodeId, Arc<SampleData>>) {
+        let mut any_clamped = false;
+        for (&nid, sample) in &loaded {
+            if let Some(NodeBody::Sampler(sm)) = self.project.graph.node(nid).map(|n| &n.body) {
+                let mut check = sm.clone();
+                check.clamp_to_sample_frames(sample.frames);
+                if check != *sm {
+                    any_clamped = true;
+                    break;
+                }
+            }
+        }
+        if any_clamped {
+            let proj = Arc::make_mut(&mut self.project);
+            for (&nid, sample) in &loaded {
+                if let Some(NodeBody::Sampler(sm)) = proj.graph.node_mut(nid).map(|n| &mut n.body) {
+                    sm.clamp_to_sample_frames(sample.frames);
+                }
+            }
+        }
+        self.samples.extend(loaded);
     }
 
     fn alloc_token(&mut self) -> u64 {

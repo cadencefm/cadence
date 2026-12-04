@@ -536,8 +536,8 @@ fn execute_radial_effect(
                     NodeBody::Notes(ns) => ns
                         .events
                         .iter()
-                        .find(|ev| ev.step == step && ev.pitch == pitch)
-                        .or_else(|| ns.events.iter().find(|ev| ev.step == step))
+                        .find(|ev| ev.step_index() == step && ev.primary_pitch() == pitch)
+                        .or_else(|| ns.events.iter().find(|ev| ev.step_index() == step))
                         .map(|ev| ev.locks.iter().map(|&(t, _)| t).collect()),
                     _ => None,
                 })

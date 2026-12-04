@@ -40,29 +40,31 @@ pub(super) fn build_drawer(
             let (len, div) = match &node.body {
                 NodeBody::Notes(ns) => {
                     for ev in &ns.events {
-                        let midi_pitch = match ev.pitch {
-                            PitchSpec::Midi(m) => m,
-                            PitchSpec::Degree {
-                                degree,
-                                accidental,
-                                octave,
-                                ..
-                            } => scale.degree_to_midi(i16::from(degree), accidental, octave),
-                            PitchSpec::Trigger => 36,
-                        };
-                        notes.push(NoteCellView {
-                            step: ev.step,
-                            micro: ev.micro,
-                            midi_pitch,
-                            pitch: ev.pitch,
-                            gate: ev.gate,
-                            velocity: ev.velocity,
-                            probability: ev.probability,
-                            ratchet: ev.ratchet,
-                            slide: ev.slide,
-                        });
+                        for &p in &ev.notes {
+                            let midi_pitch = match p {
+                                PitchSpec::Midi(m) => m,
+                                PitchSpec::Degree {
+                                    degree,
+                                    accidental,
+                                    octave,
+                                    ..
+                                } => scale.degree_to_midi(i16::from(degree), accidental, octave),
+                                PitchSpec::Trigger => 36,
+                            };
+                            notes.push(NoteCellView {
+                                step: ev.step_index(),
+                                micro: ev.micro_percent(),
+                                midi_pitch,
+                                pitch: p,
+                                gate: ev.gate_steps(),
+                                velocity: ev.velocity,
+                                probability: ev.probability,
+                                ratchet: ev.ratchet,
+                                slide: ev.slide,
+                            });
+                        }
                     }
-                    (ns.length_steps, ns.step_div)
+                    (ns.total_steps(time_sig), 4)
                 }
                 NodeBody::Euclidean(eu) => {
                     let mut eff_body = NodeBody::Euclidean(*eu);
@@ -155,10 +157,14 @@ pub(super) fn build_drawer(
                     let gn = project.graph.node(gid)?;
                     let (len, active_steps) = match &gn.body {
                         NodeBody::Notes(ns) => {
-                            let mut st: Vec<u16> = ns.events.iter().map(|e| e.step).collect();
+                            let mut st: Vec<u16> = ns
+                                .events
+                                .iter()
+                                .map(cadence_core::graph::NoteSpan::step_index)
+                                .collect();
                             st.sort_unstable();
                             st.dedup();
-                            (ns.length_steps, st)
+                            (ns.total_steps(time_sig), st)
                         }
                         NodeBody::Euclidean(eu) => (
                             u16::from(eu.steps),

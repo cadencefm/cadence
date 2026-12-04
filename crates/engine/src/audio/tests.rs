@@ -5308,3 +5308,250 @@ fn slow_attack_audition_uses_attack_aware_gate_and_silence_zeroes_waveform_rings
     assert_eq!(residual_master, 0.0);
     assert_eq!(residual_track, 0.0);
 }
+
+#[test]
+fn transport_stop_decays_reverb_tails_honestly_to_silence_and_latches_clips_until_clear_clips() {
+    use cadence_core::graph::{
+        BusSpec, CombineMode, InPort, NodeBody, NoteSpan, NotesSpec, OutPort, PitchSpec, Project,
+        WireCurve, WirePayload,
+    };
+    use cadence_core::mixer::{ChannelRef, ReverbPatch};
+    use cadence_core::music::EndRule;
+    use cadence_core::rack::{EnvModule, VcaModule, VcoModule, Waveform};
+
+    let sr = 16_000_u32;
+    let mut project = Project::new("Honest Stop Metering");
+    project.meta.bpm = 120.0;
+    project.meta.end_rule = EndRule::Loop;
+    let sec = project.start_section;
+    let master = project.graph.master_bus_id().unwrap();
+    // Drive Master gain hot (`1.6`) so loud saw chord intentionally trips Master clip latch.
+    if let Some(NodeBody::Bus(mb)) = project.graph.node_mut(master).map(|n| &mut n.body) {
+        mb.gain = 1.6;
+    }
+
+    let synth_bus = project
+        .graph
+        .insert_node("Synth Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
+    let hall_ret = project
+        .graph
+        .insert_node("Hall Return", NodeBody::Bus(BusSpec::aux_return()))
+        .unwrap();
+    let hall_rvb = project
+        .graph
+        .insert_node(
+            "Hall Reverb",
+            NodeBody::Reverb(ReverbPatch {
+                mix: 1.0,
+                decay_seconds: 1.2,
+                ..ReverbPatch::default()
+            }),
+        )
+        .unwrap();
+
+    let vco = project
+        .graph
+        .insert_node(
+            "Hot VCO",
+            NodeBody::Vco(VcoModule {
+                waveform: Waveform::Saw,
+                level: 1.0,
+                ..VcoModule::default()
+            }),
+        )
+        .unwrap();
+    let env = project
+        .graph
+        .insert_node(
+            "Env",
+            NodeBody::Env(EnvModule {
+                attack_ms: 2.0,
+                decay_ms: 80.0,
+                sustain: 1.0,
+                release_ms: 60.0,
+                ..EnvModule::default()
+            }),
+        )
+        .unwrap();
+    let vca = project
+        .graph
+        .insert_node("VCA", NodeBody::Vca(VcaModule::default()))
+        .unwrap();
+    let pat = project
+        .graph
+        .insert_node(
+            "Long Note",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
+                    .with_gate_steps(16.0)
+                    .with_velocity(1.0)],
+            }),
+        )
+        .unwrap();
+
+    project
+        .graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (pat, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (pat, OutPort::Out),
+            (vco, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (vca, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (env, OutPort::Out),
+            (vca, InPort::Cv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (vca, OutPort::Out),
+            (synth_bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (synth_bus, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (synth_bus, OutPort::Out),
+            (hall_ret, InPort::AudioIn),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.75,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (hall_ret, OutPort::Out),
+            (hall_rvb, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (hall_rvb, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let plan = cadence_core::eval::compile_execution_plan(&project, sr).unwrap();
+    let return_ch = plan
+        .stream_ops
+        .iter()
+        .find_map(|op| match op {
+            cadence_core::eval::StreamOp::BusMix {
+                node_id, channel, ..
+            } if *node_id == hall_ret => Some(*channel),
+            _ => None,
+        })
+        .expect("Hall Return channel");
+
+    let shared = Shared::new_arc();
+    let mut engine = Engine::new(plan.score, Vec::new(), sr, Arc::clone(&shared));
+    let mut block = [[0.0_f32; 2]; 64];
+
+    // 1. Start playback and render ~0.20 s (50 * 64 = 3200 frames) to excite reverb & clip Master.
+    assert!(shared.push_transport(TransportIntent::Play { playing: true }));
+    engine.poll_controls();
+    for _ in 0..50 {
+        engine.render_block(&mut block);
+    }
+
+    let read_meter = |ch: ChannelRef| {
+        shared
+            .ctrl
+            .mixer_meters
+            .iter()
+            .filter_map(super::shared::SharedChannelMeter::read)
+            .find(|m| m.channel == ch)
+            .expect("channel meter")
+    };
+    let master_playing = read_meter(ChannelRef::Master);
+    let ret_playing = read_meter(return_ch);
+    assert!(
+        master_playing.clipped,
+        "Master must latch clipped when driven above 0 dBFS: {master_playing:?}"
+    );
+    assert!(
+        ret_playing.output_peak[0].max(ret_playing.output_peak[1]) > 0.02,
+        "Hall Return must have active reverb energy before Stop: {ret_playing:?}"
+    );
+
+    // 2. Stop transport (`Play { playing: false }`): sequencer voice releases naturally while
+    //    reverb tail continues metering truthfully right after Stop (zero fake snapping!).
+    assert!(shared.push_transport(TransportIntent::Play { playing: false }));
+    engine.poll_controls();
+    for _ in 0..25 {
+        engine.render_block(&mut block);
+    }
+    let ret_early_tail = read_meter(return_ch);
+    assert!(
+        ret_early_tail.output_peak[0].max(ret_early_tail.output_peak[1]) > 0.005,
+        "Reverb tail must remain honestly audible & metered immediately after Stop: {ret_early_tail:?}"
+    );
+
+    // 3. Keep running blocks while stopped (~6 seconds at 16 kHz = 1500 * 64 frames):
+    //    all ballistic meters and peak holds decay truthfully to exact 0.0 (-inf dBFS),
+    //    while `clipped` STAYS LATCHED until explicit `clear_clips`!
+    for _ in 0..1_500 {
+        engine.render_block(&mut block);
+    }
+    let master_decayed = read_meter(ChannelRef::Master);
+    let ret_decayed = read_meter(return_ch);
+    assert_eq!(
+        master_decayed.output_peak, [0.0, 0.0],
+        "Master ballistic meter must decay truthfully to 0.0 after reverb tail drains: {master_decayed:?}"
+    );
+    assert_eq!(
+        ret_decayed.output_peak, [0.0, 0.0],
+        "Return ballistic meter must decay truthfully to 0.0 after reverb tail drains: {ret_decayed:?}"
+    );
+    assert!(
+        master_decayed.clipped,
+        "Master clipped latch must remain true after Stop decay until clear_clips(): {master_decayed:?}"
+    );
+
+    // 4. Explicit `clear_clips` clears the latched clip & hot flags immediately!
+    shared.ctrl.clear_clips.store(true, Ordering::Release);
+    engine.poll_controls();
+    let master_cleared = read_meter(ChannelRef::Master);
+    assert!(
+        !master_cleared.clipped && !master_cleared.hot,
+        "clear_clips must clear latched clipped and hot flags: {master_cleared:?}"
+    );
+}

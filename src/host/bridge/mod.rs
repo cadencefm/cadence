@@ -567,6 +567,9 @@ impl EngineRuntimeState {
                         }
                         engine.stop_audition();
                     }
+                    HostCommand::ClearClips => {
+                        engine.clear_clips();
+                    }
                     HostCommand::SetCaptureArmed(false) => {
                         if let Err(err) = self.recorder.set_armed(false, app, engine) {
                             record_err(err);
@@ -1115,14 +1118,13 @@ mod tests {
 
         for idx in 0..12 {
             let notes_spec = NotesSpec {
-                length_steps: 16,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan::new(0, PitchSpec::Midi(48 + (idx as u8 % 12))),
-                    NoteSpan::new(4, PitchSpec::Midi(55 + (idx as u8 % 12))),
-                    NoteSpan::new(8, PitchSpec::Midi(60 + (idx as u8 % 12))),
-                    NoteSpan::new(12, PitchSpec::Midi(63 + (idx as u8 % 12))),
+                    NoteSpan::at_step(0, PitchSpec::Midi(48 + (idx as u8 % 12))),
+                    NoteSpan::at_step(4, PitchSpec::Midi(55 + (idx as u8 % 12))),
+                    NoteSpan::at_step(8, PitchSpec::Midi(60 + (idx as u8 % 12))),
+                    NoteSpan::at_step(12, PitchSpec::Midi(63 + (idx as u8 % 12))),
                 ],
-                ..NotesSpec::default()
             };
             let notes = proj
                 .graph

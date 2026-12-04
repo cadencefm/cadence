@@ -805,6 +805,10 @@ fn format_wire_summary(wire: &SmartWire, bundle_len: usize) -> Option<String> {
                     format!("Loop ×{repeats}")
                 }
             }
+            ScoreTransition::DalSegno => "D.S.".into(),
+            ScoreTransition::DaCapo => "D.C.".into(),
+            ScoreTransition::ToCoda => "To Coda".into(),
+            ScoreTransition::Fine => "Fine".into(),
         },
         WirePayload::Activate => "Activate".into(),
     };

@@ -93,6 +93,20 @@ pub fn is_file(path: &Path) -> bool {
     path.is_file()
 }
 
+/// True when `path` identifies a native Cadence project file or bundle directory
+/// (`.json`, `.cadence`, `.cadenceproj`, or a directory).
+pub fn is_native_project_path(path: &Path) -> bool {
+    path.is_dir()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("json")
+                    || ext.eq_ignore_ascii_case("cadence")
+                    || ext.eq_ignore_ascii_case(crate::bundle::BUNDLE_EXTENSION)
+            })
+}
+
 pub fn file_len(path: &Path) -> Result<u64> {
     Ok(fs::metadata(path)
         .with_context(|| format!("Reading metadata for {}", path.display()))?

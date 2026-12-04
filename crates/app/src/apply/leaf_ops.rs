@@ -253,7 +253,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
         Action::SetNote { node, note } => {
             let coalesce = CoalesceKey::Note {
                 node,
-                step: note.step,
+                step: note.step_index(),
             };
             app.doc.commit("Set Note", Some(coalesce), |p, _| {
                 let Some(NodeBody::Notes(ns)) = p.graph.node_mut(node).map(|n| &mut n.body) else {
@@ -262,12 +262,12 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 if let Some(existing) = ns
                     .events
                     .iter_mut()
-                    .find(|ev| ev.step == note.step && ev.pitch == note.pitch)
+                    .find(|ev| ev.start_tick == note.start_tick && ev.notes == note.notes)
                 {
                     *existing = note;
                 } else {
                     ns.events.push(note);
-                    ns.events.sort_by_key(|ev| ev.step);
+                    ns.events.sort_by_key(|ev| (ev.start_tick, ev.dur_tick));
                 }
                 Ok(())
             })?;
@@ -278,8 +278,9 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                     bail!("Node {node} is not a Notes generator");
                 };
                 let before = ns.events.len();
-                ns.events
-                    .retain(|ev| !(ev.step == step && pitch.is_none_or(|pt| ev.pitch == pt)));
+                ns.events.retain(|ev| {
+                    !(ev.step_index() == step && pitch.is_none_or(|pt| ev.primary_pitch() == pt))
+                });
                 ensure!(ns.events.len() != before, "No matching note at step {step}");
                 Ok(())
             })?;
@@ -298,9 +299,12 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 let ev = ns
                     .events
                     .iter_mut()
-                    .find(|ev| ev.step == step && old_pitch.is_none_or(|op| ev.pitch == op))
+                    .find(|ev| {
+                        ev.step_index() == step
+                            && old_pitch.is_none_or(|op| ev.primary_pitch() == op)
+                    })
                     .with_context(|| format!("No matching note at step {step}"))?;
-                ev.pitch = pitch;
+                ev.set_primary_pitch(pitch);
                 Ok(())
             })?;
         }
@@ -333,7 +337,10 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                     let ev = ns
                         .events
                         .iter_mut()
-                        .find(|ev| ev.step == step && pitch.is_none_or(|pt| ev.pitch == pt))
+                        .find(|ev| {
+                            ev.step_index() == step
+                                && pitch.is_none_or(|pt| ev.primary_pitch() == pt)
+                        })
                         .with_context(|| format!("No matching note at step {step}"))?;
                     ev.locks.retain(|&(t, _)| t != target);
                     if let Some(n) = norm {
@@ -511,6 +518,22 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                         });
                         if !remove {
                             sec.deltas.push(SectionDelta::MuteOverride { node, muted });
+                        }
+                    }
+                    SectionDelta::PhaseOffset { node, steps } => {
+                        sec.deltas.retain(|d| {
+                            !matches!(*d, SectionDelta::PhaseOffset { node: n, .. } if n == node)
+                        });
+                        if !remove && steps != 0 {
+                            sec.deltas.push(SectionDelta::PhaseOffset { node, steps });
+                        }
+                    }
+                    SectionDelta::Transpose { node, semitones } => {
+                        sec.deltas.retain(
+                            |d| !matches!(*d, SectionDelta::Transpose { node: n, .. } if n == node),
+                        );
+                        if !remove && semitones != 0 {
+                            sec.deltas.push(SectionDelta::Transpose { node, semitones });
                         }
                     }
                     other => {

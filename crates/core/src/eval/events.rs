@@ -1,19 +1,34 @@
-//! Polymorphic musical event stream evaluation (`Notes`, `Euclidean`, `PitchSpec::Degree`,
-//! `ChordVoicing`, `micro` sub-step offsets, `ratchet` subdivisions, `slide` legato, per-hit
-//! `locks`, and deterministic SplitMix64 seeding).
+//! Polymorphic musical event stream evaluation (`Notes` at exact rational `960 PPQ`,
+//! `Euclidean`, `PitchSpec::Degree`, polyphonic `NoteSpan.notes` chords, `ChordVoicing`,
+//! `tie_next` sustain merging, `ratchet` subdivisions, `slide` legato, per-hit `locks`,
+//! section `capo` / `PhaseOffset` / `Transpose`, and deterministic SplitMix64 seeding).
 
 use super::control::{resolve_node_param_denorm, sample_harmony_degrees, ControlEvalCtx};
 use super::det_hash;
 use super::transforms::{apply_swing_window, apply_transform_op, lcm_period};
 use crate::graph::{
-    ChordVoicing, EuclidSpec, EventRoute, InPort, NodeBody, NodeId, NotesSpec, ParamId,
+    ChordVoicing, EuclidSpec, EventRoute, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, ParamId,
     ParamTarget, PitchSpec, ProjectGraph, ScaleSpec, SmartWire, TransformOp, WirePayload,
+    MAX_CHORD_TONES, MAX_DUR_TICKS, MAX_RATCHET, MIN_DUR_TICKS,
 };
-use crate::music::{euclidean_hit, MAX_GATE_STEPS, MIN_GATE_STEPS};
+use crate::music::{
+    euclidean_hit, ticks_to_steps, ticks_to_steps_f32, TimeSignature, MAX_GATE_STEPS,
+    MIN_GATE_STEPS,
+};
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MAX_EVENT_DAG_DEPTH: usize = 32;
+pub(crate) const EVENT_WINDOW_EPS: f64 = 1e-9;
+const DEFAULT_PERIOD_STEPS: f64 = 16.0;
+const MIN_PERIOD_STEPS: f64 = 0.25;
+const MAX_PERIOD_STEPS: f64 = 8_192.0;
+const SWING_LOOKBACK_STEPS: f64 = 1.0;
+const SWING_LOOKAHEAD_STEPS: f64 = 0.1;
+const SWING_ACTIVE_EPS: f32 = 1e-6;
+const EUCLID_ACCENT_STRIDE: i64 = 4;
+const EUCLID_ROTATE_MIN: f32 = -64.0;
+const EUCLID_ROTATE_MAX: f32 = 64.0;
 
 /// Polymorphic pitch carried through the `Events` transform pipeline before final voice lowering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,10 +48,21 @@ pub enum EvalPitch {
     /// Explicit stacked MIDI voices produced when `Follow(voice_lead=true)` or `Fold`
     /// transforms individual chord tones independently.
     Voices(Vec<u8>),
+    /// Polyphonic chord composed of multiple polymorphic pitch elements (e.g. stacked `NoteSpan.notes`),
+    /// preserving scale-degree semantics across transforms until final tone resolution.
+    Chord(Vec<EvalPitch>),
 }
 
 impl EvalPitch {
+    #[inline]
     pub fn from_spec(spec: PitchSpec) -> Self {
+        Self::from_spec_with_capo(spec, 0)
+    }
+
+    /// Lower a single [`PitchSpec`] applying section `capo` strictly to scale-degree pitches
+    /// (preserving fixed MIDI note mappings such as drum pads).
+    #[inline]
+    pub fn from_spec_with_capo(spec: PitchSpec, capo: i8) -> Self {
         match spec {
             PitchSpec::Trigger => Self::Trigger,
             PitchSpec::Midi(m) => Self::Midi(i16::from(m)),
@@ -50,12 +76,73 @@ impl EvalPitch {
                 accidental,
                 octave,
                 chord,
-                semitone_offset: 0,
+                semitone_offset: i16::from(capo),
             },
         }
     }
 
-    /// Resolve pitched tones (`1..=8` MIDI notes) against `(scale, harmony_deg)`,
+    /// Lower a polyphonic slice of [`PitchSpec`]s (`NoteSpan.notes`) with section `capo`.
+    pub fn from_specs(specs: &[PitchSpec], capo: i8) -> Self {
+        match specs {
+            [] => Self::Trigger,
+            [single] => Self::from_spec_with_capo(*single, capo),
+            many => Self::Chord(
+                many.iter()
+                    .copied()
+                    .map(|s| Self::from_spec_with_capo(s, capo))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Shift scale-degree pitches by `harmony_shift` diatonic degrees (recursing into [`Self::Chord`]).
+    pub fn apply_harmony_shift(&mut self, harmony_shift: i16) {
+        if harmony_shift == 0 {
+            return;
+        }
+        match self {
+            Self::Degree { degree, .. } => {
+                *degree = degree.saturating_add(harmony_shift);
+            }
+            Self::Chord(items) => {
+                for item in items {
+                    item.apply_harmony_shift(harmony_shift);
+                }
+            }
+            Self::Trigger | Self::Midi(_) | Self::Voices(_) => {}
+        }
+    }
+
+    /// Chromatically transpose all pitched representations by `semitones` (used by `SectionDelta::Transpose`).
+    pub fn apply_semitone_transpose(&mut self, semitones: i8) {
+        if semitones == 0 {
+            return;
+        }
+        let delta = i16::from(semitones);
+        match self {
+            Self::Trigger => {}
+            Self::Midi(m) => {
+                *m = m.saturating_add(delta).clamp(0, 127);
+            }
+            Self::Degree {
+                semitone_offset, ..
+            } => {
+                *semitone_offset = semitone_offset.saturating_add(delta);
+            }
+            Self::Voices(tones) => {
+                for t in tones {
+                    *t = (i32::from(*t) + i32::from(delta)).clamp(0, 127) as u8;
+                }
+            }
+            Self::Chord(items) => {
+                for item in items {
+                    item.apply_semitone_transpose(semitones);
+                }
+            }
+        }
+    }
+
+    /// Resolve pitched tones (`1..=MAX_CHORD_TONES` MIDI notes) against `(scale, harmony_deg)`,
     /// returning `None` for unpitched [`Self::Trigger`] events.
     pub fn resolve_tones(&self, scale: &ScaleSpec, harmony_deg: i16) -> Option<Vec<u8>> {
         match self {
@@ -84,7 +171,27 @@ impl EvalPitch {
                 if tones.is_empty() {
                     None
                 } else {
-                    Some(tones.clone())
+                    Some(tones.iter().copied().take(MAX_CHORD_TONES).collect())
+                }
+            }
+            Self::Chord(items) => {
+                let mut tones = Vec::with_capacity(items.len().min(MAX_CHORD_TONES));
+                for item in items {
+                    if let Some(sub) = item.resolve_tones(scale, harmony_deg) {
+                        for m in sub {
+                            if !tones.contains(&m) {
+                                tones.push(m);
+                                if tones.len() >= MAX_CHORD_TONES {
+                                    return Some(tones);
+                                }
+                            }
+                        }
+                    }
+                }
+                if tones.is_empty() {
+                    None
+                } else {
+                    Some(tones)
                 }
             }
         }
@@ -117,10 +224,14 @@ pub struct EventEvalEnv<'a> {
     pub section_start_song_step: f64,
     /// Effective section tempo in BPM.
     pub bpm: f64,
+    /// Effective section time signature (used to derive dynamic `NotesSpec` bar tick lengths).
+    pub time_signature: TimeSignature,
     /// Effective section scale.
     pub scale: &'a ScaleSpec,
     /// Effective section conductor swing (`0.0..=0.5`).
     pub section_swing: f32,
+    /// Effective section capo transposition in semitones (`-12..=+12`, applied to `PitchSpec::Degree`).
+    pub capo: i8,
     /// Optional `Control` node wired to `Section.HarmonyIn`.
     pub harmony_source: Option<NodeId>,
     /// Active section parameter `Pin`s.
@@ -135,6 +246,10 @@ pub struct EventEvalEnv<'a> {
     pub solo_nodes: Option<&'a BTreeSet<NodeId>>,
     /// Section-scoped per-node mute overrides (`SectionDelta::MuteOverride`).
     pub mute_overrides: Option<&'a BTreeMap<NodeId, bool>>,
+    /// Section-scoped per-node phase offsets in steps (`SectionDelta::PhaseOffset`).
+    pub node_phase_offsets: Option<&'a BTreeMap<NodeId, i16>>,
+    /// Section-scoped per-node semitone transpositions (`SectionDelta::Transpose`).
+    pub node_transposes: Option<&'a BTreeMap<NodeId, i8>>,
     /// Optional node whose `muted` flag is ignored (used when auditioning a muted generator directly).
     pub unmute_node: Option<NodeId>,
     /// Internal traversal flag tracking whether an enclosing `Transform` was explicitly activated.
@@ -176,14 +291,24 @@ impl<'a> EventEvalEnv<'a> {
     }
 }
 
-/// Compute the deterministic loop period in 16th-note steps of any `Events` node.
+/// Compute the deterministic loop period in 16th-note steps of any `Events` node under `4/4` meter.
 pub fn event_node_period_steps(graph: &ProjectGraph, node_id: NodeId) -> Result<f64> {
-    event_node_period_depth(graph, node_id, 0)
+    event_node_period_steps_in(graph, node_id, TimeSignature::COMMON)
+}
+
+/// Compute the deterministic loop period in 16th-note steps of any `Events` node under `time_signature`.
+pub fn event_node_period_steps_in(
+    graph: &ProjectGraph,
+    node_id: NodeId,
+    time_signature: TimeSignature,
+) -> Result<f64> {
+    event_node_period_depth(graph, node_id, time_signature, 0)
 }
 
 pub(crate) fn event_node_period_depth(
     graph: &ProjectGraph,
     node_id: NodeId,
+    time_signature: TimeSignature,
     depth: usize,
 ) -> Result<f64> {
     ensure!(
@@ -195,41 +320,43 @@ pub(crate) fn event_node_period_depth(
         .with_context(|| format!("Events node {node_id} missing"))?;
     match &node.body {
         NodeBody::Notes(spec) => {
-            let step_scale = 4.0 / f64::from(spec.step_div.max(1));
-            Ok((f64::from(spec.length_steps.max(1)) * step_scale).max(0.25))
+            let ticks = spec.total_ticks(time_signature).max(MIN_DUR_TICKS);
+            Ok(ticks_to_steps(ticks).clamp(MIN_PERIOD_STEPS, MAX_PERIOD_STEPS))
         }
         NodeBody::Euclidean(spec) => Ok(f64::from(spec.steps.max(1))),
         NodeBody::Transform(op) => {
             let Some(main_id) = upstream_event_source(graph, node_id, InPort::MainIn) else {
-                return Ok(16.0);
+                return Ok(DEFAULT_PERIOD_STEPS);
             };
-            let main_p = event_node_period_depth(graph, main_id, depth + 1)?;
+            let main_p = event_node_period_depth(graph, main_id, time_signature, depth + 1)?;
             if node.muted {
                 return Ok(main_p);
             }
             match op {
                 TransformOp::TimeScale { num, den } => {
                     let rate = f64::from((*num).max(1)) / f64::from((*den).max(1));
-                    Ok((main_p / rate).clamp(0.25, 8_192.0))
+                    Ok((main_p / rate).clamp(MIN_PERIOD_STEPS, MAX_PERIOD_STEPS))
                 }
                 TransformOp::Concat => {
                     if let Some(side_id) = upstream_event_source(graph, node_id, InPort::SideIn) {
-                        let side_p = event_node_period_depth(graph, side_id, depth + 1)?;
-                        Ok((main_p + side_p).min(8_192.0))
+                        let side_p =
+                            event_node_period_depth(graph, side_id, time_signature, depth + 1)?;
+                        Ok((main_p + side_p).min(MAX_PERIOD_STEPS))
                     } else {
                         Ok(main_p)
                     }
                 }
                 TransformOp::Stack | TransformOp::Mask => {
                     if let Some(side_id) = upstream_event_source(graph, node_id, InPort::SideIn) {
-                        let side_p = event_node_period_depth(graph, side_id, depth + 1)?;
+                        let side_p =
+                            event_node_period_depth(graph, side_id, time_signature, depth + 1)?;
                         Ok(lcm_period(main_p, side_p))
                     } else {
                         Ok(main_p)
                     }
                 }
                 TransformOp::Every { period, .. } => {
-                    Ok((main_p * f64::from((*period).max(1))).min(8_192.0))
+                    Ok((main_p * f64::from((*period).max(1))).min(MAX_PERIOD_STEPS))
                 }
                 TransformOp::Transpose { .. }
                 | TransformOp::Fold { .. }
@@ -248,16 +375,16 @@ pub(crate) fn event_node_period_depth(
             let mut period: Option<f64> = None;
             for w in graph.wires().values() {
                 if !w.muted && w.to == (node_id, InPort::Events) {
-                    let p = event_node_period_depth(graph, w.from.0, depth + 1)?;
+                    let p = event_node_period_depth(graph, w.from.0, time_signature, depth + 1)?;
                     period = Some(match period {
                         Some(acc) => lcm_period(acc, p),
                         None => p,
                     });
                 }
             }
-            Ok(period.unwrap_or(16.0))
+            Ok(period.unwrap_or(DEFAULT_PERIOD_STEPS))
         }
-        _ => Ok(16.0),
+        _ => Ok(DEFAULT_PERIOD_STEPS),
     }
 }
 
@@ -283,8 +410,15 @@ pub fn evaluate_events_window(
         ..*env
     };
 
-    let mut events = if !has_swing && env.section_swing > 1e-6 {
-        let raw = evaluate_node_raw(graph, node_id, &sub_env, win_start - 1.0, win_end + 0.1, 0)?;
+    let mut events = if !has_swing && env.section_swing > SWING_ACTIVE_EPS {
+        let raw = evaluate_node_raw(
+            graph,
+            node_id,
+            &sub_env,
+            win_start - SWING_LOOKBACK_STEPS,
+            win_end + SWING_LOOKAHEAD_STEPS,
+            0,
+        )?;
         apply_swing_window(raw, env.section_swing, win_start, win_end)
     } else {
         evaluate_node_raw(graph, node_id, &sub_env, win_start, win_end, 0)?
@@ -295,9 +429,7 @@ pub fn evaluate_events_window(
         for ev in &mut events {
             let h = sub_env.harmony_at(graph, ev.step_pos);
             if h != 0 {
-                if let EvalPitch::Degree { degree, .. } = &mut ev.pitch {
-                    *degree = degree.saturating_add(h);
-                }
+                ev.pitch.apply_harmony_shift(h);
             }
         }
     }
@@ -528,7 +660,19 @@ pub(crate) fn evaluate_node_raw(
         .is_some_and(|b| b.contains(&node_id));
     let is_active_here = env.active_nodes.is_none_or(|a| a.contains(&node_id));
 
-    match &node.body {
+    let phase_shift = env
+        .node_phase_offsets
+        .and_then(|m| m.get(&node_id).copied())
+        .map_or(0.0, f64::from);
+    let transpose_st = env
+        .node_transposes
+        .and_then(|m| m.get(&node_id).copied())
+        .unwrap_or(0);
+
+    let q_start = win_start - phase_shift;
+    let q_end = win_end - phase_shift;
+
+    let mut events = match &node.body {
         NodeBody::Notes(spec) => {
             if muted {
                 return Ok(Vec::new());
@@ -542,7 +686,7 @@ pub(crate) fn evaluate_node_raw(
             if env.solo_nodes.is_some_and(|s| !s.contains(&node_id)) {
                 return Ok(Vec::new());
             }
-            Ok(eval_notes_spec(node_id, spec, win_start, win_end))
+            eval_notes_spec(node_id, spec, env, q_start, q_end)
         }
         NodeBody::Euclidean(spec) => {
             if muted {
@@ -557,9 +701,7 @@ pub(crate) fn evaluate_node_raw(
             if env.solo_nodes.is_some_and(|s| !s.contains(&node_id)) {
                 return Ok(Vec::new());
             }
-            Ok(eval_euclid_spec(
-                graph, node_id, spec, env, win_start, win_end,
-            ))
+            eval_euclid_spec(graph, node_id, spec, env, q_start, q_end)
         }
         NodeBody::Transform(op) => {
             if is_bound && !is_active_here {
@@ -577,26 +719,27 @@ pub(crate) fn evaluate_node_raw(
             }
             if muted {
                 // Bypassed Transform passes `MainIn` straight through unchanged.
-                return evaluate_port_input_raw(
+                evaluate_port_input_raw(
                     graph,
                     node_id,
                     InPort::MainIn,
                     &sub_env,
-                    win_start,
-                    win_end,
+                    q_start,
+                    q_end,
                     depth + 1,
-                );
+                )?
+            } else {
+                apply_transform_op(
+                    graph,
+                    node_id,
+                    op,
+                    main_id,
+                    &sub_env,
+                    q_start,
+                    q_end,
+                    depth + 1,
+                )?
             }
-            apply_transform_op(
-                graph,
-                node_id,
-                op,
-                main_id,
-                &sub_env,
-                win_start,
-                win_end,
-                depth + 1,
-            )
         }
         NodeBody::Split(_) => {
             if muted {
@@ -617,80 +760,138 @@ pub(crate) fn evaluate_node_raw(
                 node_id,
                 InPort::Events,
                 &sub_env,
-                win_start,
-                win_end,
+                q_start,
+                q_end,
                 depth + 1,
-            )
+            )?
         }
-        _ => Ok(Vec::new()),
+        _ => return Ok(Vec::new()),
+    };
+
+    if phase_shift != 0.0 {
+        events.retain_mut(|ev| {
+            ev.step_pos += phase_shift;
+            ev.step_pos >= win_start - EVENT_WINDOW_EPS && ev.step_pos < win_end - EVENT_WINDOW_EPS
+        });
     }
+    if transpose_st != 0 {
+        for ev in &mut events {
+            ev.pitch.apply_semitone_transpose(transpose_st);
+        }
+    }
+    Ok(events)
 }
 
 fn eval_notes_spec(
     node_id: NodeId,
     spec: &NotesSpec,
+    env: &EventEvalEnv<'_>,
     win_start: f64,
     win_end: f64,
 ) -> Vec<EvalEvent> {
     if spec.events.is_empty() {
         return Vec::new();
     }
-    let step_scale = 4.0 / f64::from(spec.step_div.max(1));
-    let len_steps = spec.length_steps.max(1);
-    let period = f64::from(len_steps) * step_scale;
+    let total_ticks = spec.total_ticks(env.time_signature).max(MIN_DUR_TICKS);
+    let period = ticks_to_steps(total_ticks).max(MIN_PERIOD_STEPS);
 
-    let mut ordered: Vec<&crate::graph::NoteSpan> = spec.events.iter().collect();
-    ordered.sort_by_key(|ev| (ev.step, ev.micro));
+    let mut ordered: Vec<&NoteSpan> = spec.events.iter().collect();
+    ordered.sort_by_key(|ev| (ev.start_tick, ev.dur_tick));
 
-    let first_cycle = ((win_start - step_scale) / period).floor() as i64;
-    let last_cycle = ((win_end + step_scale) / period).floor() as i64;
+    // Merge contiguous `tie_next` sustain chains with matching pitch sets into one onset.
+    let mut consumed = vec![false; ordered.len()];
+    let mut merged: Vec<(&NoteSpan, u32, bool)> = Vec::with_capacity(ordered.len());
+    for i in 0..ordered.len() {
+        if consumed[i] {
+            continue;
+        }
+        let head = ordered[i];
+        let mut eff_dur = head.dur_tick.max(MIN_DUR_TICKS);
+        let mut eff_slide = head.slide;
+        let mut cur_end = head.start_tick.saturating_add(eff_dur);
+        let mut cur_tie = head.tie_next;
+        let mut search_from = i + 1;
+        while cur_tie {
+            let mut found = None;
+            for j in search_from..ordered.len() {
+                if consumed[j] {
+                    continue;
+                }
+                let cand = ordered[j];
+                if cand.start_tick > cur_end {
+                    break;
+                }
+                if cand.start_tick == cur_end && cand.notes == head.notes {
+                    found = Some(j);
+                    break;
+                }
+            }
+            if let Some(j) = found {
+                consumed[j] = true;
+                let cont = ordered[j];
+                eff_dur = eff_dur.saturating_add(cont.dur_tick).min(MAX_DUR_TICKS);
+                cur_end = cont.start_tick.saturating_add(cont.dur_tick);
+                eff_slide |= cont.slide;
+                cur_tie = cont.tie_next;
+                search_from = j + 1;
+            } else {
+                break;
+            }
+        }
+        merged.push((head, eff_dur, eff_slide));
+    }
+
+    let first_cycle = ((win_start - 1.0) / period).floor() as i64;
+    let last_cycle = ((win_end + 1.0) / period).floor() as i64;
 
     let mut out = Vec::new();
     for cycle in first_cycle..=last_cycle {
         let cycle_origin = (cycle as f64) * period;
-        for (ord, span_ev) in ordered.iter().enumerate() {
+        for (ord, &(span_ev, eff_dur_tick, eff_slide)) in merged.iter().enumerate() {
+            if span_ev.start_tick >= total_ticks {
+                continue;
+            }
             if span_ev.probability < 1.0 {
-                let hash_step = cycle
-                    .saturating_mul(i64::from(len_steps))
-                    .saturating_add(i64::from(span_ev.step));
+                let hash_tick = cycle
+                    .saturating_mul(i64::from(total_ticks))
+                    .saturating_add(i64::from(span_ev.start_tick));
                 if span_ev.probability <= 0.0
-                    || det_hash(0, node_id.get(), hash_step, ord as u32) >= span_ev.probability
+                    || det_hash(0, node_id.get(), hash_tick, ord as u32) >= span_ev.probability
                 {
                     continue;
                 }
             }
-            let pat_pos = f64::from(span_ev.step) + (f64::from(span_ev.micro) / 100.0);
-            let base_pos = cycle_origin + pat_pos * step_scale;
-            let base_gate =
-                (span_ev.gate * (step_scale as f32)).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS);
+            let base_pos = cycle_origin + ticks_to_steps(span_ev.start_tick);
+            let base_gate = ticks_to_steps_f32(eff_dur_tick).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS);
             let base_vel = span_ev.velocity.clamp(0.0, 1.0);
-            let pitch = EvalPitch::from_spec(span_ev.pitch);
-            let r = span_ev.ratchet.clamp(1, 8);
+            let pitch = EvalPitch::from_specs(&span_ev.notes, env.capo);
+            let r = span_ev.ratchet.clamp(1, MAX_RATCHET);
 
             if r <= 1 {
-                if base_pos >= win_start - 1e-9 && base_pos < win_end - 1e-9 {
+                if base_pos >= win_start - EVENT_WINDOW_EPS && base_pos < win_end - EVENT_WINDOW_EPS
+                {
                     out.push(EvalEvent {
                         step_pos: base_pos,
                         gate: base_gate,
                         pitch,
                         velocity: base_vel,
-                        slide: span_ev.slide,
+                        slide: eff_slide,
                         locks: span_ev.locks.clone(),
                         source_node: node_id,
                     });
                 }
             } else {
-                let sub_span = step_scale / f64::from(r);
+                let sub_span = ticks_to_steps(eff_dur_tick) / f64::from(r);
                 let sub_gate = (base_gate / f32::from(r)).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS);
                 for k in 0..r {
                     let pos = base_pos + f64::from(k) * sub_span;
-                    if pos >= win_start - 1e-9 && pos < win_end - 1e-9 {
+                    if pos >= win_start - EVENT_WINDOW_EPS && pos < win_end - EVENT_WINDOW_EPS {
                         out.push(EvalEvent {
                             step_pos: pos,
                             gate: sub_gate,
                             pitch: pitch.clone(),
                             velocity: base_vel,
-                            slide: span_ev.slide && (k + 1 == r),
+                            slide: eff_slide && (k + 1 == r),
                             locks: span_ev.locks.clone(),
                             source_node: node_id,
                         });
@@ -717,7 +918,7 @@ fn eval_euclid_spec(
 
     for s in first_step..=last_step {
         let pos = s as f64;
-        if pos < win_start - 1e-9 || pos >= win_end - 1e-9 {
+        if pos < win_start - EVENT_WINDOW_EPS || pos >= win_end - EVENT_WINDOW_EPS {
             continue;
         }
         let cctx = env.control_ctx(pos);
@@ -726,7 +927,7 @@ fn eval_euclid_spec(
             .min(steps);
         let rotate = resolve_node_param_denorm(graph, node_id, ParamId(2), &cctx)
             .map_or(i16::from(spec.rotate), |v| {
-                v.round().clamp(-64.0, 64.0) as i16
+                v.round().clamp(EUCLID_ROTATE_MIN, EUCLID_ROTATE_MAX) as i16
             });
         if !euclidean_hit(pulses, steps, rotate, s) {
             continue;
@@ -740,7 +941,7 @@ fn eval_euclid_spec(
         let gate = resolve_node_param_denorm(graph, node_id, ParamId(5), &cctx)
             .unwrap_or(spec.gate)
             .clamp(MIN_GATE_STEPS, MAX_GATE_STEPS);
-        let vel = if accent > 0.0 && s.rem_euclid(4) == 0 {
+        let vel = if accent > 0.0 && s.rem_euclid(EUCLID_ACCENT_STRIDE) == 0 {
             (base_vel + accent * (1.0 - base_vel)).clamp(0.0, 1.0)
         } else {
             base_vel
@@ -749,7 +950,7 @@ fn eval_euclid_spec(
         out.push(EvalEvent {
             step_pos: pos,
             gate,
-            pitch: EvalPitch::from_spec(pitch_spec),
+            pitch: EvalPitch::from_spec_with_capo(pitch_spec, env.capo),
             velocity: vel,
             slide: false,
             locks: Vec::new(),
