@@ -1036,3 +1036,53 @@ fn confirm_save_and_continue_persists_saved_project_and_prompts_untitled() {
     assert!(untitled.dirty());
     assert!((untitled.project().meta.bpm - 152.0).abs() < 1e-6);
 }
+
+#[test]
+fn go_chords_song_properties_file_hub_confirm_s_and_view_projection() {
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let song = Project::new("Starfield Session");
+    let song_path = PathBuf::from("/virtual/starfield.cadence");
+    io.write_atomic(
+        &song_path,
+        1024 * 1024,
+        &serialize_project_json(&song).unwrap(),
+    )
+    .unwrap();
+
+    let mut app = App::from_project(song, io.clone());
+    app.set_project_path(Some(song_path.clone()));
+
+    // `g -> P` opens SinglePane Song Properties directly and projects layout cleanly.
+    press_steps(&mut app, &["g", "P"]);
+    assert_eq!(app.sheet().map(|s| s.kind), Some(SheetKind::SongProperties));
+    let view = app.workspace_view(&AudioTelemetry::default());
+    assert_eq!(view.font_family, FontFamily::JetBrainsMono);
+    assert!((view.ui_scale - cadence_core::config::UI_SCALE_DEFAULT).abs() < 1e-6);
+    let sv = view.sheet.as_ref().expect("Song Properties SheetView");
+    assert_eq!(sv.layout, SheetLayout::SinglePane);
+    assert!(!sv.live_preview);
+    assert!(sv.tabs.is_empty());
+    press_steps(&mut app, &["Esc"]);
+
+    // `g -> o` opens 5-tab SplitPane FileHub populated via HostIo::read_dir.
+    press_steps(&mut app, &["g", "o"]);
+    assert_eq!(app.sheet().map(|s| s.kind), Some(SheetKind::FileHub));
+    let fh_view = app.workspace_view(&AudioTelemetry::default());
+    let fhv = fh_view.sheet.as_ref().expect("FileHub SheetView");
+    assert_eq!(fhv.layout, SheetLayout::SplitPane);
+    assert_eq!(fhv.tabs.len(), 5);
+    press_steps(&mut app, &["Esc"]);
+
+    // Dirty Confirm projects `save_and_continue_label` and pressing `s` saves + quits cleanly.
+    app.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
+    app.request_destructive(ConfirmAction::Quit);
+    let cv = app
+        .workspace_view(&AudioTelemetry::default())
+        .confirm
+        .expect("ConfirmView");
+    assert!(cv.save_and_continue_label.is_some());
+    let out = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    assert!(out.quit);
+    let (saved, _) = io.load_project_or_bundle(&song_path).unwrap();
+    assert!((saved.meta.bpm - 141.0).abs() < 1e-6);
+}

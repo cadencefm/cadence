@@ -444,6 +444,9 @@ fn route_confirm(app: &mut App, key: KeyEvent) -> AppOutcome {
     };
     match key.code {
         KeyCode::Enter | KeyCode::Char('y' | 'Y') => app.execute_confirm_action(dialog.action),
+        KeyCode::Char('s' | 'S') if dialog.save_and_continue_label.is_some() => {
+            sheet_exec::confirm_save_and_continue(app, dialog.action)
+        }
         KeyCode::Esc | KeyCode::Char('n' | 'N') => app.empty_outcome(),
         _ => {
             app.modals.open_confirm(dialog);

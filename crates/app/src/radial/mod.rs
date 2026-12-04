@@ -129,6 +129,7 @@ pub enum SheetRequest {
     SampleBrowser { target_sampler: Option<NodeId> },
     PresetBrowser,
     FileHub,
+    SongProperties,
     TakeJournal,
     CommandPalette,
     Help,
@@ -813,6 +814,11 @@ impl RadialSession {
                     }
                     'p' => {
                         return RadialStepOutcome::ExecuteAction(RadialEffect::ToggleJamHud);
+                    }
+                    'P' => {
+                        return RadialStepOutcome::ExecuteAction(RadialEffect::OpenSheet(
+                            SheetRequest::SongProperties,
+                        ));
                     }
                     _ => {}
                 }

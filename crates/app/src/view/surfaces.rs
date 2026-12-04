@@ -806,6 +806,8 @@ pub(super) fn build_sheet(
     SheetView {
         group_id: None,
         title: sheet.title.clone(),
+        layout: sheet.layout(),
+        live_preview: sheet.is_live_preview_active(app.preview.as_ref()),
         tabs,
         body,
         preview: build_sheet_preview(app, sheet, telemetry),

@@ -1328,6 +1328,21 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_cluster_footer: false,
     },
     CommandSpec {
+        id: "surface.song_properties",
+        title: "Open Song Properties",
+        category: CommandCategory::Session,
+        chord: "gP",
+        short_hint: "Song Props",
+        scope: "Global",
+        summary: "Edit project title, tempo, time signature, key, scale, swing, end rule, and start section",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenSheet(
+            SheetRequest::SongProperties,
+        ))),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
         id: "surface.take_journal",
         title: "Open Take Journal",
         category: CommandCategory::Surfaces,

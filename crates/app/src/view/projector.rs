@@ -167,12 +167,15 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         title: c.title.clone(),
         message: c.message.clone(),
         confirm_label: c.confirm_label.clone(),
+        save_and_continue_label: c.save_and_continue_label.clone(),
         cancel_label: c.cancel_label.clone(),
     });
     let footer_hints = crate::commands::footer_hints_for(crate::commands::active_surface(app));
 
     WorkspaceView {
         theme: app.config.theme,
+        ui_scale: app.config.clamped_ui_scale(),
+        font_family: app.config.font_family,
         mode: app.starfield.mode,
         mode_badge: app.mode_name(),
         status_banner: app.status.clone(),

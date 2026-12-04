@@ -764,16 +764,7 @@ pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
         })
         .collect();
 
-    // Expose direct Song Properties entry and first-class node creation actions in the palette.
-    all_items.push(FilterItem {
-        title: "Open Song Properties".into(),
-        subtitle: "Edit project title, tempo, time signature, key, scale, swing, end rule, and start section".into(),
-        badge: "gP".into(),
-        root: None,
-        category: Some(CommandCategory::Session.label()),
-        payload: FilterItemPayload::OpenSongProperties,
-    });
-
+    // Expose first-class node creation actions in the palette.
     let node_creations: [(&str, &str, &str, NodeBody); 19] = [
         (
             "New Filter Node",

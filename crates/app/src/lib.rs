@@ -58,7 +58,9 @@ pub use score_walk::{
     parse_duration_in, parse_duration_on_bar_map, resolve_endpoint_audition_target, walk_score,
     walk_score_with_live, ScoreSectionSpan, ScoreTimeline,
 };
-pub use sheet::{ActivePreviewKind, PreviewSession, SheetBody, SheetKind, SheetSession};
+pub use sheet::{
+    ActivePreviewKind, PreviewSession, SheetBody, SheetKind, SheetLayout, SheetSession,
+};
 pub use starfield::{
     solve_starfield, solve_starfield_with_timeline, CausalRank, LensFrame, MoonCorner,
     StarfieldBounds, StarfieldLayout, StarfieldNode, StarfieldState, StarfieldWire, WireRouteKind,
@@ -1144,8 +1146,15 @@ impl App {
                     self.host_io.as_ref(),
                 )
             }
-            SheetRequest::FileHub => {
-                catalogs::build_file_hub_sheet(self.doc.project_path(), &self.config)
+            SheetRequest::FileHub => catalogs::build_file_hub_sheet_with_io(
+                0,
+                self.doc.project_path(),
+                &self.config,
+                None,
+                self.host_io.as_ref(),
+            ),
+            SheetRequest::SongProperties => {
+                builders::build_song_properties_sheet(self.doc.project())
             }
             SheetRequest::TakeJournal => {
                 catalogs::build_take_journal_sheet(self.doc.project_path(), self.host_io.as_ref())

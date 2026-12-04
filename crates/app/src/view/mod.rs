@@ -22,9 +22,11 @@ pub use starfield::{
 /// the GPU presentation crate never depends on `cadence-core` directly.
 pub mod prelude {
     pub use crate::lens::LensKind;
+    pub use crate::sheet::SheetLayout;
     pub use crate::starfield::{CausalRank, MoonCorner, WireRouteKind, WorkspaceMode};
     pub use cadence_core::config::{
-        ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+        FontFamily, ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+        MIN_WINDOW_WIDTH, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN,
     };
     pub use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
     pub use cadence_core::graph::{
@@ -37,7 +39,8 @@ pub mod prelude {
 
 use crate::cluster::LayoutRect;
 use crate::keys::CompassDir;
-use cadence_core::config::{ThemeId, TopBarMeterMode};
+use crate::sheet::SheetLayout;
+use cadence_core::config::{FontFamily, ThemeId, TopBarMeterMode};
 use cadence_core::graph::{
     BusRole, ChordVoicing, ClusterEndpoint, GroupId, NodeId, ParamId, PitchSpec, PortCoercion,
     SafeTag, SegmentShape, SignalKind, WireId,
@@ -83,6 +86,7 @@ pub struct ConfirmView {
     pub title: String,
     pub message: String,
     pub confirm_label: String,
+    pub save_and_continue_label: Option<String>,
     pub cancel_label: String,
 }
 
@@ -131,6 +135,8 @@ pub struct AudioTelemetry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceView {
     pub theme: ThemeId,
+    pub ui_scale: f32,
+    pub font_family: FontFamily,
     pub mode: crate::starfield::WorkspaceMode,
     pub mode_badge: &'static str,
     pub status_banner: Option<String>,
@@ -834,6 +840,8 @@ pub struct SheetTabView {
 pub struct SheetView {
     pub group_id: Option<GroupId>,
     pub title: String,
+    pub layout: SheetLayout,
+    pub live_preview: bool,
     pub tabs: Vec<SheetTabView>,
     pub body: SheetBodyView,
     pub preview: SheetPreviewView,
