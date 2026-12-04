@@ -12,7 +12,9 @@ use crate::hit::{HitShape, HitTarget};
 use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::{draw_mono_text, draw_pill, measure_pill_width, PillStyle};
+use crate::widgets::primitives::{
+    draw_mono_text_ui, draw_pill_ui, measure_pill_width_ui, PillStyle,
+};
 use cadence_app::view::prelude::{MoonCorner, SignalKind};
 use cadence_app::view::{ArrangementRibbonView, ArrangementSpanView};
 
@@ -148,7 +150,7 @@ pub fn draw_arrangement_ribbon(
             return;
         }
         if ribbon.spans.is_empty() {
-            draw_mono_text(
+            draw_mono_text_ui(
                 dl,
                 inner,
                 "Arrangement Timeline",
@@ -156,7 +158,7 @@ pub fn draw_arrangement_ribbon(
                 false,
                 theme.text.muted,
                 TextAlign::Center,
-                theme,
+                ui,
             );
             return;
         }
@@ -200,7 +202,7 @@ pub fn draw_arrangement_ribbon(
                     .with_radius(RIBBON_SPAN_RADIUS_PX)
                     .with_border(theme.accent.routing.with_alpha(0.32), 0.9),
             );
-            draw_mono_text(
+            draw_mono_text_ui(
                 dl,
                 badge_rect,
                 &total_lbl,
@@ -208,7 +210,7 @@ pub fn draw_arrangement_ribbon(
                 true,
                 theme.accent.routing,
                 TextAlign::Center,
-                theme,
+                ui,
             );
         }
     });
@@ -241,10 +243,10 @@ pub fn draw_arrangement_ribbon(
             st.font_size = ui.font.micro.clamp(8.5, 10.0);
             st.pad_x = 10.0;
             st.radius = 9.0;
-            st.fill = theme.starfield.card_fill;
+            st.fill = theme.starfield.card_fill_top;
             st.border = theme.accent.routing.with_alpha(0.55);
             st.text_color = theme.text.primary;
-            let pw = measure_pill_width(&summary, st, theme).min(workspace.w - 32.0);
+            let pw = measure_pill_width_ui(&summary, st, ui).min(workspace.w - 32.0);
             let ph = (st.font_size + 7.5).clamp(17.0, 21.0);
             let pr = Rect::new(
                 (rect.center()[0] - pw * 0.5)
@@ -253,7 +255,7 @@ pub fn draw_arrangement_ribbon(
                 pw,
                 ph,
             );
-            draw_pill(dl, pr, &summary, st, theme);
+            draw_pill_ui(dl, pr, &summary, st, ui);
         }
     }
 
@@ -303,9 +305,10 @@ fn draw_arrangement_span(
         )
     };
 
+    let fill_bot = fill.mix(theme.surface.recessed.with_alpha(fill.a), 0.28);
     dl.quad(
         sr,
-        QuadStyle::solid(fill)
+        QuadStyle::gradient(fill, fill_bot)
             .with_radius(RIBBON_SPAN_RADIUS_PX)
             .with_border(border, bw),
     );
@@ -395,7 +398,7 @@ fn draw_arrangement_span(
         } else {
             ui.font.micro.clamp(8.5, 10.2)
         };
-        draw_mono_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(lx, sr.y + 1.0, label_w, label_h),
             &label,
@@ -403,7 +406,7 @@ fn draw_arrangement_span(
             span.is_active || span.is_hovered || span.is_vamped,
             text_col,
             TextAlign::Center,
-            theme,
+            ui,
         );
     }
 

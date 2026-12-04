@@ -8,7 +8,7 @@ use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_meter_bar, draw_pill, draw_safe_tag, MeterBarSpec, PillStyle,
+    draw_meter_bar, draw_pill_ui, draw_safe_tag_ui, MeterBarSpec, PillStyle,
 };
 use cadence_app::view::prelude::{SignalKind, ThemeId};
 use cadence_app::view::{
@@ -341,12 +341,12 @@ fn draw_subgraph_preview(
         pill_st.font_size = metrics.font.small;
         pill_st.fill = theme.surface.elevated.with_alpha(0.85);
         pill_st.border = theme.border.subtle.mix(theme.border.hairline, 0.5);
-        draw_pill(
+        draw_pill_ui(
             dl,
             Rect::new(top_inner.x, ny, top_inner.w, SUBGRAPH_NODE_ROW_H),
             lbl,
             pill_st,
-            theme,
+            metrics,
         );
         ny += SUBGRAPH_NODE_ROW_STEP;
     }
@@ -385,7 +385,7 @@ fn draw_subgraph_preview(
             if py + PREVIEW_ROW_H > pin_inner.bottom() + 0.5 {
                 break;
             }
-            let tw = draw_safe_tag(
+            let tw = draw_safe_tag_ui(
                 dl,
                 pin_inner.x,
                 py,
@@ -393,6 +393,7 @@ fn draw_subgraph_preview(
                 &tag.as_char().to_string(),
                 false,
                 theme.accent.modulation,
+                metrics,
                 theme,
             );
             draw_fitted_text(
@@ -815,7 +816,7 @@ fn draw_help_doc_preview(
     let badge_h = 24.0;
     let mut sx = inner.x;
     if !card.chord.is_empty() {
-        let tw = draw_safe_tag(
+        let tw = draw_safe_tag_ui(
             dl,
             sx,
             content_y,
@@ -823,6 +824,7 @@ fn draw_help_doc_preview(
             &card.chord,
             true,
             theme.accent.focus,
+            metrics,
             theme,
         );
         sx += tw + 8.0;
@@ -853,12 +855,12 @@ fn draw_help_doc_preview(
             + scope_st.pad_x * 2.0
             + PREVIEW_TEXT_SLACK_PX)
             .min(avail_scope_w);
-        draw_pill(
+        draw_pill_ui(
             dl,
             Rect::new(sx, content_y + 1.0, sw, badge_h - 2.0),
             &scope_display,
             scope_st,
-            theme,
+            metrics,
         );
     }
     content_y += badge_h + 14.0;
@@ -964,7 +966,13 @@ fn draw_take_journal_preview(
                 pluralize(card.bars as usize, "bar", "bars")
             ),
         ),
-        ("Events", format!("{} recorded", card.event_count)),
+        (
+            "Events",
+            format!(
+                "{} recorded",
+                pluralize(card.event_count, "event", "events")
+            ),
+        ),
         ("Tempo", card.bpm_label.clone()),
         ("Size", card.size_label.clone()),
         (

@@ -37,6 +37,8 @@ const PEAK_TOP_ALPHA: f32 = 0.75;
 const PEAK_MID_ALPHA: f32 = 0.38;
 const PEAK_HALF_HEIGHT_RATIO: f32 = 0.46;
 const PEAK_MID_EMISSIVE_SCALE: f32 = 0.5;
+/// Negative sentinel in `QuadInstance::params[3]` activating smooth analytical radial falloff in `sdf_quad.wgsl`.
+const RADIAL_GLOW_MODE_SENTINEL: f32 = -1.0;
 
 /// Style parameters for [`DisplayList::quad_full`].
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +62,34 @@ impl QuadStyle {
             border_width: 0.0,
             emissive: 0.0,
             hatch_period: 0.0,
+        }
+    }
+
+    /// Two-stop vertical glass/surface gradient from `color_top` to `color_bottom`.
+    #[inline]
+    pub const fn gradient(color_top: Color, color_bottom: Color) -> Self {
+        Self {
+            color_top,
+            color_bottom,
+            radius: 0.0,
+            border_color: Color::TRANSPARENT,
+            border_width: 0.0,
+            emissive: 0.0,
+            hatch_period: 0.0,
+        }
+    }
+
+    /// Single-quad continuous analytical radial glow (`C²` falloff + IGN dither, zero Mach bands).
+    #[inline]
+    pub const fn radial_glow(color: Color, radius: f32, emissive: f32) -> Self {
+        Self {
+            color_top: color,
+            color_bottom: color,
+            radius,
+            border_color: Color::TRANSPARENT,
+            border_width: 0.0,
+            emissive,
+            hatch_period: RADIAL_GLOW_MODE_SENTINEL,
         }
     }
 
@@ -560,6 +590,11 @@ impl DisplayList {
         if style.emissive > 0.0 {
             layer.emissive_count = layer.emissive_count.saturating_add(1);
         }
+        let hatch_param = if style.hatch_period < 0.0 {
+            style.hatch_period
+        } else {
+            style.hatch_period * s
+        };
         layer.quads.push(QuadInstance {
             rect: [rect.x * s, rect.y * s, rect.w * s, rect.h * s],
             color_top: style.color_top.to_linear(),
@@ -569,7 +604,7 @@ impl DisplayList {
                 style.radius * s,
                 style.border_width * s,
                 style.emissive,
-                style.hatch_period * s,
+                hatch_param,
             ],
         });
         layer.push_quad_cmd(phys_clip, idx);

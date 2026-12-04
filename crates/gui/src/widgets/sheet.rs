@@ -11,7 +11,7 @@ use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_norm_gauge, draw_pill, draw_safe_tag, NormGaugeSpec, PillStyle,
+    draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui, NormGaugeSpec, PillStyle,
 };
 use cadence_app::view::prelude::{SheetLayout, ThemeId};
 use cadence_app::view::{
@@ -418,7 +418,7 @@ fn draw_sheet_header(
     let esc_est_w = (metrics.text_width("Esc", metrics.font.caption) + 12.0).max(36.0);
     let esc_x = title_row.right() - STAGE_PAD_X - esc_est_w;
     let esc_y = title_row.y + (title_row.h - HEADER_ESC_KEYCAP_H) * 0.5;
-    let esc_w = draw_safe_tag(
+    let esc_w = draw_safe_tag_ui(
         dl,
         esc_x,
         esc_y,
@@ -426,6 +426,7 @@ fn draw_sheet_header(
         "Esc",
         false,
         theme.text.muted,
+        metrics,
         theme,
     );
     dl.push_hit(
@@ -785,7 +786,7 @@ fn draw_tagged_form(
         let mut lx = r_rect.x + FORM_ROW_PAD_X;
         let tag_y = r_rect.y + (header_h - FORM_TAG_H) * 0.5;
         let tag_str = row.tag.as_char().to_string();
-        let tag_w = draw_safe_tag(
+        let tag_w = draw_safe_tag_ui(
             dl,
             lx,
             tag_y,
@@ -793,6 +794,7 @@ fn draw_tagged_form(
             &tag_str,
             row.focused,
             row_accent,
+            metrics,
             theme,
         );
         lx += tag_w + FORM_TAG_GAP;
@@ -824,7 +826,7 @@ fn draw_tagged_form(
             let txt = format!("= {edit_buf}▌");
             let mut st = PillStyle::badge(theme.accent.edit, theme);
             st.font_size = metrics.font.small;
-            draw_pill(dl, ctrl_rect, &txt, st, theme);
+            draw_pill_ui(dl, ctrl_rect, &txt, st, metrics);
         } else {
             draw_form_control(dl, ctrl_rect, row, metrics, theme);
         }
@@ -1803,7 +1805,7 @@ pub fn draw_confirm_modal(
             let mut save_st = PillStyle::solid_accent(theme.accent.focus, 0.0, theme);
             save_st.font_size = btn_font;
             save_st.pad_x = CONFIRM_BTN_PAD_X;
-            draw_pill(dl, save_rect, save_lbl, save_st, theme);
+            draw_pill_ui(dl, save_rect, save_lbl, save_st, metrics);
             dl.push_hit(
                 HitTarget::SheetControl {
                     kind: CONFIRM_HIT_SAVE_AND_CONTINUE,
@@ -1828,7 +1830,13 @@ pub fn draw_confirm_modal(
             emissive: 0.0,
             pad_x: CONFIRM_BTN_PAD_X,
         };
-        draw_pill(dl, confirm_rect, &confirm.confirm_label, confirm_st, theme);
+        draw_pill_ui(
+            dl,
+            confirm_rect,
+            &confirm.confirm_label,
+            confirm_st,
+            metrics,
+        );
         dl.push_hit(HitTarget::ConfirmAction(true), HitShape::Rect(confirm_rect));
         rx -= CONFIRM_BTN_GAP;
 
@@ -1837,7 +1845,7 @@ pub fn draw_confirm_modal(
         let mut cancel_st = PillStyle::subtle(theme);
         cancel_st.font_size = btn_font;
         cancel_st.pad_x = CONFIRM_BTN_PAD_X;
-        draw_pill(dl, cancel_rect, &confirm.cancel_label, cancel_st, theme);
+        draw_pill_ui(dl, cancel_rect, &confirm.cancel_label, cancel_st, metrics);
         dl.push_hit(HitTarget::ConfirmAction(false), HitShape::Rect(cancel_rect));
     });
 }

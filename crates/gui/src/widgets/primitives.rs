@@ -3,8 +3,15 @@
 //! stereo meter bars, normalized modulation gauges, and domain-railed card frames.
 
 use crate::display::{trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use cadence_app::view::prelude::CHANNEL_GAIN_UNITY_NORM;
+
+const MONO_SLACK_PX: f32 = 2.0;
+const SAFE_TAG_PAD_W_PX: f32 = 10.0;
+const SAFE_TAG_FONT_RATIO: f32 = 0.62;
+const SAFE_TAG_MIN_FONT_PX: f32 = 9.5;
+const SAFE_TAG_BEVEL_MIN_H_PX: f32 = 14.0;
 
 /// Single-cell advance width in logical pixels derived from `skrifa` font metrics at `font_size`.
 #[inline]
@@ -19,18 +26,28 @@ pub fn mono_text_width(text: &str, font_size: f32, theme: &Theme) -> f32 {
     if chars == 0.0 {
         0.0
     } else {
-        (chars * mono_cell_width(font_size, theme) + 2.0).ceil()
+        (chars * mono_cell_width(font_size, theme) + MONO_SLACK_PX).ceil()
     }
 }
 
-/// Maximum number of `JetBrains Mono` characters that fit cleanly inside `avail_width_px`.
+/// Exact horizontal width in logical pixels using [`UiMetrics`].
+#[inline]
+pub fn mono_text_width_ui(text: &str, font_size: f32, ui: &UiMetrics) -> f32 {
+    if text.is_empty() {
+        0.0
+    } else {
+        (ui.text_width(text, font_size) + MONO_SLACK_PX).ceil()
+    }
+}
+
+/// Maximum number of monospace characters that fit cleanly inside `avail_width_px`.
 #[inline]
 pub fn max_mono_chars(avail_width_px: f32, font_size: f32, theme: &Theme) -> usize {
-    let usable = (avail_width_px - 2.0).max(0.0);
+    let usable = (avail_width_px - MONO_SLACK_PX).max(0.0);
     (usable / mono_cell_width(font_size, theme)).floor() as usize
 }
 
-/// Truncate `text` with `…` using exact `JetBrains Mono` cell math so it never wraps or clips.
+/// Truncate `text` with `…` using exact monospace cell math so it never wraps or clips.
 pub fn truncate_mono_text(
     text: &str,
     avail_width_px: f32,
@@ -40,7 +57,7 @@ pub fn truncate_mono_text(
     trim_label(text, max_mono_chars(avail_width_px, font_size, theme))
 }
 
-/// Tail-truncate a filesystem path using exact `JetBrains Mono` cell math.
+/// Tail-truncate a filesystem path using exact monospace cell math.
 pub fn truncate_mono_path(
     path: &str,
     avail_width_px: f32,
@@ -50,7 +67,7 @@ pub fn truncate_mono_path(
     trim_path_tail(path, max_mono_chars(avail_width_px, font_size, theme))
 }
 
-/// Emit a single-line `JetBrains Mono` run optically centered vertically inside `rect`
+/// Emit a single-line monospace run optically centered vertically inside `rect`
 /// and pre-truncated to `rect.w` using exact `skrifa` monospace metrics.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_mono_text(
@@ -71,6 +88,28 @@ pub fn draw_mono_text(
         return;
     }
     dl.text(rect, fitted, font_size, bold, color, align);
+}
+
+/// Emit a single-line monospace run truncated via [`UiMetrics`].
+#[allow(clippy::too_many_arguments)]
+pub fn draw_mono_text_ui(
+    dl: &mut DisplayList,
+    rect: Rect,
+    text: &str,
+    font_size: f32,
+    bold: bool,
+    color: Color,
+    align: TextAlign,
+    ui: &UiMetrics,
+) {
+    if rect.is_empty() || text.is_empty() {
+        return;
+    }
+    let cols = ui.max_chars((rect.w - MONO_SLACK_PX).max(0.0), font_size);
+    let fitted = trim_label(text, cols);
+    if !fitted.is_empty() {
+        dl.text(rect, fitted, font_size, bold, color, align);
+    }
 }
 
 /// Shared visual styling for [`draw_pill`].
@@ -153,6 +192,12 @@ pub fn measure_pill_width(text: &str, style: PillStyle, theme: &Theme) -> f32 {
     (mono_text_width(text, style.font_size, theme) + style.pad_x * 2.0).ceil()
 }
 
+/// Compute exact width of a pill capsule containing `text` using [`UiMetrics`].
+#[inline]
+pub fn measure_pill_width_ui(text: &str, style: PillStyle, ui: &UiMetrics) -> f32 {
+    (mono_text_width_ui(text, style.font_size, ui) + style.pad_x * 2.0).ceil()
+}
+
 /// Render a rounded SDF pill with centered, non-wrapping monospace typography.
 pub fn draw_pill(dl: &mut DisplayList, rect: Rect, text: &str, style: PillStyle, theme: &Theme) {
     if rect.is_empty() {
@@ -179,6 +224,66 @@ pub fn draw_pill(dl: &mut DisplayList, rect: Rect, text: &str, style: PillStyle,
     );
 }
 
+/// Render a rounded SDF pill measured and fitted directly via [`UiMetrics`].
+pub fn draw_pill_ui(
+    dl: &mut DisplayList,
+    rect: Rect,
+    text: &str,
+    style: PillStyle,
+    ui: &UiMetrics,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    dl.panel(
+        rect,
+        style.fill,
+        style.border,
+        style.radius,
+        style.border_width,
+        style.emissive,
+    );
+    let inner = rect.inset((style.pad_x * 0.6).min(rect.w * 0.2), 0.0);
+    draw_mono_text_ui(
+        dl,
+        inner,
+        text,
+        style.font_size,
+        style.bold,
+        style.text_color,
+        TextAlign::Center,
+        ui,
+    );
+}
+
+/// Render a `{h, j, k, l}`-free `SafeTag` mechanical keycap (`[a]`, `[,]`, `[1]`, etc.)
+/// using [`UiMetrics`] and return the horizontal width consumed in logical pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_safe_tag_ui(
+    dl: &mut DisplayList,
+    x: f32,
+    y: f32,
+    height: f32,
+    tag: &str,
+    active: bool,
+    accent: Color,
+    ui: &UiMetrics,
+    theme: &Theme,
+) -> f32 {
+    let font_size = (height * SAFE_TAG_FONT_RATIO).clamp(SAFE_TAG_MIN_FONT_PX, ui.font.body);
+    let w = (mono_text_width_ui(tag, font_size, ui) + SAFE_TAG_PAD_W_PX).max(height + 2.0);
+    draw_safe_tag_body(
+        dl,
+        Rect::new(x, y, w, height),
+        tag,
+        font_size,
+        active,
+        accent,
+        theme,
+    );
+    w
+}
+
 /// Render a `{h, j, k, l}`-free `SafeTag` mechanical keycap (`[a]`, `[,]`, `[1]`, etc.)
 /// and return the horizontal width consumed in logical pixels.
 #[allow(clippy::too_many_arguments)]
@@ -192,9 +297,29 @@ pub fn draw_safe_tag(
     accent: Color,
     theme: &Theme,
 ) -> f32 {
-    let font_size = (height * 0.62).clamp(10.0, theme.font.body);
-    let w = (mono_text_width(tag, font_size, theme) + 10.0).max(height + 2.0);
-    let rect = Rect::new(x, y, w, height);
+    let font_size = (height * SAFE_TAG_FONT_RATIO).clamp(SAFE_TAG_MIN_FONT_PX, theme.font.body);
+    let w = (mono_text_width(tag, font_size, theme) + SAFE_TAG_PAD_W_PX).max(height + 2.0);
+    draw_safe_tag_body(
+        dl,
+        Rect::new(x, y, w, height),
+        tag,
+        font_size,
+        active,
+        accent,
+        theme,
+    );
+    w
+}
+
+fn draw_safe_tag_body(
+    dl: &mut DisplayList,
+    rect: Rect,
+    tag: &str,
+    font_size: f32,
+    active: bool,
+    accent: Color,
+    theme: &Theme,
+) {
     let (fill_top, fill_bot, border, bevel, text_col) = theme.keycap_colors(accent, active);
     let (border_w, emissive) = if active {
         (1.5, theme.glow.edit_border * 0.65)
@@ -214,9 +339,14 @@ pub fn draw_safe_tag(
         },
     );
     // Subtle mechanical keycap bottom bevel.
-    if height >= 14.0 {
+    if rect.h >= SAFE_TAG_BEVEL_MIN_H_PX {
         dl.rounded(
-            Rect::new(x + 1.5, y + height - 2.0, (w - 3.0).max(1.0), 1.5),
+            Rect::new(
+                rect.x + 1.5,
+                rect.bottom() - 2.0,
+                (rect.w - 3.0).max(1.0),
+                1.5,
+            ),
             bevel,
             1.0,
         );
@@ -231,7 +361,6 @@ pub fn draw_safe_tag(
         TextAlign::Center,
         theme,
     );
-    w
 }
 
 /// Authoritative normalized level-meter zone boundaries (matching studio dB taper scale).

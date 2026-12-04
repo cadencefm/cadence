@@ -9,7 +9,7 @@ use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::jam_hud::JAM_HUD_H;
-use crate::widgets::primitives::{draw_pill, PillStyle};
+use crate::widgets::primitives::{draw_pill_ui, PillStyle};
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::view::prelude::{CausalRank, WorkspaceMode};
 use cadence_app::view::{ChromeBarView, WorkspaceView};
@@ -36,17 +36,18 @@ pub const CHROME_HIT_RIBBON: u16 = 13;
 pub const CHROME_HIT_BREADCRUMB: u16 = 14;
 
 /// Named SPOT floating-capsule chrome geometry constants (logical pixels).
-const CHROME_EDGE_PAD_X: f32 = 12.0;
+const CHROME_EDGE_PAD_X: f32 = 10.0;
 const CHROME_ISLAND_INSET_Y: f32 = 7.0;
 const CHROME_ISLAND_MIN_H: f32 = 24.0;
 const CHROME_ISLAND_MAX_H: f32 = 32.0;
-const CHROME_ISLAND_PAD_X: f32 = 8.0;
-const CHROME_ISLAND_GAP: f32 = 10.0;
-const CHROME_ITEM_GAP: f32 = 5.0;
-const CHROME_CLUSTER_GAP: f32 = 6.0;
+const CHROME_ISLAND_PAD_X: f32 = 7.0;
+const CHROME_ISLAND_GAP: f32 = 8.0;
+const CHROME_ITEM_GAP: f32 = 4.5;
+const CHROME_CLUSTER_GAP: f32 = 5.5;
 const CHROME_DIVIDER_GAP: f32 = 7.0;
+const CHROME_DIVIDER_AFTER_PAD_X: f32 = 5.5;
 const CHROME_DIVIDER_INSET_Y: f32 = 6.0;
-const CHROME_PILL_PAD_X: f32 = 6.0;
+const CHROME_PILL_PAD_X: f32 = 5.5;
 const CHROME_PILL_INSET_Y: f32 = 6.0;
 const CHROME_PILL_MIN_H: f32 = 18.0;
 const CHROME_PILL_MAX_H: f32 = 23.0;
@@ -54,15 +55,15 @@ const CHROME_ICON_SIZE_RATIO: f32 = 0.50;
 const CHROME_ICON_MIN_PX: f32 = 9.0;
 const CHROME_ICON_MAX_PX: f32 = 12.0;
 const CHROME_ICON_GAP: f32 = 4.5;
-const CHROME_MODE_SEG_PAD_X: f32 = 6.5;
+const CHROME_MODE_SEG_PAD_X: f32 = 6.0;
 const CHROME_MODE_INSET: f32 = 2.0;
-const CHROME_ZOOM_SEG_PAD_X: f32 = 5.5;
+const CHROME_ZOOM_SEG_PAD_X: f32 = 5.0;
 const CHROME_DIRTY_DOT_SIZE: f32 = 5.5;
 const CHROME_DIRTY_DOT_GAP: f32 = 6.0;
-const CHROME_MIN_TITLE_W: f32 = 52.0;
-const CHROME_MAX_TITLE_W: f32 = 134.0;
+const CHROME_MIN_TITLE_W: f32 = 56.0;
+const CHROME_MAX_TITLE_W: f32 = 228.0;
 const CHROME_MIN_SECTION_W: f32 = 68.0;
-const CHROME_MAX_SECTION_W: f32 = 124.0;
+const CHROME_MAX_SECTION_W: f32 = 122.0;
 const CHROME_KEY_MAX_W: f32 = 98.0;
 const CHROME_METER_W: f32 = 70.0;
 const CHROME_METER_H: f32 = 13.0;
@@ -509,7 +510,10 @@ pub fn draw_top_chrome_bar(
                 .min(CHROME_KEY_MAX_W)
         };
         let dot_reserve = CHROME_DIRTY_DOT_GAP + CHROME_DIRTY_DOT_SIZE + 2.0;
-        let raw_title_w = (metrics.text_width(&chrome.title, font_small) + dot_reserve)
+        let raw_title_w = (metrics.text_width(&chrome.title, font_small)
+            + CHROME_TEXT_SLACK_PX
+            + dot_reserve
+            + 2.0)
             .ceil()
             .clamp(CHROME_MIN_TITLE_W, CHROME_MAX_TITLE_W);
 
@@ -604,7 +608,7 @@ pub fn draw_top_chrome_bar(
                 lw += CHROME_ITEM_GAP + key_w;
             }
             if show_title {
-                lw += CHROME_DIVIDER_GAP + title_slot_w;
+                lw += CHROME_ITEM_GAP + CHROME_DIVIDER_AFTER_PAD_X + title_slot_w;
             }
 
             let mut cw = CHROME_ISLAND_PAD_X * 2.0
@@ -850,23 +854,23 @@ pub fn draw_top_chrome_bar(
         } else {
             theme.text.primary
         };
-        draw_pill(
+        draw_pill_ui(
             dl,
             Rect::new(lx, pill_y, ph_w, pill_h),
             ph_text,
             ph_st,
-            theme,
+            metrics,
         );
         lx += ph_w + CHROME_ITEM_GAP;
 
         // 1d. Fixed-width `BPM · Meter` readout.
         let tempo_rect = Rect::new(lx, pill_y, tempo_w, pill_h);
-        draw_pill(
+        draw_pill_ui(
             dl,
             tempo_rect,
             &tempo_lbl,
             subtle_capsule_style(font_caption, pill_h, theme),
-            theme,
+            metrics,
         );
         dl.push_hit(
             HitTarget::ChromeControl(CHROME_HIT_TEMPO),
@@ -877,12 +881,12 @@ pub fn draw_top_chrome_bar(
         // 1e. `Key/Scale` pill.
         if show_key {
             let key_rect = Rect::new(lx, pill_y, key_w, pill_h);
-            draw_pill(
+            draw_pill_ui(
                 dl,
                 key_rect,
                 &chrome.key_scale_label,
                 accent_capsule_style(theme.badges.conductor, false, font_caption, pill_h, theme),
-                theme,
+                metrics,
             );
             dl.push_hit(
                 HitTarget::ChromeControl(CHROME_HIT_KEY_SCALE),
@@ -894,7 +898,7 @@ pub fn draw_top_chrome_bar(
         // 1f. Divider + Project `Title` + reserved dirty-dot slot.
         if show_title {
             draw_island_divider(dl, lx, left_island, theme);
-            lx += CHROME_DIVIDER_GAP - CHROME_ITEM_GAP + 3.0;
+            lx += CHROME_DIVIDER_AFTER_PAD_X;
             let title_right = left_island.right() - CHROME_ISLAND_PAD_X;
             let max_title_text_w = (title_right - lx - dot_reserve).max(0.0);
             let fitted_title = fit_text(&chrome.title, max_title_text_w, font_small, metrics);
@@ -968,7 +972,7 @@ pub fn draw_top_chrome_bar(
                     pill_h,
                     theme,
                 );
-                draw_pill(dl, sec_rect, &sec_lbl, sec_st, theme);
+                draw_pill_ui(dl, sec_rect, &sec_lbl, sec_st, metrics);
                 dl.push_hit(
                     HitTarget::ChromeControl(CHROME_HIT_SECTION),
                     HitShape::Rect(sec_rect),
@@ -1018,7 +1022,7 @@ pub fn draw_top_chrome_bar(
                     quiet.text_color = theme.text.muted;
                     quiet
                 };
-                draw_pill(dl, rib_rect, "Ribbon", rib_st, theme);
+                draw_pill_ui(dl, rib_rect, "Ribbon", rib_st, metrics);
                 dl.push_hit(
                     HitTarget::ChromeControl(CHROME_HIT_RIBBON),
                     HitShape::Rect(rib_rect),
@@ -1031,7 +1035,7 @@ pub fn draw_top_chrome_bar(
                 let follow_rect = Rect::new(cx, pill_y, follow_w, pill_h);
                 let follow_st =
                     accent_capsule_style(theme.accent.focus, false, font_caption, pill_h, theme);
-                draw_pill(dl, follow_rect, "FOLLOW", follow_st, theme);
+                draw_pill_ui(dl, follow_rect, "FOLLOW", follow_st, metrics);
                 dl.push_hit(
                     HitTarget::ChromeControl(CHROME_HIT_FOLLOW),
                     HitShape::Rect(follow_rect),
@@ -1062,12 +1066,12 @@ pub fn draw_top_chrome_bar(
                 metrics,
             );
         } else {
-            draw_pill(
+            draw_pill_ui(
                 dl,
                 audio_rect,
                 audio_text,
                 subtle_capsule_style(font_caption, pill_h, theme),
-                theme,
+                metrics,
             );
         }
         dl.push_hit(
@@ -1086,12 +1090,12 @@ pub fn draw_top_chrome_bar(
                 } else {
                     subtle_capsule_style(font_caption, pill_h, theme)
                 };
-                draw_pill(
+                draw_pill_ui(
                     dl,
                     Rect::new(rx, pill_y, cpu_w, pill_h),
                     &cpu_lbl,
                     cpu_st,
-                    theme,
+                    metrics,
                 );
                 rx += cpu_w + CHROME_CLUSTER_GAP;
             }
@@ -1182,7 +1186,7 @@ pub fn draw_top_chrome_bar(
             };
             clip_st.font_size = font_caption;
             clip_st.radius = (pill_h * 0.5).min(10.0);
-            draw_pill(dl, clip_rect, clip_lbl, clip_st, theme);
+            draw_pill_ui(dl, clip_rect, clip_lbl, clip_st, metrics);
             dl.push_hit(
                 HitTarget::ChromeControl(CHROME_HIT_CLEAR_CLIPS),
                 HitShape::Rect(clip_rect),
@@ -1199,12 +1203,12 @@ pub fn draw_top_chrome_bar(
             let w = measure_capsule_w(label, style.font_size, style.pad_x, metrics);
             if badge_right - w >= badge_min_x {
                 badge_right -= w;
-                draw_pill(
+                draw_pill_ui(
                     dl,
                     Rect::new(badge_right, pill_y, w, pill_h),
                     label,
                     style,
-                    theme,
+                    metrics,
                 );
                 badge_right -= CHROME_ITEM_GAP;
             }
@@ -1450,8 +1454,10 @@ pub fn draw_bottom_hints_bar(
 
         let accent = match view.mode_badge {
             "CONFIRM" => theme.accent.warning_key,
-            "RADIAL" | "SHEET" => theme.accent.edit,
+            "RADIAL" | "SHEET" | "FLASH" => theme.accent.edit,
             "JAM" => theme.accent.jam,
+            b if b.starts_with("LENS") || b.starts_with("MOON") => theme.accent.edit,
+            b if b.starts_with("MAP") => theme.accent.focus,
             _ => match view.chrome.mode {
                 WorkspaceMode::Map => theme.accent.focus,
                 WorkspaceMode::Lens => theme.accent.edit,
@@ -1475,8 +1481,17 @@ pub fn draw_bottom_hints_bar(
         };
 
         // Measure how many contextual hints fit gracefully inside the centered whisper-quiet glass pill.
-        let mode_lbl = if view.mode_badge.is_empty() {
-            view.chrome.mode.label()
+        let mode_lbl_owned: String;
+        let mode_lbl: &str = if view.mode_badge.is_empty()
+            || view.mode_badge == "CLUSTER"
+            || view.mode_badge == "MAP"
+        {
+            mode_lbl_owned = format!(
+                "{} {:.2}×",
+                view.mode.label(),
+                view.starfield.cam_zoom.clamp(0.10, 9.99)
+            );
+            &mode_lbl_owned
         } else {
             view.mode_badge
         };
@@ -1532,12 +1547,12 @@ pub fn draw_bottom_hints_bar(
                 accent_capsule_style(theme.accent.warning_key, true, font_caption, pill_h, theme);
             st.radius = pill_h * 0.5;
             st.pad_x = CHROME_PILL_PAD_X + 2.0;
-            draw_pill(
+            draw_pill_ui(
                 dl,
                 Rect::new(cur_x, pill_y, banner_w, pill_h),
                 banner,
                 st,
-                theme,
+                metrics,
             );
             cur_x += banner_w + CHROME_ISLAND_GAP;
         }
@@ -1834,5 +1849,37 @@ mod tests {
             assert!(!dl.base.glyphs.is_empty());
             assert!(hit_rect_for(&dl, HitTarget::ChromeControl(CHROME_HIT_BREADCRUMB)).is_some());
         }
+    }
+
+    #[test]
+    fn canonical_open_graph_studio_title_fits_untruncated_at_1440p() {
+        let mut view = sample_workspace_view();
+        view.chrome.title = "Canonical Open-Graph Studio".into();
+        view.chrome.key_scale_label = "C4 Minor".into();
+        view.chrome.cpu_load = Some(0.24);
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
+        let theme = Theme::cadence_dark();
+        let bar = Rect::new(0.0, 0.0, 1440.0, TOP_CHROME_H);
+
+        let mut dl = DisplayList::new(1440.0, 900.0, 1.0);
+        draw_top_chrome_bar(&mut dl, bar, &view, &ui, &theme);
+        assert!(
+            dl.first_missing_glyph().is_none(),
+            "top chrome must emit zero missing glyphs"
+        );
+        let title_hit = hit_rect_for(&dl, HitTarget::ChromeControl(CHROME_HIT_TITLE))
+            .expect("project title hit target present at 1440x900");
+        let dot_reserve = CHROME_DIRTY_DOT_GAP + CHROME_DIRTY_DOT_SIZE + 2.0;
+        let fitted = fit_text(
+            &view.chrome.title,
+            title_hit.w - dot_reserve + CHROME_TEXT_SLACK_PX,
+            ui.font.small,
+            &ui,
+        );
+        assert_eq!(
+            fitted, "Canonical Open-Graph Studio",
+            "title must render completely untruncated at 1440x900"
+        );
     }
 }

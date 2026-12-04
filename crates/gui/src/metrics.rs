@@ -9,10 +9,10 @@ use crate::font::{global_slug_atlas, FontMetrics};
 pub use cadence_app::view::prelude::{FontFamily, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
 
 /// Base typographic ramp at `ui_scale = 1.0` (logical px/em).
-const BASE_TITLE_PX: f32 = 13.5;
-const BASE_BODY_PX: f32 = 13.0;
-const BASE_SMALL_PX: f32 = 11.5;
-const BASE_CAPTION_PX: f32 = 10.5;
+const BASE_TITLE_PX: f32 = 14.5;
+const BASE_BODY_PX: f32 = 12.5;
+const BASE_SMALL_PX: f32 = 11.0;
+const BASE_CAPTION_PX: f32 = 10.25;
 const BASE_MICRO_PX: f32 = 9.5;
 
 /// Viewport compactness thresholds and density floor.

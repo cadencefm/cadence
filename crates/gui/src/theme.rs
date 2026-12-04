@@ -260,16 +260,34 @@ pub struct StarfieldTokens {
     pub tonnetz_active: Color,
     /// Deep obsidian night sky backdrop behind the Starfield constellation.
     pub sky_void: Color,
+    /// Lower-horizon stop of the 2-stop Starfield sky backdrop gradient.
+    pub sky_horizon: Color,
+    /// Soft radial nebula vignette glow illuminating the center of the Starfield sky.
+    pub sky_vignette: Color,
     /// Obsidian-glass fill for resting Starfield sibling cards.
     pub card_fill: Color,
+    /// Upper stop of 2-stop glass gradient for resting Starfield sibling cards.
+    pub card_fill_top: Color,
+    /// Lower stop of 2-stop glass gradient for resting Starfield sibling cards.
+    pub card_fill_bottom: Color,
     /// Commanding obsidian-glass fill for the active Living Hero faceplate.
     pub hero_fill: Color,
+    /// Upper stop of 2-stop glass gradient for the active Living Hero faceplate.
+    pub hero_fill_top: Color,
+    /// Lower stop of 2-stop glass gradient for the active Living Hero faceplate.
+    pub hero_fill_bottom: Color,
     /// Recessed plot background inside the Living Hero's embedded graphic viewport.
     pub hero_plot_bg: Color,
     /// Floating action tag capsule fill (`↵ Lens · e Sculpt`) above the focused card.
     pub action_tag_fill: Color,
     /// Circular orbital Corner Moon medallion fill.
     pub moon_fill: Color,
+    /// Upper stop of 2-stop circular glass gradient for Corner Moon medallions.
+    pub moon_fill_top: Color,
+    /// Lower stop of 2-stop circular glass gradient for Corner Moon medallions.
+    pub moon_fill_bottom: Color,
+    /// Subtle inner top specular sheen along Starfield glass cards and Corner Moon medallions.
+    pub card_sheen: Color,
     /// Delicate dashed crescent tether linking circular Corner Moons along a corner arc.
     pub moon_tether: Color,
     /// Refined full-stage Option A Lens obsidian-glass top/bottom fills.
@@ -392,11 +410,20 @@ impl Theme {
                 tonnetz_edge: Color::hex(0xA78BFA).with_alpha(0.78),
                 tonnetz_active: Color::hex(0xA78BFA),
                 sky_void: Color::hex(0x060910),
+                sky_horizon: Color::hex(0x0A1120),
+                sky_vignette: Color::hex(0x162A4C).with_alpha(0.36),
                 card_fill: Color::hex(0x0B1221).with_alpha(0.92),
+                card_fill_top: Color::hex(0x131F36).with_alpha(0.93),
+                card_fill_bottom: Color::hex(0x090F1C).with_alpha(0.95),
                 hero_fill: Color::hex(0x0D1526).with_alpha(0.97),
+                hero_fill_top: Color::hex(0x162540).with_alpha(0.97),
+                hero_fill_bottom: Color::hex(0x0A1120).with_alpha(0.98),
                 hero_plot_bg: Color::hex(0x070C17),
                 action_tag_fill: Color::hex(0x18130A).with_alpha(0.94),
                 moon_fill: Color::hex(0x0A101E).with_alpha(0.92),
+                moon_fill_top: Color::hex(0x14213A).with_alpha(0.94),
+                moon_fill_bottom: Color::hex(0x080D19).with_alpha(0.96),
+                card_sheen: Color::hex(0x9EC2F0).with_alpha(0.22),
                 moon_tether: Color::hex(0x6086C0).with_alpha(0.24),
                 lens_stage_top: Color::hex(0x090E1B).with_alpha(0.90),
                 lens_stage_bottom: Color::hex(0x070B14).with_alpha(0.92),
@@ -531,11 +558,20 @@ impl Theme {
             tonnetz_edge: Color::hex(0xFF5CE1).with_alpha(0.78),
             tonnetz_active: Color::hex(0x3DF5E6),
             sky_void: Color::hex(0x05060E),
+            sky_horizon: Color::hex(0x090B1C),
+            sky_vignette: Color::hex(0x1E1846).with_alpha(0.38),
             card_fill: Color::hex(0x0B0D1E).with_alpha(0.92),
+            card_fill_top: Color::hex(0x151836).with_alpha(0.93),
+            card_fill_bottom: Color::hex(0x080A18).with_alpha(0.95),
             hero_fill: Color::hex(0x0E1024).with_alpha(0.97),
+            hero_fill_top: Color::hex(0x191C40).with_alpha(0.97),
+            hero_fill_bottom: Color::hex(0x0A0C1E).with_alpha(0.98),
             hero_plot_bg: Color::hex(0x060712),
             action_tag_fill: Color::hex(0x1B140A).with_alpha(0.94),
             moon_fill: Color::hex(0x0A0B1B).with_alpha(0.92),
+            moon_fill_top: Color::hex(0x161938).with_alpha(0.94),
+            moon_fill_bottom: Color::hex(0x080917).with_alpha(0.96),
+            card_sheen: Color::hex(0xA49EF0).with_alpha(0.24),
             moon_tether: Color::hex(0x635BA8).with_alpha(0.28),
             lens_stage_top: Color::hex(0x0A0B1A).with_alpha(0.92),
             lens_stage_bottom: Color::hex(0x060712).with_alpha(0.94),
@@ -647,11 +683,20 @@ impl Theme {
             tonnetz_edge: Color::hex(0x7B42BC).with_alpha(0.78),
             tonnetz_active: Color::hex(0x7B42BC),
             sky_void: Color::hex(0xEAEFF5),
+            sky_horizon: Color::hex(0xDFE6F0),
+            sky_vignette: Color::hex(0xFFFFFF).with_alpha(0.58),
             card_fill: Color::hex(0xFFFFFF).with_alpha(0.94),
+            card_fill_top: Color::hex(0xFFFFFF).with_alpha(0.96),
+            card_fill_bottom: Color::hex(0xEDF2F9).with_alpha(0.97),
             hero_fill: Color::hex(0xFFFFFF).with_alpha(0.98),
+            hero_fill_top: Color::hex(0xFFFFFF).with_alpha(0.99),
+            hero_fill_bottom: Color::hex(0xEEF4FB).with_alpha(0.99),
             hero_plot_bg: Color::hex(0xF1F4F9),
             action_tag_fill: Color::hex(0xFFF6E6).with_alpha(0.96),
             moon_fill: Color::hex(0xFFFFFF).with_alpha(0.94),
+            moon_fill_top: Color::hex(0xFFFFFF).with_alpha(0.96),
+            moon_fill_bottom: Color::hex(0xECF1F9).with_alpha(0.97),
+            card_sheen: Color::hex(0xFFFFFF).with_alpha(0.86),
             moon_tether: Color::hex(0x8D9BB0).with_alpha(0.38),
             lens_stage_top: Color::hex(0xFAFBFD).with_alpha(0.94),
             lens_stage_bottom: Color::hex(0xF2F5FA).with_alpha(0.96),
@@ -1097,6 +1142,24 @@ mod tests {
             assert!(contrast_ratio(theme.text.primary, glass_top) >= 4.5);
             assert!(contrast_ratio(theme.text.primary, glass_bot) >= 4.5);
             assert_ne!(glass_top, glass_border);
+            assert_ne!(
+                theme.starfield.card_fill_top,
+                theme.starfield.card_fill_bottom
+            );
+            assert_ne!(
+                theme.starfield.hero_fill_top,
+                theme.starfield.hero_fill_bottom
+            );
+            assert_ne!(
+                theme.starfield.moon_fill_top,
+                theme.starfield.moon_fill_bottom
+            );
+            assert!(contrast_ratio(theme.text.primary, theme.starfield.card_fill_top) >= 4.5);
+            assert!(contrast_ratio(theme.text.primary, theme.starfield.card_fill_bottom) >= 4.5);
+            assert!(contrast_ratio(theme.text.primary, theme.starfield.hero_fill_top) >= 4.5);
+            assert!(contrast_ratio(theme.text.primary, theme.starfield.hero_fill_bottom) >= 4.5);
+            assert!(contrast_ratio(theme.text.primary, theme.starfield.moon_fill_top) >= 4.5);
+            assert!(contrast_ratio(theme.text.primary, theme.starfield.moon_fill_bottom) >= 4.5);
             assert!(theme.starfield.lens_scrim.a > 0.2);
             assert!(color_distance(theme.starfield.no_sample_pill, theme.surface.recessed) > 0.25);
         }

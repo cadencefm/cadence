@@ -2,13 +2,14 @@
 //! arc-length dashed modulation & `"z-1"` feedback wires, animated signal pulse orbs,
 //! directional chevrons, and collision-free midpoint modifier pills.
 
-use crate::display::{DisplayList, Rect};
+use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{draw_pill, measure_pill_width, PillStyle};
 use cadence_app::view::prelude::{PortCoercion, SignalKind};
 use cadence_app::view::SmartWireView;
 
 const BEZIER_STEPS: usize = 28;
+const CLUSTER_WIRE_UNDERGLOW_EXTRA_W_PX: f32 = 4.5;
 
 /// Mapped screen-space geometry for one [`SmartWireView`].
 #[derive(Clone, Debug)]
@@ -342,6 +343,17 @@ pub fn draw_cluster_wire_strokes(
         let geom = resolve_screen_wire_geometry(wires, idx);
         let (p0, ctrl1, ctrl2, p3) = (geom.p0, geom.ctrl1, geom.ctrl2, geom.p3);
         let pts = sample_bezier_pts(p0, ctrl1, ctrl2, p3);
+        if !v.muted && !v.is_context_cord && (v.is_focused || transport_active) {
+            let under_alpha = if theme.is_light() { 0.10 } else { 0.16 };
+            let under_glow = if theme.is_light() { 0.0 } else { 0.20 };
+            dl.polyline(
+                &pts,
+                stroke_w + CLUSTER_WIRE_UNDERGLOW_EXTRA_W_PX,
+                base_col.with_alpha(under_alpha),
+                under_glow,
+                None,
+            );
+        }
         if is_dashed_wire(v) {
             let (dash, gap) = if v.is_context_cord {
                 (5.5, 5.5)
@@ -390,18 +402,32 @@ pub fn draw_cluster_wire_strokes(
             );
         }
 
-        // Transport-synced signal pulse orb strictly while `playing || audition_active` (zero frozen orbs when stopped).
-        if transport_active && !v.muted && !v.is_context_cord && (v.pulse > 0.02 || v.is_focused) {
+        // Dual staggered glowing signal particles across Event, Score, Control, and Audio wires during playback.
+        if transport_active && !v.muted && !v.is_context_cord {
             let phase_seed = (idx as f32 * 0.23).fract();
-            let t_pulse = (beat_phase + phase_seed).fract();
-            let [ox, oy] = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, t_pulse);
-            let r = if v.is_focused { 4.5 } else { 3.8 };
-            dl.rounded_glow(
-                Rect::new(ox - r, oy - r, r * 2.0, r * 2.0),
-                theme.focus_ring(base_col),
-                r,
-                theme.glow.playhead * (0.45 + 0.55 * v.pulse.clamp(0.0, 1.0)),
-            );
+            let base_phase = (beat_phase + phase_seed).fract();
+            let pulse_boost = v.pulse.clamp(0.0, 1.0);
+            for offset in [0.0_f32, 0.5_f32] {
+                let t_pulse = (base_phase + offset).fract();
+                let [ox, oy] = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, t_pulse);
+                let size_mul = if offset > 0.0 { 0.86 } else { 1.0 };
+                let r = (if v.is_focused { 3.8 } else { 3.1 } + pulse_boost * 0.9) * size_mul;
+                let halo_r = r * 2.4;
+                dl.quad(
+                    Rect::new(ox - halo_r, oy - halo_r, halo_r * 2.0, halo_r * 2.0),
+                    QuadStyle::radial_glow(
+                        base_col.with_alpha(if theme.is_light() { 0.24 } else { 0.38 }),
+                        halo_r,
+                        if theme.is_light() { 0.08 } else { 0.36 },
+                    ),
+                );
+                dl.rounded_glow(
+                    Rect::new(ox - r, oy - r, r * 2.0, r * 2.0),
+                    theme.focus_ring(base_col.brighten(if theme.is_light() { 0.08 } else { 0.28 })),
+                    r,
+                    theme.glow.playhead * (0.45 + 0.55 * pulse_boost),
+                );
+            }
         }
     }
 }

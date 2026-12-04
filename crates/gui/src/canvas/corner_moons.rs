@@ -12,7 +12,7 @@ use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_mono_text;
+use crate::widgets::primitives::draw_mono_text_ui;
 use cadence_app::view::prelude::MoonCorner;
 use cadence_app::view::{CornerMoonCardView, CornerMoonsView, TonnetzMoonView};
 use std::f32::consts::{PI, TAU};
@@ -260,8 +260,8 @@ pub fn draw_corner_moons(
 
 fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<MedallionSpec<'a>> {
     let mut specs = Vec::with_capacity(3);
-    // 0: Active Section ring (`§ Intro` / `§ Verse¹`)
-    let sec_lbl = format!("§ {}", short_moon_token(&moon.subtitle, 6));
+    // 0: Active Section ring (`§ Intro` / `§ Verse¹` / `§ Sec 1`)
+    let sec_lbl = format!("§ {}", compact_section_label(&moon.subtitle));
     let transport_val = moon
         .items
         .first()
@@ -310,7 +310,7 @@ fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
             selected: capo.selected,
             glyph: MedallionGlyph::RadialDial {
                 top: "Capo".into(),
-                bottom: capo.value_text.clone(),
+                bottom: compact_moon_value(&capo.value_text),
                 norm: 0.65,
                 effective_norm: None,
             },
@@ -322,7 +322,7 @@ fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
             selected: master.selected,
             glyph: MedallionGlyph::RadialDial {
                 top: "Master".into(),
-                bottom: short_moon_token(&master.value_text, 7),
+                bottom: compact_moon_value(&master.value_text),
                 norm: master.norm.unwrap_or(0.5),
                 effective_norm: master.effective_norm,
             },
@@ -419,7 +419,7 @@ fn build_bl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
                 selected: item.selected,
                 glyph: MedallionGlyph::RadialDial {
                     top: compact_node_label(node_part),
-                    bottom: short_moon_token(&item.value_text, 7),
+                    bottom: compact_moon_value(&item.value_text),
                     norm: item.norm.unwrap_or(0.5),
                     effective_norm: item.effective_norm,
                 },
@@ -460,7 +460,7 @@ fn build_br_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
                 selected: item.selected,
                 glyph: MedallionGlyph::RadialDial {
                     top: short_moon_token(short, 7),
-                    bottom: short_moon_token(&item.value_text, 7),
+                    bottom: compact_moon_value(&item.value_text),
                     norm: item.norm.unwrap_or(0.5),
                     effective_norm: item.effective_norm,
                 },
@@ -544,11 +544,14 @@ fn draw_corner_arc(
             let hy = (slot.center[1] + slot.radius + 5.0).min(workspace_rect.bottom() - hh - 6.0);
             dl.quad(
                 Rect::new(hx, hy, hw, hh),
-                QuadStyle::solid(theme.starfield.moon_fill.with_alpha(alpha))
-                    .with_radius(hh * 0.5)
-                    .with_border(theme.accent.edit.with_alpha(0.70 * alpha), 1.0),
+                QuadStyle::gradient(
+                    theme.dimmed(theme.starfield.moon_fill_top, alpha),
+                    theme.dimmed(theme.starfield.moon_fill_bottom, alpha),
+                )
+                .with_radius(hh * 0.5)
+                .with_border(theme.accent.edit.with_alpha(0.70 * alpha), 1.0),
             );
-            draw_mono_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(hx + 4.0, hy, hw - 8.0, hh),
                 hint,
@@ -556,7 +559,7 @@ fn draw_corner_arc(
                 true,
                 theme.text.primary.with_alpha(alpha),
                 TextAlign::Center,
-                theme,
+                ui,
             );
         }
     }
@@ -575,34 +578,74 @@ fn draw_single_medallion(
     let r = slot.radius;
     let m_scale = (r / MOON_RADIUS_MAP_PX).clamp(0.68, 1.10);
     let is_sel = corner_focused && spec.selected;
+    let is_light = theme.is_light();
 
-    // Focus outer glowing ring when focused via `Alt+1..4` / `Tab`.
-    if is_sel || corner_focused {
-        let outer_r = r + if is_sel { FOCUS_RING_EXPAND_PX } else { 2.8 };
-        let ring_col = if is_sel {
-            theme.accent.edit.with_alpha(0.92 * alpha)
-        } else {
-            spec.accent.with_alpha(0.42 * alpha)
-        };
+    // Smooth single-quad analytical radial glow behind the circular medallion (zero Mach bands!).
+    let (glow_r, glow_col, glow_emissive) = if is_sel {
+        (
+            r + 18.0 * m_scale,
+            theme
+                .accent
+                .edit
+                .with_alpha((if is_light { 0.30 } else { 0.46 }) * alpha),
+            if is_light { 0.10 } else { 0.36 },
+        )
+    } else if corner_focused {
+        (
+            r + 12.0 * m_scale,
+            spec.accent
+                .with_alpha((if is_light { 0.20 } else { 0.30 }) * alpha),
+            if is_light { 0.05 } else { 0.18 },
+        )
+    } else {
+        (
+            r + 8.5 * m_scale,
+            spec.accent
+                .with_alpha((if is_light { 0.08 } else { 0.14 }) * alpha),
+            if is_light { 0.0 } else { 0.08 },
+        )
+    };
+    dl.quad(
+        Rect::new(cx - glow_r, cy - glow_r, glow_r * 2.0, glow_r * 2.0),
+        QuadStyle::radial_glow(glow_col, glow_r, glow_emissive),
+    );
+    if is_sel {
         draw_circle_ring(
             dl,
             [cx, cy],
-            outer_r,
-            if is_sel { 2.0 } else { 1.15 },
-            ring_col,
+            r + FOCUS_RING_EXPAND_PX * m_scale,
+            1.6,
+            theme.accent.edit.with_alpha(0.88 * alpha),
         );
     }
 
-    // Circular obsidian-glass disc body + domain-colored hairline rim.
+    // Circular 2-stop obsidian/studio-light glass disc body + domain-colored hairline rim.
+    let top_tint = if is_light { 0.05 } else { 0.09 };
+    let fill_top = theme.dimmed(
+        theme.starfield.moon_fill_top.mix(spec.accent, top_tint),
+        alpha,
+    );
+    let fill_bot = theme.dimmed(theme.starfield.moon_fill_bottom, alpha);
     dl.quad(
         Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
-        QuadStyle::solid(theme.starfield.moon_fill.with_alpha(alpha * 0.94))
+        QuadStyle::gradient(fill_top, fill_bot)
             .with_radius(r)
             .with_border(
                 spec.accent
-                    .with_alpha((if is_sel { 0.95 } else { 0.62 }) * alpha),
-                if is_sel { 1.6 } else { 1.25 },
+                    .with_alpha((if is_sel { 0.95 } else { 0.65 }) * alpha),
+                if is_sel { 1.65 } else { 1.25 },
             ),
+    );
+    // Subtle inner upper crescent specular highlight along the top glass arc.
+    draw_arc(
+        dl,
+        [cx, cy],
+        (r - 1.5).max(4.0),
+        -PI * 0.78,
+        -PI * 0.22,
+        1.0,
+        theme.dimmed(theme.starfield.card_sheen, alpha),
+        0.0,
     );
 
     match &spec.glyph {
@@ -621,7 +664,7 @@ fn draw_single_medallion(
                 );
             }
             let fz = (ui.font.micro * 0.90 * m_scale).clamp(7.2, 9.6);
-            draw_mono_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(
                     cx - r + 4.0,
@@ -634,7 +677,7 @@ fn draw_single_medallion(
                 true,
                 theme.text.primary.with_alpha(alpha),
                 TextAlign::Center,
-                theme,
+                ui,
             );
         }
         MedallionGlyph::MiniOrbit { beat_phase, label } => {
@@ -663,13 +706,18 @@ fn draw_single_medallion(
                 theme.accent.playhead.with_alpha(alpha),
                 0.35,
             );
-            let fz = (ui.font.micro * 0.86 * m_scale).clamp(7.0, 9.0);
-            draw_mono_text(
+            let fz = fit_medallion_font(
+                label,
+                (r - 3.5) * 2.0,
+                (ui.font.micro * 0.86 * m_scale).clamp(7.0, 9.0),
+                ui,
+            );
+            draw_mono_text_ui(
                 dl,
                 Rect::new(
-                    cx - r + 4.0,
+                    cx - r + 3.5,
                     cy + 9.0 * m_scale,
-                    (r - 4.0) * 2.0,
+                    (r - 3.5) * 2.0,
                     11.0 * m_scale,
                 ),
                 label,
@@ -677,7 +725,7 @@ fn draw_single_medallion(
                 true,
                 theme.text.secondary.with_alpha(alpha),
                 TextAlign::Center,
-                theme,
+                ui,
             );
         }
         MedallionGlyph::RadialDial {
@@ -725,10 +773,20 @@ fn draw_single_medallion(
                 }
             }
 
-            let inner_w = (r * 1.62).max(20.0);
-            let top_fz = (ui.font.micro * 0.88 * m_scale).clamp(7.0, 9.4);
-            let bot_fz = (ui.font.micro * 0.86 * m_scale).clamp(6.8, 9.2);
-            draw_mono_text(
+            let inner_w = (r * 1.68).max(20.0);
+            let top_fz = fit_medallion_font(
+                top,
+                inner_w,
+                (ui.font.micro * 0.88 * m_scale).clamp(7.0, 9.4),
+                ui,
+            );
+            let bot_fz = fit_medallion_font(
+                bottom,
+                inner_w,
+                (ui.font.micro * 0.86 * m_scale).clamp(6.8, 9.2),
+                ui,
+            );
+            draw_mono_text_ui(
                 dl,
                 Rect::new(
                     cx - inner_w * 0.5,
@@ -741,9 +799,9 @@ fn draw_single_medallion(
                 true,
                 theme.text.primary.with_alpha(alpha),
                 TextAlign::Center,
-                theme,
+                ui,
             );
-            draw_mono_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(
                     cx - inner_w * 0.5,
@@ -756,9 +814,45 @@ fn draw_single_medallion(
                 true,
                 spec.accent.with_alpha(alpha),
                 TextAlign::Center,
-                theme,
+                ui,
             );
         }
+    }
+}
+
+#[inline]
+fn fit_medallion_font(text: &str, avail_w: f32, preferred_fz: f32, ui: &UiMetrics) -> f32 {
+    let chars = text.chars().count();
+    if chars == 0 {
+        return preferred_fz;
+    }
+    let usable = (avail_w - 2.2).max(8.0);
+    let needed = chars as f32 * preferred_fz * ui.advance_em;
+    if needed <= usable {
+        preferred_fz
+    } else {
+        (usable / (chars as f32 * ui.advance_em.max(0.45))).clamp(6.0, preferred_fz)
+    }
+}
+
+/// Format a parameter/meter readout so units like `"-11.9 dB"` or `"1.85 kHz"` fit cleanly
+/// inside circular medallions without chopping trailing unit letters (`"-11.9dB"`).
+fn compact_moon_value(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() < 7 {
+        return trimmed.to_string();
+    }
+    let compacted = trimmed
+        .replace(" dB", "dB")
+        .replace(" kHz", "kHz")
+        .replace(" Hz", "Hz")
+        .replace(" ms", "ms")
+        .replace(" st", "st")
+        .replace(" oct", "oct");
+    if compacted.chars().count() <= 8 {
+        compacted
+    } else {
+        trim_label(&compacted, 8)
     }
 }
 
@@ -772,6 +866,24 @@ fn compact_scale_label(scale: &str) -> String {
         .replace("Mixolydian", "mix")
         .replace("Pentatonic", "pent");
     short_moon_token(&abbreviated, 7)
+}
+
+fn compact_section_label(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.chars().count() <= 6 {
+        return trimmed.to_string();
+    }
+    let abbreviated = trimmed
+        .replace("Section ", "Sec ")
+        .replace("Section", "Sec")
+        .replace("Turnaround", "Turn")
+        .replace("Chorus", "Chor")
+        .replace("Bridge", "Brdg");
+    if abbreviated.chars().count() <= 6 {
+        abbreviated
+    } else {
+        trim_label(&abbreviated, 6)
+    }
 }
 
 fn compact_node_label(name: &str) -> String {
@@ -893,6 +1005,33 @@ mod tests {
                     ) if *quadrant == corner_idx
                 )),
                 "Corner {corner_idx} must emit HitShape::Circle HitTarget::CornerMoon"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_moon_value_preserves_trailing_units_without_truncating_db() {
+        assert_eq!(compact_moon_value("-11.9 dB"), "-11.9dB");
+        assert_eq!(compact_moon_value("-2.4 dB"), "-2.4dB");
+        assert_eq!(compact_moon_value("-118.2 dB"), "-118.2dB");
+        assert_eq!(compact_moon_value("1.85 kHz"), "1.85kHz");
+        assert_eq!(compact_moon_value("440 Hz"), "440 Hz");
+        assert_eq!(compact_moon_value("62%"), "62%");
+
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let ui = UiMetrics::for_family(vp, 1.0, cadence_app::view::prelude::FontFamily::default());
+        for r in [
+            MOON_RADIUS_MAP_PX,
+            MOON_RADIUS_LENS_PX,
+            MOON_RADIUS_COMPACT_LENS_PX,
+        ] {
+            let inner_w = r * 1.68;
+            let fz = fit_medallion_font("-11.9dB", inner_w, 8.2, &ui);
+            let cols = ui.max_chars(inner_w - 2.0, fz);
+            assert_eq!(
+                trim_label("-11.9dB", cols),
+                "-11.9dB",
+                "medallion radius {r} must fit '-11.9dB' untruncated"
             );
         }
     }
