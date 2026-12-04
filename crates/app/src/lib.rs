@@ -11,12 +11,14 @@ pub mod host_io;
 pub mod jam;
 pub mod keys;
 pub mod leaf;
+pub mod lens;
 pub mod midi;
 pub mod modal;
 pub mod radial;
 pub mod router;
 pub mod score_walk;
 pub mod sheet;
+pub mod starfield;
 pub mod view;
 
 pub use action::{
@@ -41,6 +43,7 @@ pub use keys::{
     KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep,
 };
 pub use leaf::{LeafController, LeafMode};
+pub use lens::{lens_kind_for_body, LensController, LensKind};
 pub use midi::{
     FeedbackProtocol, MidiDispatchCtx, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
     MidiSource, MidiState, MidiTarget, MidiTransportAction, MidiValueMode, TransportLedKind,
@@ -49,27 +52,47 @@ pub use midi::{
 pub use modal::{ActiveOverlay, ConfirmAction, ConfirmDialog, ModalStack};
 pub use radial::{
     PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal, RadialSession, SheetRequest,
+    StarterRigKind, SubRingAttachTarget, SubRingKind, FLASH_SINGLE_CHAR_CAP, MAX_RADIAL_PETALS,
 };
 pub use score_walk::{
     parse_duration_in, parse_duration_on_bar_map, resolve_endpoint_audition_target, walk_score,
     walk_score_with_live, ScoreSectionSpan, ScoreTimeline,
 };
 pub use sheet::{ActivePreviewKind, PreviewSession, SheetBody, SheetKind, SheetSession};
+pub use starfield::{
+    solve_starfield, solve_starfield_with_timeline, CausalRank, LensFrame, MoonCorner,
+    StarfieldBounds, StarfieldLayout, StarfieldNode, StarfieldState, StarfieldWire, WireRouteKind,
+    WorkspaceMode,
+};
 pub use view::{
-    AudioTelemetry, BusMeterTelemetry, ConfirmView, DynamicsMeterTelemetry, KeyHint,
-    LeafDrawerView, WorkspaceView,
+    ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView, AudioTelemetry,
+    BusMeterTelemetry, ConfirmView, CornerMoonCardView, CornerMoonsView, DynamicsMeterTelemetry,
+    KeyHint, LeafDrawerView, LensBodyView, LensView, MoonControlView, StarfieldNodeView,
+    StarfieldView, StarfieldWireView, TonnetzMoonView, WorkspaceView,
 };
 
 use anyhow::{bail, ensure, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::eval::{compile_audition_plan, compile_graph_project_with_live, AuditionPlan};
-use cadence_core::graph::{ClusterEndpoint, NodeBody, NodeId, ParamTarget, Project};
+use cadence_core::graph::{
+    ClusterEndpoint, GroupId, NodeBody, NodeId, ParamTarget, Project, WireId,
+};
 use cadence_core::runtime::MidiMessage;
 use cadence_core::sampler::SampleData;
 use cadence_core::score::ScoreWindow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Default auto-expiry duration (seconds) for transient status toasts.
+pub const DEFAULT_TOAST_TTL_SECS: f32 = 3.5;
+
+/// Auto-expiring transient status toast cleared by timer expiry or user navigation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusToast {
+    pub message: String,
+    pub remaining_secs: f32,
+}
 
 /// Active audition kind managed by [`AuditionSession`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +162,8 @@ pub struct TransportState {
 pub struct App {
     pub(crate) doc: Document,
     pub(crate) nav: NavState,
+    pub(crate) starfield: StarfieldState,
+    pub(crate) lens: LensController,
     pub(crate) modals: ModalStack,
     pub(crate) leaf: LeafController,
     pub(crate) jam: JamController,
@@ -151,6 +176,7 @@ pub struct App {
     pub(crate) config: UserConfig,
     pub(crate) host_io: Arc<dyn HostIo>,
     pub(crate) status: Option<String>,
+    pub(crate) toast: Option<StatusToast>,
 }
 
 impl Default for App {
@@ -178,10 +204,13 @@ impl App {
         host_io: Arc<dyn HostIo>,
     ) -> Self {
         let start = project.start_section;
+        let starfield = StarfieldState::new(start, &project);
         let midi = MidiState::from_config(&config, host_io.as_ref());
         let mut app = Self {
             doc: Document::new(project),
             nav: NavState::new(start),
+            starfield,
+            lens: LensController::new(),
             modals: ModalStack::new(),
             leaf: LeafController::new(),
             jam: JamController::new(),
@@ -194,6 +223,7 @@ impl App {
             config,
             host_io,
             status: None,
+            toast: None,
         };
         app.hydrate_loaded_samples();
         app
@@ -251,6 +281,132 @@ impl App {
     #[inline]
     pub const fn nav(&self) -> &NavState {
         &self.nav
+    }
+
+    #[inline]
+    pub const fn starfield(&self) -> &StarfieldState {
+        &self.starfield
+    }
+
+    #[inline]
+    pub fn starfield_mut(&mut self) -> &mut StarfieldState {
+        &mut self.starfield
+    }
+
+    #[inline]
+    pub const fn lens(&self) -> &LensController {
+        &self.lens
+    }
+
+    #[inline]
+    pub fn lens_mut(&mut self) -> &mut LensController {
+        &mut self.lens
+    }
+
+    #[inline]
+    pub const fn workspace_mode(&self) -> WorkspaceMode {
+        self.starfield.mode
+    }
+
+    #[inline]
+    pub fn status_toast(&self) -> Option<&str> {
+        self.toast.as_ref().map(|t| t.message.as_str())
+    }
+
+    /// Show an auto-expiring transient status toast (cleared on timer expiry or user navigation).
+    pub fn set_status_toast(&mut self, msg: impl Into<String>, ttl_secs: f32) {
+        let ttl = if ttl_secs.is_finite() && ttl_secs > 0.0 {
+            ttl_secs
+        } else {
+            DEFAULT_TOAST_TTL_SECS
+        };
+        let text = msg.into();
+        self.status = Some(text.clone());
+        self.toast = Some(StatusToast {
+            message: text,
+            remaining_secs: ttl,
+        });
+    }
+
+    /// Advance the active status toast timer by `dt_secs`; returns `true` when it expires.
+    pub fn tick_status_toast(&mut self, dt_secs: f32) -> bool {
+        if !dt_secs.is_finite() || dt_secs <= 0.0 {
+            return false;
+        }
+        let Some(toast) = &mut self.toast else {
+            return false;
+        };
+        toast.remaining_secs -= dt_secs;
+        if toast.remaining_secs <= 0.0 {
+            if self.status.as_deref() == Some(toast.message.as_str()) {
+                self.status = None;
+            }
+            self.toast = None;
+            return true;
+        }
+        false
+    }
+
+    /// Dismiss any active transient status toast immediately (e.g., on user navigation).
+    pub fn clear_status_toast(&mut self) {
+        if let Some(toast) = self.toast.take() {
+            if self.status.as_deref() == Some(toast.message.as_str()) {
+                self.status = None;
+            }
+        }
+    }
+
+    /// Set or clear the hovered Arrangement Ribbon pass index (cross-illuminating Starfield nodes).
+    #[inline]
+    pub fn set_hovered_ribbon_span(&mut self, span_index: Option<usize>) {
+        self.starfield.hovered_ribbon_span = span_index;
+    }
+
+    /// Set or clear the hovered Starfield wire (temporarily revealing collapsed broadcast wires).
+    #[inline]
+    pub fn set_hovered_wire(&mut self, wire_id: Option<WireId>) {
+        self.starfield.hovered_wire = wire_id;
+    }
+
+    /// Toggle ephemeral browse-only unfolding of a folded group without dirtying `Document` or pushing Undo.
+    #[inline]
+    pub fn toggle_peek_folded_group(&mut self, group_id: GroupId) -> bool {
+        self.starfield.toggle_ephemeral_peek_group(group_id)
+    }
+
+    /// Dive into the full-stage Option A Lens for the current active Hero `center_id`,
+    /// pushing exact `{ cam_zoom, pan_x, pan_y, center_id, focus_id }` onto `lens_stack`.
+    pub fn dive_active_lens(&mut self) -> bool {
+        let hero_id = self.starfield.center_id;
+        let Some(node) = self.doc.project().graph.node(hero_id) else {
+            return false;
+        };
+        let kind = lens_kind_for_body(&node.body);
+        let prev_center = self.starfield.center_id;
+        let prev_focus = self.starfield.focus_id;
+        self.starfield
+            .dive_lens(hero_id, kind, prev_center, prev_focus);
+        self.lens.on_enter_node(self.doc.project(), hero_id);
+        self.nav.center_id = hero_id;
+        self.nav.focus = ClusterEndpoint::Node(hero_id);
+        if matches!(node.body, NodeBody::Section(_)) {
+            self.nav.active_section = hero_id;
+        }
+        true
+    }
+
+    /// Pop the active Lens frame, restoring exact pre-dive `{ cam_zoom, pan_x, pan_y, center_id, focus_id }`.
+    pub fn pop_lens(&mut self) -> bool {
+        let Some(restored) = self.starfield.pop_lens() else {
+            return false;
+        };
+        self.nav.center_id = restored.center_id;
+        self.nav.focus = restored.focus_id;
+        if let Some(frame) = self.starfield.active_lens() {
+            let nid = frame.node_id;
+            self.lens.on_enter_node(self.doc.project(), nid);
+        }
+        true
     }
 
     #[inline]
@@ -448,11 +604,14 @@ impl App {
     #[inline]
     pub fn set_focus(&mut self, endpoint: ClusterEndpoint) {
         self.nav.focus = endpoint;
+        self.starfield.focus_id = endpoint;
     }
 
     #[inline]
     pub fn sanitize_nav(&mut self) {
-        self.nav.sanitize(self.doc.project());
+        let project = self.doc.project();
+        self.nav.sanitize(project);
+        self.starfield.sanitize(project);
     }
 
     #[inline]
@@ -467,6 +626,9 @@ impl App {
         let had_audition = self.audition.is_active();
         if let Some(session) = self.preview.take() {
             session.rollback(&mut self.doc, &mut self.nav);
+            self.starfield.center_id = self.nav.center_id;
+            self.starfield.focus_id = self.nav.focus;
+            self.starfield.sanitize(self.doc.project());
         }
         if had_audition {
             self.stop_audition()
@@ -610,7 +772,7 @@ impl App {
         self.replace_project_clean((*final_state.project).clone(), None, false)?;
         if let Some(sec) = final_state.active_section {
             if self.doc.project().graph.node(sec).is_some() {
-                self.nav.commit_node(sec, self.doc.project());
+                self.commit_center(sec);
             }
         }
         self.restore_replay_state(
@@ -643,10 +805,12 @@ impl App {
             .transpose()
     }
 
-    /// Commit `node_id` as the Cluster Hub (`center_id`), updating `active_section` when committing onto a `Section`.
+    /// Commit `node_id` as the Cluster Hub / Starfield Hero (`center_id`), preserving `cam_zoom`
+    /// and updating `active_section` when committing onto a `Section`.
     #[inline]
     pub fn commit_center(&mut self, node_id: NodeId) {
         self.nav.commit_node(node_id, self.doc.project());
+        self.starfield.promote_center(node_id);
     }
 
     /// Read a base `[0.0, 1.0]` normalized parameter value from the graph.
@@ -660,13 +824,14 @@ impl App {
         .ok()
     }
 
-    /// Canonical mode badge string (`CONFIRM`, `SHEET`, `RADIAL`, `JAM`, `DRAWER`, or `CLUSTER`).
+    /// Canonical mode badge string (`CONFIRM`, `SHEET`, `RADIAL`, `JAM`, `LENS`, `DRAWER`, or `CLUSTER`).
     pub fn mode_name(&self) -> &'static str {
         match self.modals.active() {
             Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
             Some(ActiveOverlay::Sheet(_)) => "SHEET",
             Some(ActiveOverlay::Radial(_)) => "RADIAL",
             None if self.jam.is_open() => "JAM",
+            None if self.starfield.mode == WorkspaceMode::Lens => "LENS",
             None if self.leaf.is_open() && self.nav.focus_pane == FocusPane::Drawer => "DRAWER",
             None => "CLUSTER",
         }
@@ -1044,6 +1209,8 @@ impl App {
 
     pub(crate) fn reset_transient_for_new_project(&mut self, start_section: NodeId) {
         self.nav = NavState::new(start_section);
+        self.starfield = StarfieldState::new(start_section, self.doc.project());
+        self.lens = LensController::new();
         self.modals.close();
         self.leaf.close();
         self.jam.open = false;
@@ -1052,6 +1219,7 @@ impl App {
         self.transport = TransportState::default();
         self.audition = AuditionSession::default();
         self.preview = None;
+        self.toast = None;
     }
 
     pub(crate) fn empty_outcome(&self) -> AppOutcome {

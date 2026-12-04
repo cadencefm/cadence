@@ -1,18 +1,28 @@
-//! Group (`z`), Go & Surfaces (`g`), Section Cue (`c`), and Transport (`t`) radials.
+//! Group & Pin (`z`), Go & Surfaces (`g`), Section Cue (`c`), and Transport (`t`) radials.
 
 use super::{
-    PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal, RadialSession, SculptTarget,
-    SheetRequest,
+    cap_petals_with_overflow, PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal,
+    RadialSession, SculptTarget, SheetRequest, SubRingKind,
 };
 use crate::cluster::ClusterSolver;
 use crate::score_walk::walk_score;
+use crate::TransportState;
 use cadence_core::graph::{
-    ClusterEndpoint, GroupScope, NodeBody, NodeId, ParamId, Project, SafeTag, SafeTagAllocator,
-    ValueScale,
+    ClusterEndpoint, GroupId, GroupScope, NodeBody, NodeId, ParamId, ParamTarget, Project, SafeTag,
+    SafeTagAllocator, ValueScale,
 };
 
-/// Build `z` Group Radial (`[z]` Fold/Unfold, `[p]` Wrap `Poly(8)`, `[t]`/`k` Wrap `Kit`,
-/// `[g]` Wrap `Visual`, `[a]` Toggle neighbor membership, `[n]` Pin param, `[u]` Unwrap).
+fn pill(on: bool) -> &'static str {
+    if on {
+        "ON"
+    } else {
+        "OFF"
+    }
+}
+
+/// Build `z` Group & Pin Radial (`[z]` Fold/Unfold, `[p]` Wrap `Poly(8)`, `[g]` Wrap `Visual`,
+/// `[b]` Pin to BR Moon, `[a]` Toggle neighbor membership, `[n]` Pin to Group Ring,
+/// `[v]` `Poly >` sub-ring, `[r]` Rename, `[u]` Unwrap), strictly capped at 8 petals.
 pub fn build_group_radial(
     project: &Project,
     center_id: NodeId,
@@ -106,43 +116,10 @@ pub fn build_group_radial(
         {
             petals.push(RadialPetal {
                 tag: PetalTag::Safe(SafeTag::V),
-                label: "Poly Voices".into(),
-                role: PetalRole::Sculpt {
-                    target: SculptTarget::PolyVoices(gid),
-                    scale: ValueScale::Linear {
-                        min: 1.0,
-                        max: 16.0,
-                        step: 1.0,
-                        unit: "v",
-                    },
-                    default_norm: 7.0 / 15.0,
-                    modulatable: false,
-                },
-            });
-            petals.push(RadialPetal {
-                tag: PetalTag::Safe(SafeTag::O),
-                label: "Alloc Policy".into(),
-                role: PetalRole::Sculpt {
-                    target: SculptTarget::PolyLegato(gid),
-                    scale: ValueScale::Choice(&["Retrig", "Legato"]),
-                    default_norm: 0.0,
-                    modulatable: false,
-                },
-            });
-            petals.push(RadialPetal {
-                tag: PetalTag::Safe(SafeTag::M),
-                label: "Glide".into(),
-                role: PetalRole::Sculpt {
-                    target: SculptTarget::PolyGlide(gid),
-                    scale: ValueScale::Linear {
-                        min: 0.0,
-                        max: 2_000.0,
-                        step: 5.0,
-                        unit: "ms",
-                    },
-                    default_norm: 0.0,
-                    modulatable: false,
-                },
+                label: "Poly >".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::PolySettings {
+                    group: gid,
+                })),
             });
         }
         petals.push(RadialPetal {
@@ -157,36 +134,88 @@ pub fn build_group_radial(
         });
     }
 
-    RadialSession::new(RadialKind::GroupMenu, "Group (z)", anchor, petals)
-}
-
-/// Build `g` Go & Surfaces Radial (`[m]` Macro Strip, `[b]` Console Strip, `[s]` Browser,
-/// `[d]` Devices, `[o]` File Hub, `[,]` Settings, `[t]` Take Journal, `[p]` Jam HUD + Section jumps).
-pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> RadialSession {
-    let mut alloc = SafeTagAllocator::new();
-    for reserved in [
-        SafeTag::M,
-        SafeTag::B,
-        SafeTag::S,
-        SafeTag::D,
-        SafeTag::O,
-        SafeTag::T,
-        SafeTag::P,
-    ] {
-        alloc.reserve(reserved);
+    // Global Pin-to-BR-Moon action on active/focused parameter.
+    let moon_target = last_sculpted_param
+        .map(|(n, p)| ParamTarget::node(n, p))
+        .or_else(|| {
+            let nid = match focus {
+                ClusterEndpoint::Node(n) => n,
+                ClusterEndpoint::FoldedGroup(_) => center_id,
+            };
+            project
+                .graph
+                .node(nid)
+                .and_then(|n| n.body.param_specs().first().map(|s| s.id))
+                .map(|p| ParamTarget::node(nid, p))
+        });
+    if let Some(target) = moon_target {
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(SafeTag::B),
+            label: "Pin to BR Moon".into(),
+            role: PetalRole::Action(RadialEffect::PinParamToMoon(target)),
+        });
     }
 
-    let mut petals = vec![
+    let petals = cap_petals_with_overflow("Group & Pins (z)", petals);
+    RadialSession::new(RadialKind::GroupMenu, "Group & Pins (z)", anchor, petals)
+}
+
+/// Build composable `Poly >` sub-ring (`Poly Voices`, `Alloc Policy`, `Glide`).
+pub fn build_poly_settings_subring(
+    group: GroupId,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let petals = vec![
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::V),
+            label: "Poly Voices".into(),
+            role: PetalRole::Sculpt {
+                target: SculptTarget::PolyVoices(group),
+                scale: ValueScale::Linear {
+                    min: 1.0,
+                    max: 16.0,
+                    step: 1.0,
+                    unit: "v",
+                },
+                default_norm: 7.0 / 15.0,
+                modulatable: false,
+            },
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::O),
+            label: "Alloc Policy".into(),
+            role: PetalRole::Sculpt {
+                target: SculptTarget::PolyLegato(group),
+                scale: ValueScale::Choice(&["Retrig", "Legato"]),
+                default_norm: 0.0,
+                modulatable: false,
+            },
+        },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::M),
-            label: "Macro Strip".into(),
-            role: PetalRole::Action(RadialEffect::OpenMacroStrip),
+            label: "Glide".into(),
+            role: PetalRole::Sculpt {
+                target: SculptTarget::PolyGlide(group),
+                scale: ValueScale::Linear {
+                    min: 0.0,
+                    max: 2_000.0,
+                    step: 5.0,
+                    unit: "ms",
+                },
+                default_norm: 0.0,
+                modulatable: false,
+            },
         },
-        RadialPetal {
-            tag: PetalTag::Safe(SafeTag::B),
-            label: "Console Strip".into(),
-            role: PetalRole::Action(RadialEffect::OpenConsoleStrip),
-        },
+    ];
+    RadialSession::new(RadialKind::SubRing, "Poly Settings", anchor, petals)
+}
+
+/// Build `g` Go & Surfaces Radial strictly capped at 8 petals:
+/// `[s]` Browser, `[o]` File Hub, `[d]` Devices, `[,]` Settings, `[t]` Take Journal,
+/// `[m]` Macro Strip, `[r]` Arrangement Ribbon, `[n]` `Sections >` sub-ring.
+/// Direct chords `g 0` (Fit), `g 1` (`1.00×`), `g b` (Console Strip), `g p` (Jam HUD) also execute immediately.
+pub fn build_go_radial(_project: &Project, anchor: crate::view::RadialAnchor) -> RadialSession {
+    let petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::S),
             label: "Sample & Preset Browser".into(),
@@ -195,14 +224,14 @@ pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> 
             })),
         },
         RadialPetal {
-            tag: PetalTag::Safe(SafeTag::D),
-            label: "Audio & MIDI Devices".into(),
-            role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::Devices)),
-        },
-        RadialPetal {
             tag: PetalTag::Safe(SafeTag::O),
             label: "Project File Sheet".into(),
             role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::FileHub)),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::D),
+            label: "Audio & MIDI Devices".into(),
+            role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::Devices)),
         },
         RadialPetal {
             tag: PetalTag::Comma,
@@ -215,12 +244,34 @@ pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> 
             role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::TakeJournal)),
         },
         RadialPetal {
-            tag: PetalTag::Safe(SafeTag::P),
-            label: "Jam Keyboard HUD".into(),
-            role: PetalRole::Action(RadialEffect::ToggleJamHud),
+            tag: PetalTag::Safe(SafeTag::M),
+            label: "Macro Strip".into(),
+            role: PetalRole::Action(RadialEffect::OpenMacroStrip),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::R),
+            label: "Arrangement Ribbon".into(),
+            role: PetalRole::Action(RadialEffect::ToggleArrangementRibbon),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::N),
+            label: "Sections >".into(),
+            role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::Sections)),
         },
     ];
 
+    RadialSession::new(RadialKind::Go, "Go & Surfaces (g)", anchor, petals)
+}
+
+/// Build composable `Sections >` sub-ring for `g -> n`, listing project Sections plus Console/Jam shortcuts.
+pub fn build_sections_subring(
+    project: &Project,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let mut alloc = SafeTagAllocator::new();
+    alloc.reserve(SafeTag::B);
+    alloc.reserve(SafeTag::P);
+    let mut petals = Vec::new();
     for (&nid, node) in project.graph.nodes() {
         if matches!(node.body, NodeBody::Section(_)) {
             let Some(tag) = alloc.allocate(&node.name) else {
@@ -233,11 +284,21 @@ pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> 
             });
         }
     }
-
-    RadialSession::new(RadialKind::Go, "Go & Surfaces (g)", anchor, petals)
+    petals.push(RadialPetal {
+        tag: PetalTag::Safe(SafeTag::B),
+        label: "Console Strip".into(),
+        role: PetalRole::Action(RadialEffect::OpenConsoleStrip),
+    });
+    petals.push(RadialPetal {
+        tag: PetalTag::Safe(SafeTag::P),
+        label: "Jam Keyboard HUD".into(),
+        role: PetalRole::Action(RadialEffect::ToggleJamHud),
+    });
+    let petals = cap_petals_with_overflow("Sections & Strips", petals);
+    RadialSession::new(RadialKind::SubRing, "Sections & Strips", anchor, petals)
 }
 
-/// Build `c` Section Cue Radial from the unrolled `ScoreTimeline` + `[x]` Clear Cue.
+/// Build `c` Section Cue Radial from the unrolled `ScoreTimeline` + `[x]` Clear Cue (`<= 8` petals).
 pub fn build_cue_radial(project: &Project, anchor: crate::view::RadialAnchor) -> RadialSession {
     let timeline = walk_score(project);
     let mut alloc = SafeTagAllocator::new();
@@ -269,36 +330,39 @@ pub fn build_cue_radial(project: &Project, anchor: crate::view::RadialAnchor) ->
             pass: None,
         }),
     });
+    let petals = cap_petals_with_overflow("Cue Section (c)", petals);
     RadialSession::new(RadialKind::Cue, "Cue Section (c)", anchor, petals)
 }
 
-/// Build `t` Transport Radial (`[p]` Play, `[v]` Vamp, `[f]` Follow, `[u]` Audition,
-/// `[r]` Record, `[b]` BPM sculpt, `[s]` Swing sculpt).
-pub fn build_transport_radial(anchor: crate::view::RadialAnchor) -> RadialSession {
+/// Build `t` Transport Radial with explicit `[ON]`/`[OFF]` pills on every toggle petal.
+pub fn build_transport_radial(
+    transport: &TransportState,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
     let petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::P),
-            label: "Play / Pause".into(),
+            label: format!("Play [{}]", pill(transport.playing)),
             role: PetalRole::Action(RadialEffect::TransportTogglePlay),
         },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::V),
-            label: "Vamp Section".into(),
+            label: format!("Vamp [{}]", pill(transport.vamp)),
             role: PetalRole::Action(RadialEffect::TransportToggleVamp),
         },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::F),
-            label: "Follow Playhead".into(),
+            label: format!("Follow [{}]", pill(transport.follow)),
             role: PetalRole::Action(RadialEffect::TransportToggleFollow),
         },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::U),
-            label: "Audition Node".into(),
+            label: format!("Audition [{}]", pill(transport.audition_node.is_some())),
             role: PetalRole::Action(RadialEffect::TransportToggleAudition),
         },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::R),
-            label: "Record / Capture".into(),
+            label: format!("Record [{}]", pill(transport.record_armed)),
             role: PetalRole::Action(RadialEffect::TransportToggleRecord),
         },
         RadialPetal {

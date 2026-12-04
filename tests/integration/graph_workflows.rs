@@ -172,18 +172,18 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
         "`X` Dissolve must heal VCO -> VCA wire directly"
     );
 
-    // `x` on focused neighbor unplugs wire cleanly.
+    // `x -> w` on focused neighbor unplugs wire cleanly via the Node Ops radial.
     app.commit_center(vco_id);
     let solved = ClusterSolver::solve(app.project(), app.nav().center_id, app.nav().active_section);
     if !solved.east.is_empty() {
-        send_strokes(&mut app, &["l", "x"]);
+        send_strokes(&mut app, &["l", "x", "w"]);
         assert!(
             !app.project()
                 .graph
                 .wires()
                 .values()
                 .any(|w| w.from.0 == vco_id && w.to.0 == vca_id),
-            "`x` must unplug VCO -> VCA wire"
+            "`x -> w` must unplug VCO -> VCA wire"
         );
         send_strokes(&mut app, &["u"]); // Undo unplug
     }

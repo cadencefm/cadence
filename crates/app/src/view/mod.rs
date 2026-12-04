@@ -1,12 +1,28 @@
 //! Unidirectional GPU Presentation Contract (`docs/spec/workspace-and-interaction.md` §1):
 //! Immutable, serialization-free [`WorkspaceView`] snapshot and [`AudioTelemetry`] inputs.
 
+pub mod lens;
 pub mod projector;
+pub mod starfield;
 pub mod surfaces;
+
+pub use lens::{
+    AdsrCurveLensView, BusSendView, ConductorOrbitLensView, DspLensView, LensBodyView, LensView,
+    MacroTargetView, OrbitPartView, PhraseBloomLensView, PhraseSpanView, PolyrhythmMatrixLensView,
+    SoundstageMacroLensView, TransformDiffEntryView, TransformDiffLensView, WaveformSliceLensView,
+    GROUP_BUS_CONTROLS_HINT, MASTER_OUT_CONTROLS_HINT,
+};
+pub use starfield::{
+    ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView, CornerMoonCardView,
+    CornerMoonsView, MoonControlView, StarfieldNodeView, StarfieldView, StarfieldWireView,
+    TonnetzMoonView,
+};
 
 /// Pure display-only enums and UI constants re-exported for `cadence-gui` so
 /// the GPU presentation crate never depends on `cadence-core` directly.
 pub mod prelude {
+    pub use crate::lens::LensKind;
+    pub use crate::starfield::{CausalRank, MoonCorner, WireRouteKind, WorkspaceMode};
     pub use cadence_core::config::{
         ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
     };
@@ -115,12 +131,18 @@ pub struct AudioTelemetry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceView {
     pub theme: ThemeId,
+    pub mode: crate::starfield::WorkspaceMode,
     pub mode_badge: &'static str,
     pub status_banner: Option<String>,
+    pub status_toast: Option<String>,
     pub show_key_hints: bool,
     pub footer_hints: Vec<KeyHint>,
     pub chrome: ChromeBarView,
     pub ribbon: ScoreRibbonView,
+    pub arrangement_ribbon: ArrangementRibbonView,
+    pub starfield: StarfieldView,
+    pub moons: CornerMoonsView,
+    pub lens: Option<LensView>,
     pub cluster: ClusterGraphView,
     pub drawer: Option<LeafDrawerView>,
     pub jam_hud: Option<JamHudView>,
@@ -132,12 +154,18 @@ pub struct WorkspaceView {
 /// Top status & transport chrome bar (`ChromeBarView`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChromeBarView {
+    pub mode: crate::starfield::WorkspaceMode,
     pub title: String,
     pub revision: u64,
     pub dirty: bool,
     pub playing: bool,
+    pub playhead_label: String,
     pub bpm: f64,
     pub meter: TimeSignature,
+    pub key_scale_label: String,
+    pub audio_pill: String,
+    pub xrun_warning: bool,
+    pub cam_zoom: f32,
     pub active_section_name: String,
     pub active_pass_label: String,
     pub cord_register: Option<String>,

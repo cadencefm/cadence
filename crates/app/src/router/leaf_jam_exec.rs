@@ -6,11 +6,117 @@ use crate::cluster::FocusPane;
 use crate::jam::{build_captured_note_span, JamCaptureOp};
 use crate::keys::KeyEvent;
 use crate::leaf::{input::is_global_leader_passthrough, LeafKeyOutcome};
+use crate::lens::{handle_lens_key, LensKeyOutcome};
 use crate::radial::{leaf_menus, menus, read_sculpt_norm, topology_menus};
-use crate::App;
+use crate::{App, DEFAULT_TOAST_TTL_SECS};
 use cadence_core::graph::{
     can_connect, InPort, NodeBody, NodeId, NotesSpec, OutPort, ValueScale, WirePayload,
 };
+
+/// Route a key event through the active Option A Graphic Lens.
+/// Returns `None` strictly for Global Leaders / Corner Moon shortcuts (`PassthroughGlobal`);
+/// every other key is firewalled cleanly inside the Lens and NEVER bleeds to the background Map.
+pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
+    let frame = app.starfield.active_lens()?;
+    let node_id = frame.node_id;
+    let sample_frames = app.doc.sample_buffer(node_id).map(|s| s.frames);
+    let outcome = handle_lens_key(
+        &mut app.lens,
+        key,
+        app.doc.project(),
+        node_id,
+        sample_frames,
+    );
+    match outcome {
+        LensKeyOutcome::PassthroughGlobal => None,
+        LensKeyOutcome::Consumed => Some(app.empty_outcome()),
+        LensKeyOutcome::PopLens => {
+            app.pop_lens();
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenNodeSculpt(nid) => {
+            if let Some(rad) = menus::build_node_sculpt_radial(
+                app.doc.project(),
+                nid,
+                crate::view::RadialAnchor::Drawer,
+                app.nav.last_sculpted_param,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenNoteSculpt { node, step, pitch } => {
+            app.modals.open_radial(leaf_menus::build_note_sculpt_radial(
+                node,
+                step,
+                pitch,
+                crate::view::RadialAnchor::Drawer,
+            ));
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenCurvePointSculpt { node, index } => {
+            if let Some(rad) = leaf_menus::build_curve_point_radial(
+                app.doc.project(),
+                node,
+                index,
+                crate::view::RadialAnchor::Drawer,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenSliceSculpt {
+            node,
+            slice_index,
+            total_frames,
+        } => {
+            if let Some(rad) = leaf_menus::build_slice_radial(
+                app.doc.project(),
+                node,
+                slice_index,
+                total_frames,
+                crate::view::RadialAnchor::Drawer,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenWireSculpt(wid) => {
+            if let Some(mut rad) =
+                topology_menus::build_wire_sculpt_radial(app.doc.project(), wid, [0.0, 0.0])
+            {
+                rad.anchor = crate::view::RadialAnchor::Drawer;
+                app.modals.open_radial(rad);
+            }
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::DispatchAction(action) => Some(app.run_or_banner(action)),
+        LensKeyOutcome::NudgeParam {
+            target,
+            steps,
+            coarse,
+        } => {
+            if let Ok(spec) = leaf_ops::resolve_param_spec(app.doc.project(), target) {
+                let cur = read_sculpt_norm(
+                    app.doc.project(),
+                    crate::radial::SculptTarget::Param(target),
+                    spec.scale,
+                )
+                .unwrap_or(spec.default_norm);
+                let next = spec.scale.nudge(cur, steps, coarse);
+                return Some(app.run_or_banner(Action::SetParam {
+                    target,
+                    value: ParamValueInput::Norm(next),
+                }));
+            }
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::StatusToast(msg) => {
+            app.set_status_toast(msg, DEFAULT_TOAST_TTL_SECS);
+            Some(app.empty_outcome())
+        }
+    }
+}
 
 pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
     if !app.leaf.is_text_entry() && is_global_leader_passthrough(key) {
@@ -33,7 +139,7 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::CommitCenter(nid) => {
-            app.nav.commit_node(nid, app.doc.project());
+            app.commit_center(nid);
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::OpenNodeSculpt(nid) => {

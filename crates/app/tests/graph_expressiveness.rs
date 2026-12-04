@@ -472,6 +472,29 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
     })
     .unwrap();
 
+    // Helper recursively collecting labels across composable sub-rings while enforcing <= 8 petals per ring.
+    fn collect_ring_labels(
+        project: &cadence_core::graph::Project,
+        rad: &cadence_app::RadialSession,
+    ) -> Vec<String> {
+        assert!(
+            rad.petals.len() <= cadence_app::MAX_RADIAL_PETALS,
+            "Radial '{}' exceeded MAX_RADIAL_PETALS ({}): {}",
+            rad.title,
+            cadence_app::MAX_RADIAL_PETALS,
+            rad.petals.len()
+        );
+        let mut labels = Vec::new();
+        for p in &rad.petals {
+            labels.push(p.label.clone());
+            if let PetalRole::Action(RadialEffect::PushSubRing(sub)) = &p.role {
+                let child = topology_menus::build_subring(project, sub.clone(), rad.anchor);
+                labels.extend(collect_ring_labels(project, &child));
+            }
+        }
+        labels
+    }
+
     let ev_splice =
         topology_menus::build_splice_radial(app.project(), ev_wire, [0.0, 0.0]).unwrap();
     let ev_attach = topology_menus::build_attach_sector_radial(
@@ -481,6 +504,8 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
         RadialAnchor::Cluster([0.0, 0.0]),
     )
     .unwrap();
+    let ev_splice_labels = collect_ring_labels(app.project(), &ev_splice);
+    let ev_attach_labels = collect_ring_labels(app.project(), &ev_attach);
     let expected_events_labels = [
         "Transpose",
         "Fold",
@@ -502,16 +527,16 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
     ];
     for lbl in expected_events_labels {
         assert!(
-            ev_splice.petals.iter().any(|p| p.label == lbl),
-            "Events splice radial missing {lbl}"
+            ev_splice_labels.iter().any(|l| l == lbl),
+            "Events splice radial (+ sub-rings) missing {lbl}"
         );
         assert!(
-            ev_attach.petals.iter().any(|p| p.label == lbl),
-            "Events East attach radial missing {lbl}"
+            ev_attach_labels.iter().any(|l| l == lbl),
+            "Events East attach radial (+ sub-rings) missing {lbl}"
         );
     }
 
-    // AudioIn in West Audio attach; Return Bus in Audio splice & East Audio attach.
+    // AudioIn in West Audio attach; Return Bus in Audio splice & East Audio attach (via composable sub-rings).
     let aud_west = topology_menus::build_attach_sector_radial(
         app.project(),
         flt,
@@ -519,11 +544,14 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
         RadialAnchor::Cluster([0.0, 0.0]),
     )
     .unwrap();
-    assert!(aud_west.petals.iter().any(|p| p.label == "AudioIn"));
-    assert!(aud_west.petals.iter().any(|p| p.label == "Split"));
+    let aud_west_labels = collect_ring_labels(app.project(), &aud_west);
+    assert!(aud_west_labels.iter().any(|l| l == "AudioIn"));
+    assert!(aud_west_labels.iter().any(|l| l == "Split"));
     let aud_splice =
         topology_menus::build_splice_radial(app.project(), aud_wire, [0.0, 0.0]).unwrap();
-    assert!(aud_splice.petals.iter().any(|p| p.label == "Return Bus"));
+    assert!(collect_ring_labels(app.project(), &aud_splice)
+        .iter()
+        .any(|l| l == "Return Bus"));
     let aud_east = topology_menus::build_attach_sector_radial(
         app.project(),
         flt,
@@ -531,7 +559,9 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
         RadialAnchor::Cluster([0.0, 0.0]),
     )
     .unwrap();
-    assert!(aud_east.petals.iter().any(|p| p.label == "Return Bus"));
+    assert!(collect_ring_labels(app.project(), &aud_east)
+        .iter()
+        .any(|l| l == "Return Bus"));
 
     // 2. `w` on Hub opens Connect Existing Node Picker for both sources and targets.
     let picker = topology_menus::build_hub_wire_picker_radial(
@@ -611,16 +641,17 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
         "C minor degree 5 must compile to MIDI 67 (G4)"
     );
 
-    // 4. Notes Degrees, Triggers & Per-Hit ParamLocks via Action + radial + compile verification.
+    // 4. Notes Degrees, Triggers & Per-Hit ParamLocks via Action + radial (+ sub-rings) + compile verification.
     let note_rad = leaf_menus::build_note_sculpt_radial(
         notes,
         0,
         PitchSpec::Midi(60),
         RadialAnchor::Cluster([0.0, 0.0]),
     );
-    assert!(note_rad.petals.iter().any(|p| p.label == "Pitch Mode"));
-    assert!(note_rad.petals.iter().any(|p| p.label == "Scale Degree"));
-    assert!(note_rad.petals.iter().any(|p| p.label == "Param Locks"));
+    let note_labels = collect_ring_labels(app.project(), &note_rad);
+    assert!(note_labels.iter().any(|l| l == "Pitch Mode"));
+    assert!(note_labels.iter().any(|l| l == "Scale Degree"));
+    assert!(note_labels.iter().any(|l| l == "Param Locks"));
 
     let grp = app
         .apply(Action::WrapGroup {
@@ -684,7 +715,7 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
     };
     assert!(ns.events[0].locks.is_empty());
 
-    // 5. GroupScope::Poly controls in `z` Group Radial + Action::SetGroupScope.
+    // 5. GroupScope::Poly controls in `z` Group Radial (`Poly >` sub-ring) + Action::SetGroupScope.
     app.commit_center(vco);
     let grp_rad = global_menus::build_group_radial(
         app.project(),
@@ -693,12 +724,13 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
         None,
         RadialAnchor::Cluster([0.0, 0.0]),
     );
-    assert!(grp_rad.petals.iter().any(|p| p.label == "Poly Voices"));
-    assert!(grp_rad.petals.iter().any(|p| p.label == "Alloc Policy"));
-    assert!(grp_rad.petals.iter().any(|p| p.label == "Glide"));
-    assert!(grp_rad.petals.iter().any(|p| p.label == "Rename Group"));
+    let grp_labels = collect_ring_labels(app.project(), &grp_rad);
+    assert!(grp_labels.iter().any(|l| l == "Poly Voices"));
+    assert!(grp_labels.iter().any(|l| l == "Alloc Policy"));
+    assert!(grp_labels.iter().any(|l| l == "Glide"));
+    assert!(grp_labels.iter().any(|l| l == "Rename Group"));
 
-    send_keys(&mut app, &["z", "v", "k", "k", "o", "k", "Esc"]);
+    send_keys(&mut app, &["z", "v", "k", "k", "o", "k", "Esc", "Esc"]);
     let GroupScope::Poly { voices, legato, .. } = app.project().graph.group(grp).unwrap().scope
     else {
         panic!("expected Poly group");

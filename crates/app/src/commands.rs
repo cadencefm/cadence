@@ -9,16 +9,20 @@
 use crate::action::{Action, AppOutcome, AuditionCommand, HostCommand};
 use crate::authoring::{infer_best_connection, plan_cord_plug};
 use crate::cluster::{ClusterSolver, FocusPane};
-use crate::keys::{CompassDir, KeyCode, KeyEvent};
+use crate::keys::{CompassDir, KeyCode, KeyEvent, KeyModifiers};
 use crate::leaf::LeafMode;
+use crate::lens::LensKind;
 use crate::midi::MidiTarget;
 use crate::modal::{ActiveOverlay, ConfirmAction};
 use crate::radial::{global_menus, menus, topology_menus, SheetRequest};
 use crate::router::{commit_cluster_endpoint, radial_exec, step_outside_folded_group};
 use crate::score_walk::resolve_endpoint_audition_target;
 use crate::sheet::{FilePromptKind, SheetBody};
+use crate::starfield::{
+    solve_starfield, MoonCorner, WorkspaceMode, STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W,
+};
 use crate::view::KeyHint;
-use crate::App;
+use crate::{App, DEFAULT_TOAST_TTL_SECS};
 use cadence_core::config::{ThemeId, TopBarMeterMode, MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
 use cadence_core::graph::{
     BusRole, BusSpec, ClusterEndpoint, GroupScope, MacroSpec, NodeBody, NodeId, ParamTarget,
@@ -32,6 +36,16 @@ pub enum UiCommand {
     RoamCluster(CompassDir),
     CommitSector(CompassDir),
     CommitOrToggleHub,
+    PromoteAndDiveLens,
+    CycleSibling(isize),
+    SnapFocusToCenter,
+    ZoomFit,
+    ZoomOneToOne,
+    ZoomStep(i8),
+    CenterCamera,
+    ToggleArrangementRibbon,
+    FocusMoon(MoonCorner),
+    CycleMoon(bool),
     PopHistory,
     ToggleFocusPane,
     ToggleHubDrawer,
@@ -46,6 +60,7 @@ pub enum UiCommand {
     JumpNextSection,
     JumpPrevSection,
     OpenSculptRadial,
+    OpenNodeOpsRadial,
     OpenWireRadial,
     OpenSpliceRadial,
     ArmAttachSector,
@@ -162,6 +177,8 @@ pub enum DockSurface {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActiveSurface {
     Cluster,
+    Lens(LensKind),
+    CornerMoon(MoonCorner),
     AttachArmed,
     SculptRadial,
     ActionRadial,
@@ -721,15 +738,132 @@ pub const COMMANDS: &[CommandSpec] = &[
         show_in_cluster_footer: false,
     },
     CommandSpec {
+        id: "cluster.node_ops",
+        title: "Node Ops Radial",
+        category: CommandCategory::Topology,
+        chord: "x",
+        short_hint: "Node Ops",
+        scope: "Node",
+        summary: "Open destructive & structural node operations radial (xx Dissolve, xd Delete, xr Rename, xw Unplug)",
+        cluster_trigger: Some(ClusterTrigger::PlainChar('x')),
+        palette: Some(PaletteCommand::Ui(UiCommand::OpenNodeOpsRadial)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
         id: "cluster.unplug_wire",
         title: "Unplug Active Wire",
         category: CommandCategory::Topology,
-        chord: "x",
+        chord: "x w",
         short_hint: "Unplug",
         scope: "Wire",
         summary: "Disconnect wire between center Hub and focused neighbor",
-        cluster_trigger: Some(ClusterTrigger::PlainChar('x')),
+        cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::UnplugFocusedWire)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.cycle_sibling_prev",
+        title: "Previous Sibling",
+        category: CommandCategory::Navigation,
+        chord: "[",
+        short_hint: "Prev Sib",
+        scope: "Map",
+        summary: "Cycle stationary focus cursor to the previous sibling in the current causal rank",
+        cluster_trigger: Some(ClusterTrigger::PlainChar('[')),
+        palette: Some(PaletteCommand::Ui(UiCommand::CycleSibling(-1))),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.cycle_sibling_next",
+        title: "Next Sibling",
+        category: CommandCategory::Navigation,
+        chord: "]",
+        short_hint: "Next Sib",
+        scope: "Map",
+        summary: "Cycle stationary focus cursor to the next sibling in the current causal rank",
+        cluster_trigger: Some(ClusterTrigger::PlainChar(']')),
+        palette: Some(PaletteCommand::Ui(UiCommand::CycleSibling(1))),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.zoom_fit",
+        title: "Starfield Zoom Fit",
+        category: CommandCategory::Navigation,
+        chord: "0 / g 0",
+        short_hint: "Fit",
+        scope: "Map",
+        summary: "Fit entire causal Starfield into viewport (g 0 exits Lens first)",
+        cluster_trigger: Some(ClusterTrigger::PlainChar('0')),
+        palette: Some(PaletteCommand::Ui(UiCommand::ZoomFit)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.zoom_one_to_one",
+        title: "Starfield Zoom 1.00×",
+        category: CommandCategory::Navigation,
+        chord: "1 / g 1",
+        short_hint: "1:1",
+        scope: "Map",
+        summary: "Reset Starfield camera zoom to 1.00× (g 1 exits Lens first)",
+        cluster_trigger: Some(ClusterTrigger::PlainChar('1')),
+        palette: Some(PaletteCommand::Ui(UiCommand::ZoomOneToOne)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.zoom_out",
+        title: "Starfield Zoom Out",
+        category: CommandCategory::Navigation,
+        chord: "-",
+        short_hint: "Zoom -",
+        scope: "Map",
+        summary: "Step continuous Starfield zoom outward",
+        cluster_trigger: Some(ClusterTrigger::PlainChar('-')),
+        palette: Some(PaletteCommand::Ui(UiCommand::ZoomStep(-1))),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.zoom_in",
+        title: "Starfield Zoom In",
+        category: CommandCategory::Navigation,
+        chord: "=",
+        short_hint: "Zoom +",
+        scope: "Map",
+        summary: "Step continuous Starfield zoom inward",
+        cluster_trigger: Some(ClusterTrigger::PlainChar('=')),
+        palette: Some(PaletteCommand::Ui(UiCommand::ZoomStep(1))),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.center_camera",
+        title: "Center Starfield Camera",
+        category: CommandCategory::Navigation,
+        chord: "Home",
+        short_hint: "Center",
+        scope: "Map",
+        summary: "Re-center Starfield camera pan on active Living Hero",
+        cluster_trigger: Some(ClusterTrigger::KeyCode(KeyCode::Home)),
+        palette: Some(PaletteCommand::Ui(UiCommand::CenterCamera)),
+        show_in_help: true,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "starfield.toggle_ribbon",
+        title: "Toggle Arrangement Ribbon",
+        category: CommandCategory::Surfaces,
+        chord: "g r",
+        short_hint: "Ribbon",
+        scope: "Global",
+        summary: "Show or hide the slim floating Arrangement Ribbon",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ToggleArrangementRibbon)),
         show_in_help: true,
         show_in_cluster_footer: false,
     },
@@ -1643,8 +1777,17 @@ pub fn palette_entries(project: &Project) -> Vec<PaletteEntrySpec> {
         .collect()
 }
 
-/// Resolve a Cluster-surface [`KeyEvent`] against the single declarative [`COMMANDS`] table.
+/// Resolve a Cluster/Starfield Map [`KeyEvent`] against the single declarative [`COMMANDS`] table.
 pub fn lookup_cluster_command(key: KeyEvent) -> Option<CommandIntent> {
+    if key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT) {
+        return Some(CommandIntent::Ui(UiCommand::PromoteAndDiveLens));
+    }
+    if key.code == KeyCode::Esc {
+        return Some(CommandIntent::Ui(UiCommand::SnapFocusToCenter));
+    }
+    if key.code == KeyCode::BackTab {
+        return Some(CommandIntent::Ui(UiCommand::CycleMoon(true)));
+    }
     if let Some(dir) = key.compass_roam() {
         return Some(CommandIntent::Ui(UiCommand::RoamCluster(dir)));
     }
@@ -1695,6 +1838,10 @@ pub fn active_surface(app: &App) -> ActiveSurface {
                 ActiveSurface::AttachArmed
             } else if app.jam.is_open() {
                 ActiveSurface::Jam
+            } else if let Some(corner) = app.starfield.focused_moon {
+                ActiveSurface::CornerMoon(corner)
+            } else if let Some(frame) = app.starfield.active_lens() {
+                ActiveSurface::Lens(frame.lens_kind)
             } else if app.leaf.is_open() && app.nav.focus_pane == FocusPane::Drawer {
                 match app.leaf.active_mode(app.doc.project(), app.nav.center_id) {
                     Some(LeafMode::PianoRoll(_)) => ActiveSurface::Drawer(DockSurface::PianoRoll),
@@ -1739,6 +1886,130 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
                 label: spec.short_hint,
             })
             .collect(),
+        ActiveSurface::Lens(kind) => match kind {
+            LensKind::PhraseBloom => vec![
+                KeyHint {
+                    keys: "h/l",
+                    label: "Step",
+                },
+                KeyHint {
+                    keys: "j/k",
+                    label: "Pitch",
+                },
+                KeyHint {
+                    keys: "Enter",
+                    label: "Toggle",
+                },
+                KeyHint {
+                    keys: "c",
+                    label: "Chord",
+                },
+                KeyHint {
+                    keys: "P/L/R",
+                    label: "Triad",
+                },
+                KeyHint {
+                    keys: "v",
+                    label: "Vel",
+                },
+                KeyHint {
+                    keys: "e",
+                    label: "Sculpt",
+                },
+                KeyHint {
+                    keys: "Backspace",
+                    label: "Map",
+                },
+            ],
+            LensKind::WaveformSlice => vec![
+                KeyHint {
+                    keys: "h/l",
+                    label: "Slice",
+                },
+                KeyHint {
+                    keys: "Z",
+                    label: "Zero-Snap",
+                },
+                KeyHint {
+                    keys: "+/-",
+                    label: "Zoom",
+                },
+                KeyHint {
+                    keys: "s/d",
+                    label: "Transient/Grid",
+                },
+                KeyHint {
+                    keys: "e",
+                    label: "Region",
+                },
+                KeyHint {
+                    keys: "z",
+                    label: "Pin/Grp",
+                },
+                KeyHint {
+                    keys: "Backspace",
+                    label: "Map",
+                },
+            ],
+            _ => vec![
+                KeyHint {
+                    keys: "h/l",
+                    label: "Select",
+                },
+                KeyHint {
+                    keys: "k/j",
+                    label: "Sculpt",
+                },
+                KeyHint {
+                    keys: "e",
+                    label: "Radial",
+                },
+                KeyHint {
+                    keys: "Alt+1..4",
+                    label: "Moons",
+                },
+                KeyHint {
+                    keys: "Backspace",
+                    label: "Map",
+                },
+            ],
+        },
+        ActiveSurface::CornerMoon(MoonCorner::TopRight) => vec![
+            KeyHint {
+                keys: "P/L/R",
+                label: "Tonnetz",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Next Moon",
+            },
+            KeyHint {
+                keys: "Esc",
+                label: "Exit Moon",
+            },
+        ],
+        ActiveSurface::CornerMoon(_) => vec![
+            KeyHint {
+                keys: "h/l",
+                label: "Item",
+            },
+            KeyHint {
+                keys: "k/j",
+                label: "Sculpt",
+            },
+            KeyHint {
+                keys: "Enter",
+                label: "Dive",
+            },
+            KeyHint {
+                keys: "Tab",
+                label: "Next Moon",
+            },
+            KeyHint {
+                keys: "Esc",
+                label: "Exit Moon",
+            },
+        ],
         ActiveSurface::AttachArmed => vec![
             KeyHint {
                 keys: "h",
@@ -2235,28 +2506,143 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
 
     match cmd {
         UiCommand::RoamCluster(dir) => {
-            app.nav.roam(dir, &solved);
+            app.clear_status_toast();
+            let before = app.nav.focus;
+            let moved = app.nav.roam(dir, &solved);
+            if moved && app.nav.focus != before {
+                app.starfield.focus_id = app.nav.focus;
+            } else {
+                let layout =
+                    solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+                let at_same_sector_edge = matches!(
+                    solved.locate(before),
+                    Some((Some(cur_dir), _)) if cur_dir == dir
+                );
+                if let Some(next) = layout.roam_direction(app.starfield.focus_id, dir) {
+                    let allow = if at_same_sector_edge {
+                        // At a 1-hop sector boundary, only step further outward along a real wire (never back to Hub).
+                        next != solved.hub.endpoint
+                            && layout.wires.iter().any(|w| {
+                                (w.from == before && w.to == next)
+                                    || (w.to == before && w.from == next)
+                            })
+                    } else {
+                        true
+                    };
+                    if allow {
+                        app.set_focus(next);
+                    }
+                }
+            }
             app.empty_outcome()
         }
         UiCommand::CommitSector(dir) => {
+            app.clear_status_toast();
             let target_ep = match solved.locate(app.nav.focus) {
                 Some((Some(cur_dir), _)) if cur_dir == dir => Some(app.nav.focus),
                 _ => solved.sector_cards(dir).first().map(|c| c.endpoint),
-            };
+            }
+            .or_else(|| {
+                let layout =
+                    solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+                layout.roam_direction(app.starfield.focus_id, dir)
+            });
             match target_ep {
                 Some(ep) => commit_cluster_endpoint(app, ep),
                 None => app.empty_outcome(),
             }
         }
         UiCommand::CommitOrToggleHub => {
-            if app.nav.focus != solved.hub.endpoint {
-                return commit_cluster_endpoint(app, app.nav.focus);
+            app.clear_status_toast();
+            if app.starfield.focus_id != ClusterEndpoint::Node(app.starfield.center_id) {
+                return commit_cluster_endpoint(app, app.starfield.focus_id);
             }
-            toggle_hub_drawer(app);
+            app.dive_active_lens();
+            app.empty_outcome()
+        }
+        UiCommand::PromoteAndDiveLens => {
+            app.clear_status_toast();
+            let mut out = app.empty_outcome();
+            if app.starfield.focus_id != ClusterEndpoint::Node(app.starfield.center_id) {
+                out.merge(commit_cluster_endpoint(app, app.starfield.focus_id));
+            }
+            app.dive_active_lens();
+            out
+        }
+        UiCommand::CycleSibling(delta) => {
+            app.clear_status_toast();
+            let layout = solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+            if let Some(next) = layout.cycle_sibling(
+                ClusterEndpoint::Node(app.starfield.center_id),
+                app.starfield.focus_id,
+                delta,
+            ) {
+                app.set_focus(next);
+            }
+            app.empty_outcome()
+        }
+        UiCommand::SnapFocusToCenter => {
+            app.clear_status_toast();
+            if app.starfield.focus_id != ClusterEndpoint::Node(app.starfield.center_id) {
+                app.starfield.snap_focus_to_center();
+                app.nav.focus = ClusterEndpoint::Node(app.nav.center_id);
+            } else if app.leaf.is_open() {
+                app.leaf.close();
+                app.nav.focus_pane = FocusPane::Cluster;
+            } else if app.authoring.cord_source.is_some() {
+                app.authoring.cord_source = None;
+            }
+            app.empty_outcome()
+        }
+        UiCommand::ZoomFit => {
+            app.clear_status_toast();
+            let layout = solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+            app.starfield
+                .zoom_fit(&layout, STARFIELD_VIEWPORT_W, STARFIELD_VIEWPORT_H);
+            app.empty_outcome()
+        }
+        UiCommand::ZoomOneToOne => {
+            app.clear_status_toast();
+            app.starfield.zoom_one_to_one();
+            app.empty_outcome()
+        }
+        UiCommand::ZoomStep(delta) => {
+            app.clear_status_toast();
+            app.starfield.step_zoom(delta);
+            app.empty_outcome()
+        }
+        UiCommand::CenterCamera => {
+            app.clear_status_toast();
+            let layout = solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+            app.starfield
+                .center_camera_on(&layout, ClusterEndpoint::Node(app.starfield.center_id));
+            app.empty_outcome()
+        }
+        UiCommand::ToggleArrangementRibbon => {
+            let shown = app.starfield.toggle_ribbon();
+            app.set_status_toast(
+                if shown {
+                    "Arrangement Ribbon: Shown"
+                } else {
+                    "Arrangement Ribbon: Hidden"
+                },
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            app.empty_outcome()
+        }
+        UiCommand::FocusMoon(corner) => {
+            app.starfield.focus_moon(corner);
+            app.empty_outcome()
+        }
+        UiCommand::CycleMoon(reverse) => {
+            app.starfield.cycle_moon(reverse);
             app.empty_outcome()
         }
         UiCommand::PopHistory => {
+            app.clear_status_toast();
             app.nav.pop_history(app.doc.project());
+            app.starfield.promote_center(app.nav.center_id);
+            app.starfield.focus_id = app.nav.focus;
             app.empty_outcome()
         }
         UiCommand::ToggleFocusPane => {
@@ -2265,11 +2651,27 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                     FocusPane::Cluster => FocusPane::Drawer,
                     FocusPane::Drawer => FocusPane::Cluster,
                 };
+            } else {
+                app.starfield.cycle_moon(false);
             }
             app.empty_outcome()
         }
         UiCommand::ToggleHubDrawer => {
-            toggle_hub_drawer(app);
+            if app.starfield.mode == WorkspaceMode::Lens {
+                app.pop_lens();
+            } else if let ClusterEndpoint::FoldedGroup(gid) = app.starfield.focus_id {
+                let peeking = app.toggle_peek_folded_group(gid);
+                app.set_status_toast(
+                    if peeking {
+                        "Peeking inside folded group (browse-only)"
+                    } else {
+                        "Closed folded group peek"
+                    },
+                    DEFAULT_TOAST_TTL_SECS,
+                );
+            } else {
+                toggle_hub_drawer(app);
+            }
             app.empty_outcome()
         }
         UiCommand::CloseDrawer => {
@@ -2292,24 +2694,36 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             app.outcome_with_commands(cmds)
         }
         UiCommand::OpenFlashRadial => {
-            app.modals
-                .open_radial(menus::build_flash_radial(app.doc.project(), &solved, false));
+            let layout = solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+            app.modals.open_radial(menus::build_starfield_flash_radial(
+                app.doc.project(),
+                &solved,
+                &layout,
+                false,
+            ));
             app.empty_outcome()
         }
         UiCommand::OpenFlashTwoHop => {
-            app.modals
-                .open_radial(menus::build_flash_radial(app.doc.project(), &solved, true));
+            let layout = solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+            app.modals.open_radial(menus::build_starfield_flash_radial(
+                app.doc.project(),
+                &solved,
+                &layout,
+                true,
+            ));
             app.empty_outcome()
         }
         UiCommand::JumpToMaster => {
+            app.clear_status_toast();
             if let Some(master) = app.doc.project().graph.master_bus_id() {
-                app.nav.commit_node(master, app.doc.project());
+                app.commit_center(master);
             }
             app.empty_outcome()
         }
         UiCommand::JumpToStartSection => {
+            app.clear_status_toast();
             let start = app.doc.project().start_section;
-            app.nav.commit_node(start, app.doc.project());
+            app.commit_center(start);
             app.empty_outcome()
         }
         UiCommand::JumpNextSection => jump_relative_section(app, 1),
@@ -2328,6 +2742,29 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                 }
             };
             if let Some(r) = rad {
+                app.modals.open_radial(r);
+            }
+            app.empty_outcome()
+        }
+        UiCommand::OpenNodeOpsRadial => {
+            let target_node = app
+                .starfield
+                .focus_id
+                .as_node()
+                .unwrap_or(app.starfield.center_id);
+            let focused_wire = (app.nav.focus != solved.hub.endpoint)
+                .then(|| {
+                    solved
+                        .wire_for_neighbor(app.nav.focus)
+                        .map(|sw| sw.primary_wire)
+                })
+                .flatten();
+            if let Some(r) = menus::build_node_ops_radial(
+                app.doc.project(),
+                target_node,
+                focused_wire,
+                focus_anchor(),
+            ) {
                 app.modals.open_radial(r);
             }
             app.empty_outcome()
@@ -2354,12 +2791,27 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             app.empty_outcome()
         }
         UiCommand::OpenSpliceRadial => {
-            let target_wire = if app.nav.focus != solved.hub.endpoint {
-                solved.wire_for_neighbor(app.nav.focus)
-            } else {
-                solved.wires.first()
-            };
-            if let Some(sw) = target_wire {
+            if app.nav.focus == solved.hub.endpoint {
+                if let Some(picker) = topology_menus::build_hub_splice_picker_radial(
+                    app.doc.project(),
+                    app.nav.center_id,
+                    &solved,
+                    focus_anchor(),
+                ) {
+                    app.set_status_toast(
+                        "Pick a wire to splice (or focus a neighbor with h/j/k/l first)",
+                        DEFAULT_TOAST_TTL_SECS,
+                    );
+                    app.modals.open_radial(picker);
+                } else {
+                    app.set_status_toast(
+                        "No connected wires on Hero to splice — attach or connect a node first (a / w)",
+                        DEFAULT_TOAST_TTL_SECS,
+                    );
+                }
+                return app.empty_outcome();
+            }
+            if let Some(sw) = solved.wire_for_neighbor(app.nav.focus) {
                 if let Some(r) = topology_menus::build_splice_radial(
                     app.doc.project(),
                     sw.primary_wire,
@@ -2367,6 +2819,11 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                 ) {
                     app.modals.open_radial(r);
                 }
+            } else {
+                app.set_status_toast(
+                    "No direct wire between active Hero and focused node to splice",
+                    DEFAULT_TOAST_TTL_SECS,
+                );
             }
             app.empty_outcome()
         }
@@ -2449,6 +2906,7 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
         }),
         UiCommand::OpenTransportRadial => {
             app.modals.open_radial(global_menus::build_transport_radial(
+                &app.transport,
                 crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
             ));
             app.empty_outcome()
@@ -2511,8 +2969,9 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                 .and_then(|c| c.endpoint.as_node());
             let out = app.run_or_banner(Action::DissolveNode { node: nid });
             if let Some(next_center) = fallback.filter(|_| nid == app.nav.center_id) {
-                app.nav.commit_node(next_center, app.doc.project());
+                app.commit_center(next_center);
             }
+            app.sanitize_nav();
             out
         }
         UiCommand::DeleteFocusedNode => {
@@ -2526,8 +2985,9 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                 .and_then(|c| c.endpoint.as_node());
             let out = app.run_or_banner(Action::DeleteNode { node: nid });
             if let Some(next_center) = fallback.filter(|_| nid == app.nav.center_id) {
-                app.nav.commit_node(next_center, app.doc.project());
+                app.commit_center(next_center);
             }
+            app.sanitize_nav();
             out
         }
         UiCommand::RenameFocusedNode => {
@@ -2794,7 +3254,7 @@ fn jump_relative_section(app: &mut App, delta: isize) -> AppOutcome {
         .position(|&s| s == app.nav.active_section)
         .unwrap_or(0) as isize;
     let next = sections[(cur_idx + delta).rem_euclid(sections.len() as isize) as usize];
-    app.nav.commit_node(next, app.doc.project());
+    app.commit_center(next);
     app.empty_outcome()
 }
 

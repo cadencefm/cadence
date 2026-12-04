@@ -3,8 +3,10 @@
 use super::surfaces::{build_drawer, build_jam_hud, build_radial, build_sheet};
 use super::*;
 use crate::cluster::{FocusPane, SolvedCard};
+use crate::jam::JamController;
 use crate::radial::{PetalRole, PetalTag, RadialEffect, RadialKind};
 use crate::score_walk::resolve_live_param_norm;
+use crate::starfield::solve_starfield_with_timeline;
 use crate::App;
 use cadence_core::config::TopBarMeterMode;
 use cadence_core::eval::ControlEvalCtx;
@@ -13,6 +15,10 @@ use cadence_core::graph::{
     ResolvedSection, TransformOp, TransposeMode, WirePayload,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+const DEFAULT_AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
+const DEFAULT_AUDIO_BUFFER_FRAMES: u32 = 256;
+const STEPS_PER_WHOLE_NOTE: u64 = 16;
 
 pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView {
     let project = app.doc.project();
@@ -66,7 +72,14 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         app.nav.active_section,
         timeline.as_ref(),
     );
-    let (flash_tags, flash_active, flash_two_hop) = extract_flash_tags(app);
+    let starfield_layout = solve_starfield_with_timeline(
+        project,
+        app.nav.active_section,
+        &app.starfield,
+        timeline.as_ref(),
+    );
+    let (flash_tags, starfield_flash_tags, flash_active, flash_two_hop, flash_prefix) =
+        extract_flash_tags(app);
     let transport_active =
         playing || telemetry.audition_active || app.transport.audition_node.is_some();
     let beat_phase = (((cur_step % 4) as f32 + step_frac) * 0.25).fract();
@@ -81,6 +94,41 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         telemetry,
     );
     let ribbon = build_ribbon(app, timeline.as_ref(), playing, cur_step, step_frac);
+    let (arrangement_ribbon, illuminated_nodes) = super::starfield::build_arrangement_ribbon_view(
+        app,
+        project,
+        timeline.as_ref(),
+        playing,
+        cur_step,
+        step_frac,
+    );
+    let starfield = super::starfield::build_starfield_view(
+        app,
+        project,
+        &starfield_layout,
+        &illuminated_nodes,
+        &starfield_flash_tags,
+        flash_active,
+        flash_prefix,
+        transport_active,
+        beat_phase,
+        &eval_ctx,
+        telemetry,
+    );
+    let moons = super::starfield::build_corner_moons_view(
+        app,
+        project,
+        &starfield_layout,
+        timeline.as_ref(),
+        resolved_sec.as_ref(),
+        playing,
+        cur_step,
+        beat_phase,
+        &eval_ctx,
+        telemetry,
+    );
+    let lens =
+        super::lens::build_lens_view(app, project, &eval_ctx, cur_step, step_frac, telemetry);
     let cluster = build_cluster(
         app,
         project,
@@ -94,14 +142,26 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         telemetry,
     );
     let drawer = build_drawer(app, project, &eval_ctx, cur_step, step_frac, telemetry);
-    let jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
-    // Inline `f`/`ff` Flash stamps SafeTag pills onto cluster cards in `BaseFloat`
-    // with zero center RadialHalo occlusion over the Hub.
-    let radial = if flash_active {
+    let mut jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
+    if let Some(jh) = &mut jam_hud {
+        let scale = resolved_sec
+            .as_ref()
+            .map_or(&project.meta.scale, |r| &r.scale);
+        jh.scale_label = JamController::inline_scale_chord_hint(scale, app.jam.chord_latch);
+    }
+    // Inline `f`/`ff` Flash stamps tag pills directly onto Starfield & Cluster cards
+    // with zero center RadialHalo occlusion over the Hero.
+    let mut radial = if flash_active {
         None
     } else {
         build_radial(app, project, &eval_ctx)
     };
+    if let (Some(rv), Some(hint)) = (
+        radial.as_mut(),
+        app.modals.radial().and_then(|r| r.exact_input_hint()),
+    ) {
+        rv.title = format!("{} · {hint}", rv.title);
+    }
     let sheet = app.modals.sheet().map(|s| build_sheet(app, s, telemetry));
     let confirm = app.modals.confirm().map(|c| ConfirmView {
         title: c.title.clone(),
@@ -113,12 +173,18 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
 
     WorkspaceView {
         theme: app.config.theme,
+        mode: app.starfield.mode,
         mode_badge: app.mode_name(),
         status_banner: app.status.clone(),
+        status_toast: app.status_toast().map(str::to_owned),
         show_key_hints: app.config.show_key_hints,
         footer_hints,
         chrome,
         ribbon,
+        arrangement_ribbon,
+        starfield,
+        moons,
+        lens,
         cluster,
         drawer,
         jam_hud,
@@ -170,13 +236,62 @@ fn build_chrome(
         }
     });
 
+    let wrapped_step = if timeline.total_steps > 0 {
+        cur_step % timeline.total_steps
+    } else {
+        cur_step
+    };
+    let bar_span = timeline.bar_map.bar_at_step(wrapped_step);
+    let steps_per_beat =
+        (STEPS_PER_WHOLE_NOTE / u64::from(bar_span.meter.denominator.max(1))).max(1);
+    let rel_step = wrapped_step.saturating_sub(bar_span.start_step);
+    let playhead_label = format!(
+        "{:03}.{}.{}",
+        bar_span.bar + 1,
+        (rel_step / steps_per_beat) + 1,
+        (rel_step % steps_per_beat) + 1
+    );
+    let eff_scale = resolved.map_or(&project.meta.scale, |r| &r.scale);
+    let key_scale_label = format!(
+        "{} {}",
+        cadence_core::music::note_name(eff_scale.root_midi),
+        eff_scale.label()
+    );
+    let sr = if telemetry.sample_rate == 0 {
+        DEFAULT_AUDIO_SAMPLE_RATE_HZ
+    } else {
+        telemetry.sample_rate
+    };
+    let buf = if telemetry.health.buffer_frames == 0 {
+        DEFAULT_AUDIO_BUFFER_FRAMES
+    } else {
+        telemetry.health.buffer_frames
+    };
+    let sr_str = if sr % 1_000 == 0 {
+        format!("{}k", sr / 1_000)
+    } else {
+        format!("{:.1}k", sr as f32 / 1_000.0)
+    };
+    let xrun_warning = telemetry.health.xrun_count > 0 || telemetry.health.overloaded;
+    let audio_pill = if xrun_warning {
+        format!("!XRUN · {sr_str} · {buf}")
+    } else {
+        format!("{sr_str} · {buf}")
+    };
+
     ChromeBarView {
         title: project.meta.title.clone(),
+        mode: app.starfield.mode,
         revision: app.doc.revision(),
         dirty: app.doc.dirty(),
         playing,
+        playhead_label,
         bpm: resolved.map_or(project.meta.bpm, |r| r.bpm),
         meter: resolved.map_or(project.meta.time_signature, |r| r.time_signature),
+        key_scale_label,
+        audio_pill,
+        xrun_warning,
+        cam_zoom: app.starfield.cam_zoom,
         active_section_name,
         active_pass_label,
         cord_register,
@@ -272,22 +387,36 @@ fn build_ribbon(
     }
 }
 
-fn extract_flash_tags(app: &App) -> (BTreeMap<ClusterEndpoint, SafeTag>, bool, bool) {
-    let mut map = BTreeMap::new();
+type FlashTagProjection = (
+    BTreeMap<ClusterEndpoint, SafeTag>,
+    BTreeMap<ClusterEndpoint, String>,
+    bool,
+    bool,
+    Option<char>,
+);
+
+fn extract_flash_tags(app: &App) -> FlashTagProjection {
+    let mut safe_map = BTreeMap::new();
+    let mut label_map = BTreeMap::new();
     let Some(rad) = app.modals.radial() else {
-        return (map, false, false);
+        return (safe_map, label_map, false, false, None);
     };
     let RadialKind::Flash { two_hop } = rad.kind else {
-        return (map, false, false);
+        return (safe_map, label_map, false, false, None);
     };
-    for petal in &rad.petals {
-        if let (PetalTag::Safe(tag), PetalRole::Action(RadialEffect::CommitEndpoint(ep))) =
-            (petal.tag, &petal.role)
-        {
-            map.insert(*ep, tag);
+    for (idx, petal) in rad.petals.iter().enumerate() {
+        if let PetalRole::Action(RadialEffect::CommitEndpoint(ep)) = &petal.role {
+            if let Some(badge) = rad.petal_badge(idx) {
+                label_map.insert(*ep, badge);
+            }
+            if !rad.flash_pairs.contains_key(&idx) {
+                if let PetalTag::Safe(tag) = petal.tag {
+                    safe_map.insert(*ep, tag);
+                }
+            }
         }
     }
-    (map, true, two_hop)
+    (safe_map, label_map, true, two_hop, rad.flash_prefix)
 }
 
 fn format_transform_op(op: &TransformOp) -> String {

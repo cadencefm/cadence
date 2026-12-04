@@ -149,9 +149,15 @@ impl JamController {
         }
     }
 
-    /// Collect all playable synth / kit target nodes in canonical `NodeId` order.
+    /// Collect all playable synth, sampler, resonator, and `Split` drum kit target nodes
+    /// in canonical `NodeId` order.
     pub fn playable_targets(project: &Project) -> Vec<NodeId> {
         let mut targets = Vec::new();
+        for (&nid, node) in project.graph.nodes() {
+            if matches!(node.body, NodeBody::Split(_)) && !targets.contains(&nid) {
+                targets.push(nid);
+            }
+        }
         for (&gid, group) in project.graph.groups() {
             if matches!(group.scope, GroupScope::Poly { .. }) {
                 if let Some(primary) = ClusterSolver::primary_group_member(&project.graph, gid) {
@@ -174,13 +180,35 @@ impl JamController {
             for (&nid, node) in project.graph.nodes() {
                 if matches!(
                     node.body,
-                    NodeBody::Vco(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_)
+                    NodeBody::Vco(_)
+                        | NodeBody::Sampler(_)
+                        | NodeBody::Resonator(_)
+                        | NodeBody::Split(_)
                 ) {
                     targets.push(nid);
                 }
             }
         }
         targets
+    }
+
+    /// Format the inline `[key]` Scale & Chord hint shown in the Jam HUD header.
+    pub fn inline_scale_chord_hint(scale: &ScaleSpec, chord: ChordVoicing) -> String {
+        let chord_name = match chord {
+            ChordVoicing::Single => "Single",
+            ChordVoicing::Fifth => "5th",
+            ChordVoicing::Triad => "Triad",
+            ChordVoicing::TriadInv1 => "Triad 1st",
+            ChordVoicing::TriadInv2 => "Triad 2nd",
+            ChordVoicing::Seventh => "7th",
+            ChordVoicing::Ninth => "9th",
+            ChordVoicing::Spread => "Spread",
+        };
+        format!(
+            "{} {} [1..8] · [/] {chord_name}",
+            cadence_core::music::note_name(scale.root_midi),
+            scale.label()
+        )
     }
 
     /// Resolve the active Jam target rig (`Tab` override, focused synth, or downstream of `Events`).
