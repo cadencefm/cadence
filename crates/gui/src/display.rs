@@ -1,6 +1,41 @@
-//! 2D geometry, scissor stack, and GPU-ready batched `DisplayList`.
+//! 2D geometry, scissor stack, co-emitted `HitMap`, and GPU-ready batched `DisplayList`.
+use crate::font::{
+    global_slug_atlas, CompiledGlyph, FontMetrics, SlugFontAtlas, BAND_LOC_COUNT_MASK,
+    BAND_LOC_COUNT_SHIFT, BAND_LOC_OFFSET_MASK,
+};
+use crate::hit::{HitLayer, HitMap, HitShape, HitTarget};
+use crate::icon::IconId;
 use crate::theme::Color;
 use bytemuck::{Pod, Zeroable};
+
+/// Initial pre-allocated capacities for frame-reused `DisplayList` buffers.
+const INITIAL_POLYLINE_SCRATCH_CAP: usize = 256;
+const INITIAL_HIT_MAP_CAP: usize = 256;
+const INITIAL_BASE_QUADS_CAP: usize = 2048;
+const INITIAL_BASE_CURVE_VERTS_CAP: usize = 4096;
+const INITIAL_BASE_GLYPHS_CAP: usize = 4096;
+const INITIAL_BASE_COMMANDS_CAP: usize = 256;
+
+/// Typography and icon layout thresholds.
+const MIN_TEXT_SIZE_PX: f32 = 0.5;
+const WRAP_WIDTH_SLOP_PX: f32 = 0.5;
+const WRAP_MIN_LINES_HEIGHT_RATIO: f32 = 1.9;
+const AXIS_ALIGNED_ANGLE_EPS: f32 = 1e-6;
+const MIN_ICON_CAP_HEIGHT_EM: f32 = 0.1;
+
+/// Polyline stroke, join, and peak-envelope rendering constants.
+const POLYLINE_DEDUP_DIST_SQ_PX: f32 = 1e-8;
+const POLYLINE_FILL_BOTTOM_ALPHA: f32 = 0.02;
+const POLYLINE_FILL_EMISSIVE_SCALE: f32 = 0.25;
+const POLYLINE_MIN_HALF_WIDTH_PX: f32 = 0.75;
+const POLYLINE_AA_FEATHER_PX: f32 = 1.0;
+const POLYLINE_HAIRPIN_DOT_THRESHOLD: f32 = -0.96;
+const POLYLINE_BEVEL_CROSS_EPS: f32 = 1e-5;
+const MITER_MAX_SEG_FRACTION: f32 = 0.45;
+const PEAK_TOP_ALPHA: f32 = 0.75;
+const PEAK_MID_ALPHA: f32 = 0.38;
+const PEAK_HALF_HEIGHT_RATIO: f32 = 0.46;
+const PEAK_MID_EMISSIVE_SCALE: f32 = 0.5;
 
 /// Style parameters for [`DisplayList::quad_full`].
 #[derive(Clone, Copy, Debug)]
@@ -150,15 +185,43 @@ pub enum TextAlign {
     Right,
 }
 
-#[derive(Clone, Debug)]
-pub struct TextRun {
-    pub rect: Rect,
-    pub text: String,
-    pub size: f32,
-    pub bold: bool,
-    pub color: Color,
-    pub align: TextAlign,
-    pub clip: Rect,
+/// 64-byte (16-byte aligned) instanced Slug vector glyph or micro-icon in physical pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GlyphInstance {
+    /// Baseline-left origin in physical pixels.
+    pub origin: [f32; 2],
+    /// Screen-space vector for +1.0 em X: `[px_per_em * cos(theta), px_per_em * sin(theta)]`.
+    pub axis_x: [f32; 2],
+    /// Screen-space vector for +1.0 em Y (up): `[px_per_em * sin(theta), -px_per_em * cos(theta)]`.
+    pub axis_y: [f32; 2],
+    /// Tight outline bounds `[min_x, min_y, max_x, max_y]` in Y-up em-space.
+    pub em_rect: [f32; 4],
+    /// Linear RGBA color (`Color::to_linear()`).
+    pub color: [f32; 4],
+    /// Packed `(band_offset & 0x0FFF_FFFF) | ((band_count & 0xF) << 28)` in `slug_bands`.
+    pub band_packed: u32,
+    /// Selective bloom weight (`0.0` = crisp UI text, `> 0.0` = glowing hero/wire badge).
+    pub emissive: f32,
+}
+
+impl GlyphInstance {
+    /// Pack `(band_offset, band_count)` into a single `u32` word (28-bit offset + 4-bit count).
+    #[inline]
+    pub const fn pack_band_loc(band_offset: u32, band_count: u32) -> u32 {
+        (band_offset & BAND_LOC_OFFSET_MASK)
+            | ((band_count & BAND_LOC_COUNT_MASK) << BAND_LOC_COUNT_SHIFT)
+    }
+
+    #[inline]
+    pub const fn band_offset(self) -> u32 {
+        self.band_packed & BAND_LOC_OFFSET_MASK
+    }
+
+    #[inline]
+    pub const fn band_count(self) -> u32 {
+        self.band_packed >> BAND_LOC_COUNT_SHIFT
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,34 +231,35 @@ pub struct DrawBatch {
     pub count: u32,
 }
 
-/// Ordered GPU draw command preserving exact painter's order across quads and curves
+/// Ordered GPU draw command preserving exact painter's order across quads, curves, and Slug glyphs
 /// while coalescing adjacent same-kind, same-clip batches.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DrawCmd {
     Quads(DrawBatch),
     Curves(DrawBatch),
+    Glyphs(DrawBatch),
 }
 
 #[derive(Default)]
 pub struct DisplayLayer {
     pub quads: Vec<QuadInstance>,
     pub curve_vertices: Vec<CurveVertex>,
+    pub glyphs: Vec<GlyphInstance>,
     pub commands: Vec<DrawCmd>,
-    pub texts: Vec<TextRun>,
     pub emissive_count: u32,
 }
 
 impl DisplayLayer {
     pub fn is_empty(&self) -> bool {
-        self.quads.is_empty() && self.curve_vertices.is_empty() && self.texts.is_empty()
+        self.quads.is_empty() && self.curve_vertices.is_empty() && self.glyphs.is_empty()
     }
 
-    /// Clear all geometry and text runs while retaining allocated `Vec` capacities.
+    /// Clear all geometry and glyph instances while retaining allocated `Vec` capacities.
     pub fn clear(&mut self) {
         self.quads.clear();
         self.curve_vertices.clear();
+        self.glyphs.clear();
         self.commands.clear();
-        self.texts.clear();
         self.emissive_count = 0;
     }
 
@@ -226,6 +290,20 @@ impl DisplayLayer {
         self.commands
             .push(DrawCmd::Curves(DrawBatch { clip, start, count }));
     }
+
+    fn push_glyph_cmd(&mut self, clip: Rect, start: u32, count: u32) {
+        if count == 0 {
+            return;
+        }
+        if let Some(DrawCmd::Glyphs(last)) = self.commands.last_mut() {
+            if last.clip == clip && last.start + last.count == start {
+                last.count += count;
+                return;
+            }
+        }
+        self.commands
+            .push(DrawCmd::Glyphs(DrawBatch { clip, start, count }));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,12 +313,23 @@ enum ActiveLayer {
     Overlay,
 }
 
+impl ActiveLayer {
+    #[inline]
+    const fn hit_layer(self) -> HitLayer {
+        match self {
+            ActiveLayer::Base => HitLayer::Base,
+            ActiveLayer::BaseFloat => HitLayer::BaseFloat,
+            ActiveLayer::Overlay => HitLayer::Overlay,
+        }
+    }
+}
+
 /// Ordered GPU display list built cleanly each frame in logical coordinates and
-/// scaled seamlessly to physical pixels at upload time. Split into three strict
-/// painter-ordered layers:
-/// 1. `base`: workspace background, grid, wires, cards, drawers, and base text (selective bloom)
+/// scaled seamlessly to physical pixels at recording time. Split into three strict
+/// painter-ordered layers with unified single-pass `Quads | Curves | Glyphs` interleaving:
+/// 1. `base`: workspace background, grid, wires, cards, drawers, and base text/icons (selective bloom)
 /// 2. `base_float`: floating workspace pills, flash tags, active cable badges, and port tooltips
-///    rendered strictly above base text (optional selective bloom)
+///    rendered strictly above `base` (optional selective bloom)
 /// 3. `overlay`: modal scrims, Radial Halos, Sheets, and Confirm dialogs rendered strictly above
 ///    `base_float`, crisp and bloom-free
 pub struct DisplayList {
@@ -249,6 +338,8 @@ pub struct DisplayList {
     clip_stack: Vec<Rect>,
     active_layer: ActiveLayer,
     polyline_scratch: Vec<(f32, f32)>,
+    first_missing_glyph: Option<(char, String)>,
+    pub hits: HitMap,
     pub base: DisplayLayer,
     pub base_float: DisplayLayer,
     pub overlay: DisplayLayer,
@@ -262,12 +353,14 @@ impl DisplayList {
             viewport,
             clip_stack: vec![viewport],
             active_layer: ActiveLayer::Base,
-            polyline_scratch: Vec::with_capacity(256),
+            polyline_scratch: Vec::with_capacity(INITIAL_POLYLINE_SCRATCH_CAP),
+            first_missing_glyph: None,
+            hits: HitMap::with_capacity(INITIAL_HIT_MAP_CAP),
             base: DisplayLayer {
-                quads: Vec::with_capacity(2048),
-                curve_vertices: Vec::with_capacity(4096),
-                commands: Vec::with_capacity(96),
-                texts: Vec::with_capacity(512),
+                quads: Vec::with_capacity(INITIAL_BASE_QUADS_CAP),
+                curve_vertices: Vec::with_capacity(INITIAL_BASE_CURVE_VERTS_CAP),
+                glyphs: Vec::with_capacity(INITIAL_BASE_GLYPHS_CAP),
+                commands: Vec::with_capacity(INITIAL_BASE_COMMANDS_CAP),
                 emissive_count: 0,
             },
             base_float: DisplayLayer::default(),
@@ -275,12 +368,14 @@ impl DisplayList {
         }
     }
 
-    /// Clear all recorded commands, geometry, and text while preserving `Vec` capacities.
+    /// Clear all recorded commands, geometry, glyphs, and hit regions while preserving capacities.
     pub fn clear(&mut self) {
         self.active_layer = ActiveLayer::Base;
         self.clip_stack.clear();
         self.clip_stack.push(self.viewport);
         self.polyline_scratch.clear();
+        self.first_missing_glyph = None;
+        self.hits.clear();
         self.base.clear();
         self.base_float.clear();
         self.overlay.clear();
@@ -291,6 +386,28 @@ impl DisplayList {
         self.scale = scale.max(1.0);
         self.viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
         self.clear();
+    }
+
+    /// First character encountered during recording that was absent from the embedded font's `cmap`.
+    #[inline]
+    pub fn first_missing_glyph(&self) -> Option<(char, &str)> {
+        self.first_missing_glyph
+            .as_ref()
+            .map(|(ch, s)| (*ch, s.as_str()))
+    }
+
+    /// Record a clip-aware, layer-aware interactive hit region in logical viewport coordinates.
+    #[inline]
+    pub fn push_hit(&mut self, target: HitTarget, shape: HitShape) {
+        let clip = self.current_clip();
+        let layer = self.active_layer.hit_layer();
+        self.hits.push(target, shape, clip, layer);
+    }
+
+    /// Query the topmost interactive hit target at logical point `(x, y)`.
+    #[inline]
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTarget> {
+        self.hits.hit_test(x, y)
     }
 
     /// Current scissor clip stack depth (`1` when only the root viewport clip is active).
@@ -333,11 +450,22 @@ impl DisplayList {
         self.clip_stack.push(self.viewport);
     }
 
+    #[inline]
     fn layer_mut(&mut self) -> &mut DisplayLayer {
-        match self.active_layer {
-            ActiveLayer::Base => &mut self.base,
-            ActiveLayer::BaseFloat => &mut self.base_float,
-            ActiveLayer::Overlay => &mut self.overlay,
+        select_layer_mut(
+            self.active_layer,
+            &mut self.base,
+            &mut self.base_float,
+            &mut self.overlay,
+        )
+    }
+
+    #[inline]
+    fn record_missing_glyph(&mut self, missing: Option<char>, source_text: &str) {
+        if let Some(ch) = missing {
+            if self.first_missing_glyph.is_none() {
+                self.first_missing_glyph = Some((ch, source_text.to_owned()));
+            }
         }
     }
 
@@ -514,7 +642,7 @@ impl DisplayList {
             if let Some(&(lx, ly)) = self.polyline_scratch.last() {
                 let dx = p.0 - lx;
                 let dy = p.1 - ly;
-                if dx * dx + dy * dy < 1e-8 {
+                if dx * dx + dy * dy < POLYLINE_DEDUP_DIST_SQ_PX {
                     continue;
                 }
             }
@@ -525,11 +653,12 @@ impl DisplayList {
         }
 
         let pts = self.polyline_scratch.as_slice();
-        let layer = match self.active_layer {
-            ActiveLayer::Base => &mut self.base,
-            ActiveLayer::BaseFloat => &mut self.base_float,
-            ActiveLayer::Overlay => &mut self.overlay,
-        };
+        let layer = select_layer_mut(
+            self.active_layer,
+            &mut self.base,
+            &mut self.base_float,
+            &mut self.overlay,
+        );
         let start = layer.curve_vertices.len() as u32;
         let linear = color.to_linear();
         let safe_emissive = if emissive.is_finite() {
@@ -543,7 +672,7 @@ impl DisplayList {
             fill_to_y.filter(|(by, a)| by.is_finite() && a.is_finite())
         {
             let top_col = color.with_alpha(fill_alpha.clamp(0.0, 1.0)).to_linear();
-            let bot_col = color.with_alpha(0.02).to_linear();
+            let bot_col = color.with_alpha(POLYLINE_FILL_BOTTOM_ALPHA).to_linear();
             let by = base_y * s;
             for seg in pts.windows(2) {
                 let (x0, y0) = seg[0];
@@ -553,7 +682,7 @@ impl DisplayList {
                     edge: 0.0,
                     half_width: 0.0,
                     color: top_col,
-                    emissive: safe_emissive * 0.25,
+                    emissive: safe_emissive * POLYLINE_FILL_EMISSIVE_SCALE,
                     _pad: [0.0; 3],
                 };
                 let v1 = CurveVertex {
@@ -561,7 +690,7 @@ impl DisplayList {
                     edge: 0.0,
                     half_width: 0.0,
                     color: top_col,
-                    emissive: safe_emissive * 0.25,
+                    emissive: safe_emissive * POLYLINE_FILL_EMISSIVE_SCALE,
                     _pad: [0.0; 3],
                 };
                 let b0 = CurveVertex {
@@ -587,8 +716,8 @@ impl DisplayList {
         }
 
         // Antialiased thick stroke quads with 1px AA feather and bowtie-safe miter/bevel joins.
-        let half_w = (width * s * 0.5).max(0.75);
-        let pad_w = half_w + 1.0;
+        let half_w = (width * s * 0.5).max(POLYLINE_MIN_HALF_WIDTH_PX);
+        let pad_w = half_w + POLYLINE_AA_FEATHER_PX;
         let edge_scale = pad_w / half_w;
         let seg_count = pts.len() - 1;
 
@@ -624,7 +753,7 @@ impl DisplayList {
                     let cross = prev.tangent.0 * curr_frame.tangent.1
                         - prev.tangent.1 * curr_frame.tangent.0;
                     let vc = make_vert([p0.0, p0.1], 0.0);
-                    if dot < -0.96 {
+                    if dot < POLYLINE_HAIRPIN_DOT_THRESHOLD {
                         let tip = [p0.0 + prev.tangent.0 * pad_w, p0.1 + prev.tangent.1 * pad_w];
                         let vl = make_vert(
                             [p0.0 + prev.normal.0 * pad_w, p0.1 + prev.normal.1 * pad_w],
@@ -639,7 +768,7 @@ impl DisplayList {
                         layer
                             .curve_vertices
                             .extend_from_slice(&[vc, vl, vtl, vc, vtr, vr]);
-                    } else if cross.abs() > 1e-5 {
+                    } else if cross.abs() > POLYLINE_BEVEL_CROSS_EPS {
                         let outer_sign = if cross > 0.0 { -1.0 } else { 1.0 };
                         let edge = outer_sign * edge_scale;
                         let va = make_vert(
@@ -707,10 +836,10 @@ impl DisplayList {
         let phys_clip = clip.scale(s);
         let layer = self.layer_mut();
         let start = layer.curve_vertices.len() as u32;
-        let col_top = color.with_alpha(0.75).to_linear();
-        let col_mid = color.with_alpha(0.38).to_linear();
+        let col_top = color.with_alpha(PEAK_TOP_ALPHA).to_linear();
+        let col_mid = color.with_alpha(PEAK_MID_ALPHA).to_linear();
         let mid_y = (rect.y + rect.h * 0.5) * s;
-        let half_h = rect.h * 0.46 * s;
+        let half_h = rect.h * PEAK_HALF_HEIGHT_RATIO * s;
         let safe_emissive = if emissive.is_finite() {
             emissive.max(0.0)
         } else {
@@ -753,7 +882,7 @@ impl DisplayList {
                 edge: 0.0,
                 half_width: 0.0,
                 color: col_mid,
-                emissive: safe_emissive * 0.5,
+                emissive: safe_emissive * PEAK_MID_EMISSIVE_SCALE,
                 _pad: [0.0; 3],
             };
             let v_b1 = CurveVertex {
@@ -761,7 +890,7 @@ impl DisplayList {
                 edge: 0.0,
                 half_width: 0.0,
                 color: col_mid,
-                emissive: safe_emissive * 0.5,
+                emissive: safe_emissive * PEAK_MID_EMISSIVE_SCALE,
                 _pad: [0.0; 3],
             };
             verts.extend_from_slice(&[v_t0, v_t1, v_b0, v_t1, v_b1, v_b0]);
@@ -794,33 +923,342 @@ impl DisplayList {
         layer.push_curve_cmd(phys_clip, start, count);
     }
 
+    /// Emit axis-aligned Slug vector text inside `rect`, optically vertically centered for
+    /// single-line labels and cleanly word-wrapped when multi-line space is available.
+    /// Snaps physical baseline Y to integer pixels for razor-sharp `1x` stems.
     pub fn text(
         &mut self,
         rect: Rect,
-        text: impl Into<String>,
+        text: impl AsRef<str>,
         size: f32,
         bold: bool,
         color: Color,
         align: TextAlign,
     ) {
-        let text = text.into();
-        if text.is_empty() || rect.is_empty() {
+        let text = text.as_ref();
+        if text.is_empty() || rect.is_empty() || !size.is_finite() || size <= MIN_TEXT_SIZE_PX {
             return;
         }
         let clip = self.current_clip().intersect(rect);
         if clip.is_empty() {
             return;
         }
-        self.layer_mut().texts.push(TextRun {
-            rect,
-            text,
-            size,
-            bold,
-            color,
-            align,
-            clip,
-        });
+        let atlas = global_slug_atlas();
+        let metrics = *atlas.metrics(bold);
+        let line_h = metrics.line_height_px(size);
+        let char_adv = size * metrics.advance_em;
+        let single_line_w = text.chars().count() as f32 * char_adv;
+        let allow_wrap = text.contains('\n')
+            || (single_line_w > rect.w + WRAP_WIDTH_SLOP_PX
+                && rect.h >= line_h * WRAP_MIN_LINES_HEIGHT_RATIO);
+
+        let lines: Vec<&str> = if allow_wrap {
+            let max_lines = (rect.h / line_h).floor().max(1.0) as usize;
+            let max_cols = ((rect.w / char_adv.max(1.0)).floor() as usize).max(1);
+            wrap_mono_lines(text, max_cols, max_lines)
+        } else {
+            vec![text]
+        };
+
+        let s = self.scale;
+        let px_per_em = size * s;
+        let phys_clip = clip.scale(s);
+        let linear = color.to_linear();
+        let axis_x = [px_per_em, 0.0];
+        let axis_y = [0.0, -px_per_em];
+
+        let first_baseline_y = if lines.len() == 1 {
+            rect.y + rect.h * 0.5 + metrics.optical_baseline_offset_px(size)
+        } else {
+            rect.y + size * metrics.ascent_em
+        };
+
+        let mut missing_hit: Option<char> = None;
+        let layer = self.layer_mut();
+        let start = layer.glyphs.len() as u32;
+
+        for (line_idx, line) in lines.iter().enumerate() {
+            let baseline_y_phys = ((first_baseline_y + line_idx as f32 * line_h) * s).round();
+            let (resolved, line_adv_em, line_missing) =
+                resolve_text_glyphs(atlas, line, bold, &metrics);
+            if missing_hit.is_none() {
+                missing_hit = line_missing;
+            }
+            let line_w_logical = line_adv_em * size;
+            let start_x_logical = match align {
+                TextAlign::Left => rect.x,
+                TextAlign::Center => rect.x + (rect.w - line_w_logical) * 0.5,
+                TextAlign::Right => rect.right() - line_w_logical,
+            };
+            let mut cursor_x_phys = start_x_logical * s;
+
+            for g in resolved {
+                if g.has_outline() {
+                    layer.glyphs.push(GlyphInstance {
+                        origin: [cursor_x_phys, baseline_y_phys],
+                        axis_x,
+                        axis_y,
+                        em_rect: g.em_rect,
+                        color: linear,
+                        band_packed: GlyphInstance::pack_band_loc(g.band_offset, g.band_count),
+                        emissive: 0.0,
+                    });
+                }
+                cursor_x_phys += g.advance_em * px_per_em;
+            }
+        }
+
+        let count = layer.glyphs.len() as u32 - start;
+        if count > 0 {
+            layer.push_glyph_cmd(phys_clip, start, count);
+        }
+        self.record_missing_glyph(missing_hit, text);
     }
+
+    /// Emit arbitrarily rotated and/or emissive Slug vector text anchored at logical `anchor`
+    /// (for Conductor Orbit rings, radial spokes, hero headers, and Bezier wire pills).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_transformed(
+        &mut self,
+        anchor: [f32; 2],
+        text: impl AsRef<str>,
+        size: f32,
+        bold: bool,
+        color: Color,
+        align: TextAlign,
+        angle_rad: f32,
+        emissive: f32,
+    ) {
+        let text = text.as_ref();
+        if text.is_empty()
+            || !size.is_finite()
+            || size <= MIN_TEXT_SIZE_PX
+            || !anchor[0].is_finite()
+            || !anchor[1].is_finite()
+        {
+            return;
+        }
+        let clip = self.current_clip();
+        if clip.is_empty() {
+            return;
+        }
+        let atlas = global_slug_atlas();
+        let metrics = *atlas.metrics(bold);
+        let safe_angle = if angle_rad.is_finite() {
+            angle_rad
+        } else {
+            0.0
+        };
+        let safe_emissive = if emissive.is_finite() {
+            emissive.max(0.0)
+        } else {
+            0.0
+        };
+
+        let s = self.scale;
+        let px_per_em = size * s;
+        let cos_a = safe_angle.cos();
+        let sin_a = safe_angle.sin();
+        let axis_x = [px_per_em * cos_a, px_per_em * sin_a];
+        let axis_y = [px_per_em * sin_a, -px_per_em * cos_a];
+
+        let (resolved, total_adv_em, missing_hit) =
+            resolve_text_glyphs(atlas, text, bold, &metrics);
+
+        let align_em = match align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => -0.5 * total_adv_em,
+            TextAlign::Right => -total_adv_em,
+        };
+        let cap_center_em = -0.5 * metrics.cap_height_em;
+
+        let mut base_x = anchor[0] * s + axis_x[0] * align_em + axis_y[0] * cap_center_em;
+        let mut base_y = anchor[1] * s + axis_x[1] * align_em + axis_y[1] * cap_center_em;
+        if safe_angle.abs() < AXIS_ALIGNED_ANGLE_EPS {
+            base_y = base_y.round();
+        }
+
+        let phys_clip = clip.scale(s);
+        let linear = color.to_linear();
+        let layer = self.layer_mut();
+        let start = layer.glyphs.len() as u32;
+
+        for g in resolved {
+            if g.has_outline() {
+                layer.glyphs.push(GlyphInstance {
+                    origin: [base_x, base_y],
+                    axis_x,
+                    axis_y,
+                    em_rect: g.em_rect,
+                    color: linear,
+                    band_packed: GlyphInstance::pack_band_loc(g.band_offset, g.band_count),
+                    emissive: safe_emissive,
+                });
+            }
+            base_x += axis_x[0] * g.advance_em;
+            base_y += axis_x[1] * g.advance_em;
+        }
+
+        let count = layer.glyphs.len() as u32 - start;
+        if count > 0 {
+            if safe_emissive > 0.0 {
+                layer.emissive_count = layer.emissive_count.saturating_add(1);
+            }
+            layer.push_glyph_cmd(phys_clip, start, count);
+        }
+        self.record_missing_glyph(missing_hit, text);
+    }
+
+    /// Emit a single resolution-independent [`IconId`] vector micro-icon centered inside `rect`
+    /// with optional rotation `angle_rad` and selective `emissive` bloom weight.
+    pub fn icon(&mut self, rect: Rect, icon: IconId, color: Color, angle_rad: f32, emissive: f32) {
+        if rect.is_empty() {
+            return;
+        }
+        let clip = self.current_clip();
+        if clip.is_empty() {
+            return;
+        }
+        let atlas = global_slug_atlas();
+        let glyph = atlas.icon(icon);
+        if !glyph.has_outline() {
+            return;
+        }
+
+        let metrics = atlas.metrics(false);
+        let cap_h = metrics.cap_height_em.max(MIN_ICON_CAP_HEIGHT_EM);
+        let size = rect.w.min(rect.h);
+        let s = self.scale;
+        let scale_em = (size * s) / cap_h;
+        let safe_angle = if angle_rad.is_finite() {
+            angle_rad
+        } else {
+            0.0
+        };
+        let safe_emissive = if emissive.is_finite() {
+            emissive.max(0.0)
+        } else {
+            0.0
+        };
+        let cos_a = safe_angle.cos();
+        let sin_a = safe_angle.sin();
+        let axis_x = [scale_em * cos_a, scale_em * sin_a];
+        let axis_y = [scale_em * sin_a, -scale_em * cos_a];
+
+        // Icon contours live in `[x_off..x_off+cap_h] x [0..cap_h]`, centered at `[advance_em/2, cap_h/2]`.
+        let [cx, cy] = rect.center();
+        let c_em_x = metrics.advance_em * 0.5;
+        let c_em_y = cap_h * 0.5;
+        let origin = [
+            cx * s - axis_x[0] * c_em_x - axis_y[0] * c_em_y,
+            cy * s - axis_x[1] * c_em_x - axis_y[1] * c_em_y,
+        ];
+
+        let phys_clip = clip.scale(s);
+        let layer = self.layer_mut();
+        let start = layer.glyphs.len() as u32;
+        layer.glyphs.push(GlyphInstance {
+            origin,
+            axis_x,
+            axis_y,
+            em_rect: glyph.em_rect,
+            color: color.to_linear(),
+            band_packed: GlyphInstance::pack_band_loc(glyph.band_offset, glyph.band_count),
+            emissive: safe_emissive,
+        });
+        if safe_emissive > 0.0 {
+            layer.emissive_count = layer.emissive_count.saturating_add(1);
+        }
+        layer.push_glyph_cmd(phys_clip, start, 1);
+    }
+}
+
+/// Select the mutable target [`DisplayLayer`] for `active` without borrowing unrelated `DisplayList` fields.
+#[inline]
+fn select_layer_mut<'a>(
+    active: ActiveLayer,
+    base: &'a mut DisplayLayer,
+    base_float: &'a mut DisplayLayer,
+    overlay: &'a mut DisplayLayer,
+) -> &'a mut DisplayLayer {
+    match active {
+        ActiveLayer::Base => base,
+        ActiveLayer::BaseFloat => base_float,
+        ActiveLayer::Overlay => overlay,
+    }
+}
+
+/// Resolve every character in `text` into compiled Slug glyphs, returning `(glyphs, total_advance_em, first_missing_char)`.
+fn resolve_text_glyphs(
+    atlas: &SlugFontAtlas,
+    text: &str,
+    bold: bool,
+    metrics: &FontMetrics,
+) -> (Vec<CompiledGlyph>, f32, Option<char>) {
+    let mut resolved = Vec::with_capacity(text.len());
+    let mut total_adv_em = 0.0_f32;
+    let mut missing = None;
+    for ch in text.chars() {
+        if ch == '\n' || ch == '\r' || ch == '\t' {
+            total_adv_em += metrics.advance_em;
+            resolved.push(CompiledGlyph::empty(0, metrics.advance_em, false));
+            continue;
+        }
+        let g = atlas.ensure_char(ch, bold);
+        if g.is_missing && missing.is_none() {
+            missing = Some(ch);
+        }
+        total_adv_em += g.advance_em;
+        resolved.push(g);
+    }
+    (resolved, total_adv_em, missing)
+}
+
+/// Deterministic monospace word-wrapper splitting on explicit newlines and whitespace boundaries.
+fn wrap_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> Vec<&str> {
+    let max_cols = max_cols.max(1);
+    let max_lines = max_lines.max(1);
+    let mut lines = Vec::new();
+    for raw_para in text.split('\n') {
+        if lines.len() >= max_lines {
+            break;
+        }
+        if raw_para.is_empty() {
+            lines.push("");
+            continue;
+        }
+        let mut rest = raw_para;
+        while !rest.is_empty() && lines.len() < max_lines {
+            let total_chars = rest.chars().count();
+            if total_chars <= max_cols {
+                lines.push(rest);
+                break;
+            }
+            // Find byte offset of the `max_cols`-th character and last ASCII space before it.
+            let mut split_byte = rest.len();
+            let mut last_space_byte: Option<usize> = None;
+            for (count, (byte_idx, ch)) in rest.char_indices().enumerate() {
+                if count == max_cols {
+                    split_byte = byte_idx;
+                    break;
+                }
+                if ch == ' ' {
+                    last_space_byte = Some(byte_idx);
+                }
+            }
+            if let Some(sp) = last_space_byte.filter(|&sp| sp > 0) {
+                lines.push(&rest[..sp]);
+                rest = rest[sp + 1..].trim_start_matches(' ');
+            } else {
+                lines.push(&rest[..split_byte]);
+                rest = &rest[split_byte..];
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push("");
+    }
+    lines
 }
 
 /// Maximum miter-to-half-width ratio before falling back to a bevel join.
@@ -937,7 +1375,7 @@ fn compute_miter(prev: SegFrame, curr: SegFrame, pad_w: f32) -> Option<(f32, f32
     let my = uy * miter_len;
     let proj0 = (mx * prev.tangent.0 + my * prev.tangent.1).abs();
     let proj1 = (mx * curr.tangent.0 + my * curr.tangent.1).abs();
-    if proj0 > prev.len * 0.45 || proj1 > curr.len * 0.45 {
+    if proj0 > prev.len * MITER_MAX_SEG_FRACTION || proj1 > curr.len * MITER_MAX_SEG_FRACTION {
         return None;
     }
     Some((mx, my))
@@ -1114,13 +1552,14 @@ mod tests {
         );
         let q_cap = dl.base.quads.capacity();
         let c_cap = dl.base.curve_vertices.capacity();
+        let g_cap = dl.base.glyphs.capacity();
         let cmd_cap = dl.base.commands.capacity();
-        let t_cap = dl.base.texts.capacity();
 
         dl.reset(1280.0, 720.0, 2.0);
 
         assert!(dl.base.is_empty());
         assert!(dl.overlay.is_empty());
+        assert!(dl.hits.is_empty());
         assert_eq!(dl.base.commands.len(), 0);
         assert_eq!(dl.base.emissive_count, 0);
         assert_eq!(dl.viewport, Rect::new(0.0, 0.0, 1280.0, 720.0));
@@ -1128,8 +1567,8 @@ mod tests {
         assert_eq!(dl.current_clip(), dl.viewport);
         assert!(dl.base.quads.capacity() >= q_cap);
         assert!(dl.base.curve_vertices.capacity() >= c_cap);
+        assert!(dl.base.glyphs.capacity() >= g_cap);
         assert!(dl.base.commands.capacity() >= cmd_cap);
-        assert!(dl.base.texts.capacity() >= t_cap);
     }
 
     #[test]
@@ -1262,12 +1701,13 @@ mod tests {
 
         assert_eq!(dl.clip_depth(), 1);
         assert_eq!(dl.base.quads.len(), 1);
-        assert_eq!(dl.base.texts.len(), 1);
+        assert_eq!(dl.base.glyphs.len(), 4); // "Base"
         assert_eq!(dl.base_float.quads.len(), 1);
         assert_eq!(dl.base_float.emissive_count, 1);
-        assert_eq!(dl.base_float.texts.len(), 1);
+        assert_eq!(dl.base_float.glyphs.len(), 5); // "Float"
         assert_eq!(dl.overlay.quads.len(), 1);
-        assert_eq!(dl.overlay.texts.len(), 1);
+        assert_eq!(dl.overlay.glyphs.len(), 5); // "Modal"
+        assert_eq!(std::mem::size_of::<GlyphInstance>(), 64);
 
         dl.clear();
         assert!(dl.base.is_empty());

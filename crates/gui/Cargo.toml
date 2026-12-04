@@ -3,15 +3,15 @@ name = "cadence-gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "GPU-accelerated keyboard-driven frontend for Cadence (wgpu + glyphon)"
+description = "GPU-accelerated keyboard-driven frontend for Cadence (wgpu + Slug)"
 
 [dependencies]
 anyhow.workspace = true
 bytemuck.workspace = true
 cadence-app.workspace = true
-glyphon.workspace = true
 image.workspace = true
 pollster.workspace = true
+skrifa.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 

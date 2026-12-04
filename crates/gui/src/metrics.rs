@@ -1,0 +1,233 @@
+//! Single-source-of-truth font-derived typography tokens and viewport-scaled UI metrics.
+//!
+//! All character widths, line heights, and spacing scales derive directly from `skrifa`
+//! [`FontMetrics`] and the user's `ui_scale` (`0.85..=1.50`), eliminating hardcoded
+//! advance ratios across layout, badges, and truncation.
+
+use crate::display::Rect;
+use crate::font::{FontMetrics, EMBEDDED_FONT_FAMILY};
+
+/// Minimum allowed user UI scale factor (`85%`).
+pub const UI_SCALE_MIN: f32 = 0.85;
+/// Default user UI scale factor (`100%`).
+pub const UI_SCALE_DEFAULT: f32 = 1.0;
+/// Maximum allowed user UI scale factor (`150%`).
+pub const UI_SCALE_MAX: f32 = 1.50;
+
+/// Base typographic ramp at `ui_scale = 1.0` (logical px/em).
+const BASE_TITLE_PX: f32 = 13.5;
+const BASE_BODY_PX: f32 = 13.0;
+const BASE_SMALL_PX: f32 = 11.5;
+const BASE_CAPTION_PX: f32 = 10.5;
+const BASE_MICRO_PX: f32 = 9.5;
+
+/// Viewport compactness thresholds and density floor.
+const COMPACT_VIEWPORT_MIN_W: f32 = 1000.0;
+const COMPACT_VIEWPORT_MIN_H: f32 = 640.0;
+const COMPACT_DENSITY_SCALE: f32 = 0.92;
+const EFFECTIVE_SCALE_MIN: f32 = 0.78;
+
+/// Base chrome, ribbon, padding, and control heights at `ui_scale = 1.0` with viewport caps/floors.
+const BASE_TOP_CHROME_H: f32 = 36.0;
+const TOP_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.15;
+const BASE_BOTTOM_CHROME_H: f32 = 26.0;
+const BOTTOM_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.14;
+const BASE_RIBBON_H: f32 = 28.0;
+const RIBBON_MAX_VIEWPORT_RATIO: f32 = 0.12;
+
+const BASE_PAD_XS: f32 = 4.0;
+const MIN_PAD_XS: f32 = 2.0;
+const BASE_PAD_SM: f32 = 8.0;
+const MIN_PAD_SM: f32 = 4.0;
+const BASE_PAD_MD: f32 = 12.0;
+const MIN_PAD_MD: f32 = 6.0;
+const BASE_PAD_LG: f32 = 18.0;
+const MIN_PAD_LG: f32 = 10.0;
+
+const ROW_PAD_Y: f32 = 10.0;
+const MIN_ROW_H: f32 = 22.0;
+const PILL_PAD_Y: f32 = 4.0;
+const MIN_PILL_H: f32 = 18.0;
+const MIN_CHAR_WIDTH_PX: f32 = 1.0;
+
+/// Semantic typographic size ramp and exact `skrifa`-derived monospace advance ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontTokens {
+    pub family: &'static str,
+    pub title: f32,
+    pub body: f32,
+    pub small: f32,
+    pub caption: f32,
+    pub micro: f32,
+    pub mono_advance_ratio: f32,
+}
+
+impl FontTokens {
+    /// Derive [`FontTokens`] directly from parsed `skrifa` [`FontMetrics`] and `ui_scale`.
+    pub fn from_metrics(metrics: &FontMetrics, ui_scale: f32) -> Self {
+        let s = sanitize_ui_scale(ui_scale);
+        Self {
+            family: EMBEDDED_FONT_FAMILY,
+            title: BASE_TITLE_PX * s,
+            body: BASE_BODY_PX * s,
+            small: BASE_SMALL_PX * s,
+            caption: BASE_CAPTION_PX * s,
+            micro: BASE_MICRO_PX * s,
+            mono_advance_ratio: metrics.advance_em,
+        }
+    }
+
+    /// Exact single-cell monospace advance width in logical pixels at `font_size`.
+    #[inline]
+    pub fn char_width(self, font_size: f32) -> f32 {
+        (font_size * self.mono_advance_ratio).max(0.0)
+    }
+}
+
+/// Complete viewport-calibrated typography & spacing metrics derived from `skrifa` [`FontMetrics`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiMetrics {
+    pub viewport: Rect,
+    pub ui_scale: f32,
+    pub font: FontTokens,
+    pub font_metrics: FontMetrics,
+    pub ascent_em: f32,
+    pub descent_em: f32,
+    pub leading_em: f32,
+    pub cap_height_em: f32,
+    pub advance_em: f32,
+    pub line_height_em: f32,
+    pub top_chrome_h: f32,
+    pub bottom_chrome_h: f32,
+    pub ribbon_h: f32,
+    pub pad_xs: f32,
+    pub pad_sm: f32,
+    pub pad_md: f32,
+    pub pad_lg: f32,
+    pub row_h: f32,
+    pub pill_h: f32,
+}
+
+impl UiMetrics {
+    /// Compute viewport-aware UI metrics from `viewport`, user `ui_scale` (`0.85..=1.50`),
+    /// and exact `skrifa`-extracted `font_metrics`.
+    pub fn for_viewport(viewport: Rect, ui_scale: f32, font_metrics: &FontMetrics) -> Self {
+        let s = sanitize_ui_scale(ui_scale);
+        let compact = viewport.w < COMPACT_VIEWPORT_MIN_W || viewport.h < COMPACT_VIEWPORT_MIN_H;
+        let density = if compact { COMPACT_DENSITY_SCALE } else { 1.0 };
+        let eff_scale = (s * density).clamp(EFFECTIVE_SCALE_MIN, UI_SCALE_MAX);
+
+        let font = FontTokens::from_metrics(font_metrics, eff_scale);
+        let body_line_h = font_metrics.line_height_px(font.body);
+
+        Self {
+            viewport,
+            ui_scale: s,
+            font,
+            font_metrics: *font_metrics,
+            ascent_em: font_metrics.ascent_em,
+            descent_em: font_metrics.descent_em,
+            leading_em: font_metrics.leading_em,
+            cap_height_em: font_metrics.cap_height_em,
+            advance_em: font_metrics.advance_em,
+            line_height_em: font_metrics.line_height_em,
+            top_chrome_h: (BASE_TOP_CHROME_H * eff_scale)
+                .round()
+                .min(viewport.h * TOP_CHROME_MAX_VIEWPORT_RATIO),
+            bottom_chrome_h: (BASE_BOTTOM_CHROME_H * eff_scale)
+                .round()
+                .min(viewport.h * BOTTOM_CHROME_MAX_VIEWPORT_RATIO),
+            ribbon_h: (BASE_RIBBON_H * eff_scale)
+                .round()
+                .min(viewport.h * RIBBON_MAX_VIEWPORT_RATIO),
+            pad_xs: (BASE_PAD_XS * eff_scale).round().max(MIN_PAD_XS),
+            pad_sm: (BASE_PAD_SM * eff_scale).round().max(MIN_PAD_SM),
+            pad_md: (BASE_PAD_MD * eff_scale).round().max(MIN_PAD_MD),
+            pad_lg: (BASE_PAD_LG * eff_scale).round().max(MIN_PAD_LG),
+            row_h: (body_line_h + ROW_PAD_Y * eff_scale).round().max(MIN_ROW_H),
+            pill_h: (body_line_h + PILL_PAD_Y * eff_scale)
+                .round()
+                .max(MIN_PILL_H),
+        }
+    }
+
+    /// Exact monospace character cell advance in logical pixels.
+    #[inline]
+    pub fn char_width(&self, font_size: f32) -> f32 {
+        (font_size * self.advance_em).max(MIN_CHAR_WIDTH_PX)
+    }
+
+    /// Exact single-line monospace text width in logical pixels (zero shaping cache needed).
+    #[inline]
+    pub fn text_width(&self, text: &str, font_size: f32) -> f32 {
+        let count = text.chars().count();
+        if count == 0 {
+            0.0
+        } else {
+            (count as f32 * self.char_width(font_size)).ceil()
+        }
+    }
+
+    /// Exact single-line height in logical pixels delegated to the single [`FontMetrics::line_height_px`] SPOT.
+    #[inline]
+    pub fn line_height(&self, font_size: f32) -> f32 {
+        self.font_metrics.line_height_px(font_size)
+    }
+
+    /// Maximum monospace character count that fits strictly within `avail_width_px`.
+    #[inline]
+    pub fn max_chars(&self, avail_width_px: f32, font_size: f32) -> usize {
+        if avail_width_px <= 0.0 || !avail_width_px.is_finite() {
+            return 0;
+        }
+        (avail_width_px / self.char_width(font_size))
+            .floor()
+            .max(0.0) as usize
+    }
+}
+
+#[inline]
+fn sanitize_ui_scale(ui_scale: f32) -> f32 {
+    if ui_scale.is_finite() {
+        ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    } else {
+        UI_SCALE_DEFAULT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::global_slug_atlas;
+
+    #[test]
+    fn ui_metrics_derives_exact_skrifa_advance_and_clamps_scale() {
+        let fm = global_slug_atlas().metrics(false);
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+
+        let m_def = UiMetrics::for_viewport(vp, 1.0, fm);
+        assert_eq!(m_def.advance_em, fm.advance_em);
+        assert_eq!(m_def.font.mono_advance_ratio, fm.advance_em);
+        assert!(m_def.font.title > m_def.font.body);
+        assert!(m_def.font.body > m_def.font.small);
+        assert!(m_def.font.small > m_def.font.caption);
+        assert!(m_def.font.caption > m_def.font.micro);
+
+        // Scale clamping (`85%..150%`) and NaN guard.
+        let m_low = UiMetrics::for_viewport(vp, 0.2, fm);
+        assert!((m_low.ui_scale - UI_SCALE_MIN).abs() < 1e-6);
+        let m_hi = UiMetrics::for_viewport(vp, 3.0, fm);
+        assert!((m_hi.ui_scale - UI_SCALE_MAX).abs() < 1e-6);
+        let m_nan = UiMetrics::for_viewport(vp, f32::NAN, fm);
+        assert!((m_nan.ui_scale - UI_SCALE_DEFAULT).abs() < 1e-6);
+
+        // Monotonic scaling between 100% and 150%.
+        assert!(m_hi.font.body > m_def.font.body);
+        assert!(m_hi.row_h > m_def.row_h);
+
+        // Exact O(1) measurement matches char_width * count.
+        let w = m_def.text_width("Acid Filter", m_def.font.body);
+        assert_eq!(w, (11.0 * m_def.font.body * fm.advance_em).ceil());
+        assert_eq!(m_def.max_chars(w, m_def.font.body), 11);
+    }
+}
