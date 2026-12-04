@@ -11,7 +11,7 @@ use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::{
     BusSpec, CurvePoint, CurveSpec, EuclidSpec, GroupScope, InPort, MacroSpec, NodeBody, NodeId,
     NoteSpan, NotesSpec, OutPort, ParamId, PitchSpec, Project, ScoreEdge, ScoreTransition,
-    SectionSpec, SegmentShape, SubgraphPreset, WireCurve, WirePayload,
+    SectionSpec, SegmentShape, SubgraphPreset, WireCurve, WirePayload, TICKS_PER_STEP,
 };
 use cadence_core::mixer::{CompressorPatch, ReverbPatch};
 use cadence_core::rack::{
@@ -268,85 +268,32 @@ fn build_rich_rig() -> RichRig {
         .unwrap();
 
     // Rich Notes pattern with ratchets, probability, micro-timing, and slide glides.
+    let make_note = |step: u32,
+                     micro_ticks: i32,
+                     midi: u8,
+                     gate: f32,
+                     velocity: f32,
+                     probability: f32,
+                     ratchet: u8,
+                     slide: bool| {
+        let mut span = NoteSpan::at_step(step as u16, PitchSpec::Midi(midi))
+            .with_gate_steps(gate)
+            .with_velocity(velocity);
+        span.start_tick = (step * TICKS_PER_STEP).saturating_add_signed(micro_ticks);
+        span.probability = probability;
+        span.ratchet = ratchet;
+        span.slide = slide;
+        span
+    };
     let notes_spec = NotesSpec {
         events: vec![
-            NoteSpan {
-                step: 0,
-                micro: 0,
-                pitch: PitchSpec::Midi(62),
-                gate: 1.5,
-                velocity: 0.95,
-                probability: 1.0,
-                ratchet: 1,
-                slide: false,
-                locks: Default::default(),
-            },
-            NoteSpan {
-                step: 2,
-                micro: 10,
-                pitch: PitchSpec::Midi(65),
-                gate: 0.85,
-                velocity: 0.72,
-                probability: 0.75,
-                ratchet: 1,
-                slide: false,
-                locks: Default::default(),
-            },
-            NoteSpan {
-                step: 4,
-                micro: 0,
-                pitch: PitchSpec::Midi(72),
-                gate: 1.75,
-                velocity: 1.0,
-                probability: 1.0,
-                ratchet: 3,
-                slide: true,
-                locks: Default::default(),
-            },
-            NoteSpan {
-                step: 7,
-                micro: -8,
-                pitch: PitchSpec::Midi(67),
-                gate: 1.0,
-                velocity: 0.80,
-                probability: 1.0,
-                ratchet: 1,
-                slide: false,
-                locks: Default::default(),
-            },
-            NoteSpan {
-                step: 10,
-                micro: 0,
-                pitch: PitchSpec::Midi(74),
-                gate: 2.0,
-                velocity: 0.92,
-                probability: 0.85,
-                ratchet: 4,
-                slide: false,
-                locks: Default::default(),
-            },
-            NoteSpan {
-                step: 13,
-                micro: 0,
-                pitch: PitchSpec::Midi(64),
-                gate: 1.25,
-                velocity: 0.78,
-                probability: 1.0,
-                ratchet: 2,
-                slide: true,
-                locks: Default::default(),
-            },
-            NoteSpan {
-                step: 15,
-                micro: 0,
-                pitch: PitchSpec::Midi(60),
-                gate: 0.9,
-                velocity: 0.66,
-                probability: 0.60,
-                ratchet: 1,
-                slide: false,
-                locks: Default::default(),
-            },
+            make_note(0, 0, 62, 1.5, 0.95, 1.0, 1, false),
+            make_note(2, 24, 65, 0.85, 0.72, 0.75, 1, false),
+            make_note(4, 0, 72, 1.75, 1.0, 1.0, 3, true),
+            make_note(7, -19, 67, 1.0, 0.80, 1.0, 1, false),
+            make_note(10, 0, 74, 2.0, 0.92, 0.85, 4, false),
+            make_note(13, 0, 64, 1.25, 0.78, 1.0, 2, true),
+            make_note(15, 0, 60, 0.9, 0.66, 0.60, 1, false),
         ],
         ..NotesSpec::default()
     };

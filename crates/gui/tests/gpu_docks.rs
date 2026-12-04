@@ -375,9 +375,9 @@ fn build_docks_rig() -> DocksRig {
         w.muted = true;
     }
 
-    // 4. 32-step melodic pattern in C Minor / 5/4 meter for PianoRoll scroll + scale shading + VEL lane.
+    // 4. 2-bar melodic pattern in C Minor / 5/4 meter for PianoRoll scroll + scale shading + VEL lane.
     let mut ns = NotesSpec {
-        length_steps: 32,
+        length_bars: 2,
         ..NotesSpec::default()
     };
     let pattern = [
@@ -395,17 +395,13 @@ fn build_docks_rig() -> DocksRig {
         (29, 70, 0.76, 1.0, 1, 1.0, false),
     ];
     for (step, midi, vel, gate, ratchet, prob, slide) in pattern {
-        ns.events.push(NoteSpan {
-            step,
-            micro: 0,
-            gate,
-            pitch: PitchSpec::Midi(midi),
-            velocity: vel,
-            probability: prob,
-            ratchet,
-            slide,
-            locks: Vec::new(),
-        });
+        let mut span = NoteSpan::at_step(step, PitchSpec::Midi(midi))
+            .with_gate_steps(gate)
+            .with_velocity(vel);
+        span.probability = prob;
+        span.ratchet = ratchet;
+        span.slide = slide;
+        ns.events.push(span);
     }
     let notes_id = proj
         .graph
