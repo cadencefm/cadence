@@ -7,13 +7,13 @@ pub use cadence_core::midi_map::{
     MidiTransportAction, MidiValueMode, TransportLedKind, MAX_MIDI_PROFILE_BYTES,
 };
 
-use crate::cluster::ClusterSolver;
 use crate::host_io::HostIo;
-use crate::leaf::LeafController;
+use crate::nav::{ordered_buses, primary_group_member};
+use crate::param_ops::{describe_param_target_parts, read_param_norm};
 use crate::score_walk::ScoreTimeline;
 use cadence_core::config::UserConfig;
 use cadence_core::graph::{
-    BusRole, ClusterEndpoint, MacroSpec, NodeBody, NodeId, ParamId, ParamTarget, Project,
+    BusRole, BusSpec, ClusterEndpoint, MacroSpec, NodeBody, NodeId, ParamTarget, Project,
 };
 use cadence_core::music::note_name;
 use cadence_core::runtime::MidiMessage;
@@ -21,6 +21,7 @@ use std::collections::{HashMap, VecDeque};
 
 const MAX_MIDI_MONITOR_EVENTS: usize = 32;
 const PICKUP_TOLERANCE: f32 = 0.04;
+const PROFILE_DISPLAY_ID_FLOOR: u64 = 10_000;
 
 /// Graph & controller context supplied when routing an incoming [`MidiMessage`].
 #[derive(Clone, Copy, Debug)]
@@ -180,14 +181,10 @@ impl MidiState {
     pub fn prune_deleted_targets(&mut self, project: &Project) -> bool {
         let valid = |target: MidiTarget| -> bool {
             match target {
-                MidiTarget::Param {
-                    target: ParamTarget::Node { node, .. },
+                MidiTarget::Param { target: pt } => project.graph.is_valid_param_target(pt, false),
+                MidiTarget::NodeMute { node } | MidiTarget::NodeSolo { node } => {
+                    project.graph.node(node).is_some()
                 }
-                | MidiTarget::NodeMute { node }
-                | MidiTarget::NodeSolo { node } => project.graph.node(node).is_some(),
-                MidiTarget::Param {
-                    target: ParamTarget::Wire { wire, .. },
-                } => project.graph.wire(wire).is_some(),
                 MidiTarget::FocusedMacro { .. }
                 | MidiTarget::BusGain { .. }
                 | MidiTarget::MasterGain
@@ -199,10 +196,8 @@ impl MidiState {
         }
         let before = self.bindings.len();
         self.bindings.retain(|b| valid(b.target));
-        self.latched_cc.retain(|_, pt| match *pt {
-            ParamTarget::Node { node, .. } => project.graph.node(node).is_some(),
-            ParamTarget::Wire { wire, .. } => project.graph.wire(wire).is_some(),
-        });
+        self.latched_cc
+            .retain(|_, pt| project.graph.is_valid_param_target(*pt, false));
         self.bindings.len() != before
     }
 
@@ -215,27 +210,12 @@ impl MidiState {
     /// Format a human-readable label for `target` using live node and parameter names in `project`.
     pub fn target_label(&self, project: &Project, target: MidiTarget) -> String {
         match target {
-            MidiTarget::Param {
-                target: ParamTarget::Node { node, param },
-            } => {
-                if let Some(n) = project.graph.node(node) {
-                    let pname = n
-                        .body
-                        .param_spec(param)
-                        .map_or_else(|| format!("p{param}"), |s| s.name.to_string());
-                    return format!("{} · {pname}", n.name);
+            MidiTarget::Param { target: pt } => {
+                if let Some((owner, pname, _)) = describe_param_target_parts(project, pt) {
+                    format!("{owner} · {pname}")
+                } else {
+                    target.default_label()
                 }
-                target.default_label()
-            }
-            MidiTarget::Param {
-                target: ParamTarget::Wire { wire, param },
-            } => {
-                if let Some(w) = project.graph.wire(wire) {
-                    if let Some(spec) = w.param_spec(param) {
-                        return format!("Wire #{wire} · {}", spec.name);
-                    }
-                }
-                target.default_label()
             }
             MidiTarget::NodeMute { node } => project
                 .graph
@@ -267,7 +247,7 @@ impl MidiState {
             .map(|(id, _, _)| *id)
             .max()
             .unwrap_or(0)
-            .max(10_000);
+            .max(PROFILE_DISPLAY_ID_FLOOR);
         for (idx, pm) in self.profile.mappings.iter().enumerate() {
             let shadowed = self.bindings.iter().any(|ub| ub.source == pm.source);
             if !shadowed {
@@ -325,7 +305,7 @@ impl MidiState {
                     if let Some(&(_, _, mnid, pid)) = group.macro_pins.get(idx) {
                         return Some(ParamTarget::node(mnid, pid));
                     }
-                    let primary = ClusterSolver::primary_group_member(&project.graph, gid)?;
+                    let primary = primary_group_member(&project.graph, gid)?;
                     let spec = project.graph.node(primary)?.body.param_specs().get(idx)?;
                     return Some(ParamTarget::node(primary, spec.id));
                 }
@@ -346,7 +326,7 @@ impl MidiState {
                 Some(ParamTarget::node(macro_nid, MacroSpec::PARAM_VALUE))
             }
             MidiTarget::BusGain { slot } => {
-                let non_master: Vec<NodeId> = LeafController::ordered_buses(project)
+                let non_master: Vec<NodeId> = ordered_buses(project)
                     .into_iter()
                     .filter(|&bid| {
                         !matches!(
@@ -356,15 +336,31 @@ impl MidiState {
                     })
                     .collect();
                 let bus_id = *non_master.get(usize::from(slot))?;
-                Some(ParamTarget::node(bus_id, ParamId(0)))
+                Some(ParamTarget::node(bus_id, BusSpec::PARAM_GAIN))
             }
             MidiTarget::MasterGain => {
                 let master_id = project.graph.master_bus_id()?;
-                Some(ParamTarget::node(master_id, ParamId(0)))
+                Some(ParamTarget::node(master_id, BusSpec::PARAM_GAIN))
             }
             MidiTarget::NodeMute { .. }
             | MidiTarget::NodeSolo { .. }
             | MidiTarget::Transport { .. } => None,
+        }
+    }
+
+    /// Return user bindings matching `pred`, falling back to active profile mappings when empty.
+    fn active_mappings_matching(&self, pred: impl Fn(&MidiMapping) -> bool) -> Vec<MidiMapping> {
+        let user_matched: Vec<MidiMapping> =
+            self.bindings.iter().filter(|b| pred(b)).cloned().collect();
+        if !user_matched.is_empty() {
+            user_matched
+        } else {
+            self.profile
+                .mappings
+                .iter()
+                .filter(|b| pred(b))
+                .cloned()
+                .collect()
         }
     }
 
@@ -487,44 +483,15 @@ impl MidiState {
                 controller,
                 value,
             } => {
-                let user_matched: Vec<MidiMapping> = self
-                    .bindings
-                    .iter()
-                    .filter(|b| b.source.matches_cc(channel, controller))
-                    .cloned()
-                    .collect();
-                let active: Vec<MidiMapping> = if !user_matched.is_empty() {
-                    user_matched
-                } else {
-                    self.profile
-                        .mappings
-                        .iter()
-                        .filter(|b| b.source.matches_cc(channel, controller))
-                        .cloned()
-                        .collect()
-                };
-
+                let active =
+                    self.active_mappings_matching(|b| b.source.matches_cc(channel, controller));
                 for m in &active {
                     self.apply_cc_mapping(m, channel, controller, value, ctx, &mut events);
                 }
             }
             MidiMessage::PitchBend { channel, value } => {
-                let user_matched: Vec<MidiMapping> = self
-                    .bindings
-                    .iter()
-                    .filter(|b| b.source.matches_pitch_bend(channel))
-                    .cloned()
-                    .collect();
-                let active: Vec<MidiMapping> = if !user_matched.is_empty() {
-                    user_matched
-                } else {
-                    self.profile
-                        .mappings
-                        .iter()
-                        .filter(|b| b.source.matches_pitch_bend(channel))
-                        .cloned()
-                        .collect()
-                };
+                let active =
+                    self.active_mappings_matching(|b| b.source.matches_pitch_bend(channel));
                 let raw_norm = ((f32::from(value) + 8192.0) / 16383.0).clamp(0.0, 1.0);
                 for m in &active {
                     if let Some(pt) =
@@ -545,23 +512,8 @@ impl MidiState {
                 if velocity == 0 {
                     self.handle_note_release(channel, note, ctx, &mut events);
                 } else {
-                    let user_matched: Vec<MidiMapping> = self
-                        .bindings
-                        .iter()
-                        .filter(|b| b.source.matches_note(channel, note))
-                        .cloned()
-                        .collect();
-                    let active: Vec<MidiMapping> = if !user_matched.is_empty() {
-                        user_matched
-                    } else {
-                        self.profile
-                            .mappings
-                            .iter()
-                            .filter(|b| b.source.matches_note(channel, note))
-                            .cloned()
-                            .collect()
-                    };
-
+                    let active =
+                        self.active_mappings_matching(|b| b.source.matches_note(channel, note));
                     if !active.is_empty() {
                         for m in &active {
                             self.apply_note_press_mapping(m, velocity, ctx, &mut events);
@@ -619,7 +571,7 @@ impl MidiState {
                 let key = (channel, controller);
                 let is_latched = self.latched_cc.get(&key) == Some(&pt);
                 if !is_latched {
-                    let cur = read_base_target_norm(ctx.project, pt).unwrap_or(mapped);
+                    let cur = read_param_norm(ctx.project, pt).unwrap_or(mapped);
                     let prev = self.last_cc_norm.get(&key).copied();
                     let near = (mapped - cur).abs() <= PICKUP_TOLERANCE;
                     let crossed = prev.is_some_and(|p| {
@@ -669,34 +621,16 @@ impl MidiState {
         events: &mut Vec<ResolvedMidiEvent>,
     ) {
         match m.target {
-            MidiTarget::NodeMute { node } => match m.mode {
-                MidiValueMode::Momentary => events.push(ResolvedMidiEvent::SetNodeMute {
-                    node,
-                    muted: Some(raw_value > 0),
-                }),
-                MidiValueMode::Absolute => events.push(ResolvedMidiEvent::SetNodeMute {
-                    node,
-                    muted: Some(m.map_normalized(f32::from(raw_value) / 127.0) >= 0.5),
-                }),
-                _ if raw_value > 0 => {
-                    events.push(ResolvedMidiEvent::SetNodeMute { node, muted: None })
+            MidiTarget::NodeMute { node } => {
+                if let Some(muted) = decode_discrete_bool(m, raw_value) {
+                    events.push(ResolvedMidiEvent::SetNodeMute { node, muted });
                 }
-                _ => {}
-            },
-            MidiTarget::NodeSolo { node } => match m.mode {
-                MidiValueMode::Momentary => events.push(ResolvedMidiEvent::SetNodeSolo {
-                    node,
-                    solo: Some(raw_value > 0),
-                }),
-                MidiValueMode::Absolute => events.push(ResolvedMidiEvent::SetNodeSolo {
-                    node,
-                    solo: Some(m.map_normalized(f32::from(raw_value) / 127.0) >= 0.5),
-                }),
-                _ if raw_value > 0 => {
-                    events.push(ResolvedMidiEvent::SetNodeSolo { node, solo: None })
+            }
+            MidiTarget::NodeSolo { node } => {
+                if let Some(solo) = decode_discrete_bool(m, raw_value) {
+                    events.push(ResolvedMidiEvent::SetNodeSolo { node, solo });
                 }
-                _ => {}
-            },
+            }
             MidiTarget::Transport { action } if raw_value > 0 => {
                 events.push(ResolvedMidiEvent::Transport(action));
             }
@@ -711,23 +645,9 @@ impl MidiState {
         ctx: &MidiDispatchCtx<'_>,
         events: &mut Vec<ResolvedMidiEvent>,
     ) {
-        let user_matched: Vec<&MidiMapping> = self
-            .bindings
-            .iter()
-            .filter(|b| b.source.matches_note(channel, note))
-            .collect();
-        let active: Vec<&MidiMapping> = if !user_matched.is_empty() {
-            user_matched
-        } else {
-            self.profile
-                .mappings
-                .iter()
-                .filter(|b| b.source.matches_note(channel, note))
-                .collect()
-        };
-
+        let active = self.active_mappings_matching(|b| b.source.matches_note(channel, note));
         if !active.is_empty() {
-            for m in active {
+            for m in &active {
                 if m.mode == MidiValueMode::Momentary {
                     self.apply_discrete_target(m, 0, events);
                 }
@@ -770,7 +690,7 @@ impl MidiState {
                 true
             }
             MidiPadMode::Mutes => {
-                let buses = LeafController::ordered_buses(ctx.project);
+                let buses = ordered_buses(ctx.project);
                 if let Some(&bus_id) = buses.get(pad_idx) {
                     events.push(ResolvedMidiEvent::SetNodeMute {
                         node: bus_id,
@@ -825,8 +745,9 @@ impl MidiState {
             },
         ];
 
-        let active_span_idx = timeline.span_at_step(current_step).map(|s| s.index);
-        let buses = LeafController::ordered_buses(project);
+        let active_span = timeline.span_at_step(current_step);
+        let active_span_idx = active_span.map(|s| s.index);
+        let buses = ordered_buses(project);
         for (pad_idx, &pad_note) in self.profile.pad_notes.iter().enumerate() {
             let (r, g, b) = match pad_mode {
                 MidiPadMode::Sections => {
@@ -883,34 +804,39 @@ impl MidiState {
                     .group(gid)
                     .map_or_else(|| format!("Group {gid}"), |g| g.name.clone()),
             };
+            let resolved_bpm = active_span.map_or(project.meta.bpm, |sp| sp.resolved.bpm);
             let state_tag = if playing { "PLAY" } else { "STOP" };
             out.push(MidiFeedback::Display {
                 line1: focus_title,
-                line2: format!("{:.1} BPM · {state_tag}", project.meta.bpm),
+                line2: format!("{resolved_bpm:.1} BPM · {state_tag}"),
                 value_bar: None,
             });
         }
 
-        for (_, m) in self
-            .bindings
-            .iter()
-            .map(|b| (true, b))
-            .chain(self.profile.mappings.iter().map(|p| (false, p)))
-        {
+        for m in self.bindings.iter().chain(self.profile.mappings.iter()) {
             if let MidiSource::Cc {
                 channel: Some(ch),
                 cc,
             } = m.source
             {
                 if let Some(pt) = Self::resolve_param_target(project, focus, center_id, m.target) {
-                    if let Some(norm) = read_base_target_norm(project, pt) {
+                    if let Some(norm) = read_param_norm(project, pt) {
                         let val = (norm.clamp(0.0, 1.0) * 127.0).round() as u8;
                         let item = MidiFeedback::CcValue {
                             channel: ch,
                             cc,
                             value: val,
                         };
-                        if !out.iter().any(|existing| matches!(existing, MidiFeedback::CcValue { channel: ec, cc: ecc, .. } if *ec == ch && *ecc == cc)) {
+                        if !out.iter().any(|existing| {
+                            matches!(
+                                existing,
+                                MidiFeedback::CcValue {
+                                    channel: ec,
+                                    cc: ecc,
+                                    ..
+                                } if *ec == ch && *ecc == cc
+                            )
+                        }) {
                             out.push(item);
                         }
                     }
@@ -938,9 +864,13 @@ impl MidiState {
     }
 }
 
-fn read_base_target_norm(project: &Project, target: ParamTarget) -> Option<f32> {
-    match target {
-        ParamTarget::Node { node, param } => project.graph.node(node)?.body.read_param_norm(param),
-        ParamTarget::Wire { wire, param } => project.graph.wire(wire)?.read_param_norm(param),
+fn decode_discrete_bool(m: &MidiMapping, raw_value: u8) -> Option<Option<bool>> {
+    match m.mode {
+        MidiValueMode::Momentary => Some(Some(raw_value > 0)),
+        MidiValueMode::Absolute => {
+            Some(Some(m.map_normalized(f32::from(raw_value) / 127.0) >= 0.5))
+        }
+        _ if raw_value > 0 => Some(None),
+        _ => None,
     }
 }

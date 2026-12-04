@@ -1,33 +1,38 @@
 //! Authoritative analytical DSP & synth response evaluators composing `cadence_core::dsp::*`.
 //!
-//! All transfer curves, Bode plots, modal spectra, decay envelopes, handle coordinates,
-//! and formatted readout strings are computed here in `cadence-app` so `cadence-gui`
-//! remains a pure presentation layer with zero `cadence-core` dependency.
+//! All transfer curves, Bode plots, rhythmic groove sweeps, modal spectra, decay envelopes,
+//! handle coordinates, and formatted readout strings are computed here in `cadence-app` so
+//! `cadence-gui` remains a pure presentation layer with zero `cadence-core` dependency.
 
+use crate::nav::body_domain;
+use crate::param_ops::format_param_value_with_grooves;
 use crate::score_walk::resolve_live_param_norm;
 use crate::view::{
     meter_level_to_norm, AudioTelemetry, DspHandleView, DspParamRowView, DspPlotKind, DspPlotView,
 };
 use cadence_core::dsp::{
-    clamp_freq_hz, drive_transfer_sample, eq_response_db, eval_modular_env_curve,
-    filter_magnitude_db, filter_mix_magnitude_db, ideal_waveform, lofi_transfer_sample,
-    math::{log_to_norm, norm_to_log, octaves_to_ratio_f64},
+    clamp_freq_hz, drive_transfer_sample,
+    env::RhythmicEnv,
+    eq_response_db, eval_lfo_shape_f64, eval_modular_env_curve, filter_magnitude_db,
+    filter_mix_magnitude_db, ideal_waveform, lofi_transfer_sample,
+    math::{lin_to_db_f64, log_to_norm, norm_to_log, octaves_to_ratio_f64},
     resonator_mode_descriptors, reverb_hf_rt60_envelope, reverb_rt60_envelope, soft_knee_gr_db,
     COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB,
 };
 use cadence_core::eval::{resolve_signal_wire_payload, ControlEvalCtx};
+use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::graph::{
     resolve_effective_param, InPort, IncomingControlWire, NodeBody, NodeId, ParamId, ParamTarget,
     Project, SignalKind, UpdatePolicy,
 };
 use cadence_core::mixer::{DelayMode, DrivePatch};
 use cadence_core::rack::{
-    scale_wire_to_cable_amount, FilterMode, FilterModule, InPort as RackInPort, LfoShape,
-    ModuleKindTag, NoiseColor,
+    scale_wire_to_cable_amount, FilterMode, FilterModule, InPort as RackInPort, ModuleKindTag,
+    NoiseColor,
 };
 
 const DEFAULT_PLOT_SR: f64 = 48_000.0;
-const FILTER_CUTOFF_PARAM: ParamId = ParamId(1);
+const FILTER_CUTOFF_PARAM: ParamId = FilterModule::PARAM_CUTOFF;
 const FILTER_CUTOFF_FALLBACK_HZ: f64 = 1_000.0;
 const FILTER_CV_OCTAVE_BOUND: f64 = 12.0;
 const FILTER_MOD_VISIBLE_DELTA_HZ: f32 = 1.0;
@@ -101,16 +106,28 @@ pub fn dynamics_db_to_norm(db: f32, min_db: f32, span_db: f32) -> f32 {
     ((db - min_db) / span_db).clamp(0.0, 1.0)
 }
 
-/// Compute the true peak modulation cutoff frequency (Hz) for a [`FilterModule`] from all
-/// connected `InPort::Cv` (octave-domain via [`scale_wire_to_cable_amount`]) and
-/// `InPort::Param(1)` (`Cutoff` parameter-domain via [`resolve_effective_param`]).
-///
-/// Returns `None` when no active wire moves the cutoff by more than [`FILTER_MOD_VISIBLE_DELTA_HZ`].
+/// Compute the peak modulation cutoff frequency (Hz) for a [`FilterModule`] from connected
+/// `InPort::Cv` / `InPort::Param(Cutoff)` wires (without groove catalog context).
 pub fn compute_filter_mod_peak_hz(
     project: &Project,
     node_id: NodeId,
     flt: &FilterModule,
     eval_ctx: &ControlEvalCtx<'_>,
+    sr: f64,
+) -> Option<f32> {
+    compute_filter_mod_peak_hz_with_grooves(project, node_id, flt, eval_ctx, None, sr)
+}
+
+/// Compute the true peak modulation cutoff frequency (Hz) for a [`FilterModule`] from all
+/// connected `InPort::Cv` (octave-domain via [`scale_wire_to_cable_amount`]),
+/// `InPort::Param(Cutoff)` (parameter-domain via [`resolve_effective_param`]), AND rhythmic
+/// groove envelope modulation (`FilterGrooveCatalog` / `InPort::TrigIn` when `env_amount.abs() > 1e-6`).
+pub fn compute_filter_mod_peak_hz_with_grooves(
+    project: &Project,
+    node_id: NodeId,
+    flt: &FilterModule,
+    eval_ctx: &ControlEvalCtx<'_>,
+    grooves: Option<&FilterGrooveCatalog>,
     sr: f64,
 ) -> Option<f32> {
     let source_excursion = |src_id: NodeId| -> (f32, f32) {
@@ -144,10 +161,15 @@ pub fn compute_filter_mod_peak_hz(
     let mut cv_max_oct = 0.0_f64;
     let mut param_wires_lo: Vec<IncomingControlWire> = Vec::new();
     let mut param_wires_hi: Vec<IncomingControlWire> = Vec::new();
-    let mut any_wire = false;
+    let mut any_mod = false;
+    let mut has_trig_wire = false;
 
     for (&wire_id, wire) in project.graph.wires() {
         if wire.muted || wire.to.0 != node_id {
+            continue;
+        }
+        if wire.to.1 == InPort::TrigIn {
+            has_trig_wire = true;
             continue;
         }
         let Some((mode, amount, range, curve)) =
@@ -161,7 +183,7 @@ pub fn compute_filter_mod_peak_hz(
         }
         match wire.to.1 {
             InPort::Cv => {
-                any_wire = true;
+                any_mod = true;
                 let oct_scale = f64::from(scale_wire_to_cable_amount(
                     ModuleKindTag::Filter,
                     RackInPort::Cv,
@@ -173,7 +195,7 @@ pub fn compute_filter_mod_peak_hz(
                 cv_max_oct += a.max(b);
             }
             InPort::Param(p) if p == FILTER_CUTOFF_PARAM => {
-                any_wire = true;
+                any_mod = true;
                 let (sig_lo, sig_hi) = if amount >= 0.0 {
                     (src_lo, src_hi)
                 } else {
@@ -200,7 +222,28 @@ pub fn compute_filter_mod_peak_hz(
         }
     }
 
-    if !any_wire {
+    if flt.env_amount.abs() > 1e-6 {
+        let groove_peak = grooves
+            .map(|cat| {
+                let pat = cat.compiled(flt.env_pattern);
+                let len = usize::from(pat.length).min(pat.steps.len());
+                f64::from(pat.steps[..len].iter().copied().max().unwrap_or(0)) / 127.0
+            })
+            .unwrap_or(0.0);
+        let peak_env = if has_trig_wire {
+            groove_peak.max(1.0)
+        } else {
+            groove_peak
+        };
+        if peak_env > 1e-4 {
+            any_mod = true;
+            let env_oct = f64::from(flt.env_amount) * peak_env;
+            cv_min_oct += env_oct.min(0.0);
+            cv_max_oct += env_oct.max(0.0);
+        }
+    }
+
+    if !any_mod {
         return None;
     }
 
@@ -270,6 +313,50 @@ pub fn resolve_effective_body(
     Some(effective_body)
 }
 
+/// Build the studio [`DspParamRowView`] list for `node_id` with live modulation and Groove Bank labels.
+pub fn build_node_param_rows(
+    project: &Project,
+    node_id: NodeId,
+    selected_param: usize,
+    eval_ctx: &ControlEvalCtx<'_>,
+    grooves: &FilterGrooveCatalog,
+) -> Vec<DspParamRowView> {
+    let Some(node) = project.graph.node(node_id) else {
+        return Vec::new();
+    };
+    let specs = node.body.param_specs();
+    let sel_idx = selected_param.min(specs.len().saturating_sub(1));
+    specs
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| {
+            let target = ParamTarget::node(node_id, spec.id);
+            let base = node
+                .body
+                .read_param_norm(spec.id)
+                .unwrap_or(spec.default_norm);
+            let eff = if spec.policy != UpdatePolicy::Structural {
+                resolve_live_param_norm(&project.graph, target, eval_ctx).unwrap_or(base)
+            } else {
+                base
+            };
+            DspParamRowView {
+                tag: spec.tag.as_upper_char().to_string(),
+                label: spec.name.to_string(),
+                value_label: format_param_value_with_grooves(
+                    project, target, spec.scale, eff, grooves,
+                ),
+                base_norm: base,
+                effective_norm: eff,
+                default_norm: spec.default_norm,
+                bipolar: spec.scale.is_bipolar(),
+                modulated: (eff - base).abs() > 1e-3,
+                selected: i == sel_idx,
+            }
+        })
+        .collect()
+}
+
 /// Primary analytical curve `[x_norm, y_norm]` for any node body under `eval_ctx`.
 pub fn eval_primary_curve(
     project: &Project,
@@ -281,11 +368,23 @@ pub fn eval_primary_curve(
     let Some(effective_body) = resolve_effective_body(project, node_id, eval_ctx) else {
         return Vec::new();
     };
-    let sr = DEFAULT_PLOT_SR;
-    eval_body_curve(&effective_body, n_bins, sr)
+    eval_body_curve(&effective_body, n_bins, DEFAULT_PLOT_SR)
 }
 
-fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
+/// Compact 1D `[0.0, 1.0]` faceplate sparkline curve for resting/Hero Starfield cards.
+pub fn eval_faceplate_sparkline(
+    project: &Project,
+    node_id: NodeId,
+    bins: usize,
+    eval_ctx: &ControlEvalCtx<'_>,
+) -> Vec<f32> {
+    eval_primary_curve(project, node_id, bins, eval_ctx)
+        .into_iter()
+        .map(|[_, y]| y.clamp(0.0, 1.0))
+        .collect()
+}
+
+pub(crate) fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
     let n = n_bins.max(MIN_CURVE_PLOT_BINS);
     match body {
         NodeBody::Curve(spec) => {
@@ -512,7 +611,7 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
                 NoiseColor::White => 0.0_f64,
                 NoiseColor::Pink => -3.0_f64,
             };
-            let lvl_db = 20.0 * f64::from(ns.level.clamp(0.02, 1.0)).log10();
+            let lvl_db = lin_to_db_f64(f64::from(ns.level.clamp(0.02, 1.0)));
             (0..n)
                 .map(|i| {
                     let t = i as f32 / (n - 1) as f32;
@@ -537,19 +636,23 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
                 })
                 .collect()
         }
-        NodeBody::Lfo(lfo) => (0..n)
-            .map(|i| {
-                let t = i as f32 / (n - 1) as f32;
-                let ph = (t * 2.0).rem_euclid(1.0);
-                let raw = eval_lfo_shape(lfo.shape, ph, i);
-                let y = if lfo.bipolar {
-                    0.5 + raw * 0.44
-                } else {
-                    0.08 + ((raw + 1.0) * 0.5) * 0.84
-                };
-                [t, y.clamp(0.0, 1.0)]
-            })
-            .collect(),
+        NodeBody::Lfo(lfo) => {
+            const SH_PREVIEW_STEPS: [f64; 8] = [0.65, -0.42, 0.90, 0.12, -0.84, 0.35, -0.18, 0.72];
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let ph = f64::from((t * 2.0).rem_euclid(1.0));
+                    let sh = SH_PREVIEW_STEPS[((ph * 4.0).floor() as usize + (i / 16)) % 8];
+                    let raw = eval_lfo_shape_f64(lfo.shape, ph, sh) as f32;
+                    let y = if lfo.bipolar {
+                        0.5 + raw * 0.44
+                    } else {
+                        0.08 + ((raw + 1.0) * 0.5) * 0.84
+                    };
+                    [t, y.clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
         NodeBody::Vca(vca) => {
             let gain = vca.gain.clamp(0.0, 2.0);
             let bias = vca.bias.clamp(0.0, 1.0);
@@ -565,88 +668,61 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
     }
 }
 
-fn eval_lfo_shape(shape: LfoShape, ph: f32, idx: usize) -> f32 {
-    match shape {
-        LfoShape::Sine => (ph * std::f32::consts::TAU).sin(),
-        LfoShape::Triangle => {
-            let s = (ph + 0.25).rem_euclid(1.0);
-            1.0 - 4.0 * (s - 0.5).abs()
-        }
-        LfoShape::Saw => 2.0 * ph - 1.0,
-        LfoShape::Square => {
-            if ph < 0.5 {
-                1.0
-            } else {
-                -1.0
-            }
-        }
-        LfoShape::SampleHold => {
-            const STEPS: [f32; 8] = [0.65, -0.42, 0.90, 0.12, -0.84, 0.35, -0.18, 0.72];
-            let step_idx = ((ph * 4.0).floor() as usize + (idx / 16)) % STEPS.len();
-            STEPS[step_idx]
-        }
-    }
-}
-
 /// Build the full [`DspPlotView`] + primary curve + isolated dry/bus scope waveform
-/// for any non-`Curve` node centered in the leaf drawer.
+/// for any DSP / synth / modulation node.
 pub fn build_dsp_plot_view(
     project: &Project,
     node_id: NodeId,
     selected_param: usize,
     eval_ctx: &ControlEvalCtx<'_>,
+    grooves: &FilterGrooveCatalog,
     telemetry: &AudioTelemetry,
     audition_active: bool,
 ) -> Option<(Vec<[f32; 2]>, Vec<f32>, DspPlotView)> {
     let node = project.graph.node(node_id)?;
-    let eff_body = resolve_effective_body(project, node_id, eval_ctx)?;
+    let mut eff_body = resolve_effective_body(project, node_id, eval_ctx)?;
     let sr = f64::from(telemetry.sample_rate.max(FALLBACK_AUDIO_SAMPLE_RATE_HZ));
     let n_bins = DEFAULT_CURVE_PLOT_BINS;
-    let primary = eval_body_curve(&eff_body, n_bins, sr);
 
-    // Parameter rows for right-hand studio control rack.
+    // Apply live rhythmic groove envelope modulation to `eff_body` when playing so the primary
+    // Bode curve & handle sweep smoothly in sync with the active Groove Bank slot!
+    if telemetry.playing {
+        if let NodeBody::Filter(flt) = &mut eff_body {
+            if flt.env_amount.abs() > 1e-6 {
+                let pat = grooves.compiled(flt.env_pattern);
+                if pat.length > 0 {
+                    let (_, env_lvl) = RhythmicEnv::eval_at(
+                        &pat,
+                        eval_ctx.song_step,
+                        eval_ctx.bpm,
+                        flt.env_decay_ms,
+                    );
+                    if env_lvl > 1e-4 {
+                        let oct = (f64::from(flt.env_amount) * f64::from(env_lvl))
+                            .clamp(-FILTER_CV_OCTAVE_BOUND, FILTER_CV_OCTAVE_BOUND);
+                        flt.cutoff_hz = clamp_freq_hz(
+                            f64::from(flt.cutoff_hz) * octaves_to_ratio_f64(oct),
+                            f64::from(BODE_MIN_HZ),
+                            sr,
+                            FILTER_CUTOFF_FALLBACK_HZ,
+                        ) as f32;
+                    }
+                }
+            }
+        }
+    }
+
+    let primary = eval_body_curve(&eff_body, n_bins, sr);
     let specs = node.body.param_specs();
     let sel_idx = selected_param.min(specs.len().saturating_sub(1));
-    let params: Vec<DspParamRowView> = specs
-        .iter()
-        .enumerate()
-        .map(|(i, spec)| {
-            let base = node
-                .body
-                .read_param_norm(spec.id)
-                .unwrap_or(spec.default_norm);
-            let eff = if spec.policy != UpdatePolicy::Structural {
-                resolve_live_param_norm(
-                    &project.graph,
-                    ParamTarget::node(node_id, spec.id),
-                    eval_ctx,
-                )
-                .unwrap_or(base)
-            } else {
-                base
-            };
-            DspParamRowView {
-                tag: spec.tag.as_upper_char().to_string(),
-                label: spec.name.to_string(),
-                value_label: spec.scale.format(eff),
-                base_norm: base,
-                effective_norm: eff,
-                default_norm: spec.default_norm,
-                bipolar: spec.scale.is_bipolar(),
-                modulated: (eff - base).abs() > 1e-3,
-                selected: i == sel_idx,
-            }
-        })
-        .collect();
+    let params = build_node_param_rows(project, node_id, selected_param, eval_ctx, grooves);
 
-    // Dynamics GR meter telemetry (Compressor / Limiter).
     let dyn_meter = telemetry
         .dynamics_meters
         .get(&node_id)
         .copied()
         .unwrap_or_default();
 
-    // Isolated per-voice dry waveform vs bus/FX fallback.
     let is_voice_or_mod_node = matches!(
         &node.body,
         NodeBody::Vco(_)
@@ -665,7 +741,6 @@ pub fn build_dsp_plot_view(
     } else if let Some(dry) = telemetry.node_waveforms.get(&node_id) {
         (dry.clone(), "DRY VOICE SCOPE".to_string())
     } else if is_voice_or_mod_node {
-        // Strictly isolated per-voice scope: never leak Master mix onto an idle synth voice.
         (Vec::new(), "DRY VOICE SCOPE".to_string())
     } else if telemetry.playing || audition_active {
         (telemetry.master_waveform.clone(), "BUS SCOPE".to_string())
@@ -692,7 +767,7 @@ pub fn build_dsp_plot_view(
             ],
             true,
         )
-    } else if matches!(crate::cluster::body_domain(&node.body), SignalKind::Audio) {
+    } else if matches!(body_domain(&node.body), SignalKind::Audio) {
         ([act_norm, act_norm], [act_norm, act_norm], true)
     } else {
         ([0.0, 0.0], [0.0, 0.0], false)
@@ -779,8 +854,6 @@ pub fn build_dsp_plot_view(
             ) as f32;
             let cutoff_y = filter_db_to_norm(cutoff_db);
 
-            // Overlay base response when live-modulated, or true peak modulation sweep bounds
-            // derived via `resolve_effective_param` + `scale_wire_to_cable_amount`.
             let base_flt = match &node.body {
                 NodeBody::Filter(bf) => *bf,
                 _ => *flt,
@@ -791,9 +864,14 @@ pub fn build_dsp_plot_view(
                         eval_body_curve(&NodeBody::Filter(base_flt), n_bins, sr),
                         Some(format!("Base {:.0}Hz", base_flt.cutoff_hz)),
                     )
-                } else if let Some(peak_hz) =
-                    compute_filter_mod_peak_hz(project, node_id, flt, eval_ctx, sr)
-                {
+                } else if let Some(peak_hz) = compute_filter_mod_peak_hz_with_grooves(
+                    project,
+                    node_id,
+                    flt,
+                    eval_ctx,
+                    Some(grooves),
+                    sr,
+                ) {
                     let mut mod_flt = *flt;
                     mod_flt.cutoff_hz = peak_hz;
                     (
@@ -810,12 +888,22 @@ pub fn build_dsp_plot_view(
                 label: format!("{:.0}Hz · Q {:.0}%", flt.cutoff_hz, flt.resonance * 100.0),
                 selected: true,
             }];
-            let readouts = vec![
+            let mut readouts = vec![
                 format!("{:?}", flt.mode),
                 format!("Cut {:.0}Hz", flt.cutoff_hz),
                 format!("Res {:.0}%", flt.resonance * 100.0),
                 format!("Mix {:.0}%", flt.mix * 100.0),
             ];
+            if flt.env_amount.abs() > 1e-4 {
+                if let Some(g) = grooves.get(flt.env_pattern) {
+                    readouts.push(format!(
+                        "[{:02}] {} {:+.1}oct",
+                        flt.env_pattern, g.name, flt.env_amount
+                    ));
+                } else {
+                    readouts.push(format!("Env {:+.1}oct", flt.env_amount));
+                }
+            }
             (
                 DspPlotKind::Filter,
                 "ZDF FILTER",
@@ -994,9 +1082,14 @@ pub fn build_dsp_plot_view(
                     selected: k == 1,
                 });
             }
+            let steps_txt = if (del.steps - 1.0).abs() < 0.05 {
+                "1.0 step".to_string()
+            } else {
+                format!("{:.1} steps", del.steps)
+            };
             let readouts = vec![
                 format!("{:?}", del.mode),
-                format!("{:.1} steps", del.steps),
+                steps_txt,
                 format!("FB {:.0}%", del.feedback * 100.0),
                 format!("Mix {:.0}%", del.mix * 100.0),
             ];

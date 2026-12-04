@@ -8,16 +8,21 @@ use super::{
     RadialSession, SculptSubject, SculptTarget, SubRingKind,
 };
 use crate::lens::{
-    collect_bus_inline_insert_ids, BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH,
-    WIRE_PARAM_AMOUNT,
+    collect_bus_inline_insert_ids, collect_bus_mix_targets, resolve_section_orbit_parts,
+    BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH, WIRE_PARAM_AMOUNT,
+};
+use crate::param_ops::{
+    bus_param_spec, limiter_ceiling_spec, resolve_param_spec, wire_amount_spec,
+    PROJECT_BPM_DEFAULT_NORM, PROJECT_BPM_SCALE, PROJECT_SWING_SCALE,
 };
 use crate::starfield::ribbon_moons::{resolve_bl_moon_targets, resolve_br_moon_targets};
 use crate::starfield::{MoonCorner, StarfieldState};
-use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
 use cadence_core::graph::{
     BusRole, BusSpec, CurveSpec, EuclidSpec, InPort, NodeBody, NodeId, NotesSpec, ParamId,
-    ParamTarget, Project, SafeTag, SafeTagAllocator, SectionDelta, ValueScale, WireId,
+    ParamTarget, Project, SafeTag, SafeTagAllocator, ValueScale, WireId, SECTION_PHASE_MAX,
+    SECTION_PHASE_MIN, SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN,
 };
+use cadence_core::mixer::LimiterPatch;
 use cadence_core::music::NeoRiemannianOp;
 use std::collections::BTreeSet;
 
@@ -30,15 +35,18 @@ pub fn build_master_mix_radial(
 ) -> RadialSession {
     let muted = project.graph.node(master_id).is_some_and(|n| n.muted);
     let mute_lbl = if muted { "Mute [ON]" } else { "Mute" };
+    let gain_spec = bus_param_spec(BUS_PARAM_GAIN);
+    let width_spec = bus_param_spec(BUS_PARAM_WIDTH);
+    let ceil_spec = limiter_ceiling_spec();
     let petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::G),
             label: "Master Gain".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::node(master_id, BUS_PARAM_GAIN)),
-                scale: ValueScale::DbFader,
-                default_norm: CHANNEL_GAIN_UNITY_NORM,
-                modulatable: true,
+                scale: gain_spec.scale,
+                default_norm: gain_spec.default_norm,
+                modulatable: gain_spec.is_modulatable(),
             },
         },
         RadialPetal {
@@ -46,14 +54,9 @@ pub fn build_master_mix_radial(
             label: "Stereo Width".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::node(master_id, BUS_PARAM_WIDTH)),
-                scale: ValueScale::Linear {
-                    min: 0.0,
-                    max: 2.0,
-                    step: 0.05,
-                    unit: "x",
-                },
-                default_norm: 0.5,
-                modulatable: true,
+                scale: width_spec.scale,
+                default_norm: width_spec.default_norm,
+                modulatable: width_spec.is_modulatable(),
             },
         },
         RadialPetal {
@@ -61,12 +64,8 @@ pub fn build_master_mix_radial(
             label: "Limiter Ceiling".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::MasterLimiterCeiling(master_id),
-                scale: ValueScale::DbLinear {
-                    min_db: -18.0,
-                    max_db: -0.1,
-                    step_db: 0.1,
-                },
-                default_norm: 17.7 / 17.9,
+                scale: ceil_spec.scale,
+                default_norm: ceil_spec.default_norm,
                 modulatable: false,
             },
         },
@@ -110,15 +109,18 @@ pub fn build_bus_mix_radial(
         .map_or_else(|| "Bus Mix".into(), |n| n.name.clone());
     let muted = project.graph.node(bus_id).is_some_and(|n| n.muted);
     let solo = project.graph.node(bus_id).is_some_and(|n| n.solo);
+    let gain_spec = bus_param_spec(BUS_PARAM_GAIN);
+    let pan_spec = bus_param_spec(BUS_PARAM_PAN);
+    let width_spec = bus_param_spec(BUS_PARAM_WIDTH);
     let mut petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::G),
             label: "Gain".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::node(bus_id, BUS_PARAM_GAIN)),
-                scale: ValueScale::DbFader,
-                default_norm: CHANNEL_GAIN_UNITY_NORM,
-                modulatable: true,
+                scale: gain_spec.scale,
+                default_norm: gain_spec.default_norm,
+                modulatable: gain_spec.is_modulatable(),
             },
         },
         RadialPetal {
@@ -126,9 +128,9 @@ pub fn build_bus_mix_radial(
             label: "Pan".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::node(bus_id, BUS_PARAM_PAN)),
-                scale: ValueScale::Percent { bipolar: true },
-                default_norm: 0.5,
-                modulatable: true,
+                scale: pan_spec.scale,
+                default_norm: pan_spec.default_norm,
+                modulatable: pan_spec.is_modulatable(),
             },
         },
         RadialPetal {
@@ -136,14 +138,9 @@ pub fn build_bus_mix_radial(
             label: "Width".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::node(bus_id, BUS_PARAM_WIDTH)),
-                scale: ValueScale::Linear {
-                    min: 0.0,
-                    max: 2.0,
-                    step: 0.05,
-                    unit: "x",
-                },
-                default_norm: 0.5,
-                modulatable: true,
+                scale: width_spec.scale,
+                default_norm: width_spec.default_norm,
+                modulatable: width_spec.is_modulatable(),
             },
         },
         RadialPetal {
@@ -200,20 +197,16 @@ pub fn build_bus_feeder_radial(
         .map_or_else(|| format!("Feeder {source_node}"), |n| n.name.clone());
     let muted = project.graph.node(source_node).is_some_and(|n| n.muted);
     let solo = project.graph.node(source_node).is_some_and(|n| n.solo);
+    let wire_spec = wire_amount_spec();
     let petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::T),
             label: "Wire Trim".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::wire(wire_id, WIRE_PARAM_AMOUNT)),
-                scale: ValueScale::Linear {
-                    min: -2.0,
-                    max: 2.0,
-                    step: 0.05,
-                    unit: "",
-                },
-                default_norm: 0.75,
-                modulatable: true,
+                scale: wire_spec.scale,
+                default_norm: wire_spec.default_norm,
+                modulatable: wire_spec.is_modulatable(),
             },
         },
         RadialPetal {
@@ -332,20 +325,16 @@ pub fn build_aux_send_radial(
     } else {
         "Pre/Post (Post)"
     };
+    let wire_spec = wire_amount_spec();
     let petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::A),
             label: "Send Level".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::wire(wire_id, WIRE_PARAM_AMOUNT)),
-                scale: ValueScale::Linear {
-                    min: -2.0,
-                    max: 2.0,
-                    step: 0.05,
-                    unit: "",
-                },
-                default_norm: 0.75,
-                modulatable: true,
+                scale: wire_spec.scale,
+                default_norm: wire_spec.default_norm,
+                modulatable: wire_spec.is_modulatable(),
             },
         },
         RadialPetal {
@@ -385,27 +374,20 @@ pub fn build_bus_sends_subring(
     alloc.reserve(SafeTag::N);
     let mut petals = Vec::new();
     let mut wired_returns = BTreeSet::new();
+    let wire_spec = wire_amount_spec();
+    let mix_targets = collect_bus_mix_targets(project, bus_id);
 
-    for (&wid, w) in project.graph.wires() {
-        if w.from.0 != bus_id {
-            continue;
-        }
-        let Some(dst) = project.graph.node(w.to.0) else {
+    for target in mix_targets {
+        let crate::lens::BusMixTarget::AuxSend {
+            wire_id: wid,
+            target_node: dst_id,
+        } = target
+        else {
             continue;
         };
-        let is_send = matches!(
-            &dst.body,
-            NodeBody::Reverb(_)
-                | NodeBody::Delay(_)
-                | NodeBody::Chorus(_)
-                | NodeBody::Bus(BusSpec {
-                    role: BusRole::Return,
-                    ..
-                })
-        );
-        if !is_send {
+        let Some(dst) = project.graph.node(dst_id) else {
             continue;
-        }
+        };
         wired_returns.insert(dst.id);
         let Some(tag) = alloc.allocate(&dst.name) else {
             break;
@@ -415,14 +397,9 @@ pub fn build_bus_sends_subring(
             label: dst.name.clone(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::wire(wid, WIRE_PARAM_AMOUNT)),
-                scale: ValueScale::Linear {
-                    min: -2.0,
-                    max: 2.0,
-                    step: 0.05,
-                    unit: "",
-                },
-                default_norm: 0.75,
-                modulatable: true,
+                scale: wire_spec.scale,
+                default_norm: wire_spec.default_norm,
+                modulatable: wire_spec.is_modulatable(),
             },
         });
     }
@@ -522,17 +499,14 @@ pub fn build_bus_inserts_subring(
             })),
         });
     } else if role == BusRole::Master {
+        let ceil_spec = limiter_ceiling_spec();
         petals.push(RadialPetal {
             tag: PetalTag::Safe(SafeTag::A),
             label: "Limiter Ceiling".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::MasterLimiterCeiling(bus_id),
-                scale: ValueScale::DbLinear {
-                    min_db: -18.0,
-                    max_db: -0.1,
-                    step_db: 0.1,
-                },
-                default_norm: 17.7 / 17.9,
+                scale: ceil_spec.scale,
+                default_norm: ceil_spec.default_norm,
                 modulatable: false,
             },
         });
@@ -594,7 +568,10 @@ pub fn build_orbit_ring_radial(
                     section: section_id,
                     part: part_id,
                 },
-                scale: ValueScale::Semitones { min: -24, max: 24 },
+                scale: ValueScale::Semitones {
+                    min: i16::from(SECTION_TRANSPOSE_MIN),
+                    max: i16::from(SECTION_TRANSPOSE_MAX),
+                },
                 default_norm: 0.5,
                 modulatable: false,
             },
@@ -608,8 +585,8 @@ pub fn build_orbit_ring_radial(
                     part: part_id,
                 },
                 scale: ValueScale::Linear {
-                    min: -16.0,
-                    max: 16.0,
+                    min: f32::from(SECTION_PHASE_MIN),
+                    max: f32::from(SECTION_PHASE_MAX),
                     step: 1.0,
                     unit: "steps",
                 },
@@ -634,36 +611,6 @@ pub fn build_orbit_ring_radial(
     )
 }
 
-fn collect_standby_parts_for_section(project: &Project, section_id: NodeId) -> Vec<NodeId> {
-    let mut active_ids = project
-        .resolve_section_orchestration(section_id)
-        .map(|r| r.active_nodes)
-        .unwrap_or_default();
-    if let Some(NodeBody::Section(sec)) = project.graph.node(section_id).map(|n| &n.body) {
-        for d in &sec.deltas {
-            if let SectionDelta::Suppress { node } = *d {
-                active_ids.remove(&node);
-            }
-        }
-    }
-    project
-        .graph
-        .nodes()
-        .iter()
-        .filter_map(|(&nid, n)| {
-            (!active_ids.contains(&nid)
-                && matches!(
-                    n.body,
-                    NodeBody::Notes(_)
-                        | NodeBody::Euclidean(_)
-                        | NodeBody::Transform(_)
-                        | NodeBody::Curve(_)
-                ))
-            .then_some(nid)
-        })
-        .collect()
-}
-
 /// Build `[s] Swap Part ▸` sub-ring inside `ConductorOrbit`.
 pub fn build_orbit_swap_subring(
     project: &Project,
@@ -673,7 +620,7 @@ pub fn build_orbit_swap_subring(
 ) -> RadialSession {
     let mut alloc = SafeTagAllocator::new();
     let mut petals = Vec::new();
-    for sb in collect_standby_parts_for_section(project, section_id) {
+    for sb in resolve_section_orbit_parts(project, section_id).standby_ids {
         let Some(n) = project.graph.node(sb) else {
             continue;
         };
@@ -717,7 +664,7 @@ pub fn build_orbit_activate_radial(
     alloc.reserve(SafeTag::C);
     let mut petals = Vec::new();
 
-    for sb in collect_standby_parts_for_section(project, section_id) {
+    for sb in resolve_section_orbit_parts(project, section_id).standby_ids {
         let Some(n) = project.graph.node(sb) else {
             continue;
         };
@@ -878,18 +825,14 @@ pub fn build_node_modulators_subring(
         let Some(tag) = alloc.allocate(&label) else {
             break;
         };
+        let wire_spec = wire_amount_spec();
         petals.push(RadialPetal {
             tag: PetalTag::Safe(tag),
             label,
             role: PetalRole::Sculpt {
                 target: SculptTarget::Param(ParamTarget::wire(wid, WIRE_PARAM_AMOUNT)),
-                scale: ValueScale::Linear {
-                    min: -2.0,
-                    max: 2.0,
-                    step: 0.05,
-                    unit: "",
-                },
-                default_norm: 0.75,
+                scale: wire_spec.scale,
+                default_norm: wire_spec.default_norm,
                 modulatable: false,
             },
         });
@@ -932,14 +875,15 @@ pub fn build_corner_moon_radial(
                 role: PetalRole::Action(RadialEffect::TransportTogglePlay),
             }];
             if let Some(master_id) = project.graph.master_bus_id() {
+                let gain_spec = bus_param_spec(BUS_PARAM_GAIN);
                 petals.push(RadialPetal {
                     tag: PetalTag::Safe(SafeTag::G),
                     label: "Master Gain".into(),
                     role: PetalRole::Sculpt {
                         target: SculptTarget::Param(ParamTarget::node(master_id, BUS_PARAM_GAIN)),
-                        scale: ValueScale::DbFader,
-                        default_norm: CHANNEL_GAIN_UNITY_NORM,
-                        modulatable: true,
+                        scale: gain_spec.scale,
+                        default_norm: gain_spec.default_norm,
+                        modulatable: gain_spec.is_modulatable(),
                     },
                 });
             }
@@ -965,13 +909,8 @@ pub fn build_corner_moon_radial(
                 label: "Tempo BPM".into(),
                 role: PetalRole::Sculpt {
                     target: SculptTarget::ProjectBpm,
-                    scale: ValueScale::Linear {
-                        min: 20.0,
-                        max: 300.0,
-                        step: 1.0,
-                        unit: "BPM",
-                    },
-                    default_norm: (120.0 - 20.0) / 280.0,
+                    scale: PROJECT_BPM_SCALE,
+                    default_norm: PROJECT_BPM_DEFAULT_NORM,
                     modulatable: false,
                 },
             });
@@ -1026,7 +965,7 @@ pub fn build_corner_moon_radial(
                     label: "Global Swing".into(),
                     role: PetalRole::Sculpt {
                         target: SculptTarget::ProjectSwing,
-                        scale: ValueScale::Percent { bipolar: false },
+                        scale: PROJECT_SWING_SCALE,
                         default_norm: 0.0,
                         modulatable: false,
                     },
@@ -1041,7 +980,7 @@ pub fn build_corner_moon_radial(
             let mut petals = Vec::new();
             let first_node = targets.first().map(|t| t.node_id);
             for item in targets.into_iter().take(6) {
-                if let Ok(spec) = crate::apply::leaf_ops::resolve_param_spec(project, item.target) {
+                if let Ok(spec) = resolve_param_spec(project, item.target) {
                     let lbl = project.graph.node(item.node_id).map_or_else(
                         || spec.name.to_string(),
                         |n| format!("{} · {}", n.name, spec.name),
@@ -1077,7 +1016,7 @@ pub fn build_corner_moon_radial(
             alloc.reserve(SafeTag::X);
             let mut petals = Vec::new();
             for item in targets.into_iter().take(6) {
-                if let Ok(spec) = crate::apply::leaf_ops::resolve_param_spec(project, item.target) {
+                if let Ok(spec) = resolve_param_spec(project, item.target) {
                     let lbl = project.graph.node(item.node_id).map_or_else(
                         || spec.name.to_string(),
                         |n| format!("{} · {}", n.name, spec.name),
@@ -1110,8 +1049,8 @@ pub fn build_corner_moon_radial(
     }
 }
 
-/// Helper returning the scale for `ParamId` on `LimiterPatch` (`ParamId(0)` = Ceiling).
+/// Helper returning `LimiterPatch::PARAM_CEILING` for Master Limiter Ceiling targets.
 #[inline]
 pub const fn master_limiter_ceiling_param_id() -> ParamId {
-    ParamId(0)
+    LimiterPatch::PARAM_CEILING
 }

@@ -14,6 +14,7 @@ use crate::App;
 use cadence_core::config::{
     FontFamily, ThemeId, TopBarMeterMode, UserConfig, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI,
 };
+use cadence_core::filter_patterns::is_filter_groove_bank_path;
 use cadence_core::graph::{ClusterEndpoint, InPort, NodeBody, NodeId, ScaleSpec, SubgraphPreset};
 use cadence_core::midi_map::{MidiPadMode, MidiValueMode};
 use cadence_core::music::{EndRule, TimeSignature, NAMED_SCALES};
@@ -50,11 +51,13 @@ pub fn open_file_hub_sheet(app: &mut App, tab: usize) {
 ///
 /// - When the project already has a destination path, saves atomically via `Action::Save`
 ///   and proceeds with `action` only when the save succeeds.
-/// - When the project is untitled (`project_path().is_none()`), preserves all unsaved work
-///   and emits `FilePromptKind::SaveProjectAs` so the user can choose a save path first.
+/// - When the project is untitled (`project_path().is_none()`), preserves all unsaved work,
+///   records `action` as `pending_confirm_action` so it runs automatically once the user saves,
+///   and emits `FilePromptKind::SaveProjectAs`.
 pub fn confirm_save_and_continue(app: &mut App, action: ConfirmAction) -> AppOutcome {
     let _ = app.modals.take_confirm();
     let Some(existing_path) = app.doc.project_path().map(std::path::Path::to_path_buf) else {
+        app.pending_confirm_action = Some(action);
         app.status = Some("Choose a save path before continuing".into());
         return app.outcome_with_commands(vec![commands::file_prompt_command(
             FilePromptKind::SaveProjectAs,
@@ -76,6 +79,15 @@ pub fn confirm_save_and_continue(app: &mut App, action: ConfirmAction) -> AppOut
 }
 
 pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
+    execute_sheet_step(app, |sheet| sheet.handle_key(key))
+}
+
+/// Execute an O(1) mutation/selection closure on the open [`crate::sheet::SheetSession`]
+/// through the single authoritative [`SheetStepOutcome`] dispatcher.
+pub fn execute_sheet_step(
+    app: &mut App,
+    step_fn: impl FnOnce(&mut crate::sheet::SheetSession) -> SheetStepOutcome,
+) -> AppOutcome {
     let Some(mut sheet) = app.modals.take_sheet() else {
         return app.empty_outcome();
     };
@@ -86,7 +98,7 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
         SheetBody::TaggedForm { focused, .. } => *focused,
         _ => 0,
     };
-    match sheet.handle_key(key) {
+    match step_fn(&mut sheet) {
         SheetStepOutcome::Consumed => {
             app.modals.open_sheet(sheet);
             app.empty_outcome()
@@ -97,7 +109,7 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             if matches!(kind, SheetKind::Browser { .. }) {
                 if let Some(session) = app.preview.as_mut() {
                     if session.is_preset_preview_active() {
-                        session.restore_baseline(&mut app.doc, &mut app.nav);
+                        session.restore_baseline(&mut app.doc, &mut app.nav, &mut app.starfield);
                     } else {
                         session.clear_active();
                     }
@@ -266,7 +278,7 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
         SheetStepOutcome::ActivateItem(payload) => {
             let mut out = app.empty_outcome();
             if let Some(mut session) = app.preview.take() {
-                session.restore_baseline(&mut app.doc, &mut app.nav);
+                session.restore_baseline(&mut app.doc, &mut app.nav, &mut app.starfield);
                 if app.audition.is_active() {
                     out.merge(app.stop_audition());
                 }
@@ -286,7 +298,7 @@ fn restore_form_focus(sheet: &mut crate::sheet::SheetSession, prev_focused: usiz
 fn stop_browser_preview(app: &mut App) -> AppOutcome {
     if let Some(session) = app.preview.as_mut() {
         if session.is_preset_preview_active() {
-            session.restore_baseline(&mut app.doc, &mut app.nav);
+            session.restore_baseline(&mut app.doc, &mut app.nav, &mut app.starfield);
         } else {
             session.clear_active();
         }
@@ -303,7 +315,7 @@ fn apply_browser_preview(app: &mut App, payload: FilterItemPayload) -> AppOutcom
         FilterItemPayload::SamplePath { label, path } => {
             if let Some(session) = app.preview.as_mut() {
                 if session.is_preset_preview_active() {
-                    session.restore_baseline(&mut app.doc, &mut app.nav);
+                    session.restore_baseline(&mut app.doc, &mut app.nav, &mut app.starfield);
                 }
                 session.set_active(ActivePreviewKind::Sample {
                     label: label.clone(),
@@ -318,7 +330,7 @@ fn apply_browser_preview(app: &mut App, payload: FilterItemPayload) -> AppOutcom
         }
         FilterItemPayload::SubgraphPreset(preset) => {
             if let Some(session) = app.preview.as_mut() {
-                session.restore_baseline(&mut app.doc, &mut app.nav);
+                session.restore_baseline(&mut app.doc, &mut app.nav, &mut app.starfield);
             }
             let name = preset.name.clone();
             let attach_to = infer_sheet_preset_attach_target(app, &preset);
@@ -716,13 +728,7 @@ fn activate_sheet_payload(
                             ..cadence_core::rack::SamplerModule::default()
                         };
                         if let Some(sample) = &sample_opt {
-                            sm.sample_start = 0;
-                            sm.sample_end = sample.frames;
-                            sm.root_midi = sample.meta.root_midi;
-                            sm.loop_mode = sample.meta.loop_mode;
-                            sm.loop_start = sample.meta.loop_start;
-                            sm.loop_end = sample.meta.loop_end;
-                            sm.slices = sample.meta.slices.clone();
+                            sm.apply_sample_defaults(label.clone(), sample);
                         }
                         let nid = p.graph.insert_node("Sampler", NodeBody::Sampler(sm))?;
                         if let Some(sample) = sample_opt {
@@ -731,7 +737,7 @@ fn activate_sheet_payload(
                         Ok(nid)
                     }) {
                     Ok(nid) => {
-                        app.nav.commit_node(nid, app.doc.project());
+                        app.commit_center(nid);
                         let mut out = app.empty_outcome();
                         out.created_node = Some(nid);
                         out.samples_changed = true;
@@ -753,10 +759,10 @@ fn activate_sheet_payload(
                     .created_group
                     .filter(|&gid| app.doc.project().graph.group(gid).is_some_and(|g| g.folded))
                 {
-                    app.nav.commit_node(dst_id, app.doc.project());
-                    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
+                    app.commit_center(dst_id);
+                    app.set_focus(ClusterEndpoint::FoldedGroup(gid));
                 } else if let Some(nid) = out.created_node {
-                    app.nav.commit_node(nid, app.doc.project());
+                    app.commit_center(nid);
                 }
             } else if let Some(nid) = out.created_node.filter(|_| {
                 out.created_group.is_none_or(|gid| {
@@ -767,7 +773,7 @@ fn activate_sheet_payload(
                         .is_some_and(|g| !g.folded)
                 })
             }) {
-                app.nav.commit_node(nid, app.doc.project());
+                app.commit_center(nid);
             }
             out
         }
@@ -784,7 +790,13 @@ fn activate_sheet_payload(
         }
         FilterItemPayload::FileAction(act) => match act {
             Action::New { title } => app.request_destructive(ConfirmAction::NewProject { title }),
+            Action::Load { path } if is_filter_groove_bank_path(&path) => {
+                app.run_or_banner(Action::LoadGrooveBank { path })
+            }
             Action::Load { path } => app.request_destructive(ConfirmAction::LoadProject { path }),
+            Action::ImportExternal { path } if is_filter_groove_bank_path(&path) => {
+                app.run_or_banner(Action::LoadGrooveBank { path })
+            }
             Action::ImportExternal { path } => {
                 app.request_destructive(ConfirmAction::ImportExternal { path })
             }

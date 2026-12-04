@@ -3,8 +3,10 @@
 //! Corner Moons (`CornerMoonsView`).
 
 use super::{meter_level_to_norm, AudioTelemetry, ParamChipView};
-use crate::cluster::{body_domain, LayoutRect};
+use crate::lens::dsp_eval::eval_faceplate_sparkline;
 use crate::lens::{lens_kind_for_body, LensKind};
+use crate::nav::{body_domain, LayoutRect};
+use crate::param_ops::{format_param_value_with_grooves, PROJECT_SWING_SCALE};
 use crate::score_walk::{resolve_live_param_norm, ScoreTimeline};
 use crate::starfield::{
     compute_moon_ghost_flags, format_pass_superscript, resolve_downstream_voice_chain,
@@ -15,15 +17,19 @@ use crate::starfield::{
 };
 use crate::App;
 use cadence_core::eval::{ControlEvalCtx, PartRole};
+use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::graph::{
-    ClusterEndpoint, GroupId, GroupScope, MacroSpec, NodeBody, NodeId, ParamId, ParamTarget,
-    Project, ResolvedSection, SignalKind, WireId,
+    ClusterEndpoint, GroupId, GroupScope, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamId,
+    ParamTarget, Project, ResolvedSection, SignalKind, TransformOp, TransposeMode, WireId,
+    WirePayload,
 };
 use cadence_core::music::NeoRiemannianOp;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum parameter chips projected directly onto a Starfield card faceplate.
 const MAX_CARD_PARAM_CHIPS: usize = 3;
+/// Number of samples evaluated for resting/Hero Starfield card faceplate sparklines.
+const FACEPLATE_SPARKLINE_BINS: usize = 24;
 /// Minimum normalized delta between base and effective values to flag live modulation.
 const MODULATION_VISIBILITY_EPS: f32 = 1e-4;
 
@@ -51,6 +57,11 @@ pub struct StarfieldNodeView {
     pub params: Vec<ParamChipView>,
     pub activity: f32,
     pub lens_kind: Option<LensKind>,
+    /// Count of unmuted downstream `Events` / `Control` consumers on Material nodes (`Notes`, `Euclidean`, `Curve`, `Transform`).
+    /// When `>= 2`, the Starfield renders a `×N` shared-Material badge.
+    pub shared_consumer_count: usize,
+    /// Normalized `[0.0, 1.0]` analytical faceplate curve samples for DSP/synth/mod/curve nodes.
+    pub faceplate_curve: Vec<f32>,
 }
 
 /// Routed wire projected into [`StarfieldView`].
@@ -181,6 +192,18 @@ pub struct CornerMoonCardView {
     pub items: Vec<MoonControlView>,
 }
 
+/// Typed TL/TR transport, meter, swing, and capo state attached to [`CornerMoonsView`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransportMoonView {
+    pub is_playing: bool,
+    pub vamp_enabled: bool,
+    pub master_clipped: bool,
+    pub master_peak_norm: [f32; 2],
+    pub swing_norm: f32,
+    pub capo: i8,
+    pub capo_norm: f32,
+}
+
 /// Live Harmony & Neo-Riemannian Tonnetz readout attached to the TR Corner Moon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TonnetzMoonView {
@@ -199,6 +222,7 @@ pub struct TonnetzMoonView {
 pub struct CornerMoonsView {
     pub top_left: CornerMoonCardView,
     pub top_right: CornerMoonCardView,
+    pub transport: TransportMoonView,
     pub tonnetz: TonnetzMoonView,
     pub bottom_left: CornerMoonCardView,
     pub bottom_right: CornerMoonCardView,
@@ -333,6 +357,51 @@ fn part_role_domain(role: PartRole) -> SignalKind {
     }
 }
 
+fn count_shared_material_consumers(project: &Project, nid: NodeId, body: &NodeBody) -> usize {
+    if !matches!(
+        body,
+        NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Curve(_) | NodeBody::Transform(_)
+    ) {
+        return 0;
+    }
+    let mut consumers = BTreeSet::new();
+    for w in project.graph.wires().values() {
+        if w.muted
+            || w.from.0 != nid
+            || matches!(w.payload, WirePayload::Score(_) | WirePayload::Activate)
+        {
+            continue;
+        }
+        if project.graph.node(w.to.0).is_some_and(|dst| !dst.muted) {
+            consumers.insert((w.to.0, w.to.1));
+        }
+    }
+    consumers.len()
+}
+
+#[inline]
+fn body_supports_faceplate_sparkline(body: &NodeBody) -> bool {
+    matches!(
+        body,
+        NodeBody::Curve(_)
+            | NodeBody::Env(_)
+            | NodeBody::Filter(_)
+            | NodeBody::Eq(_)
+            | NodeBody::Compressor(_)
+            | NodeBody::Limiter(_)
+            | NodeBody::Drive(_)
+            | NodeBody::LoFi(_)
+            | NodeBody::Delay(_)
+            | NodeBody::Reverb(_)
+            | NodeBody::Chorus(_)
+            | NodeBody::Vco(_)
+            | NodeBody::Resonator(_)
+            | NodeBody::Noise(_)
+            | NodeBody::Lfo(_)
+            | NodeBody::Vca(_)
+    )
+}
+
 /// Project [`StarfieldLayout`] into immutable [`StarfieldView`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_starfield_view(
@@ -362,9 +431,18 @@ pub(super) fn build_starfield_view(
                     .and_then(|n| n.group)
                     .and_then(|gid| project.graph.group(gid))
                     .map(|g| format!("⊞ {}", g.name));
-                let params = project_node_param_chips(project, nid, eval_ctx);
+                let params = project_node_param_chips(project, nid, eval_ctx, &app.filter_grooves);
                 let summary_line =
                     format_starfield_node_summary(project, nid, &kind_label, &params);
+                let shared_consumer_count = node.map_or(0, |n| {
+                    count_shared_material_consumers(project, nid, &n.body)
+                });
+                let faceplate_curve = match node {
+                    Some(n) if body_supports_faceplate_sparkline(&n.body) => {
+                        eval_faceplate_sparkline(project, nid, FACEPLATE_SPARKLINE_BINS, eval_ctx)
+                    }
+                    _ => Vec::new(),
+                };
                 StarfieldNodeView {
                     endpoint: sn.endpoint,
                     rank: sn.rank,
@@ -386,6 +464,8 @@ pub(super) fn build_starfield_view(
                     params,
                     activity: telemetry.node_activity.get(&nid).copied().unwrap_or(0.0),
                     lens_kind: node.map(|n| lens_kind_for_body(&n.body)),
+                    shared_consumer_count,
+                    faceplate_curve,
                 }
             }
             ClusterEndpoint::FoldedGroup(gid) => {
@@ -433,6 +513,8 @@ pub(super) fn build_starfield_view(
                     params: Vec::new(),
                     activity: 0.0,
                     lens_kind: None,
+                    shared_consumer_count: 0,
+                    faceplate_curve: Vec::new(),
                 }
             }
         })
@@ -544,6 +626,10 @@ pub(super) fn build_corner_moons_view(
     // 1. TL Moon: Transport / Meters / Master + Active Section Roadmap
     let master_id = project.graph.master_bus_id();
     let master_peak = telemetry.master_peak[0].max(telemetry.master_peak[1]);
+    let master_peak_norm = [
+        meter_level_to_norm(telemetry.master_peak[0]),
+        meter_level_to_norm(telemetry.master_peak[1]),
+    ];
     let master_db = if telemetry.master_clipped {
         "!CLIP".to_string()
     } else {
@@ -589,6 +675,10 @@ pub(super) fn build_corner_moons_view(
             selected: tl_sel == 2,
         },
     ];
+    let eff_capo = resolved_sec.map_or(0, |r| r.capo);
+    let capo_norm = NodeBody::Section(cadence_core::graph::SectionSpec::default())
+        .param_spec(cadence_core::graph::SectionSpec::PARAM_CAPO)
+        .map_or(0.5, |spec| spec.scale.normalize(f32::from(eff_capo)));
     if let Some(res) = resolved_sec {
         if res.capo != 0 {
             tl_items.push(MoonControlView {
@@ -596,8 +686,8 @@ pub(super) fn build_corner_moons_view(
                 value_text: format!("{:+}st", res.capo),
                 target: None,
                 node_id: Some(res.section_id),
-                norm: None,
-                effective_norm: None,
+                norm: Some(capo_norm),
+                effective_norm: Some(capo_norm),
                 selected: tl_sel == 3,
             });
         }
@@ -627,6 +717,7 @@ pub(super) fn build_corner_moons_view(
         scale_spec.label()
     );
     let eff_swing = resolved_sec.map_or(project.meta.swing, |r| r.swing);
+    let swing_norm = PROJECT_SWING_SCALE.normalize(eff_swing);
     let swing_label = format!("{:.0}%", eff_swing * 100.0);
     let tr_sel = app.starfield.moon_item_index[MoonCorner::TopRight.index()];
     let tr_items = vec![
@@ -670,6 +761,15 @@ pub(super) fn build_corner_moons_view(
         scale,
         items: tr_items,
     };
+    let transport = TransportMoonView {
+        is_playing: playing,
+        vamp_enabled: app.transport.vamp,
+        master_clipped: telemetry.master_clipped,
+        master_peak_norm,
+        swing_norm,
+        capo: eff_capo,
+        capo_norm,
+    };
     let tonnetz = TonnetzMoonView {
         triad_label: triad.label(),
         pitch_classes: triad.pitch_classes(),
@@ -681,7 +781,7 @@ pub(super) fn build_corner_moons_view(
         beat_phase,
     };
 
-    // 3. BL Moon: Contextual Downstream Chain (Auto-Follow for Phrase Bloom & Waveform Lens!) + Pins
+    // 3. BL Moon: Contextual Downstream Chain (Auto-Follow for Phrase Bloom & Waveform Lens) + Pins
     let auto_follow_source =
         crate::starfield::ribbon_moons::resolve_bl_auto_follow_source(project, &app.starfield);
     let chain = auto_follow_source.map(|src| resolve_downstream_voice_chain(project, src));
@@ -696,7 +796,15 @@ pub(super) fn build_corner_moons_view(
     let bl_items: Vec<MoonControlView> = bl_targets
         .into_iter()
         .enumerate()
-        .filter_map(|(idx, mt)| build_moon_param_item(project, mt.target, eval_ctx, bl_sel == idx))
+        .filter_map(|(idx, mt)| {
+            build_moon_param_item(
+                project,
+                mt.target,
+                eval_ctx,
+                &app.filter_grooves,
+                bl_sel == idx,
+            )
+        })
         .collect();
     let bl_subtitle = match auto_follow_source.and_then(|nid| project.graph.node(nid)) {
         Some(n) => format!("Auto-Follow · {}", n.name),
@@ -722,7 +830,15 @@ pub(super) fn build_corner_moons_view(
     let br_items: Vec<MoonControlView> = br_targets
         .into_iter()
         .enumerate()
-        .filter_map(|(idx, mt)| build_moon_param_item(project, mt.target, eval_ctx, br_sel == idx))
+        .filter_map(|(idx, mt)| {
+            build_moon_param_item(
+                project,
+                mt.target,
+                eval_ctx,
+                &app.filter_grooves,
+                br_sel == idx,
+            )
+        })
         .collect();
     let br_ghost = ghost_flags[MoonCorner::BottomRight.index()];
     let macro_subtitle = crate::sheet::pluralize(br_items.len(), "Macro", "Macros");
@@ -741,6 +857,7 @@ pub(super) fn build_corner_moons_view(
     CornerMoonsView {
         top_left,
         top_right,
+        transport,
         tonnetz,
         bottom_left,
         bottom_right,
@@ -754,13 +871,15 @@ fn build_moon_param_item(
     project: &Project,
     target: ParamTarget,
     eval_ctx: &ControlEvalCtx<'_>,
+    grooves: &FilterGrooveCatalog,
     selected: bool,
 ) -> Option<MoonControlView> {
     match target {
         ParamTarget::Node { node, param } => {
             let n = project.graph.node(node)?;
             let spec = n.body.param_spec(param)?;
-            let base = n.body.read_param_norm(param).unwrap_or(spec.default_norm);
+            let base =
+                crate::param_ops::read_param_norm(project, target).unwrap_or(spec.default_norm);
             let eff = resolve_live_param_norm(&project.graph, target, eval_ctx).unwrap_or(base);
             let label = if matches!(n.body, NodeBody::Macro(_)) && param == MacroSpec::PARAM_VALUE {
                 n.name.clone()
@@ -769,7 +888,9 @@ fn build_moon_param_item(
             };
             Some(MoonControlView {
                 label,
-                value_text: spec.format(eff),
+                value_text: format_param_value_with_grooves(
+                    project, target, spec.scale, eff, grooves,
+                ),
                 target: Some(target),
                 node_id: Some(node),
                 norm: Some(base),
@@ -820,6 +941,61 @@ pub fn param_value_carries_label(label: &str, value_text: &str) -> bool {
     val.ends_with(&lbl) || (!singular.is_empty() && val.ends_with(singular))
 }
 
+fn format_transform_expr(op: &TransformOp) -> String {
+    match op {
+        TransformOp::Transpose { amount, mode } => match mode {
+            TransposeMode::Semitones => format!("{amount:+}st"),
+            TransposeMode::Degrees => format!("{amount:+}deg"),
+        },
+        TransformOp::Fold {
+            low_midi,
+            high_midi,
+        } => format!(
+            "fold({}..{})",
+            cadence_core::music::note_name(*low_midi),
+            cadence_core::music::note_name(*high_midi)
+        ),
+        TransformOp::Arp {
+            rate_div, octaves, ..
+        } => {
+            if *octaves > 1 {
+                format!("arp(×{rate_div} · {octaves}oct)")
+            } else {
+                format!("arp(×{rate_div})")
+            }
+        }
+        TransformOp::Follow { voice_lead } => {
+            if *voice_lead {
+                "follow(vl)".into()
+            } else {
+                "follow".into()
+            }
+        }
+        TransformOp::Velocity { scale } => format!("vel {}%", (scale * 100.0).round() as i32),
+        TransformOp::TimeScale { num, den } => format!("time({num}/{den})"),
+        TransformOp::Swing { amount } => format!("swing {}%", (amount * 100.0).round() as i32),
+        TransformOp::Rotate { steps } => format!("rot({steps:+})"),
+        TransformOp::Reverse => "rev".into(),
+        TransformOp::Ratchet { count, .. } => format!("ratchet(×{count})"),
+        TransformOp::Degrade { prob, .. } => format!("prob {}%", (prob * 100.0).round() as i32),
+        TransformOp::Every { period, op, .. } => {
+            format!("every {period}: {}", format_transform_expr(op))
+        }
+        TransformOp::SamplePitch { offset_degrees } => {
+            if *offset_degrees == 0 {
+                "sample_pitch".into()
+            } else {
+                format!("sample_pitch({offset_degrees:+}deg)")
+            }
+        }
+        TransformOp::Lock { .. } => "lock".into(),
+        TransformOp::Mask => "mask".into(),
+        TransformOp::Shape => "shape".into(),
+        TransformOp::Concat => "concat".into(),
+        TransformOp::Stack => "stack".into(),
+    }
+}
+
 fn format_starfield_node_summary(
     project: &Project,
     nid: NodeId,
@@ -833,13 +1009,57 @@ fn format_starfield_node_summary(
             let bpm = resolved
                 .as_ref()
                 .map_or_else(|| sec.bpm.unwrap_or(project.meta.bpm), |r| r.bpm);
-            format!(
-                "{} · {}",
-                crate::sheet::pluralize(usize::from(bars), "bar", "bars"),
-                format_section_bpm(bpm),
-            )
+            if let Some(base_id) = sec.base_section {
+                let base_name = project
+                    .graph
+                    .node(base_id)
+                    .map_or("Base", |n| n.name.as_str());
+                format!(
+                    "Δ {base_name} · {} · {}",
+                    crate::sheet::pluralize(usize::from(bars), "bar", "bars"),
+                    format_section_bpm(bpm),
+                )
+            } else {
+                format!(
+                    "{} · {}",
+                    crate::sheet::pluralize(usize::from(bars), "bar", "bars"),
+                    format_section_bpm(bpm),
+                )
+            }
+        }
+        Some(NodeBody::Transform(op)) => {
+            let op_expr = format_transform_expr(op);
+            let src_name = project
+                .graph
+                .wires()
+                .values()
+                .find(|w| {
+                    !w.muted && w.to.0 == nid && matches!(w.to.1, InPort::MainIn | InPort::Events)
+                })
+                .and_then(|w| project.graph.node(w.from.0))
+                .map(|n| n.name.as_str());
+            match src_name {
+                Some(src) => format!("▸ {src} |> {op_expr}"),
+                None => format!("▸ {op_expr}"),
+            }
         }
         Some(NodeBody::Sampler(sm)) if sm.path.is_none() => "Sampler · Empty".into(),
+        Some(NodeBody::Split(_)) => {
+            let zones = project
+                .graph
+                .wires()
+                .values()
+                .filter(|w| {
+                    !w.muted
+                        && w.from == (nid, OutPort::Out)
+                        && matches!(w.payload, WirePayload::Events(_))
+                })
+                .count();
+            format!(
+                "Split · {}",
+                crate::sheet::pluralize(zones, "zone", "zones")
+            )
+        }
         _ => params.first().map_or_else(
             || kind_label.to_string(),
             |p| {
@@ -857,6 +1077,7 @@ pub(super) fn project_node_param_chips(
     project: &Project,
     nid: NodeId,
     eval_ctx: &ControlEvalCtx<'_>,
+    grooves: &FilterGrooveCatalog,
 ) -> Vec<ParamChipView> {
     let Some(node) = project.graph.node(nid) else {
         return Vec::new();
@@ -868,19 +1089,20 @@ pub(super) fn project_node_param_chips(
     };
     let mut out = Vec::new();
     for spec in node.body.param_specs().iter().take(MAX_CARD_PARAM_CHIPS) {
-        let (base, inherited_section_param) = match (&node.body, spec.id.0, &resolved_section) {
-            (NodeBody::Section(sec), 0, Some(res)) => (
-                spec.scale.normalize(f32::from(res.bars)),
-                sec.bars != res.bars,
-            ),
-            (NodeBody::Section(sec), 1, Some(res)) if sec.bpm.is_none() => {
-                (spec.scale.normalize(res.bpm as f32), true)
-            }
-            (NodeBody::Section(sec), 2, Some(res)) if sec.swing.is_none() => {
-                (spec.scale.normalize(res.swing), true)
-            }
-            (NodeBody::Section(sec), 3, Some(res)) if sec.capo.is_none() => {
-                (spec.scale.normalize(f32::from(res.capo)), true)
+        let target = ParamTarget::node(nid, spec.id);
+        let (base, inherited_section_param) = match (&node.body, &resolved_section) {
+            (NodeBody::Section(sec), Some(res)) => {
+                let resolved_norm = sec
+                    .read_resolved_param_norm(spec.id, res)
+                    .unwrap_or(spec.default_norm);
+                let inherited = match spec.id.0 {
+                    0 => sec.bars != res.bars,
+                    1 => sec.bpm.is_none(),
+                    2 => sec.swing.is_none(),
+                    3 => sec.capo.is_none(),
+                    _ => false,
+                };
+                (resolved_norm, inherited)
             }
             _ => (
                 node.body
@@ -892,8 +1114,7 @@ pub(super) fn project_node_param_chips(
         let eff = if inherited_section_param {
             base
         } else {
-            resolve_live_param_norm(&project.graph, ParamTarget::node(nid, spec.id), eval_ctx)
-                .unwrap_or(base)
+            resolve_live_param_norm(&project.graph, target, eval_ctx).unwrap_or(base)
         };
         let value_text = match (&node.body, spec.id.0) {
             (NodeBody::Section(_), 0) | (NodeBody::Notes(_), 0) => {
@@ -901,7 +1122,7 @@ pub(super) fn project_node_param_chips(
                 crate::sheet::pluralize(bars, "bar", "bars")
             }
             (NodeBody::Section(_), 1) => format_section_bpm(f64::from(spec.denormalize(eff))),
-            _ => spec.format(eff),
+            _ => format_param_value_with_grooves(project, target, spec.scale, eff, grooves),
         };
         out.push(ParamChipView {
             param_id: spec.id,

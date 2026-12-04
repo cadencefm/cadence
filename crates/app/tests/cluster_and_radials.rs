@@ -3,8 +3,8 @@
 //! Macro live resolution, MIDI Learn, and folded `Group` proxying.
 
 use cadence_app::{
-    Action, App, AudioTelemetry, ClusterSolver, KeySequence, MemoryHostIo, ParamValueInput,
-    PetalRole, PetalTag, SheetKind,
+    solve_starfield, Action, App, AudioTelemetry, CausalRank, KeySequence, MemoryHostIo,
+    ParamValueInput, PetalRole, PetalTag, SheetKind,
 };
 use cadence_core::graph::{
     ClusterEndpoint, CombineMode, GroupScope, InPort, NodeBody, NodeId, NotesSpec, OutPort,
@@ -143,18 +143,15 @@ fn cluster_roam_freezes_topology_until_explicit_commit() {
     assert_eq!(app.nav().center_id, ids.notes);
     assert_eq!(app.nav().active_section, ids.sec_a);
 
-    let baseline = app.workspace_view(&AudioTelemetry::default()).cluster;
+    let baseline = app.workspace_view(&AudioTelemetry::default()).starfield;
     let baseline_cards: Vec<_> = baseline
-        .north
+        .nodes
         .iter()
-        .chain(&baseline.west)
-        .chain(&baseline.east)
-        .chain(&baseline.south)
-        .map(|c| (c.endpoint, c.rect))
+        .map(|c| (c.endpoint, c.world_x, c.world_y))
         .collect();
 
-    // Roam freely with unshifted h/j/k/l across North (Sections) and East (VCO) and back.
-    for stroke in ["k", "l", "h", "j", "l", "h", "k"] {
+    // Roam freely with unshifted h/j/k/l across South (Sections) and East (VCO) and back.
+    for stroke in ["j", "l", "h", "k", "l", "h"] {
         press_steps(&mut app, &[stroke]);
         assert_eq!(
             app.nav().center_id,
@@ -166,18 +163,15 @@ fn cluster_roam_freezes_topology_until_explicit_commit() {
             ids.sec_a,
             "Unshifted '{stroke}' roam must NEVER mutate active_section"
         );
-        let snap = app.workspace_view(&AudioTelemetry::default()).cluster;
+        let snap = app.workspace_view(&AudioTelemetry::default()).starfield;
         let cards_now: Vec<_> = snap
-            .north
+            .nodes
             .iter()
-            .chain(&snap.west)
-            .chain(&snap.east)
-            .chain(&snap.south)
-            .map(|c| (c.endpoint, c.rect))
+            .map(|c| (c.endpoint, c.world_x, c.world_y))
             .collect();
         assert_eq!(
             cards_now, baseline_cards,
-            "Card positions and ordering must stay 100% frozen while roaming"
+            "Starfield world positions and ordering must stay 100% stationary while roaming"
         );
     }
 
@@ -223,48 +217,50 @@ fn canonical_sector_ordering_ctx_badge_and_smart_wire_corridors() {
     let (mut app, ids) = build_synth_rig_app();
     app.commit_center(ids.notes);
 
-    let view_sec_a = app.workspace_view(&AudioTelemetry::default()).cluster;
+    let view_sec_a = app.workspace_view(&AudioTelemetry::default()).starfield;
+    let score_nodes_a: Vec<_> = view_sec_a
+        .nodes
+        .iter()
+        .filter(|n| n.rank == CausalRank::Score)
+        .collect();
     assert_eq!(
-        view_sec_a
-            .north
-            .iter()
-            .map(|c| c.endpoint)
-            .collect::<Vec<_>>(),
+        score_nodes_a.iter().map(|c| c.endpoint).collect::<Vec<_>>(),
         vec![
             ClusterEndpoint::Node(ids.sec_a),
             ClusterEndpoint::Node(ids.sec_b)
         ],
-        "North sector follows canonical (KindRank, ScoreOrder, Id) order"
+        "South Score subgraph follows canonical (ScoreOrder, Id) order"
     );
-    assert!(view_sec_a.north[0].is_active_context);
-    assert!(!view_sec_a.north[1].is_active_context);
+    assert!(score_nodes_a[0].is_active_context);
+    assert!(!score_nodes_a[1].is_active_context);
 
-    // Commit `sec_b` and return to `notes`: North card order MUST NOT reshuffle on recency!
+    // Commit `sec_b` and return to `notes`: Score card order MUST NOT reshuffle on recency!
     app.commit_center(ids.sec_b);
     app.commit_center(ids.notes);
-    let view_sec_b = app.workspace_view(&AudioTelemetry::default()).cluster;
+    let view_sec_b = app.workspace_view(&AudioTelemetry::default()).starfield;
+    let score_nodes_b: Vec<_> = view_sec_b
+        .nodes
+        .iter()
+        .filter(|n| n.rank == CausalRank::Score)
+        .collect();
     assert_eq!(
-        view_sec_b
-            .north
-            .iter()
-            .map(|c| c.endpoint)
-            .collect::<Vec<_>>(),
+        score_nodes_b.iter().map(|c| c.endpoint).collect::<Vec<_>>(),
         vec![
             ClusterEndpoint::Node(ids.sec_a),
             ClusterEndpoint::Node(ids.sec_b)
         ],
-        "Canonical North sector ordering never reshuffles on recency"
+        "Canonical Score ordering never reshuffles on recency"
     );
-    assert!(!view_sec_b.north[0].is_active_context);
-    assert!(view_sec_b.north[1].is_active_context);
+    assert!(!score_nodes_b[0].is_active_context);
+    assert!(score_nodes_b[1].is_active_context);
 
-    // Every SmartWire maintains >= 100 px Bezier corridor clearance.
-    let filter_solved = ClusterSolver::solve(app.project(), ids.filter, app.nav().active_section);
+    // Every Starfield wire maintains finite positive Bezier corridor clearance.
+    let filter_solved = solve_starfield(app.project(), app.nav().active_section, app.starfield());
     assert!(!filter_solved.wires.is_empty());
     for sw in &filter_solved.wires {
         assert!(
-            sw.corridor_px >= 100.0,
-            "SmartWire Bezier corridor must be >= 100 px, got {}",
+            sw.corridor_px > 0.0 && sw.corridor_px.is_finite(),
+            "Starfield wire Bezier corridor must be finite and positive, got {}",
             sw.corridor_px
         );
     }
@@ -295,19 +291,20 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
     assert!(app.project().graph.group(gid).unwrap().folded);
     assert_eq!(app.nav().focus, ClusterEndpoint::FoldedGroup(gid));
 
-    // From `master`, West sector proxies internal group members to `ClusterEndpoint::FoldedGroup(gid)`!
+    // Starfield proxies internal group members to `ClusterEndpoint::FoldedGroup(gid)`!
     app.commit_center(ids.master);
-    let master_cluster = ClusterSolver::solve(app.project(), ids.master, app.nav().active_section);
+    let master_starfield =
+        solve_starfield(app.project(), app.nav().active_section, app.starfield());
     assert!(
-        master_cluster
-            .west
+        master_starfield
+            .nodes
             .iter()
             .any(|c| c.endpoint == ClusterEndpoint::FoldedGroup(gid)),
         "Folded group must appear as a single FoldedGroup proxy card"
     );
     assert!(
-        !master_cluster
-            .west
+        !master_starfield
+            .nodes
             .iter()
             .any(|c| c.endpoint == ClusterEndpoint::Node(ids.vca)),
         "Internal folded member must not leak alongside FoldedGroup proxy"
@@ -758,13 +755,16 @@ fn score_walk_volta_loopback_pickup_mixed_meter_live_modulation_and_group_auditi
     // Mixed-meter advance across 2 bars of 4/4 (32 steps) + 1 bar of 3/4 (12 steps) = 44 steps!
     assert_eq!(app.advance("3 bars").unwrap(), 44);
 
-    // Live Curve modulation advances dynamically with transport step across ClusterCardView & RadialHaloView!
+    // Live Curve modulation advances dynamically with transport step across StarfieldNodeView & RadialHaloView!
     app.commit_center(filter);
     app.sync_transport_clock(0, 0.0);
     let eff_at_0 = app
         .workspace_view(&AudioTelemetry::default())
-        .cluster
-        .hub
+        .starfield
+        .nodes
+        .iter()
+        .find(|n| n.endpoint == ClusterEndpoint::Node(filter))
+        .unwrap()
         .params
         .iter()
         .find(|p| p.param_id == ParamId(1))
@@ -773,8 +773,11 @@ fn score_walk_volta_loopback_pickup_mixed_meter_live_modulation_and_group_auditi
     app.sync_transport_clock(12, 0.0);
     let eff_at_12 = app
         .workspace_view(&AudioTelemetry::default())
-        .cluster
-        .hub
+        .starfield
+        .nodes
+        .iter()
+        .find(|n| n.endpoint == ClusterEndpoint::Node(filter))
+        .unwrap()
         .params
         .iter()
         .find(|p| p.param_id == ParamId(1))

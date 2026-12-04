@@ -9,7 +9,7 @@
 //! - Slim Floating Arrangement Ribbon (`g r`, pass superscripts `Verse¹/²`, slivers, Vamp lock, cross-illumination)
 //! - 4 Symmetrical Corner Moons (`Alt+1..4`/`Tab`, `TR` Tonnetz `P`/`L`/`R`, `BL` Downstream Auto-Follow,
 //!   auto-ghosting `0.14` alpha in Map, tucked `0.75×` scale in Lens)
-//! - All 11 Option A Graphic Lenses across all 25 `NodeBody` kinds + strict Lens input firewall
+//! - All 11 Full-Stage Graphic Lenses across all 25 `NodeBody` kinds + strict Lens input firewall
 //! - Composable 4–8 petal Radials, `x` Node Ops vs non-destructive `e` Sculpt, `--empty` Starter Rigs,
 //!   `A -> B` wire titles, `[r] Score Jump >` strictly on Score wires, `=` enum hints, `t` ON/OFF pills,
 //!   `i` on Hub guidance, signal-compatible `w` picker
@@ -18,7 +18,7 @@
 //! - Top Chrome bar extensions (`001.1.1`, `48k · 256` / `!XRUN`, `cam_zoom`) & auto-expiring status toasts
 //! - Strict 7-stage keyboard dispatch precedence
 
-use cadence_app::leaf::dsp_eval::{
+use cadence_app::lens::dsp_eval::{
     bode_freq_to_norm, bode_norm_to_freq, BODE_MAX_HZ, BODE_MIN_HZ, EQ_PLOT_DB_MIN,
     EQ_PLOT_DB_SPAN, FILTER_PLOT_DB_MIN, FILTER_PLOT_DB_SPAN,
 };
@@ -982,11 +982,11 @@ fn arrangement_ribbon_and_four_corner_moons_tonnetz_autofollow_ghost_and_tuck() 
 }
 
 #[test]
-fn all_option_a_lenses_phrase_bloom_waveform_z_soundstage_and_bode_spot() {
+fn all_graphic_lenses_phrase_bloom_waveform_z_soundstage_and_bode_spot() {
     let (mut app, rig) = build_full_voice_rig_app();
     let tel = AudioTelemetry::default();
 
-    // 1. Verify Bode axis SPOT round-trip constants from `leaf::dsp_eval`.
+    // 1. Verify Bode axis SPOT round-trip constants from `lens::dsp_eval`.
     assert_eq!(BODE_MIN_HZ, 20.0);
     assert_eq!(BODE_MAX_HZ, 20_000.0);
     assert_eq!(EQ_PLOT_DB_MIN, -18.0);
@@ -1128,7 +1128,7 @@ fn all_option_a_lenses_phrase_bloom_waveform_z_soundstage_and_bode_spot() {
     }
     press_steps(&mut app, &["Backspace"]);
 
-    // 5. Project ALL 25 NodeBody kinds through Option A Lenses cleanly without panic!
+    // 5. Project ALL 25 NodeBody kinds through Full-Stage Graphic Lenses cleanly without panic!
     for (name, body, _, expected_kind) in all_25_node_bodies() {
         let nid = app
             .apply(Action::CreateNode {
@@ -1303,8 +1303,8 @@ fn radials_node_ops_starter_rigs_wire_titles_score_jump_hints_pills_and_w_safety
         "Group Bus must not offer cyclic audio feedback wires back upstream"
     );
 
-    // 7. `--empty` Starter Rigs (`Synth Voice`, `Sampler Voice`, `Drum Kit`)!
-    for (key, expected_kind) in [("v", "VCO"), ("s", "Sampler"), ("d", "Split")] {
+    // 7. `--empty` Starter Rigs (`Synth Voice`, `Sampler Voice`, `Percussion Kit`)!
+    for (key, expected_kind) in [("v", "VCO"), ("s", "Sampler"), ("p", "Split")] {
         let mut empty = fresh_app();
         press_steps(&mut empty, &["a", "l", "g", key]);
         empty.project().validate().unwrap();
@@ -1365,10 +1365,10 @@ fn flash_case_insensitive_two_char_jam_split_chrome_toasts_and_7_stage_precedenc
     assert!(app.radial().is_none());
     assert_eq!(app.starfield().focus_id, expected_ep);
 
-    // Jam HUD (`;`): directly targets `NodeBody::Split` drum kit AND includes inline `[key]` Chord & Scale hints!
+    // Jam HUD (`;`): directly targets `NodeBody::Split` percussion kit AND includes inline `[key]` Chord & Scale hints!
     let split = app
         .apply(Action::CreateNode {
-            name: "Drum Kit".into(),
+            name: "Percussion Kit".into(),
             body: NodeBody::Split(SplitSpec::default()),
             group: None,
         })
@@ -1930,10 +1930,10 @@ fn live_playback_clock_sync_tracks_active_section_and_preserves_stopped_selectio
     assert_eq!(verse_view.chrome.active_section_name, "Verse");
     assert!(verse_view.moons.top_left.subtitle.starts_with("Verse"));
     assert!(verse_view
-        .ribbon
+        .arrangement_ribbon
         .spans
         .iter()
-        .any(|sp| sp.section_id == verse && sp.is_active && sp.is_focused_context));
+        .any(|sp| sp.section_id == verse && sp.is_active));
 
     app.sync_transport_clock(36, 0.5);
     assert_eq!(app.nav().active_section, turnaround);

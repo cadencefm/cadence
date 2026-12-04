@@ -315,7 +315,6 @@ pub fn parse_duration_on_bar_map(text: &str, bar_map: &BarMap, from_step: u64) -
             }
             let start_bar = bar_map.bar_at_step(from_step);
             let mut cursor = from_step;
-            let rel = from_step.saturating_sub(start_bar.start_step);
             for i in 0..count {
                 let bar_idx = start_bar
                     .bar
@@ -326,7 +325,6 @@ pub fn parse_duration_on_bar_map(text: &str, bar_map: &BarMap, from_step: u64) -
                     .checked_add(u64::from(span.length_steps))
                     .context("Duration step count overflowed u64")?;
             }
-            let _ = rel;
             Ok(cursor.saturating_sub(from_step))
         }
         other => bail!("Unknown duration unit '{other}' (expected bars, beats, or steps)"),

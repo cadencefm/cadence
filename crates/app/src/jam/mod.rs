@@ -8,8 +8,8 @@ pub mod voice;
 pub use voice::{build_captured_note_span, CHROMATIC_JAM_KEYS};
 
 use crate::action::HostCommand;
-use crate::cluster::ClusterSolver;
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::nav::primary_group_member;
 use cadence_core::graph::{
     ChordVoicing, ClusterEndpoint, GroupScope, NodeBody, NodeId, PitchSpec, Project, ScaleSpec,
 };
@@ -160,7 +160,7 @@ impl JamController {
         }
         for (&gid, group) in project.graph.groups() {
             if matches!(group.scope, GroupScope::Poly { .. }) {
-                if let Some(primary) = ClusterSolver::primary_group_member(&project.graph, gid) {
+                if let Some(primary) = primary_group_member(&project.graph, gid) {
                     if !targets.contains(&primary) {
                         targets.push(primary);
                     }
@@ -192,9 +192,10 @@ impl JamController {
         targets
     }
 
-    /// Format the inline `[key]` Scale & Chord hint shown in the Jam HUD header.
-    pub fn inline_scale_chord_hint(scale: &ScaleSpec, chord: ChordVoicing) -> String {
-        let chord_name = match chord {
+    /// Short display label for a [`ChordVoicing`] shown in the Jam HUD.
+    #[inline]
+    pub const fn chord_voicing_short_label(chord: ChordVoicing) -> &'static str {
+        match chord {
             ChordVoicing::Single => "Single",
             ChordVoicing::Fifth => "5th",
             ChordVoicing::Triad => "Triad",
@@ -203,7 +204,12 @@ impl JamController {
             ChordVoicing::Seventh => "7th",
             ChordVoicing::Ninth => "9th",
             ChordVoicing::Spread => "Spread",
-        };
+        }
+    }
+
+    /// Format the inline `[key]` Scale & Chord hint shown in the Jam HUD header.
+    pub fn inline_scale_chord_hint(scale: &ScaleSpec, chord: ChordVoicing) -> String {
+        let chord_name = Self::chord_voicing_short_label(chord);
         format!(
             "{} {} [1..8] · [/] {chord_name}",
             cadence_core::music::note_name(scale.root_midi),
@@ -225,9 +231,7 @@ impl JamController {
             }
         }
         let seed = match focus {
-            ClusterEndpoint::FoldedGroup(gid) => {
-                ClusterSolver::primary_group_member(&project.graph, gid)
-            }
+            ClusterEndpoint::FoldedGroup(gid) => primary_group_member(&project.graph, gid),
             ClusterEndpoint::Node(nid) => Some(nid),
         }
         .unwrap_or(center_id);
@@ -337,30 +341,28 @@ impl JamController {
 
         match raw_key.plain_char() {
             Some('<') => {
-                self.octave = (self.octave - 1).clamp(0, 7);
+                self.step_octave(-1);
                 return JamStepResult {
                     consumed: true,
                     ..JamStepResult::default()
                 };
             }
             Some('>') => {
-                self.octave = (self.octave + 1).clamp(0, 7);
+                self.step_octave(1);
                 return JamStepResult {
                     consumed: true,
                     ..JamStepResult::default()
                 };
             }
             Some('-') => {
-                self.base_velocity = ((self.base_velocity - 0.10) * 100.0).round() / 100.0;
-                self.base_velocity = self.base_velocity.clamp(0.10, 1.0);
+                self.step_velocity(-0.10);
                 return JamStepResult {
                     consumed: true,
                     ..JamStepResult::default()
                 };
             }
             Some('=' | '+') => {
-                self.base_velocity = ((self.base_velocity + 0.10) * 100.0).round() / 100.0;
-                self.base_velocity = self.base_velocity.clamp(0.10, 1.0);
+                self.step_velocity(0.10);
                 return JamStepResult {
                     consumed: true,
                     ..JamStepResult::default()
@@ -402,6 +404,45 @@ impl JamController {
             };
         };
 
+        self.trigger_voices(
+            key_id,
+            target,
+            midi_notes,
+            pitch_spec,
+            velocity,
+            sustain,
+            current_step,
+            step_fraction,
+            record_armed,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn step_octave(&mut self, delta: i8) -> i8 {
+        self.octave = self.octave.saturating_add(delta).clamp(0, 7);
+        self.octave
+    }
+
+    #[inline]
+    pub(crate) fn step_velocity(&mut self, delta: f32) -> f32 {
+        self.base_velocity =
+            (((self.base_velocity + delta) * 100.0).round() / 100.0).clamp(0.10, 1.0);
+        self.base_velocity
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trigger_voices(
+        &mut self,
+        key_id: JamKeyId,
+        target: NodeId,
+        midi_notes: Vec<u8>,
+        pitch_spec: PitchSpec,
+        velocity: f32,
+        sustain: bool,
+        current_step: u64,
+        step_fraction: f32,
+        record_armed: bool,
+    ) -> JamStepResult {
         let mut commands = Vec::new();
         if let Some(prev) = self.held.remove(&key_id) {
             for n in prev.midi_notes {
@@ -496,50 +537,16 @@ impl JamController {
             };
         };
 
-        let velocity = vel_raw.clamp(0.0, 1.0);
-        let pitch_spec = PitchSpec::Midi(note);
-        let mut commands = Vec::new();
-        if let Some(prev) = self.held.remove(&key_id) {
-            for n in prev.midi_notes {
-                commands.push(HostCommand::LiveNoteOff {
-                    target: prev.target,
-                    midi_note: n,
-                });
-            }
-        }
-        commands.push(HostCommand::LiveNoteOn {
+        self.trigger_voices(
+            key_id,
             target,
-            midi_note: note,
-            velocity,
-        });
-
-        let (quant_step, micro) = quantize_live_onset(current_step, step_fraction);
-        self.held.insert(
-            key_id,
-            HeldJamVoice {
-                target,
-                midi_notes: vec![note],
-                pitch_spec,
-                velocity,
-                press_step: quant_step,
-                press_micro: micro,
-                recorded_notes_node: None,
-                recorded_step: 0,
-            },
-        );
-        let capture = record_armed.then_some(JamCaptureOp::RecordOnset {
-            target_synth: target,
-            step_offset: quant_step,
-            micro,
-            pitch: pitch_spec,
-            velocity,
-            key_id,
-        });
-        JamStepResult {
-            consumed: true,
-            passthrough_global: false,
-            commands,
-            capture,
-        }
+            vec![note],
+            PitchSpec::Midi(note),
+            vel_raw.clamp(0.0, 1.0),
+            true,
+            current_step,
+            step_fraction,
+            record_armed,
+        )
     }
 }

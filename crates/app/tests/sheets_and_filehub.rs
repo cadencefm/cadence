@@ -791,7 +791,7 @@ fn factory_subgraph_presets_are_synthetic_valid_previewable_and_surface_live_pre
         vec![
             "Synth Voice",
             "Sampler Voice",
-            "Drum Kit",
+            "Percussion Kit",
             "Acid Line",
             "Pad Texture",
         ]

@@ -2,7 +2,7 @@
 //! smart port inference for rapid keyboard patching (`x` unplug, `X` dissolve, `m`/`s` mute/solo).
 
 use crate::action::{Action, SubgraphRef};
-use crate::cluster::ClusterSolver;
+use crate::nav::primary_group_member;
 use anyhow::{bail, Context, Result};
 use cadence_core::graph::{
     accepts_in_port, can_connect, out_port_signal, ClusterEndpoint, GroupId, InPort, NodeBody,
@@ -91,7 +91,7 @@ pub fn resolve_output_endpoint(
                     });
                     has_out && !feeds_internal
                 })
-                .or_else(|| ClusterSolver::primary_group_member(graph, gid))
+                .or_else(|| primary_group_member(graph, gid))
                 .context("Folded group has no output-capable member")?;
             Ok((exit, OutPort::Out))
         }
@@ -178,7 +178,7 @@ fn plan_group_cord_plug(
                         .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
                 })
                 .or_else(|| {
-                    ClusterSolver::primary_group_member(graph, gid).filter(|&nid| {
+                    primary_group_member(graph, gid).filter(|&nid| {
                         graph
                             .node(nid)
                             .is_some_and(|n| can_connect(src_body, src.1, &n.body, InPort::Events))
@@ -212,7 +212,7 @@ fn plan_group_cord_plug(
                     to: (nid, InPort::Param(pid)),
                     payload: WirePayload::signal_default(),
                 });
-            } else if let Some(primary) = ClusterSolver::primary_group_member(graph, gid) {
+            } else if let Some(primary) = primary_group_member(graph, gid) {
                 if let Some(node) = graph.node(primary) {
                     if let Some(spec) = node.body.param_specs().iter().find(|s| s.is_modulatable())
                     {

@@ -5,8 +5,8 @@
 //! South `Score` subgraph, and large-graph (`> 64` nodes) broadcast wire collapsing.
 
 use super::{StarfieldState, CAM_FIT_PADDING_PX, CAM_ZOOM_MAX, CAM_ZOOM_MIN};
-use crate::cluster::{body_kind_rank, endpoint_domain, LayoutRect};
 use crate::keys::CompassDir;
+use crate::nav::{body_kind_rank, endpoint_domain, LayoutRect};
 use crate::score_walk::{walk_score, ScoreTimeline};
 use cadence_core::graph::{
     coerce_port, out_port_signal, BusRole, ClusterEndpoint, GroupId, InPort, NodeBody, NodeId,
@@ -653,7 +653,7 @@ pub fn solve_starfield_with_timeline(
         .map(|(idx, st)| (st, idx))
         .collect();
 
-    // 3. Organize Voice Chains into clean horizontal Rig Rows (Poly Synth, Sub Bass, Modal, Drum Kit).
+    // 3. Organize Voice Chains into clean horizontal Rig Rows (Poly Synth, Sub Bass, Modal, Percussion Kit).
     let mut y_of: BTreeMap<ClusterEndpoint, f32> = BTreeMap::new();
     let voice_sources: Vec<ClusterEndpoint> = causal_endpoints
         .iter()

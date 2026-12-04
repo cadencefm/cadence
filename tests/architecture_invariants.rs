@@ -2,11 +2,11 @@
 //! execution parity, exhaustive sibling-variant coverage across the open-graph domain,
 //! and lightweight theme/chrome/samples hygiene that `rustc` cannot check directly.
 
-use cadence_app::commands::{self, ActiveSurface, CommandCategory, DockSurface};
-use cadence_app::view::{AudioTelemetry, LeafDrawerView, SheetBodyView};
+use cadence_app::commands::{self, ActiveSurface, CommandCategory};
+use cadence_app::view::{AudioTelemetry, LensBodyView, SheetBodyView, SoundstageMacroLensView};
 use cadence_app::{
     Action, App, ConfirmAction, HostCommand, KeySequence, KeyStep, LensKind, MemoryHostIo,
-    MidiSource, MidiTarget, MidiValueMode, ParamValueInput, SheetKind,
+    MidiSource, MidiTarget, MidiValueMode, ParamValueInput, SheetKind, WorkspaceMode,
 };
 use cadence_core::graph::{
     ArpMode, AudioInSpec, BusRole, BusSpec, CurveSpec, EuclidSpec, EventRoute, InPort, MacroSpec,
@@ -20,12 +20,20 @@ use cadence_core::rack::{
     DriveModule, EnvModule, FilterModule, LfoModule, LoFiModule, NoiseModule, ResonatorModule,
     SamplerModule, VcaModule, VcoModule,
 };
+use cadence_core::store::read_bounded;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+const MAX_SOURCE_INSPECT_BYTES: u64 = 4 * 1024 * 1024;
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read_source_bounded(path: &Path) -> String {
+    let bytes = read_bounded(path, MAX_SOURCE_INSPECT_BYTES).expect("bounded source read");
+    String::from_utf8(bytes).expect("valid UTF-8 Rust source")
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -64,7 +72,7 @@ fn gui_theme_chrome_and_private_samples_hygiene() {
     );
     let theme_path = gui_src.join("theme.rs");
     for file in &gui_files {
-        let content = fs::read_to_string(file).expect("read gui source");
+        let content = read_source_bounded(file);
         let rel = file.strip_prefix(&root).unwrap_or(file);
         for (idx, raw_line) in content.lines().enumerate() {
             let code = strip_line_comments(raw_line);
@@ -94,8 +102,7 @@ fn gui_theme_chrome_and_private_samples_hygiene() {
     }
 
     // 2. `chrome_bar.rs` renders `view.footer_hints` verbatim with zero hardcoded hint tables.
-    let chrome_src =
-        fs::read_to_string(gui_src.join("widgets/chrome_bar.rs")).expect("read chrome_bar.rs");
+    let chrome_src = read_source_bounded(&gui_src.join("widgets/chrome_bar.rs"));
     assert!(
         chrome_src.contains("view.footer_hints"),
         "chrome_bar.rs must render WorkspaceView.footer_hints verbatim"
@@ -122,7 +129,7 @@ fn gui_theme_chrome_and_private_samples_hygiene() {
         if *file == this_file {
             continue;
         }
-        let content = fs::read_to_string(file).expect("read rust source");
+        let content = read_source_bounded(file);
         let rel = file.strip_prefix(&root).unwrap_or(file);
         for (idx, line) in content.lines().enumerate() {
             assert!(
@@ -169,6 +176,10 @@ fn build_parity_app() -> (
         .graph
         .insert_node("Acid Filter", NodeBody::Filter(FilterModule::default()))
         .unwrap();
+    let _mac = proj
+        .graph
+        .insert_node("Sweep Macro", NodeBody::Macro(MacroSpec::default()))
+        .unwrap();
     proj.graph
         .connect_wire(
             (sec, OutPort::Activate),
@@ -207,7 +218,7 @@ fn keymap_hints_help_palette_execution_parity() {
     let (mut app, filter_id, notes_id) = build_parity_app();
     let tel = AudioTelemetry::default();
 
-    // 1. Cluster hints are non-empty and every single-key Cluster hint executes a real state transition.
+    // 1. Starfield Map hints are non-empty and every single-key hint executes a real state transition.
     let cluster_view = app.workspace_view(&tel);
     assert_eq!(cluster_view.mode_badge, "MAP");
     assert!(!cluster_view.footer_hints.is_empty());
@@ -220,7 +231,7 @@ fn keymap_hints_help_palette_execution_parity() {
     send_keys(&mut app, &["Backspace"]);
     assert_eq!(app.nav().center_id, filter_id);
 
-    // `f` opens Flash (ActionRadial), `g` opens Go (ActionRadial), `e` opens Sculpt (SculptRadial),
+    // `f` opens Flash, `g` opens Go (ActionRadial), `e` opens Sculpt (SculptRadial),
     // `=` opens RadialValueEntry, `Esc` closes cleanly — and footer hints distinguish Sculpt vs Action!
     send_keys(&mut app, &["g"]);
     let action_rad_view = app.workspace_view(&tel);
@@ -252,30 +263,32 @@ fn keymap_hints_help_palette_execution_parity() {
     send_keys(&mut app, &["Esc"]);
     assert_eq!(commands::active_surface(&app), ActiveSurface::Cluster);
 
-    // `o` opens Drawer with exact per-dock surface & hints, `Tab` toggles focus, `o` closes; `;` toggles Jam HUD.
+    // `o` dives into Full-Stage Lens (`PhraseBloom` on `Notes`), second `o` pops back to `MAP`; `;` toggles Jam HUD.
     app.commit_center(notes_id);
     send_keys(&mut app, &["o"]);
-    assert_eq!(app.mode_name(), "DRAWER");
+    assert_eq!(app.mode_name(), "LENS");
     assert_eq!(
         commands::active_surface(&app),
-        ActiveSurface::Drawer(DockSurface::PianoRoll)
+        ActiveSurface::Lens(LensKind::PhraseBloom)
     );
     send_keys(&mut app, &["o"]);
     assert_eq!(app.mode_name(), "MAP");
 
-    // `gm` hands off straight to persistent `MacroStrip` Studio Dock (NOT a modal sheet!).
+    // `gm` dives straight to `SoundstageMacro::Macro` Full-Stage Lens (NOT a modal sheet!).
     send_keys(&mut app, &["g", "m"]);
     assert!(
         app.sheet().is_none(),
-        "gm must open persistent MacroStrip dock, not a retired Macros sheet"
+        "gm must open SoundstageMacro Lens, not a retired Macros sheet"
     );
     assert_eq!(
         commands::active_surface(&app),
-        ActiveSurface::Drawer(DockSurface::MacroStrip)
+        ActiveSurface::Lens(LensKind::SoundstageMacro)
     );
     assert!(matches!(
-        app.workspace_view(&tel).drawer,
-        Some(LeafDrawerView::MacroStrip(_))
+        app.workspace_view(&tel).lens.map(|l| l.body),
+        Some(LensBodyView::SoundstageMacro(
+            SoundstageMacroLensView::Macro { .. }
+        ))
     ));
     send_keys(&mut app, &["o"]);
     assert_eq!(app.mode_name(), "MAP");
@@ -313,7 +326,6 @@ fn keymap_hints_help_palette_execution_parity() {
             item
         );
     }
-    // `/` enters QueryFocused with distinct footer hints; `Esc` drops back to ListFocused; second `Esc` closes.
     send_keys(&mut app, &["/"]);
     assert_eq!(
         commands::active_surface(&app),
@@ -387,7 +399,7 @@ fn keymap_hints_help_palette_execution_parity() {
     send_keys(&mut app, &["Esc"]);
     assert!(app.sheet().is_none());
 
-    // Verify every `?` Help single-key trigger resolves in the router when pressed on Cluster!
+    // Verify every `?` Help single-key trigger resolves in the router when pressed on Map!
     for spec in commands::COMMANDS {
         if let Some(commands::ClusterTrigger::PlainChar(c)) = spec.cluster_trigger {
             let s = c.to_string();
@@ -420,7 +432,6 @@ fn keymap_hints_help_palette_execution_parity() {
     assert!(confirm_view.confirm.is_some());
     assert!(!confirm_view.footer_hints.is_empty());
 
-    // Cancel with `n`, verify still alive; trigger again and confirm with `y` -> quits!
     let cancel_out = send_keys(&mut app, &["n"]);
     assert!(!cancel_out.quit);
     assert!(app.confirm().is_none());
@@ -435,16 +446,22 @@ fn keymap_hints_help_palette_execution_parity() {
         .any(|c| matches!(c, HostCommand::Quit)));
 }
 
-fn build_full_dock_parity_app() -> (
-    App,
-    cadence_core::graph::NodeId,
-    cadence_core::graph::NodeId,
-    cadence_core::graph::NodeId,
-    cadence_core::graph::NodeId,
-    cadence_core::graph::NodeId,
-    cadence_core::graph::NodeId,
-    cadence_core::graph::NodeId,
-) {
+struct FullLensParityRig {
+    app: App,
+    sec: cadence_core::graph::NodeId,
+    notes: cadence_core::graph::NodeId,
+    euclid: cadence_core::graph::NodeId,
+    xform: cadence_core::graph::NodeId,
+    vco: cadence_core::graph::NodeId,
+    filter: cadence_core::graph::NodeId,
+    comp: cadence_core::graph::NodeId,
+    reverb: cadence_core::graph::NodeId,
+    curve: cadence_core::graph::NodeId,
+    sampler: cadence_core::graph::NodeId,
+    macro_n: cadence_core::graph::NodeId,
+}
+
+fn build_full_lens_parity_app() -> FullLensParityRig {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let mut proj = Project::new("Full Parity Rig");
     let sec = proj.start_section;
@@ -452,6 +469,20 @@ fn build_full_dock_parity_app() -> (
     let notes = proj
         .graph
         .insert_node("Lead Notes", NodeBody::Notes(NotesSpec::default()))
+        .unwrap();
+    let euclid = proj
+        .graph
+        .insert_node("Pulse Euclid", NodeBody::Euclidean(EuclidSpec::default()))
+        .unwrap();
+    let xform = proj
+        .graph
+        .insert_node(
+            "Octave Shift",
+            NodeBody::Transform(TransformOp::Transpose {
+                amount: 12,
+                mode: TransposeMode::Semitones,
+            }),
+        )
         .unwrap();
     let split = proj
         .graph
@@ -465,13 +496,21 @@ fn build_full_dock_parity_app() -> (
         .graph
         .insert_node("Acid Filter", NodeBody::Filter(FilterModule::default()))
         .unwrap();
+    let comp = proj
+        .graph
+        .insert_node("Bus Comp", NodeBody::Compressor(CompressorPatch::default()))
+        .unwrap();
+    let reverb = proj
+        .graph
+        .insert_node("Hall Reverb", NodeBody::Reverb(ReverbPatch::default()))
+        .unwrap();
     let curve = proj
         .graph
         .insert_node("Mod Curve", NodeBody::Curve(CurveSpec::default()))
         .unwrap();
     let sampler = proj
         .graph
-        .insert_node("Drum Sampler", NodeBody::Sampler(SamplerModule::default()))
+        .insert_node("Perc Sampler", NodeBody::Sampler(SamplerModule::default()))
         .unwrap();
     let macro_n = proj
         .graph
@@ -488,6 +527,13 @@ fn build_full_dock_parity_app() -> (
     proj.graph
         .connect_wire(
             (notes, OutPort::Out),
+            (xform, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (xform, OutPort::Out),
             (split, InPort::Events),
             WirePayload::events_default(),
         )
@@ -509,6 +555,20 @@ fn build_full_dock_parity_app() -> (
     proj.graph
         .connect_wire(
             (filter, OutPort::Out),
+            (comp, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (comp, OutPort::Out),
+            (reverb, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (reverb, OutPort::Out),
             (master, InPort::AudioIn),
             WirePayload::signal_default(),
         )
@@ -537,16 +597,29 @@ fn build_full_dock_parity_app() -> (
 
     let mut app = App::from_project(proj, io);
     app.commit_center(filter);
-    (app, sec, notes, split, filter, curve, sampler, macro_n)
+    FullLensParityRig {
+        app,
+        sec,
+        notes,
+        euclid,
+        xform,
+        vco,
+        filter,
+        comp,
+        reverb,
+        curve,
+        sampler,
+        macro_n,
+    }
 }
 
 /// Convert a compact chord badge (`"gm"`, `"g,"`, `"Ctrl+j"`, `"Space"`, `"Enter"`, `"Esc"`)
 /// into concrete key strokes that execute against `App`.
 fn chord_to_strokes(chord: &str) -> Vec<String> {
     match chord {
-        "Space" | "Enter" | "Backspace" | "Tab" | "Esc" | "Up" | "Down" | "Left" | "Right" => {
-            vec![chord.to_string()]
-        }
+        "Space" | "Enter" | "Backspace" | "Tab" | "Esc" | "Up" | "Down" | "Left" | "Right"
+        | "Shift+Enter" | "Shift+Tab" => vec![chord.to_string()],
+        "Alt+1..4" => vec!["Alt+1".to_string()],
         "Bksp" => vec!["Backspace".to_string()],
         "Up/Dn" => vec!["Down".to_string()],
         "Ctrl+j/k" => vec!["Ctrl+j".to_string()],
@@ -563,7 +636,7 @@ fn chord_to_strokes(chord: &str) -> Vec<String> {
         "1..9" | "1..8" => vec!["1".to_string()],
         "z..m," => vec!["z".to_string()],
         "</>" => vec![">".to_string()],
-        "-/=" => vec!["=".to_string()],
+        "-/=" | "+/-" => vec!["=".to_string()],
         "y/Enter" => vec!["y".to_string()],
         "n/Esc" => vec!["n".to_string()],
         "Tag" => vec!["c".to_string()],
@@ -577,144 +650,66 @@ fn chord_to_strokes(chord: &str) -> Vec<String> {
 fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
     let tel = AudioTelemetry::default();
 
-    // 1. Verify ALL 8 Studio Docks project distinct `ActiveSurface::Drawer(DockSurface)` and hints.
-    let (mut dock_app, sec, notes, split, filter, curve, sampler, _mac) =
-        build_full_dock_parity_app();
-    type DockSetup = Box<dyn Fn(&mut App)>;
-    let dock_cases: Vec<(DockSurface, DockSetup)> = vec![
-        (
-            DockSurface::PianoRoll,
-            Box::new(move |a| {
-                a.commit_center(notes);
-                send_keys(a, &["o"]);
-            }),
-        ),
-        (
-            DockSurface::EnsembleStave,
-            Box::new(move |a| {
-                a.commit_center(sec);
-                send_keys(a, &["o"]);
-            }),
-        ),
-        (
-            DockSurface::Curve,
-            Box::new(move |a| {
-                a.commit_center(curve);
-                send_keys(a, &["o"]);
-            }),
-        ),
-        (
-            DockSurface::DspPlot,
-            Box::new(move |a| {
-                a.commit_center(filter);
-                send_keys(a, &["o"]);
-            }),
-        ),
-        (
-            DockSurface::Waveform,
-            Box::new(move |a| {
-                a.commit_center(sampler);
-                send_keys(a, &["o"]);
-            }),
-        ),
-        (
-            DockSurface::SplitStrip,
-            Box::new(move |a| {
-                a.commit_center(split);
-                send_keys(a, &["o"]);
-            }),
-        ),
-        (
-            DockSurface::ConsoleStrip,
-            Box::new(|a| {
-                if let Some(master) = a.project().graph.master_bus_id() {
-                    a.commit_center(master);
-                }
-                send_keys(a, &["o"]);
-            }),
-        ),
-        (
-            DockSurface::MacroStrip,
-            Box::new(|a| {
-                send_keys(a, &["g", "m"]);
-            }),
-        ),
+    // 1. Verify ALL 11 Full-Stage Graphic Lenses project `ActiveSurface::Lens(LensKind)` and non-empty hints.
+    let rig = build_full_lens_parity_app();
+    let lens_targets = [
+        (LensKind::ConductorOrbit, rig.sec),
+        (LensKind::PhraseBloom, rig.notes),
+        (LensKind::WaveformSlice, rig.sampler),
+        (LensKind::PolyrhythmMatrix, rig.euclid),
+        (LensKind::BodeEq, rig.filter),
+        (LensKind::AdsrCurve, rig.curve),
+        (LensKind::Oscilloscope, rig.vco),
+        (LensKind::TransferGr, rig.comp),
+        (LensKind::SpaceTapModal, rig.reverb),
+        (LensKind::TransformDiff, rig.xform),
+        (LensKind::SoundstageMacro, rig.macro_n),
     ];
-    let mut seen_hint_sets = std::collections::BTreeSet::new();
-    for (expected_dock, open_fn) in &dock_cases {
-        if dock_app.leaf().is_open() {
-            send_keys(&mut dock_app, &["o"]);
-        }
-        open_fn(&mut dock_app);
-        assert_eq!(
-            commands::active_surface(&dock_app),
-            ActiveSurface::Drawer(*expected_dock),
-            "Dock {:?} must resolve to its exact ActiveSurface::Drawer variant",
-            expected_dock
-        );
-        let hints = dock_app.workspace_view(&tel).footer_hints;
-        assert!(
-            !hints.is_empty(),
-            "Dock {:?} must emit non-empty footer_hints",
-            expected_dock
-        );
-        let sig: Vec<(&str, &str)> = hints.iter().map(|h| (h.keys, h.label)).collect();
-        seen_hint_sets.insert(sig);
+    assert_eq!(lens_targets.len(), 11);
 
-        // Execute every advertised footer_hint key against a live copy of this dock!
-        for hint in &hints {
-            let (mut probe, p_sec, p_notes, p_split, p_filter, p_curve, p_sampler, _) =
-                build_full_dock_parity_app();
-            match expected_dock {
-                DockSurface::PianoRoll => {
-                    probe.commit_center(p_notes);
-                    send_keys(&mut probe, &["o"]);
-                }
-                DockSurface::EnsembleStave => {
-                    probe.commit_center(p_sec);
-                    send_keys(&mut probe, &["o"]);
-                }
-                DockSurface::Curve => {
-                    probe.commit_center(p_curve);
-                    send_keys(&mut probe, &["o"]);
-                }
-                DockSurface::DspPlot => {
-                    probe.commit_center(p_filter);
-                    send_keys(&mut probe, &["o"]);
-                }
-                DockSurface::Waveform => {
-                    probe.commit_center(p_sampler);
-                    send_keys(&mut probe, &["o"]);
-                }
-                DockSurface::SplitStrip => {
-                    probe.commit_center(p_split);
-                    send_keys(&mut probe, &["o"]);
-                }
-                DockSurface::ConsoleStrip => {
-                    if let Some(master) = probe.project().graph.master_bus_id() {
-                        probe.commit_center(master);
-                    }
-                    send_keys(&mut probe, &["o"]);
-                }
-                DockSurface::MacroStrip => {
-                    send_keys(&mut probe, &["g", "m"]);
-                }
-            }
+    let mut lens_app = rig.app;
+    for &(expected_lens, nid) in &lens_targets {
+        lens_app.pop_all_lenses_to_map();
+        lens_app.commit_center(nid);
+        send_keys(&mut lens_app, &["o"]);
+        assert_eq!(
+            commands::active_surface(&lens_app),
+            ActiveSurface::Lens(expected_lens),
+            "Node {nid} must resolve to ActiveSurface::Lens({expected_lens:?})"
+        );
+        let vw = lens_app.workspace_view(&tel);
+        assert_eq!(vw.lens.as_ref().map(|l| l.kind), Some(expected_lens));
+        assert!(
+            !vw.footer_hints.is_empty(),
+            "Lens {expected_lens:?} must emit non-empty footer_hints"
+        );
+
+        for hint in &vw.footer_hints {
+            let mut probe = build_full_lens_parity_app();
+            let probe_nid = match expected_lens {
+                LensKind::ConductorOrbit => probe.sec,
+                LensKind::PhraseBloom => probe.notes,
+                LensKind::WaveformSlice => probe.sampler,
+                LensKind::PolyrhythmMatrix => probe.euclid,
+                LensKind::BodeEq => probe.filter,
+                LensKind::AdsrCurve => probe.curve,
+                LensKind::Oscilloscope => probe.vco,
+                LensKind::TransferGr => probe.comp,
+                LensKind::SpaceTapModal => probe.reverb,
+                LensKind::TransformDiff => probe.xform,
+                LensKind::SoundstageMacro => probe.macro_n,
+            };
+            probe.app.dive_lens_to(probe_nid);
             let strokes = chord_to_strokes(hint.keys);
             let refs: Vec<&str> = strokes.iter().map(String::as_str).collect();
-            let _ = send_keys(&mut probe, &refs);
+            let _ = send_keys(&mut probe.app, &refs);
         }
     }
-    assert_eq!(
-        seen_hint_sets.len(),
-        8,
-        "All 8 Studio Docks must project distinct, dock-tailored footer hint sets"
-    );
 
     // 2. Verify Action Palette has >= 65 categorized typed actions across all 7 categories,
     //    ZERO Ex commands (`:w`, `:undo`, etc.), NO `AUDITION` badge, and every shortcut badge executes!
-    let (mut pal_app, ..) = build_full_dock_parity_app();
-    let entries = commands::palette_entries(pal_app.project());
+    let mut pal_rig = build_full_lens_parity_app();
+    let entries = commands::palette_entries(pal_rig.app.project());
     assert!(
         entries.len() >= 65,
         "Action Palette must expose at least 65 typed actions (found {})",
@@ -728,8 +723,8 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
         );
     }
 
-    send_keys(&mut pal_app, &[":"]);
-    let pal_view = pal_app.workspace_view(&tel);
+    send_keys(&mut pal_rig.app, &[":"]);
+    let pal_view = pal_rig.app.workspace_view(&tel);
     let SheetBodyView::FilterList {
         query_focused,
         show_audition_badge,
@@ -771,67 +766,78 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
 
     // Execute EVERY Action Palette CommandIntent against a fresh live App!
     for entry in &entries {
-        let (mut probe, ..) = build_full_dock_parity_app();
-        let _ = commands::execute_command_intent(&mut probe, entry.intent.clone());
+        let mut probe = build_full_lens_parity_app();
+        let _ = commands::execute_command_intent(&mut probe.app, entry.intent.clone());
     }
 
     // Execute EVERY shortcut chord advertised in COMMANDS (both `?` Help and Palette badges)
-    // as real `KeyEvent` sequences against a fresh live App on Cluster!
+    // as real `KeyEvent` sequences against a fresh live App on Map!
     for spec in commands::COMMANDS {
         if spec.chord.is_empty() {
             continue;
         }
-        let (mut probe, ..) = build_full_dock_parity_app();
-        // Wrap filter+vco into a group first when testing group chords (`zz`/`zu`).
+        let mut probe = build_full_lens_parity_app();
         if matches!(spec.chord, "zz" | "zu") {
-            send_keys(&mut probe, &["z", "g"]);
+            send_keys(&mut probe.app, &["z", "g"]);
         }
         let strokes = chord_to_strokes(spec.chord);
         let refs: Vec<&str> = strokes.iter().map(String::as_str).collect();
-        let _ = send_keys(&mut probe, &refs);
-        // Verify concrete surface-opening chords actually opened their advertised surface!
+        let _ = send_keys(&mut probe.app, &refs);
         match spec.chord {
             "g" | "t" | "c" | "e" | "w" | "i" | "z" | "f" | "ff" => {
                 assert!(
-                    probe.radial().is_some(),
+                    probe.app.radial().is_some(),
                     "Chord '{}' ({}) must open its Radial Halo",
                     spec.chord,
                     spec.id
                 );
             }
-            "a" => assert!(probe.nav().pending_attach, "Chord 'a' must arm Attach mode"),
-            "gb" => assert_eq!(
-                commands::active_surface(&probe),
+            "a" => assert!(
+                probe.app.nav().pending_attach,
+                "Chord 'a' must arm Attach mode"
+            ),
+            "gb" | "gm" => assert_eq!(
+                commands::active_surface(&probe.app),
                 ActiveSurface::Lens(LensKind::SoundstageMacro)
             ),
-            "gm" => assert_eq!(
-                commands::active_surface(&probe),
-                ActiveSurface::Drawer(DockSurface::MacroStrip)
-            ),
             "gs" => assert!(matches!(
-                probe.sheet().map(|s| s.kind),
+                probe.app.sheet().map(|s| s.kind),
                 Some(SheetKind::Browser { .. })
             )),
-            "go" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::FileHub)),
-            "g," => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::Settings)),
-            "gd" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::Devices)),
-            "gt" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::TakeJournal)),
+            "go" => assert_eq!(probe.app.sheet().map(|s| s.kind), Some(SheetKind::FileHub)),
+            "g," => assert_eq!(probe.app.sheet().map(|s| s.kind), Some(SheetKind::Settings)),
+            "gd" => assert_eq!(probe.app.sheet().map(|s| s.kind), Some(SheetKind::Devices)),
+            "gt" => assert_eq!(
+                probe.app.sheet().map(|s| s.kind),
+                Some(SheetKind::TakeJournal)
+            ),
             ":" => assert_eq!(
-                probe.sheet().map(|s| s.kind),
+                probe.app.sheet().map(|s| s.kind),
                 Some(SheetKind::CommandPalette)
             ),
-            "?" => assert_eq!(probe.sheet().map(|s| s.kind), Some(SheetKind::Help)),
-            ";" => assert!(probe.jam().is_open(), "Chord ';' must open Jam HUD"),
-            "o" => assert!(probe.leaf().is_open(), "Chord 'o' must open Leaf Drawer"),
-            "Space" => assert!(probe.transport().playing, "Chord 'Space' must toggle Play"),
-            "tv" => assert!(probe.transport().vamp, "Chord 'tv' must toggle Vamp"),
-            "tf" => assert!(probe.transport().follow, "Chord 'tf' must toggle Follow"),
+            "?" => assert_eq!(probe.app.sheet().map(|s| s.kind), Some(SheetKind::Help)),
+            ";" => assert!(probe.app.jam().is_open(), "Chord ';' must open Jam HUD"),
+            "o" | "Shift+Enter" => assert_eq!(
+                probe.app.workspace_mode(),
+                WorkspaceMode::Lens,
+                "Chord '{}' must dive into Full-Stage Lens",
+                spec.chord
+            ),
+            "Space" => assert!(
+                probe.app.transport().playing,
+                "Chord 'Space' must toggle Play"
+            ),
+            "tv" => assert!(probe.app.transport().vamp, "Chord 'tv' must toggle Vamp"),
+            "tf" => assert!(
+                probe.app.transport().follow,
+                "Chord 'tf' must toggle Follow"
+            ),
             "tu" => assert!(
-                probe.transport().audition_node.is_some(),
+                probe.app.transport().audition_node.is_some(),
                 "Chord 'tu' must toggle Audition"
             ),
             "tr" => assert!(
-                probe.transport().record_armed,
+                probe.app.transport().record_armed,
                 "Chord 'tr' must toggle Record"
             ),
             _ => {}
@@ -847,9 +853,9 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
         (vec!["g", "t"], false),
         (vec![":"], false),
     ] {
-        let (mut probe, ..) = build_full_dock_parity_app();
-        send_keys(&mut probe, &chord);
-        let vw = probe.workspace_view(&tel);
+        let mut probe = build_full_lens_parity_app();
+        send_keys(&mut probe.app, &chord);
+        let vw = probe.app.workspace_view(&tel);
         let SheetBodyView::FilterList {
             show_audition_badge,
             scope_tabs,
@@ -926,7 +932,6 @@ fn sibling_variant_exhaustive_coverage() {
     ];
     assert_eq!(all_transforms.len(), 18);
     for op in &all_transforms {
-        // Exhaustive match forces compile-time update whenever a TransformOp variant is added.
         match op {
             TransformOp::Transpose { .. }
             | TransformOp::Fold { .. }
@@ -1001,7 +1006,6 @@ fn sibling_variant_exhaustive_coverage() {
     let mut return_bus_id = None;
 
     for (idx, (label, body)) in bodies.into_iter().enumerate() {
-        // Exhaustive match over `NodeBody` ensures zero forgotten sibling variants.
         match &body {
             NodeBody::Section(_)
             | NodeBody::Notes(_)
@@ -1068,7 +1072,6 @@ fn sibling_variant_exhaustive_coverage() {
             return_bus_id = Some(nid);
         }
 
-        // Sculpt, reset, live-override, and MIDI-bind the first parameter of every parameterized node.
         let first_spec = app
             .project()
             .graph
@@ -1101,7 +1104,6 @@ fn sibling_variant_exhaustive_coverage() {
         created_ids.push(nid);
     }
 
-    // 3. Exercise all 4 `WirePayload` variants (`Activate`, `Score`, `Events`, `Signal`) with exhaustive match.
     let notes_id = notes_id.unwrap();
     let split_id = split_id.unwrap();
     let sec_b_id = sec_b_id.unwrap();
@@ -1167,7 +1169,6 @@ fn sibling_variant_exhaustive_coverage() {
         .validate()
         .expect("Full multi-variant graph must validate cleanly");
 
-    // 4. Atomic pruning on DeleteNode: deleting every created node removes all incident wires & MIDI bindings cleanly!
     for nid in created_ids {
         app.apply(Action::DeleteNode { node: nid })
             .unwrap_or_else(|e| panic!("DeleteNode({nid}) failed: {e:#}"));

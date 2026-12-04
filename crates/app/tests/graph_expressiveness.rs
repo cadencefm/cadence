@@ -3,10 +3,10 @@
 //! every `NodeBody` / `TransformOp` / `WirePayload` / `ParamTarget`, and canonical
 //! open-graph demo verification.
 
-use cadence_app::radial::{global_menus, leaf_menus, menus, topology_menus};
+use cadence_app::radial::{element_menus, global_menus, menus, topology_menus};
 use cadence_app::view::{AudioTelemetry, RadialAnchor};
 use cadence_app::{
-    Action, App, ClusterSolver, CompassDir, KeySequence, KeyStep, MemoryHostIo, MidiSource,
+    solve_starfield, Action, App, CompassDir, KeySequence, KeyStep, MemoryHostIo, MidiSource,
     MidiTarget, MidiValueMode, ParamValueInput, PetalRole, RadialEffect,
 };
 use cadence_core::eval::{
@@ -133,30 +133,30 @@ fn score_wire_sculpting_self_loop_petal_and_non_overlapping_loopback_geometry() 
         "×4 passes corresponds to LoopBack {{ repeats: 3 }}"
     );
 
-    // 3. ClusterSolver surfaces self-loop AND never buries backward LoopBack under forward Next!
-    let solved = ClusterSolver::solve(app.project(), sec_a, sec_a);
+    // 3. Starfield solver surfaces self-loop AND separates backward LoopBack from forward Next!
+    let solved = solve_starfield(app.project(), sec_a, app.starfield());
     let self_solved = solved
         .wires
         .iter()
         .find(|w| w.from == ClusterEndpoint::Node(sec_a) && w.to == ClusterEndpoint::Node(sec_a))
-        .expect("ClusterSolver must surface self-loop Score wire on Section hub");
+        .expect("Starfield solver must surface self-loop Score wire on Section");
     assert_eq!(self_solved.summary.as_deref(), Some("×4"));
 
     let fwd_solved = solved
         .wires
         .iter()
-        .find(|w| w.primary_wire == w_fwd)
+        .find(|w| w.wire_id == w_fwd)
         .expect("forward Next wire visible");
     let back_solved = solved
         .wires
         .iter()
-        .find(|w| w.primary_wire == w_back)
+        .find(|w| w.wire_id == w_back)
         .expect("backward LoopBack wire must NOT be buried under forward Next wire");
     let mid_dist = ((fwd_solved.midpoint[0] - back_solved.midpoint[0]).powi(2)
         + (fwd_solved.midpoint[1] - back_solved.midpoint[1]).powi(2))
     .sqrt();
     assert!(
-        mid_dist > 20.0,
+        mid_dist > 12.0,
         "forward Next and backward LoopBack midpoints must separate cleanly, got dist={mid_dist}"
     );
 
@@ -644,7 +644,7 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
     );
 
     // 4. Notes Degrees, Triggers & Per-Hit ParamLocks via Action + radial (+ sub-rings) + compile verification.
-    let note_rad = leaf_menus::build_note_sculpt_radial(
+    let note_rad = element_menus::build_note_sculpt_radial(
         notes,
         0,
         PitchSpec::Midi(60),

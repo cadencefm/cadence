@@ -1,23 +1,28 @@
-//! Parameter, Macro binding, and Leaf content (`Notes`, `Curve`, `Section` Δ, `Sampler` DSP)
-//! action handlers.
+//! Parameter, Macro binding, Groove fork/freeze, and node content
+//! (`Notes`, `Curve`, `Section` Δ, `Sampler` DSP) action handlers.
 
 use super::live_ops::apply_live_and_transport;
 use crate::action::{Action, AppOutcome, ParamValueInput, SampleBufferOp};
 use crate::document::CoalesceKey;
+use crate::lens::LensKind;
+use crate::param_ops::{
+    read_param_norm, resolve_param_spec, write_param_if_changed, MAX_SECTION_LOOP_REPEATS,
+};
 use crate::App;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::dsp::slice::{
     compute_waveform_peaks_window, detect_grid_slices, detect_transient_slices,
     fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers, trim_sample_buffers,
 };
+use cadence_core::eval::bake_events_node_to_notes_spec;
 use cadence_core::graph::{
-    CombineMode, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamSpec, ParamTarget, Project,
-    ScoreEdge, ScoreTransition, SectionDelta, WireCurve, WireId, WirePayload,
+    accepts_in_port, CombineMode, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamTarget,
+    Project, ScoreEdge, ScoreTransition, SectionDelta, WireCurve, WireId, WirePayload,
 };
 use cadence_core::sampler::{normalize_slices, SampleData, SampleSlice, PEAK_BINS};
 use std::sync::Arc;
 
-pub fn apply_leaf_or_live(app: &mut App, action: Action) -> Result<AppOutcome> {
+pub fn apply_content_or_live(app: &mut App, action: Action) -> Result<AppOutcome> {
     match action {
         Action::SetParam { .. }
         | Action::ResetParam { .. }
@@ -39,69 +44,11 @@ pub fn apply_leaf_or_live(app: &mut App, action: Action) -> Result<AppOutcome> {
         | Action::LoadSample { .. }
         | Action::SetSamplerRegion { .. }
         | Action::SetSamplerSlices { .. }
-        | Action::ProcessSample { .. } => apply_param_and_leaf(app, action),
+        | Action::ProcessSample { .. }
+        | Action::ForkFilterGroove { .. }
+        | Action::FreezeNode { .. } => apply_param_and_content(app, action),
         other => apply_live_and_transport(app, other),
     }
-}
-
-pub fn resolve_param_spec(project: &Project, target: ParamTarget) -> Result<&'static ParamSpec> {
-    match target {
-        ParamTarget::Node { node, param } => project
-            .graph
-            .node(node)
-            .and_then(|n| n.body.param_spec(param))
-            .with_context(|| format!("Node {node} does not expose parameter {param}")),
-        ParamTarget::Wire { wire, param } => project
-            .graph
-            .wire(wire)
-            .and_then(|w| w.param_spec(param))
-            .with_context(|| format!("Wire {wire} does not expose parameter {param}")),
-    }
-}
-
-pub(crate) fn read_target_norm_in_project(p: &Project, target: ParamTarget) -> Option<f32> {
-    match target {
-        ParamTarget::Node { node, param } => {
-            let n = p.graph.node(node)?;
-            if let NodeBody::Section(sec) = &n.body {
-                if let Ok(resolved) = p.resolve_section(node) {
-                    return sec.read_resolved_param_norm(param, &resolved);
-                }
-            }
-            n.body.read_param_norm(param)
-        }
-        ParamTarget::Wire { wire, param } => p.graph.wire(wire)?.read_param_norm(param),
-    }
-}
-
-pub(crate) fn write_target_in_project(
-    p: &mut Project,
-    target: ParamTarget,
-    norm: f32,
-) -> Result<()> {
-    let clamped = norm.clamp(0.0, 1.0);
-    let ok = match target {
-        ParamTarget::Node { node, param } => p
-            .graph
-            .node_mut(node)
-            .is_some_and(|n| n.body.write_param_norm(param, clamped)),
-        ParamTarget::Wire { wire, param } => p
-            .graph
-            .wire_mut(wire)
-            .is_some_and(|w| w.write_param_norm(param, clamped)),
-    };
-    ensure!(ok, "Failed to write parameter target {target:?}");
-    Ok(())
-}
-
-fn write_target_if_changed(p: &mut Project, target: ParamTarget, norm: f32) -> Result<bool> {
-    let before = read_target_norm_in_project(p, target);
-    write_target_in_project(p, target, norm)?;
-    let after = read_target_norm_in_project(p, target);
-    Ok(match (before, after) {
-        (Some(a), Some(b)) => a.to_bits() != b.to_bits(),
-        _ => true,
-    })
 }
 
 fn target_in_port(p: &Project, target: ParamTarget) -> Result<(NodeId, InPort)> {
@@ -114,7 +61,7 @@ fn target_in_port(p: &Project, target: ParamTarget) -> Result<(NodeId, InPort)> 
     }
 }
 
-fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
+fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> {
     let mut out = AppOutcome::default();
     match action {
         Action::SetParam { target, value } => {
@@ -135,11 +82,11 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
             let changed = app.doc.commit_param_fast(
                 "Set Parameter",
                 Some(CoalesceKey::Param(target)),
-                |p| write_target_if_changed(p, target, norm),
+                |p| write_param_if_changed(p, target, norm),
             )?;
             if changed {
-                let effective = read_target_norm_in_project(app.doc.project(), target)
-                    .unwrap_or(norm.clamp(0.0, 1.0));
+                let effective =
+                    read_param_norm(app.doc.project(), target).unwrap_or(norm.clamp(0.0, 1.0));
                 out.mutated_param = Some((target, effective, spec.policy));
             }
         }
@@ -149,7 +96,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 target,
                 ParamTarget::Node { node, param }
                     if matches!(app.doc.project().graph.node(node).map(|n| &n.body), Some(NodeBody::Section(_)))
-                        && matches!(param.0, 1 | 2)
+                        && matches!(param.0, 1..=3)
             );
             let changed = if is_section_opt {
                 let ParamTarget::Node { node, param } = target else {
@@ -166,12 +113,12 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                     })?
             } else {
                 app.doc.commit_param_fast("Reset Parameter", None, |p| {
-                    write_target_if_changed(p, target, spec.default_norm)
+                    write_param_if_changed(p, target, spec.default_norm)
                 })?
             };
             if changed {
-                let effective = read_target_norm_in_project(app.doc.project(), target)
-                    .unwrap_or(spec.default_norm);
+                let effective =
+                    read_param_norm(app.doc.project(), target).unwrap_or(spec.default_norm);
                 out.mutated_param = Some((target, effective, spec.policy));
             }
         }
@@ -250,6 +197,165 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
             })?;
             out.created_node = Some(mod_id);
             out.created_wire = Some(wid);
+        }
+        Action::ForkFilterGroove { filter_node } => {
+            let slot = match app.doc.project().graph.node(filter_node).map(|n| &n.body) {
+                Some(NodeBody::Filter(flt)) => flt.env_pattern,
+                _ => bail!("Node {filter_node} is not a Filter"),
+            };
+            let preset = app.filter_grooves.preset(slot);
+            let notes_spec = preset.to_notes_spec();
+            let node_title = format!("{} Groove", preset.name);
+            let active_sec = app.nav.active_section;
+            let (notes_id, trig_wire) = app.doc.commit("Fork Filter Groove", None, |p, _| {
+                let nid = p
+                    .graph
+                    .insert_node(node_title.clone(), NodeBody::Notes(notes_spec))?;
+                if p.graph
+                    .node(active_sec)
+                    .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
+                {
+                    p.graph.connect_wire(
+                        (active_sec, OutPort::Activate),
+                        (nid, InPort::ScoreActivate),
+                        WirePayload::Activate,
+                    )?;
+                }
+                let wid = p.graph.connect_wire(
+                    (nid, OutPort::Out),
+                    (filter_node, InPort::TrigIn),
+                    WirePayload::signal_default(),
+                )?;
+                if let Some(NodeBody::Filter(flt)) =
+                    p.graph.node_mut(filter_node).map(|n| &mut n.body)
+                {
+                    flt.env_pattern = 0;
+                    if flt.env_amount.abs() <= 1e-4 {
+                        flt.env_amount = 1.5;
+                    }
+                }
+                Ok((nid, wid))
+            })?;
+            out.created_node = Some(notes_id);
+            out.created_wire = Some(trig_wire);
+            app.status = Some(format!("Forked groove into '{node_title}'"));
+        }
+        Action::FreezeNode { node } => {
+            let active_sec = app.nav.active_section;
+            let baked = bake_events_node_to_notes_spec(app.doc.project(), Some(active_sec), node)?;
+            let node_name = app
+                .doc
+                .project()
+                .graph
+                .node(node)
+                .map_or_else(|| format!("Node {node}"), |n| n.name.clone());
+            app.doc.commit("Freeze Events to Notes", None, |p, _| {
+                let target_body = NodeBody::Notes(baked);
+                let invalid_incoming: Vec<WireId> = p
+                    .graph
+                    .wires()
+                    .iter()
+                    .filter_map(|(&wid, w)| {
+                        if w.to.0 != node {
+                            return None;
+                        }
+                        match w.to.1 {
+                            InPort::Param(pid) => target_body
+                                .param_spec(pid)
+                                .filter(|s| s.is_modulatable())
+                                .is_none()
+                                .then_some(wid),
+                            port => (!accepts_in_port(&target_body, port)).then_some(wid),
+                        }
+                    })
+                    .collect();
+                for wid in invalid_incoming {
+                    p.graph.disconnect_wire(wid);
+                }
+
+                let has_activate = p
+                    .graph
+                    .wires()
+                    .values()
+                    .any(|w| !w.muted && w.to == (node, InPort::ScoreActivate));
+                if let Some(n) = p.graph.node_mut(node) {
+                    n.body = target_body;
+                } else {
+                    bail!("Node {node} does not exist");
+                }
+
+                // Prune any stale Group macro pins or Section pins referencing removed params on `node`.
+                let group_ids: Vec<_> = p.graph.groups().keys().copied().collect();
+                for gid in group_ids {
+                    let valid_pins: Vec<_> = p
+                        .graph
+                        .group(gid)
+                        .map(|g| {
+                            g.macro_pins
+                                .iter()
+                                .filter(|&&(_, _, mnid, pid)| {
+                                    mnid != node
+                                        || p.graph.is_valid_param_target(
+                                            ParamTarget::node(mnid, pid),
+                                            false,
+                                        )
+                                })
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(g) = p.graph.group_mut(gid) {
+                        g.macro_pins = valid_pins;
+                    }
+                }
+                let sec_ids: Vec<_> = p
+                    .graph
+                    .nodes()
+                    .iter()
+                    .filter_map(|(&sid, sn)| matches!(sn.body, NodeBody::Section(_)).then_some(sid))
+                    .collect();
+                for sid in sec_ids {
+                    let valid_deltas: Option<Vec<_>> = match p.graph.node(sid).map(|sn| &sn.body) {
+                        Some(NodeBody::Section(sec)) => Some(
+                            sec.deltas
+                                .iter()
+                                .copied()
+                                .filter(|d| match *d {
+                                    SectionDelta::Pin { target, .. } => {
+                                        p.graph.is_valid_param_target(target, true)
+                                    }
+                                    _ => true,
+                                })
+                                .collect(),
+                        ),
+                        _ => None,
+                    };
+                    if let (Some(deltas), Some(NodeBody::Section(sec))) =
+                        (valid_deltas, p.graph.node_mut(sid).map(|sn| &mut sn.body))
+                    {
+                        sec.deltas = deltas;
+                    }
+                }
+
+                if !has_activate
+                    && p.graph
+                        .node(active_sec)
+                        .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
+                {
+                    p.graph.connect_wire(
+                        (active_sec, OutPort::Activate),
+                        (node, InPort::ScoreActivate),
+                        WirePayload::Activate,
+                    )?;
+                }
+                Ok(())
+            })?;
+            for frame in &mut app.starfield.lens_stack {
+                if frame.node_id == node {
+                    frame.lens_kind = LensKind::PhraseBloom;
+                }
+            }
+            app.status = Some(format!("Froze '{node_name}' to editable Notes"));
         }
         Action::SetNote { node, note } => {
             let coalesce = CoalesceKey::Note {
@@ -485,7 +591,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                     }
                     Ok(None)
                 } else {
-                    let repeats = passes.saturating_sub(1).clamp(1, 64);
+                    let repeats = passes.saturating_sub(1).clamp(1, MAX_SECTION_LOOP_REPEATS);
                     if let Some(&first_wid) = existing.first() {
                         if let Some(w) = p.graph.wire_mut(first_wid) {
                             let pickup = match w.payload {
@@ -523,6 +629,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 else {
                     bail!("Node {section} is not a Section");
                 };
+                let is_child_section = sec.base_section.is_some();
                 match delta {
                     SectionDelta::Pin { target, norm } => {
                         sec.deltas.retain(
@@ -547,7 +654,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                         sec.deltas.retain(|d| {
                             !matches!(*d, SectionDelta::PhaseOffset { node: n, .. } if n == node)
                         });
-                        if !remove && steps != 0 {
+                        if !remove && (is_child_section || steps != 0) {
                             sec.deltas.push(SectionDelta::PhaseOffset { node, steps });
                         }
                     }
@@ -555,7 +662,7 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                         sec.deltas.retain(
                             |d| !matches!(*d, SectionDelta::Transpose { node: n, .. } if n == node),
                         );
-                        if !remove && semitones != 0 {
+                        if !remove && (is_child_section || semitones != 0) {
                             sec.deltas.push(SectionDelta::Transpose { node, semitones });
                         }
                     }

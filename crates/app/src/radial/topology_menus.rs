@@ -5,13 +5,13 @@ use super::{
     RadialSession, SculptTarget, SheetRequest, StarterRigKind, SubRingAttachTarget, SubRingKind,
     MAX_RADIAL_PETALS,
 };
-use crate::cluster::body_domain;
 use crate::keys::CompassDir;
+use crate::nav::body_domain;
 use cadence_core::graph::{
-    can_connect, out_port_signal, ArpMode, AudioInSpec, BusRole, BusSpec, CurveSpec, EuclidSpec,
-    InPort, MacroSpec, NodeBody, NodeId, NotesSpec, OutPort, ParamTarget, Project, SafeTag,
-    SafeTagAllocator, ScoreTransition, SectionSpec, SignalKind, SplitSpec, TransformOp,
-    TransposeMode, WireId, WirePayload,
+    can_connect, effective_cluster_node, out_port_signal, ArpMode, AudioInSpec, BusRole, BusSpec,
+    CurveSpec, EuclidSpec, InPort, MacroSpec, NodeBody, NodeId, NotesSpec, OutPort, ParamId,
+    ParamTarget, Project, SafeTag, SafeTagAllocator, ScoreTransition, SectionSpec, SignalKind,
+    SplitSpec, TransformOp, TransposeMode, WireId, WirePayload,
 };
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayPatch, EqPatch, LimiterPatch, ReverbPatch,
@@ -286,6 +286,45 @@ pub fn build_hub_wire_picker_radial(
     )
 }
 
+/// Select an existing modulatable [`ParamTarget`] in `project` suitable as an initial target
+/// for `TransformOp::Lock { target }`, preferring `preferred`, then downstream voice/FX parameters,
+/// and falling back to Master `BusSpec::PARAM_GAIN`.
+pub fn default_lock_target_for_project(
+    project: &Project,
+    preferred: Option<(NodeId, ParamId)>,
+) -> Option<ParamTarget> {
+    if let Some((nid, pid)) = preferred {
+        let cand = ParamTarget::node(nid, pid);
+        if project.graph.is_valid_param_target(cand, true) {
+            return Some(cand);
+        }
+    }
+    for (&nid, node) in project.graph.nodes() {
+        if matches!(node.body, NodeBody::Section(_) | NodeBody::Bus(_)) {
+            continue;
+        }
+        if let Some(spec) = node.body.param_specs().iter().find(|s| s.is_modulatable()) {
+            let cand = ParamTarget::node(nid, spec.id);
+            if project.graph.is_valid_param_target(cand, true) {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(master_id) = project.graph.master_bus_id() {
+        let cand = ParamTarget::node(master_id, BusSpec::PARAM_GAIN);
+        if project.graph.is_valid_param_target(cand, true) {
+            return Some(cand);
+        }
+    }
+    project.graph.nodes().iter().find_map(|(&nid, n)| {
+        n.body
+            .param_specs()
+            .iter()
+            .find(|s| s.is_modulatable())
+            .map(|s| ParamTarget::node(nid, s.id))
+    })
+}
+
 fn transform_pitch_items() -> Vec<(SafeTag, &'static str, NodeBody)> {
     vec![
         (
@@ -318,6 +357,11 @@ fn transform_pitch_items() -> Vec<(SafeTag, &'static str, NodeBody)> {
             SafeTag::U,
             "Follow",
             NodeBody::Transform(TransformOp::Follow { voice_lead: false }),
+        ),
+        (
+            SafeTag::I,
+            "SamplePitch",
+            NodeBody::Transform(TransformOp::SamplePitch { offset_degrees: 0 }),
         ),
         (
             SafeTag::Y,
@@ -378,8 +422,8 @@ fn transform_time_items() -> Vec<(SafeTag, &'static str, NodeBody)> {
     ]
 }
 
-fn transform_combine_items() -> Vec<(SafeTag, &'static str, NodeBody)> {
-    vec![
+fn transform_combine_items(project: &Project) -> Vec<(SafeTag, &'static str, NodeBody)> {
+    let mut items = vec![
         (SafeTag::M, "Mask", NodeBody::Transform(TransformOp::Mask)),
         (
             SafeTag::C,
@@ -387,8 +431,16 @@ fn transform_combine_items() -> Vec<(SafeTag, &'static str, NodeBody)> {
             NodeBody::Transform(TransformOp::Concat),
         ),
         (SafeTag::N, "Stack", NodeBody::Transform(TransformOp::Stack)),
-        (SafeTag::Z, "Split", NodeBody::Split(SplitSpec::default())),
-    ]
+    ];
+    if let Some(target) = default_lock_target_for_project(project, None) {
+        items.push((
+            SafeTag::V,
+            "Lock",
+            NodeBody::Transform(TransformOp::Lock { target }),
+        ));
+    }
+    items.push((SafeTag::Z, "Split", NodeBody::Split(SplitSpec::default())));
+    items
 }
 
 fn audio_space_mod_items() -> Vec<(SafeTag, &'static str, NodeBody)> {
@@ -596,25 +648,28 @@ pub fn build_splice_radial(
     ))
 }
 
-/// Build Hub-level `i` Splice Wire Picker when pressing `i` on the Hero itself (`focus == center`),
-/// guiding the user to pick an explicit `A -> B` wire (instead of guessing arbitrarily) or focus
-/// a neighbor with `h/j/k/l` first.
+/// Build Hub-level `i` Splice Wire Picker when pressing `i` on the centered node (`focus == center`),
+/// guiding the user to pick an explicit `A -> B` wire or focus a neighbor with `h/j/k/l` first.
 pub fn build_hub_splice_picker_radial(
     project: &Project,
     hub_id: NodeId,
-    solved: &crate::cluster::SolvedCluster,
     anchor: crate::view::RadialAnchor,
 ) -> Option<RadialSession> {
     let mut alloc = SafeTagAllocator::new();
     let mut petals = Vec::new();
-    let mut seen = BTreeSet::new();
-    for sw in &solved.wires {
-        if sw.is_context_cord || !seen.insert(sw.primary_wire) {
+    let hub_ep = effective_cluster_node(&project.graph, hub_id, Some(hub_id));
+    for (&wid, wire) in project.graph.wires() {
+        let from_ep = effective_cluster_node(&project.graph, wire.from.0, Some(hub_id));
+        let to_ep = effective_cluster_node(&project.graph, wire.to.0, Some(hub_id));
+        let incident =
+            wire.from.0 == hub_id || wire.to.0 == hub_id || from_ep == hub_ep || to_ep == hub_ep;
+        if !incident
+            || (from_ep == hub_ep && to_ep == hub_ep && wire.from.0 != wire.to.0)
+            || matches!(wire.payload, WirePayload::Activate)
+            || (matches!(wire.payload, WirePayload::Score(_)) && wire.from.1 != OutPort::Out)
+        {
             continue;
         }
-        let Some(wire) = project.graph.wire(sw.primary_wire) else {
-            continue;
-        };
         let a = project
             .graph
             .node(wire.from.0)
@@ -631,7 +686,7 @@ pub fn build_hub_splice_picker_radial(
             tag: PetalTag::Safe(tag),
             label,
             role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::SpliceForWire {
-                wire: sw.primary_wire,
+                wire: wid,
             })),
         });
     }
@@ -641,7 +696,7 @@ pub fn build_hub_splice_picker_radial(
     let hub_name = project
         .graph
         .node(hub_id)
-        .map_or("Hero", |n| n.name.as_str());
+        .map_or("Node", |n| n.name.as_str());
     let title = format!("Splice · Pick Wire on {hub_name}");
     let petals = cap_petals_with_overflow(title.clone(), petals);
     Some(RadialSession::new(
@@ -945,7 +1000,7 @@ pub fn build_attach_sector_radial(
     ))
 }
 
-/// Build the Starter Rigs composable sub-ring (`Synth Voice`, `Sampler Voice`, `Drum Kit`).
+/// Build the Starter Rigs composable sub-ring (`Synth Voice`, `Sampler Voice`, `Percussion Kit`).
 pub fn build_starter_rigs_subring(hub: NodeId, anchor: crate::view::RadialAnchor) -> RadialSession {
     let petals = vec![
         RadialPetal {
@@ -965,11 +1020,11 @@ pub fn build_starter_rigs_subring(hub: NodeId, anchor: crate::view::RadialAnchor
             }),
         },
         RadialPetal {
-            tag: PetalTag::Safe(SafeTag::D),
-            label: "Drum Kit".into(),
+            tag: PetalTag::Safe(SafeTag::P),
+            label: "Percussion Kit".into(),
             role: PetalRole::Action(RadialEffect::SpawnStarterRig {
                 hub,
-                rig: StarterRigKind::DrumKit,
+                rig: StarterRigKind::PercussionKit,
             }),
         },
     ];
@@ -1001,7 +1056,7 @@ pub fn build_subring(
             RadialKind::SubRing,
             "Combine & Split Transforms",
             anchor,
-            build_target_item_petals(target, transform_combine_items()),
+            build_target_item_petals(target, transform_combine_items(project)),
         ),
         SubRingKind::AudioSpaceMod { target } => RadialSession::new(
             RadialKind::SubRing,
@@ -1023,7 +1078,7 @@ pub fn build_subring(
             super::menus::build_section_deltas_subring(project, section, anchor)
         }
         SubRingKind::NotePitchChords { node, step, pitch } => {
-            super::leaf_menus::build_note_pitch_chords_subring(node, step, pitch, anchor)
+            super::element_menus::build_note_pitch_chords_subring(node, step, pitch, anchor)
         }
         SubRingKind::PolySettings { group } => {
             super::global_menus::build_poly_settings_subring(group, anchor)
@@ -1051,13 +1106,13 @@ pub fn build_subring(
         )
         .unwrap_or_else(|| RadialSession::new(RadialKind::SubRing, "Insert", anchor, Vec::new())),
         SubRingKind::PhraseVoicing { node, tick } => {
-            super::leaf_menus::build_phrase_voicing_subring(node, tick, anchor)
+            super::element_menus::build_phrase_voicing_subring(node, tick, anchor)
         }
         SubRingKind::PhraseArticulation { node, step, pitch } => {
-            super::leaf_menus::build_phrase_articulation_subring(node, step, pitch, anchor)
+            super::element_menus::build_phrase_articulation_subring(node, step, pitch, anchor)
         }
         SubRingKind::PhraseSplitTuplet { node, tick } => {
-            super::leaf_menus::build_phrase_split_tuplet_subring(node, tick, anchor)
+            super::element_menus::build_phrase_split_tuplet_subring(node, tick, anchor)
         }
         SubRingKind::OrbitSwapPart {
             section,
@@ -1067,14 +1122,22 @@ pub fn build_subring(
             node,
             slice_index,
             total_frames,
-        } => {
-            super::leaf_menus::build_sampler_region_subring(node, slice_index, total_frames, anchor)
-        }
+        } => super::element_menus::build_sampler_region_subring(
+            node,
+            slice_index,
+            total_frames,
+            anchor,
+        ),
         SubRingKind::SamplerSlices { node } => {
-            super::leaf_menus::build_sampler_slices_subring(node, anchor)
+            super::element_menus::build_sampler_slices_subring(node, anchor)
         }
         SubRingKind::SamplerBufferOps { node, total_frames } => {
-            super::leaf_menus::build_sampler_buffer_ops_subring(project, node, total_frames, anchor)
+            super::element_menus::build_sampler_buffer_ops_subring(
+                project,
+                node,
+                total_frames,
+                anchor,
+            )
         }
         SubRingKind::NodeModulators { node } => {
             super::lens_menus::build_node_modulators_subring(project, node, anchor)

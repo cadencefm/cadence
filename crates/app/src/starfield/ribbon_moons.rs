@@ -6,12 +6,13 @@ use super::{
     StarfieldLayout, StarfieldState, WorkspaceMode, CAM_ZOOM_MAX, CAM_ZOOM_MIN,
     CORNER_MOON_FOOTPRINT_PX,
 };
-use crate::cluster::LayoutRect;
+use crate::nav::LayoutRect;
 use crate::score_walk::ScoreSectionSpan;
 use cadence_core::graph::{
-    BusRole, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project,
+    BusRole, BusSpec, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project,
 };
 use cadence_core::music::{transform_midi_triad, NeoRiemannianOp, Triad};
+use cadence_core::rack::{EnvModule, FilterModule};
 use std::collections::{BTreeSet, VecDeque};
 
 /// Maximum graph hops walked when resolving downstream Auto-Follow or Ribbon illumination chains.
@@ -21,11 +22,11 @@ pub const MAX_BL_PIN_MOON_ITEMS: usize = 4;
 /// Maximum total Macro + user-pin controls surfaced on the BR Corner Moon.
 pub const MAX_BR_MACRO_MOON_ITEMS: usize = 6;
 /// Canonical Cutoff parameter slot surfaced when Auto-Follow targets a `Filter` node.
-const AUTO_FOLLOW_FILTER_CUTOFF_PARAM: ParamId = ParamId(1);
+const AUTO_FOLLOW_FILTER_CUTOFF_PARAM: ParamId = FilterModule::PARAM_CUTOFF;
 /// Canonical Release parameter slot surfaced when Auto-Follow targets an `Env` node.
-const AUTO_FOLLOW_ENV_RELEASE_PARAM: ParamId = ParamId(4);
+const AUTO_FOLLOW_ENV_RELEASE_PARAM: ParamId = EnvModule::PARAM_RELEASE;
 /// Canonical default parameter slot surfaced for `Bus` (`Gain`) and other downstream nodes.
-const AUTO_FOLLOW_DEFAULT_PARAM: ParamId = ParamId(0);
+const AUTO_FOLLOW_DEFAULT_PARAM: ParamId = BusSpec::PARAM_GAIN;
 
 /// Deterministic downstream voice chain surfaced by the BL Corner Moon Auto-Follow
 /// when editing a `Notes` (`PhraseBloom`) or `Sampler` (`WaveformSlice`) Lens.

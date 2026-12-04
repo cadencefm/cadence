@@ -3,8 +3,8 @@
 
 use super::{HeldJamVoice, JamCaptureOp, JamKeyId, JamStepResult};
 use crate::action::HostCommand;
-use crate::cluster::ClusterSolver;
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::nav::primary_group_member;
 use cadence_core::graph::{
     ChordVoicing, GroupScope, InPort, NodeBody, NodeId, NoteSpan, OutPort, PitchSpec, Project,
     ScaleSpec,
@@ -85,7 +85,7 @@ pub(super) fn trace_downstream_voice(
     if let Some(gid) = node.group {
         if let Some(group) = project.graph.group(gid) {
             if matches!(group.scope, GroupScope::Poly { .. }) {
-                return ClusterSolver::primary_group_member(&project.graph, gid);
+                return primary_group_member(&project.graph, gid);
             }
         }
     }

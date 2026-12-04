@@ -5,19 +5,12 @@ use super::{
     pluralize, FilePromptKind, FilterItem, FilterItemPayload, SheetBody, SheetKind, SheetSession,
 };
 use crate::action::Action;
-use crate::commands::{self, CommandCategory, CommandIntent};
-use crate::host_io::HostIo;
+use crate::commands::{self, CommandCategory};
+use crate::host_io::{AssetRootKind, HostIo, TakeCatalogEntry};
 use cadence_core::bundle::BUNDLE_EXTENSION;
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::is_filter_groove_bank_path;
-use cadence_core::graph::{CurveSpec, EuclidSpec, NodeBody, NodeId, NotesSpec, Project};
-use cadence_core::mixer::{
-    ChorusPatch, CompressorPatch, DelayPatch, EqPatch, LimiterPatch, ReverbPatch,
-};
-use cadence_core::rack::{
-    DriveModule, EnvModule, FilterModule, LfoModule, LoFiModule, NoiseModule, ResonatorModule,
-    SamplerModule, VcaModule, VcoModule,
-};
+use cadence_core::graph::{NodeId, Project};
 use cadence_core::store::{is_native_project_path, DirEntryInfo};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -134,6 +127,7 @@ pub fn build_browser_sheet(
                 payload: FilterItemPayload::SubgraphPreset(p.preset),
             });
         }
+        all_items.extend(discover_groove_bank_items(project_path, config, io));
     }
 
     SheetSession {
@@ -159,17 +153,60 @@ pub fn build_browser_sheet(
     }
 }
 
-/// Build `g -> o` 5-Tab Keyboard-Native `FileHub` Sheet at Tab `[1] Recent / Workspace`
-/// without host I/O (used by callers without a `HostIo` handle; switching tabs or calling
-/// [`build_file_hub_sheet_with_io`] hydrates directory listings via `HostIo::read_dir`).
-pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) -> SheetSession {
-    let browse_dir = project_path
-        .and_then(|p| if p.is_dir() { Some(p) } else { p.parent() })
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
-    let all_items = build_file_hub_recent_items(project_path, config, None);
-    make_file_hub_session(FILE_HUB_TAB_RECENT, browse_dir, all_items)
+fn discover_groove_bank_items(
+    project_path: Option<&Path>,
+    config: &UserConfig,
+    io: &dyn HostIo,
+) -> Vec<FilterItem> {
+    let mut dirs: Vec<(AssetRootKind, PathBuf)> = Vec::new();
+    if let Some(proj) = project_path {
+        if let Some(parent) = if io.is_dir(proj) {
+            Some(proj.to_path_buf())
+        } else {
+            proj.parent().map(Path::to_path_buf)
+        } {
+            dirs.push((AssetRootKind::Project, parent.join("presets")));
+            dirs.push((AssetRootKind::Project, parent));
+        }
+    }
+    if let Ok(cwd) = io.current_dir() {
+        dirs.push((AssetRootKind::Factory, cwd.join("presets")));
+    }
+    for user_dir in &config.preset_dirs {
+        dirs.push((AssetRootKind::User, PathBuf::from(user_dir)));
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    for (root, dir) in dirs {
+        if !io.is_dir(&dir) {
+            continue;
+        }
+        let Ok(mut entries) = io.read_dir(&dir) else {
+            continue;
+        };
+        entries.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+        for entry in entries {
+            if !entry.is_file || !is_filter_groove_bank_path(&entry.path) {
+                continue;
+            }
+            let key = io
+                .canonicalize(&entry.path)
+                .unwrap_or_else(|_| entry.path.clone());
+            if !seen.insert(key) {
+                continue;
+            }
+            items.push(FilterItem {
+                title: entry.file_name,
+                subtitle: format!("Rhythmic Filter Groove Bank · {}", entry.path.display()),
+                badge: "GROOVES".into(),
+                root: Some(root),
+                category: None,
+                payload: FilterItemPayload::FileAction(Action::LoadGrooveBank { path: entry.path }),
+            });
+        }
+    }
+    items
 }
 
 /// Build `g -> o` 5-Tab Keyboard-Native `FileHub` Sheet backed strictly by [`HostIo::read_dir`].
@@ -404,7 +441,9 @@ fn build_file_hub_browse_items(browse_dir: &Path, io: &dyn HostIo) -> Vec<Filter
                     dirs.push(entry);
                 }
             } else if entry.is_file
-                && (is_workspace_project_entry(&entry) || is_external_song_file(&entry.path))
+                && (is_workspace_project_entry(&entry)
+                    || is_external_song_file(&entry.path)
+                    || is_filter_groove_bank_path(&entry.path))
             {
                 files.push(entry);
             }
@@ -435,8 +474,14 @@ fn build_file_hub_browse_items(browse_dir: &Path, io: &dyn HostIo) -> Vec<Filter
             });
         }
         for entry in files {
-            let is_ext = is_external_song_file(&entry.path);
-            let (badge, action) = if is_ext {
+            let (badge, action) = if is_filter_groove_bank_path(&entry.path) {
+                (
+                    "GROOVES",
+                    Action::LoadGrooveBank {
+                        path: entry.path.clone(),
+                    },
+                )
+            } else if is_external_song_file(&entry.path) {
                 (
                     "IMPORT",
                     Action::ImportExternal {
@@ -560,7 +605,9 @@ fn build_file_hub_import_items(browse_dir: &Path, io: &dyn HostIo) -> Vec<Filter
             }
             if entry.is_dir && !is_bundle_dir_path(&entry.path) {
                 dirs.push(entry);
-            } else if entry.is_file && is_external_song_file(&entry.path) {
+            } else if entry.is_file
+                && (is_external_song_file(&entry.path) || is_filter_groove_bank_path(&entry.path))
+            {
                 songs.push(entry);
             }
         }
@@ -578,20 +625,38 @@ fn build_file_hub_import_items(browse_dir: &Path, io: &dyn HostIo) -> Vec<Filter
             });
         }
         for entry in songs {
-            let ext_badge = entry
-                .path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_uppercase)
-                .unwrap_or_else(|| "IMPORT".into());
-            items.push(FilterItem {
-                title: entry.file_name,
-                subtitle: format!("Import external song · {}", entry.path.display()),
-                badge: ext_badge,
-                root: None,
-                category: Some("Import"),
-                payload: FilterItemPayload::FileAction(Action::ImportExternal { path: entry.path }),
-            });
+            if is_filter_groove_bank_path(&entry.path) {
+                items.push(FilterItem {
+                    title: entry.file_name,
+                    subtitle: format!(
+                        "Load Rhythmic Filter Groove Bank · {}",
+                        entry.path.display()
+                    ),
+                    badge: "GROOVES".into(),
+                    root: None,
+                    category: Some("Import"),
+                    payload: FilterItemPayload::FileAction(Action::LoadGrooveBank {
+                        path: entry.path,
+                    }),
+                });
+            } else {
+                let ext_badge = entry
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_uppercase)
+                    .unwrap_or_else(|| "IMPORT".into());
+                items.push(FilterItem {
+                    title: entry.file_name,
+                    subtitle: format!("Import external song · {}", entry.path.display()),
+                    badge: ext_badge,
+                    root: None,
+                    category: Some("Import"),
+                    payload: FilterItemPayload::FileAction(Action::ImportExternal {
+                        path: entry.path,
+                    }),
+                });
+            }
         }
     }
 
@@ -604,6 +669,30 @@ fn build_file_hub_import_items(browse_dir: &Path, io: &dyn HostIo) -> Vec<Filter
         payload: FilterItemPayload::FilePrompt(FilePromptKind::ImportExternal),
     });
     items
+}
+
+fn take_entry_to_filter_item(entry: TakeCatalogEntry, category: &'static str) -> FilterItem {
+    let bpm = f32::from(entry.bpm_tenths as u16) / 10.0;
+    let subtitle = format!(
+        "{} · {} · {:.1} BPM · {}",
+        entry.name,
+        pluralize(entry.bars as usize, "bar", "bars"),
+        bpm,
+        pluralize(entry.event_count, "event", "events")
+    );
+    let badge = if entry.event_count > 0 {
+        format!("{} EV", entry.event_count)
+    } else {
+        format!("{}B", entry.bars)
+    };
+    FilterItem {
+        title: entry.title.clone(),
+        subtitle,
+        badge,
+        root: None,
+        category: Some(category),
+        payload: FilterItemPayload::TakeEntry(entry),
+    }
 }
 
 fn build_file_hub_session_items(project_path: Option<&Path>, io: &dyn HostIo) -> Vec<FilterItem> {
@@ -633,27 +722,7 @@ fn build_file_hub_session_items(project_path: Option<&Path>, io: &dyn HostIo) ->
     ];
 
     for entry in takes {
-        let bpm = f32::from(entry.bpm_tenths as u16) / 10.0;
-        let subtitle = format!(
-            "{} · {} · {:.1} BPM · {}",
-            entry.name,
-            pluralize(entry.bars as usize, "bar", "bars"),
-            bpm,
-            pluralize(entry.event_count, "event", "events")
-        );
-        let badge = if entry.event_count > 0 {
-            format!("{} EV", entry.event_count)
-        } else {
-            format!("{}B", entry.bars)
-        };
-        items.push(FilterItem {
-            title: entry.title.clone(),
-            subtitle,
-            badge,
-            root: None,
-            category: Some("Takes"),
-            payload: FilterItemPayload::TakeEntry(entry),
-        });
+        items.push(take_entry_to_filter_item(entry, "Takes"));
     }
 
     let doc_subtitle = match project_path {
@@ -701,27 +770,7 @@ pub fn build_take_journal_sheet(project_path: Option<&Path>, io: &dyn HostIo) ->
             } else {
                 "Snapshots"
             };
-            let bpm = f32::from(entry.bpm_tenths as u16) / 10.0;
-            let subtitle = format!(
-                "{} · {} · {:.1} BPM · {}",
-                entry.name,
-                pluralize(entry.bars as usize, "bar", "bars"),
-                bpm,
-                pluralize(entry.event_count, "event", "events")
-            );
-            let badge = if entry.event_count > 0 {
-                format!("{} EV", entry.event_count)
-            } else {
-                format!("{}B", entry.bars)
-            };
-            FilterItem {
-                title: entry.title.clone(),
-                subtitle,
-                badge,
-                root: None,
-                category: Some(category),
-                payload: FilterItemPayload::TakeEntry(entry),
-            }
+            take_entry_to_filter_item(entry, category)
         })
         .collect();
 
@@ -744,7 +793,7 @@ pub fn build_take_journal_sheet(project_path: Option<&Path>, io: &dyn HostIo) ->
 }
 
 /// Build `:` / `Ctrl+Shift+p` Non-Ex Action Palette Sheet (Query-Focused, single-tab hidden tab bar)
-/// derived from `commands::COMMANDS` plus direct node creation and Song Properties entries.
+/// derived mechanically from `commands::COMMANDS` and `commands::NODE_CREATION_SPECS`.
 pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
     let mut scopes = vec!["All".to_string()];
     scopes.extend(
@@ -752,7 +801,7 @@ pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
             .into_iter()
             .map(|c| c.label().to_string()),
     );
-    let mut all_items: Vec<FilterItem> = commands::palette_entries(project)
+    let all_items: Vec<FilterItem> = commands::palette_entries(project)
         .into_iter()
         .map(|entry| FilterItem {
             title: entry.title,
@@ -763,138 +812,6 @@ pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
             payload: FilterItemPayload::Command(entry.intent),
         })
         .collect();
-
-    // Expose first-class node creation actions in the palette.
-    let node_creations: [(&str, &str, &str, NodeBody); 19] = [
-        (
-            "New Filter Node",
-            "Create a multi-mode ZDF Filter DSP node",
-            "Filter",
-            NodeBody::Filter(FilterModule::default()),
-        ),
-        (
-            "New VCO Synth Node",
-            "Create a bandlimited PolyBLEP VCO oscillator node",
-            "VCO",
-            NodeBody::Vco(VcoModule::default()),
-        ),
-        (
-            "New Sampler Node",
-            "Create a stereo audio Sampler voice node",
-            "Sampler",
-            NodeBody::Sampler(SamplerModule::default()),
-        ),
-        (
-            "New Envelope Node",
-            "Create an ADSR / Hold-Decay Envelope modulator node",
-            "Env",
-            NodeBody::Env(EnvModule::default()),
-        ),
-        (
-            "New LFO Modulator Node",
-            "Create a tempo-syncable LFO modulator node",
-            "LFO",
-            NodeBody::Lfo(LfoModule::default()),
-        ),
-        (
-            "New Noise Generator Node",
-            "Create a White / Pink Noise generator node",
-            "Noise",
-            NodeBody::Noise(NoiseModule::default()),
-        ),
-        (
-            "New VCA Node",
-            "Create a Voltage-Controlled Amplifier / Ring Modulator node",
-            "VCA",
-            NodeBody::Vca(VcaModule::default()),
-        ),
-        (
-            "New Drive Saturator Node",
-            "Create a Tape / HardClip / Fold Drive waveshaper node",
-            "Drive",
-            NodeBody::Drive(DriveModule::default()),
-        ),
-        (
-            "New EQ Node",
-            "Create a 3-band parametric Equalizer node",
-            "EQ",
-            NodeBody::Eq(EqPatch::default()),
-        ),
-        (
-            "New Compressor Node",
-            "Create a soft-knee dynamics Compressor node",
-            "Comp",
-            NodeBody::Compressor(CompressorPatch::default()),
-        ),
-        (
-            "New Limiter Node",
-            "Create a brickwall peak Limiter node",
-            "Limiter",
-            NodeBody::Limiter(LimiterPatch::default()),
-        ),
-        (
-            "New Delay Node",
-            "Create a tempo-sync stereo / ping-pong Delay node",
-            "Delay",
-            NodeBody::Delay(DelayPatch::default()),
-        ),
-        (
-            "New Reverb Node",
-            "Create a stereo algorithmic Reverb node",
-            "Reverb",
-            NodeBody::Reverb(ReverbPatch::default()),
-        ),
-        (
-            "New Chorus Node",
-            "Create a quadrature BBD Chorus node",
-            "Chorus",
-            NodeBody::Chorus(ChorusPatch::default()),
-        ),
-        (
-            "New Resonator Node",
-            "Create a physical-modeling modal Resonator node",
-            "Resonator",
-            NodeBody::Resonator(ResonatorModule::default()),
-        ),
-        (
-            "New LoFi Node",
-            "Create a bit-depth / sample-rate LoFi processor node",
-            "LoFi",
-            NodeBody::LoFi(LoFiModule::default()),
-        ),
-        (
-            "New Notes Pattern Node",
-            "Create a rational 960 PPQ polyphonic Notes generator node",
-            "Notes",
-            NodeBody::Notes(NotesSpec::default()),
-        ),
-        (
-            "New Euclidean Rhythm Node",
-            "Create a Bjorklund Euclidean rhythm generator node",
-            "Euclid",
-            NodeBody::Euclidean(EuclidSpec::default()),
-        ),
-        (
-            "New Curve Automation Node",
-            "Create a breakpoint Curve modulation generator node",
-            "Curve",
-            NodeBody::Curve(CurveSpec::default()),
-        ),
-    ];
-    for (title, subtitle, name, body) in node_creations {
-        all_items.push(FilterItem {
-            title: title.into(),
-            subtitle: subtitle.into(),
-            badge: CommandCategory::Topology.label().into(),
-            root: None,
-            category: Some(CommandCategory::Topology.label()),
-            payload: FilterItemPayload::Command(CommandIntent::Action(Action::CreateNode {
-                name: name.into(),
-                body,
-                group: None,
-            })),
-        });
-    }
 
     SheetSession {
         kind: SheetKind::CommandPalette,
