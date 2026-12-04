@@ -4,6 +4,11 @@
 //! and Dual-Font Slug (`JetBrains Mono` vs `Intel One Mono`) across `CadenceDark`
 //! and `StudioLight` at `1440×900` and `2560×1440`.
 
+use cadence_app::lens::{
+    LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER,
+    LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_SEND_BAR,
+    MASTER_INSERT_HANDLE_STRIDE,
+};
 use cadence_app::view::prelude::{FontFamily, ThemeId, WorkspaceMode};
 use cadence_app::view::{
     AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry, LensBodyView,
@@ -12,7 +17,9 @@ use cadence_app::view::{
 use cadence_app::{App, KeySequence, KeyStep, MemoryHostIo};
 use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::demo::canonical_open_graph_project;
-use cadence_core::graph::{InPort, NodeBody, NodeId, OutPort, WirePayload};
+use cadence_core::graph::{
+    InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, PitchSpec, TupletGroup, WirePayload,
+};
 use cadence_core::rack::SamplerModule;
 use cadence_core::runtime::{AudioHealth, AudioStreamStatus};
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata, SampleSlice, PEAK_BINS};
@@ -220,6 +227,94 @@ fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
             curve: cadence_core::graph::WireCurve::Linear,
         },
     );
+
+    // Enrich `Seed Motif` with a 2-bar `960 PPQ` phrase showcasing extended chords (`Dm9`, `Cmaj9`, `C/E`),
+    // non-colliding `╰3╯` triplets, glowing `slide` Bezier voice-leading splines, dual-layer slot/gate ratios,
+    // ties, and expressive velocity dynamics alongside sibling ghost spans in `Verse`.
+    if let Some(seed_id) = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Seed Motif")
+        .map(|(&id, _)| id)
+    {
+        let dm9 = NoteSpan::chord(
+            0,
+            840,
+            vec![
+                PitchSpec::Midi(62),
+                PitchSpec::Midi(65),
+                PitchSpec::Midi(69),
+                PitchSpec::Midi(72),
+                PitchSpec::Midi(76),
+            ],
+        )
+        .with_velocity(0.84);
+        let trip_0 = NoteSpan::new(960, 280, PitchSpec::Midi(67))
+            .with_velocity(0.72)
+            .with_tuplet(TupletGroup::triplet(0));
+        let mut trip_1 = NoteSpan::new(1_280, 320, PitchSpec::Midi(69))
+            .with_velocity(0.80)
+            .with_tuplet(TupletGroup::triplet(1));
+        trip_1.slide = true;
+        let mut trip_2 = NoteSpan::new(1_600, 280, PitchSpec::Midi(72))
+            .with_velocity(0.88)
+            .with_tuplet(TupletGroup::triplet(2));
+        trip_2.slide = true;
+        let cmaj9 = NoteSpan::chord(
+            1_920,
+            840,
+            vec![
+                PitchSpec::Midi(60),
+                PitchSpec::Midi(64),
+                PitchSpec::Midi(67),
+                PitchSpec::Midi(71),
+                PitchSpec::Midi(74),
+            ],
+        )
+        .with_velocity(0.86);
+        let tie_lead = NoteSpan::new(2_880, 480, PitchSpec::Midi(69))
+            .with_velocity(0.76)
+            .with_tie(true);
+        let mut tie_tail = NoteSpan::new(3_360, 360, PitchSpec::Midi(67)).with_velocity(0.68);
+        tie_tail.slide = true;
+        let bar2_anchor = NoteSpan::new(3_840, 720, PitchSpec::Midi(64)).with_velocity(0.82);
+        let mut bar2_rise = NoteSpan::new(4_800, 420, PitchSpec::Midi(67)).with_velocity(0.78);
+        bar2_rise.slide = true;
+        let mut bar2_peak = NoteSpan::new(5_280, 480, PitchSpec::Midi(71)).with_velocity(0.92);
+        bar2_peak.slide = true;
+        let c_over_e = NoteSpan::chord(
+            5_760,
+            840,
+            vec![
+                PitchSpec::Midi(64),
+                PitchSpec::Midi(67),
+                PitchSpec::Midi(72),
+            ],
+        )
+        .with_velocity(0.75);
+        let coda_tone = NoteSpan::new(6_720, 600, PitchSpec::Midi(69)).with_velocity(0.62);
+
+        if let Some(node) = proj.graph.node_mut(seed_id) {
+            node.body = NodeBody::Notes(NotesSpec {
+                length_bars: 2,
+                events: vec![
+                    dm9,
+                    trip_0,
+                    trip_1,
+                    trip_2,
+                    cmaj9,
+                    tie_lead,
+                    tie_tail,
+                    bar2_anchor,
+                    bar2_rise,
+                    bar2_peak,
+                    c_over_e,
+                    coda_tone,
+                ],
+            });
+        }
+    }
 
     let mut app = App::from_project(proj, io);
     app.hydrate_loaded_samples();
@@ -631,10 +726,14 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
     ];
 
     // -------------------------------------------------------------------------
-    // 1. Starfield Map (`canonical_open_graph_project()` — 1.00× Working View centered on Living Hero
-    //    `Poly Filter` + `0` Fit View + `2560×1440` QHD View + `e` Sculpt Radial Halo over 1.00× Map!)
+    // 1. Starfield Map (`canonical_open_graph_project()` — boots centered on Living Hero `Poly Filter`
+    //    at `1.00×` Working View + `0` Fit View + `2560×1440` QHD View + `e` Sculpt Radial Halo!)
     // -------------------------------------------------------------------------
-    app.commit_center(poly_filter_id);
+    assert_eq!(
+        app.workspace_view(&telemetry).starfield.center_id,
+        poly_filter_id,
+        "canonical open-graph studio must boot centered on Poly Filter"
+    );
     // Default `1.00×` zoom centered cleanly on the commanding Living Hero (`Poly Filter`).
     press_steps(&mut app, &["1", "Home"]);
     {
@@ -738,19 +837,22 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
     press_steps(&mut app, &["Esc"]);
 
     // -------------------------------------------------------------------------
-    // 2. Lens: Conductor Orbit (`Verse` section)
+    // 2. Lens: Conductor Orbit (`Verse` section — untruncated `"Chord Harmony"` center hub)
     // -------------------------------------------------------------------------
     app.commit_center(verse_id);
     assert!(app.dive_active_lens());
     {
         let v = app.workspace_view(&telemetry);
         assert_eq!(v.mode, WorkspaceMode::Lens);
-        assert!(matches!(
-            v.lens.as_ref().map(|l| &l.body),
-            Some(LensBodyView::ConductorOrbit(_))
-        ));
+        let Some(LensBodyView::ConductorOrbit(co)) = v.lens.as_ref().map(|l| &l.body) else {
+            panic!("expected ConductorOrbit lens");
+        };
+        assert!(
+            co.parts.iter().any(|p| p.name == "Chord Harmony"),
+            "Verse ConductorOrbit must include Chord Harmony ring"
+        );
         assert!(v.moons.top_left.tucked && v.moons.bottom_right.tucked);
-        // Verify LensStage hit firewall + close button handle!
+        // Verify LensStage hit firewall + zero missing glyphs!
         let mut dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
         populate_display_list(
             &mut dl,
@@ -765,6 +867,7 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
             .regions()
             .iter()
             .any(|r| r.target == HitTarget::LensStage));
+        assert!(dl.first_missing_glyph().is_none());
     }
     for (tid, suffix) in themes {
         render_and_save(
@@ -778,16 +881,34 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
     assert!(app.pop_lens());
 
     // -------------------------------------------------------------------------
-    // 3. Lens: Phrase Bloom (`Seed Motif` — 960 PPQ polyphonic chords, triplets, ties, BL Auto-Follow)
+    // 3. Lens: Phrase Bloom (`Seed Motif` — `Dm9`/`Cmaj9` chords, Bezier slide splines,
+    //    pitched ghost capsules, lollipop velocities, `a` COMPOSE 9-petal radial & `/` tuplet split)
     // -------------------------------------------------------------------------
     app.commit_center(seed_motif_id);
     assert!(app.dive_active_lens());
     {
         let v = app.workspace_view(&telemetry);
-        assert!(matches!(
-            v.lens.as_ref().map(|l| &l.body),
-            Some(LensBodyView::PhraseBloom(_))
-        ));
+        let Some(LensBodyView::PhraseBloom(pb)) = v.lens.as_ref().map(|l| &l.body) else {
+            panic!("expected PhraseBloom lens");
+        };
+        assert!(
+            pb.spans
+                .iter()
+                .any(|s| s.chord_label.as_deref() == Some("Dm9")),
+            "PhraseBloom must identify Dm9 extended chord: {:?}",
+            pb.spans.iter().map(|s| &s.chord_label).collect::<Vec<_>>()
+        );
+        assert!(
+            pb.spans
+                .iter()
+                .any(|s| s.chord_label.as_deref() == Some("Cmaj9")),
+            "PhraseBloom must identify Cmaj9 extended chord: {:?}",
+            pb.spans.iter().map(|s| &s.chord_label).collect::<Vec<_>>()
+        );
+        assert!(
+            pb.ghosts_visible && !pb.ghost_spans.is_empty(),
+            "PhraseBloom must surface pitched sibling ghost spans in Verse"
+        );
         assert!(
             !v.moons.auto_follow_chain.is_empty(),
             "BL Auto-Follow should surface downstream voice controls in Phrase Bloom"
@@ -802,6 +923,37 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
             &out_dir.join(format!("03_lens_phrase_bloom_{suffix}.png")),
         );
     }
+
+    // 3b. Step onto Bar 2 anchor note (`E4` at tick `3840` = `16 * 240t`) and press `a` to open the
+    //     Note-Head Anchored 9-Petal `COMPOSE` Continuation Radial (`uiopymnbr`)!
+    for _ in 0..16 {
+        press_steps(&mut app, &["l"]);
+    }
+    press_steps(&mut app, &["a"]);
+    {
+        let cv = app.workspace_view(&telemetry);
+        let Some(LensBodyView::PhraseBloom(pb)) = cv.lens.as_ref().map(|l| &l.body) else {
+            panic!("expected PhraseBloom lens in COMPOSE mode");
+        };
+        assert_eq!(pb.cursor_tick, 3_840);
+        assert!(
+            pb.compose_mode,
+            "pressing `a` in PhraseBloom must enter COMPOSE mode"
+        );
+        let comp = pb
+            .compose_radial
+            .as_ref()
+            .expect("COMPOSE mode must project 9-petal compose_radial");
+        assert_eq!(comp.petals.len(), 9);
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            ThemeId::CadenceDark,
+            &out_dir.join("03b_lens_phrase_compose_radial_dark.png"),
+        );
+    }
+    press_steps(&mut app, &["Esc"]);
     assert!(app.pop_lens());
 
     // -------------------------------------------------------------------------
@@ -862,35 +1014,96 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
     assert!(app.pop_lens());
 
     // -------------------------------------------------------------------------
-    // 6. Lens: Soundstage — Master Out (`L / R / Ceiling`) + Group Bus (`Reverb / Delay Sends`)
-    //    Composites BOTH native 1440×900 renders vertically (`1440×1800`) per theme!
+    // 6. Lens: Spatial Soundstage & Signal Confluence — `Master Out` (ZERO bottom strip cards!)
+    //    + Expanded Bus Confluence Sub-Graph (`Synth Bus` & `Drums Bus`)
     // -------------------------------------------------------------------------
+    let drums_bus_id = find_node(&app, "Drums Bus");
     for (tid, suffix) in themes {
-        // Top frame: Master Out (`L / R / Ceiling`).
+        // Top frame: Master Out (`L / R / Ceiling`) — Living Stereo Medallions + Bezier Confluence + Aux Send Arcs.
         app.commit_center(master_id);
         assert!(app.dive_active_lens());
         let mut master_view = app.workspace_view(&telemetry);
         master_view.theme = tid;
         let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
+            node_id: view_master_node_id,
             controls_hint: master_hint,
             bus_strips,
+            aux_send_arcs,
+            bus_feeder_counts,
             ..
         })) = master_view.lens.as_ref().map(|l| &l.body)
         else {
             panic!("expected Master Bus SoundstageMacro lens");
         };
+        assert_eq!(*view_master_node_id, master_id);
         assert_eq!(*master_hint, MASTER_OUT_CONTROLS_HINT);
         assert!(
             bus_strips.len() >= 4,
             "Master Out lens must project all upstream group/return buses into bus_strips"
         );
+        assert!(
+            !aux_send_arcs.is_empty(),
+            "Master Out lens must project Group -> Return aux_send_arcs"
+        );
+        assert!(
+            !bus_feeder_counts.is_empty(),
+            "Master Out lens must project upstream bus_feeder_counts"
+        );
+
         let theme = Theme::from_id(tid);
+        let mut master_dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
+        populate_display_list(
+            &mut master_dl,
+            &master_view,
+            WIN_W as f32,
+            WIN_H as f32,
+            1.0,
+            &theme,
+        );
+        assert!(master_dl.first_missing_glyph().is_none());
+        // Verify every upstream bus medallion (`0..bus_strips.len()`) and Master Core (`bus_strips.len()`)
+        // emit `LENS_HANDLE_BUS_STRIP` and inline inserts emit `strip_idx * MASTER_INSERT_HANDLE_STRIDE + ins_idx`.
+        for idx in 0..=bus_strips.len() {
+            assert!(
+                master_dl.hits.regions().iter().any(|r| {
+                    r.target
+                        == HitTarget::LensHandle {
+                            kind: LENS_HANDLE_BUS_STRIP,
+                            index: idx as u32,
+                        }
+                }),
+                "Master Out must emit LENS_HANDLE_BUS_STRIP for slot {idx}"
+            );
+        }
+        if let Some(synth_strip_idx) = bus_strips.iter().position(|b| b.node_id == synth_bus_id) {
+            let expected_ins_idx = (synth_strip_idx * MASTER_INSERT_HANDLE_STRIDE) as u32;
+            assert!(
+                master_dl.hits.regions().iter().any(|r| {
+                    r.target
+                        == HitTarget::LensHandle {
+                            kind: LENS_HANDLE_BUS_INSERT,
+                            index: expected_ins_idx,
+                        }
+                }),
+                "Synth Duck inline insert along Synth Bus stream must emit packed handle {expected_ins_idx}"
+            );
+        }
+
         let master_rgba = gpu
             .render_rgba8(&master_view, &theme)
             .expect("render Master Out lens");
+        if tid == ThemeId::CadenceDark {
+            save_rgba8_png(
+                &out_dir.join("06a_lens_master_soundstage_dark.png"),
+                WIN_W,
+                WIN_H,
+                &master_rgba,
+            )
+            .expect("save standalone 1440x900 Master Soundstage PNG");
+        }
         assert!(app.pop_lens());
 
-        // Bottom frame: Synth Group Bus (`Reverb / Delay Sends`).
+        // Bottom frame: Synth Group Bus Expanded Confluence Sub-Graph (`Feeders -> Hub -> Synth Duck -> Output & Aux Sends`).
         app.commit_center(synth_bus_id);
         assert!(app.dive_active_lens());
         let mut group_view = app.workspace_view(&telemetry);
@@ -906,15 +1119,53 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
             panic!("expected Group Bus SoundstageMacro lens");
         };
         assert_eq!(*group_hint, GROUP_BUS_CONTROLS_HINT);
-        assert!(!sends.is_empty(), "Synth Bus must surface Reverb send bar");
+        assert!(
+            !sends.is_empty(),
+            "Synth Bus must surface Aux FX send satellites"
+        );
         assert!(!feeders.is_empty(), "Synth Bus must list incoming feeders");
         assert!(
             !inserts.is_empty(),
             "Synth Bus must surface inline FX chain"
         );
+        let mut group_dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
+        populate_display_list(
+            &mut group_dl,
+            &group_view,
+            WIN_W as f32,
+            WIN_H as f32,
+            1.0,
+            &theme,
+        );
+        assert!(group_dl.first_missing_glyph().is_none());
+        for expected_kind in [
+            LENS_HANDLE_BUS_FEEDER,
+            LENS_HANDLE_BUS_CORE,
+            LENS_HANDLE_BUS_INSERT,
+            LENS_HANDLE_SEND_BAR,
+            LENS_HANDLE_BUS_DESTINATION,
+        ] {
+            assert!(
+                group_dl.hits.regions().iter().any(|r| matches!(
+                    r.target,
+                    HitTarget::LensHandle { kind, .. } if kind == expected_kind
+                )),
+                "Group Bus Confluence Sub-Graph must emit handle kind {expected_kind}"
+            );
+        }
+
         let group_rgba = gpu
             .render_rgba8(&group_view, &theme)
             .expect("render Group Bus lens");
+        if tid == ThemeId::CadenceDark {
+            save_rgba8_png(
+                &out_dir.join("06b_lens_bus_confluence_dark.png"),
+                WIN_W,
+                WIN_H,
+                &group_rgba,
+            )
+            .expect("save standalone 1440x900 Synth Bus Confluence PNG");
+        }
         assert!(app.pop_lens());
 
         let mut stacked = Vec::with_capacity(master_rgba.len() + group_rgba.len());
@@ -928,6 +1179,100 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         )
         .expect("save Master + Group Bus Soundstage composite PNG");
     }
+
+    // Also render `Drums Bus` (`5` incoming voice feeders: Kick, Snare, CH, OH, Break Chop) at 1440×900!
+    app.commit_center(drums_bus_id);
+    assert!(app.dive_active_lens());
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("06c_lens_drums_bus_confluence_dark.png"),
+    );
+    assert!(app.pop_lens());
+
+    // -------------------------------------------------------------------------
+    // 6b. Master Out Lens-Local `f`-Flash Badges + Element-Tethered `[s] Sends ▸` Sub-Ring Radial!
+    // -------------------------------------------------------------------------
+    app.commit_center(master_id);
+    assert!(app.dive_active_lens());
+    press_steps(&mut app, &["f"]);
+    let flash_rgba = {
+        let fv = app.workspace_view(&telemetry);
+        let lens = fv.lens.as_ref().expect("Master Out lens active");
+        assert!(
+            !lens.flash_badges.is_empty(),
+            "pressing `f` inside Master Out lens must populate Lens-local flash_badges"
+        );
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            ThemeId::CadenceDark,
+            &out_dir.join("11a_lens_master_flash_dark.png"),
+        )
+    };
+    press_steps(&mut app, &["Esc"]);
+
+    // Select `Synth Bus` Living Medallion inside `Master Out` and open `e` -> `s` (`[s] Sends ▸` sub-ring)!
+    for _ in 0..8 {
+        let cur_synth_selected = app
+            .workspace_view(&telemetry)
+            .lens
+            .as_ref()
+            .and_then(|l| match &l.body {
+                LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
+                    bus_strips, ..
+                }) => bus_strips
+                    .iter()
+                    .find(|b| b.node_id == synth_bus_id)
+                    .map(|b| b.selected),
+                _ => None,
+            })
+            .unwrap_or(false);
+        if cur_synth_selected {
+            break;
+        }
+        press_steps(&mut app, &["l"]);
+    }
+    press_steps(&mut app, &["e", "s"]);
+    let subring_rgba = {
+        let sv = app.workspace_view(&telemetry);
+        let lens = sv.lens.as_ref().expect("Master Out lens active");
+        assert!(
+            lens.active_radial_target.is_some(),
+            "Bus Mix / Sends sub-ring radial inside Master Out must carry exact active_radial_target"
+        );
+        let rad = sv
+            .radial
+            .as_ref()
+            .expect("pressing `e` -> `s` on Synth Bus Medallion must open Sends sub-ring radial");
+        assert!(
+            !rad.petals.is_empty(),
+            "Sends sub-ring must expose target return/effect send petals"
+        );
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            ThemeId::CadenceDark,
+            &out_dir.join("11b_lens_master_subring_dark.png"),
+        )
+    };
+    press_steps(&mut app, &["Esc", "Esc"]);
+    assert!(app.pop_lens());
+
+    let mut flash_and_subring = Vec::with_capacity(flash_rgba.len() + subring_rgba.len());
+    flash_and_subring.extend_from_slice(&flash_rgba);
+    flash_and_subring.extend_from_slice(&subring_rgba);
+    save_rgba8_png(
+        &out_dir.join("11_lens_master_flash_and_subring_dark.png"),
+        WIN_W,
+        WIN_H * 2,
+        &flash_and_subring,
+    )
+    .expect("save Master f-Flash + Sends sub-ring composite PNG");
 
     // -------------------------------------------------------------------------
     // 7. Verify ALL remaining Option A Lenses render cleanly on Metal GPU with zero missing glyphs
@@ -1000,4 +1345,90 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         px_jb, px_io,
         "JetBrains Mono and Intel One Mono must render distinct pixel output on the GPU"
     );
+
+    // -------------------------------------------------------------------------
+    // 9. Verify PhraseBloom `/` Tuplet Subdivision Prompt & `> 6` Two-Column Staggered Bus Feeders!
+    // -------------------------------------------------------------------------
+    app.commit_center(seed_motif_id);
+    assert!(app.dive_active_lens());
+    press_steps(&mut app, &["/"]);
+    {
+        let tv = app.workspace_view(&telemetry);
+        let Some(LensBodyView::PhraseBloom(pb)) = tv.lens.as_ref().map(|l| &l.body) else {
+            panic!("expected PhraseBloom lens for tuplet prompt");
+        };
+        assert!(pb.tuplet_split_prompt);
+        let rgba = gpu
+            .render_rgba8(&tv, &dark)
+            .expect("render PhraseBloom tuplet split prompt");
+        assert!(distinct_pixel_ratio(&rgba, dark.surface.canvas) > 0.08);
+    }
+    press_steps(&mut app, &["Esc"]);
+    assert!(app.pop_lens());
+}
+
+#[test]
+fn group_bus_confluence_auto_splits_more_than_six_feeders_into_two_columns_without_scroll() {
+    let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+    let mut proj = canonical_open_graph_project();
+    let drums_bus = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Drums Bus")
+        .map(|(&id, _)| id)
+        .expect("Drums Bus present");
+
+    // Patch 4 additional voice feeders into `Drums Bus` (`4 + 4 = 8 > 6` feeders total).
+    for k in 1..=4 {
+        let osc = proj
+            .graph
+            .insert_node(
+                format!("Perc Voice {k}"),
+                NodeBody::Vco(cadence_core::rack::VcoModule::default()),
+            )
+            .expect("insert extra perc voice");
+        proj.graph
+            .connect_wire(
+                (osc, OutPort::Out),
+                (drums_bus, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .expect("wire extra perc voice -> Drums Bus");
+    }
+
+    let mut app = App::from_project(proj, io);
+    app.commit_center(drums_bus);
+    assert!(app.dive_active_lens());
+
+    let view = app.workspace_view(&AudioTelemetry::default());
+    let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus { feeders, .. })) =
+        view.lens.as_ref().map(|l| &l.body)
+    else {
+        panic!("expected Drums Bus SoundstageMacro lens");
+    };
+    assert_eq!(feeders.len(), 8);
+
+    let mut dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
+    populate_display_list(
+        &mut dl,
+        &view,
+        WIN_W as f32,
+        WIN_H as f32,
+        1.0,
+        &Theme::cadence_dark(),
+    );
+    assert!(dl.first_missing_glyph().is_none());
+    for idx in 0..8_u32 {
+        assert!(
+            dl.hits.regions().iter().any(|r| {
+                r.target
+                    == HitTarget::LensHandle {
+                        kind: LENS_HANDLE_BUS_FEEDER,
+                        index: idx,
+                    }
+            }),
+            "all 8 feeders must be visible simultaneously in 2 staggered columns (missing feeder {idx})"
+        );
+    }
 }
