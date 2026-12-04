@@ -3,9 +3,8 @@
 //! `Poly` / `NodeBody::Split` drum kit target rig pill, octave, velocity, `Accent`, and `Record`.
 
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
-use crate::font::global_slug_atlas;
 use crate::icon::IconId;
-use crate::metrics::{UiMetrics, UI_SCALE_DEFAULT};
+use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_norm_gauge, draw_pill, draw_safe_tag, NormGaugeSpec, PillStyle,
@@ -60,15 +59,6 @@ const BLACK_SEMITONES: [(u8, usize); 5] = [(1, 0), (3, 1), (6, 3), (8, 4), (10, 
 const ROMAN_DEGREES: [&str; 8] = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
 
 #[inline]
-fn jam_metrics(dl: &DisplayList) -> UiMetrics {
-    UiMetrics::for_viewport(
-        dl.viewport,
-        UI_SCALE_DEFAULT,
-        global_slug_atlas().metrics(false),
-    )
-}
-
-#[inline]
 fn fit_text(text: &str, avail_w: f32, font_size: f32, metrics: &UiMetrics) -> String {
     let cols = metrics.max_chars((avail_w - TEXT_SLACK_PX).max(0.0), font_size);
     trim_label(text, cols)
@@ -115,21 +105,17 @@ fn clean_scale_name(raw: &str) -> &str {
     head.strip_suffix("[1..8]").map_or(head, str::trim)
 }
 
-/// True when the active Jam target name denotes a `NodeBody::Split` drum/zone kit.
-fn is_split_kit_target(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("kit")
-        || lower.contains("drum")
-        || lower.contains("split")
-        || lower.contains("perc")
-}
-
 /// Render the glass floating Jam Performance Deck.
-pub fn draw_jam_hud(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, theme: &Theme) {
+pub fn draw_jam_hud(
+    dl: &mut DisplayList,
+    rect: Rect,
+    jam: &JamHudView,
+    metrics: &UiMetrics,
+    theme: &Theme,
+) {
     if rect.is_empty() {
         return;
     }
-    let metrics = jam_metrics(dl);
     dl.with_clip(rect, |dl| {
         let deck = rect.inset(DECK_OUTER_PAD_X, DECK_OUTER_PAD_Y);
         let shadow = Rect::new(
@@ -192,7 +178,7 @@ pub fn draw_jam_hud(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, theme: &
             dl,
             Rect::new(inner.x, inner.y, piano_w, inner.h),
             jam,
-            &metrics,
+            metrics,
             theme,
         );
 
@@ -201,7 +187,7 @@ pub fn draw_jam_hud(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, theme: &
             dl,
             Rect::new(mid_x, inner.y, mid_w, inner.h),
             jam,
-            &metrics,
+            metrics,
             theme,
         );
 
@@ -210,7 +196,7 @@ pub fn draw_jam_hud(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, theme: &
             dl,
             Rect::new(inner.right() - right_w, inner.y, right_w, inner.h),
             jam,
-            &metrics,
+            metrics,
             theme,
         );
     });
@@ -511,7 +497,7 @@ fn draw_jam_rig_and_modifiers(
     );
     let rig_rect = Rect::new(rect.x, rect.y, (rect.w - tab_w - 8.0).max(60.0), RIG_ROW1_H);
 
-    let is_kit = jam.target_node.is_some() && is_split_kit_target(&jam.target_name);
+    let is_kit = jam.target_node.is_some() && jam.target_is_split;
     let (rig_icon, rig_kind_tag, rig_accent) = if jam.target_node.is_none() {
         (IconId::Warning, "NONE", theme.badges.warning)
     } else if is_kit {
@@ -706,6 +692,7 @@ mod tests {
         let jam = JamHudView {
             target_node: Some(NodeId(NonZeroU64::new(4).unwrap())),
             target_name: "808 Drum Kit".into(),
+            target_is_split: true,
             octave: 3,
             base_velocity: 0.85,
             accent_latch: true,
@@ -724,14 +711,20 @@ mod tests {
             held_midi_notes: vec![48, 52, 55],
             record_armed: true,
         };
-        assert!(is_split_kit_target(&jam.target_name));
+        assert!(jam.target_is_split);
 
         for theme in [Theme::cadence_dark(), Theme::studio_light()] {
             let mut dl = DisplayList::new(1440.0, 900.0, 1.0);
+            let ui = UiMetrics::for_family(
+                dl.viewport,
+                1.0,
+                cadence_app::view::prelude::FontFamily::default(),
+            );
             draw_jam_hud(
                 &mut dl,
                 Rect::new(0.0, 900.0 - JAM_HUD_H - 28.0, 1440.0, JAM_HUD_H),
                 &jam,
+                &ui,
                 &theme,
             );
             assert_eq!(dl.clip_depth(), 1);

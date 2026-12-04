@@ -2,7 +2,7 @@
 //! (`solve_starfield`) with zero persisted world coordinates, widescreen
 //! topological horizontal sub-columns & Rig Rows, tucked modulator envelopes,
 //! local `±X`/`±Y` Hero breathing, West-margin Rank-0 Material routing,
-//! South `Score` subgraph, and large-graph (`> 50` nodes) broadcast wire collapsing.
+//! South `Score` subgraph, and large-graph (`> 64` nodes) broadcast wire collapsing.
 
 use super::{StarfieldState, CAM_FIT_PADDING_PX, CAM_ZOOM_MAX, CAM_ZOOM_MIN};
 use crate::cluster::{body_kind_rank, endpoint_domain, LayoutRect};
@@ -58,7 +58,7 @@ pub const CAUSAL_BEZIER_MIN_TANGENT_PX: f32 = 44.0;
 /// Vertical arch offset for South `Score` roadmap transitions (Volta North / LoopBack South).
 pub const SCORE_WIRE_ARCH_PX: f32 = 52.0;
 /// Graph node count threshold above which distant non-1-hop broadcast wires collapse automatically.
-pub const BROADCAST_COLLAPSE_NODE_THRESHOLD: usize = 50;
+pub const BROADCAST_COLLAPSE_NODE_THRESHOLD: usize = 64;
 /// Minimum causal rank span required for a non-1-hop broadcast wire to collapse on large graphs.
 pub const BROADCAST_COLLAPSE_MIN_RANK_SPAN: u8 = 3;
 /// Directional cone off-axis penalty weight for 2D `hjkl` roaming across the Starfield.
@@ -176,7 +176,7 @@ pub enum WireRouteKind {
     WestMarginArc,
     /// South `Score` roadmap transition wire (`Next`, `VoltaPass`, `LoopBack`, `D.S.`, `D.C.`, `Coda`).
     ScoreRoadmap,
-    /// Distant non-1-hop broadcast wire (`> 50` nodes, rank span `>= 3`) collapsed to endpoint badges.
+    /// Distant non-1-hop broadcast wire (`> 64` nodes, rank span `>= 3`) collapsed to endpoint badges.
     CollapsedBroadcast,
 }
 

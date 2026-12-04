@@ -36,7 +36,7 @@ use metrics::UiMetrics;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::Theme;
-use widgets::chrome_bar::{draw_bottom_hints_bar, draw_top_chrome_bar};
+use widgets::chrome_bar::{draw_bottom_hints_bar, draw_breadcrumb_pill, draw_top_chrome_bar};
 use widgets::jam_hud::{draw_jam_hud, JAM_HUD_H};
 use widgets::radial_halo::draw_radial_halo;
 use widgets::sheet::{draw_confirm_modal, draw_sheet_modal};
@@ -80,7 +80,7 @@ pub fn populate_display_list_animated(
     let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
     let frame_theme = theme.with_font_tokens(ui.font);
 
-    dl.fill(viewport, frame_theme.surface.canvas);
+    dl.fill(viewport, frame_theme.starfield.sky_void);
 
     let (top_bar, rem) = viewport.split_top(ui.top_chrome_h);
     let footer_h =
@@ -115,7 +115,14 @@ pub fn populate_display_list_animated(
         None
     };
 
-    let starfield_rect = body_rect;
+    // Let the open obsidian night sky breathe edge-to-edge behind the floating top capsules
+    // and floating bottom hint pill (stopping above Jam HUD / Drawer when docked).
+    let sky_h = if jam_rect.is_some() || drawer_rect.is_some() {
+        (body_rect.bottom() - viewport.y).max(0.0)
+    } else {
+        viewport.h
+    };
+    let starfield_rect = display::Rect::new(viewport.x, viewport.y, viewport.w, sky_h);
 
     // 1. Base workspace surfaces in painter's order.
     let starfield_xform =
@@ -133,17 +140,12 @@ pub fn populate_display_list_animated(
     };
 
     if let (Some(jam), Some(jr)) = (&view.jam_hud, jam_rect) {
-        draw_jam_hud(dl, jr, jam, &frame_theme);
+        draw_jam_hud(dl, jr, jam, &ui, &frame_theme);
     }
 
-    draw_top_chrome_bar(dl, top_bar, view, &frame_theme);
-
-    if !bottom_bar.is_empty() {
-        draw_bottom_hints_bar(dl, bottom_bar, view, &frame_theme);
-    }
-
-    // 2. Floating layer (`base_float`): Starfield pills -> Full-Stage Option A Lens ->
-    //    Slim Floating Arrangement Ribbon -> 4 Symmetrical Corner Moons (strict z-order).
+    // 2. Floating layer (`base_float`): Starfield pills -> Full-Stage Lens ->
+    //    Slim Floating Arrangement Ribbon -> 4 Symmetrical Corner Moons ->
+    //    Floating Top 3-Island Chrome, Top-Left Breadcrumb Pill & Bottom Hint Pill.
     dl.begin_base_float();
     if !lens_active {
         draw_starfield_float_layer(
@@ -171,7 +173,7 @@ pub fn populate_display_list_animated(
         None
     };
 
-    let _ribbon_rect = draw_arrangement_ribbon(
+    let ribbon_rect = draw_arrangement_ribbon(
         dl,
         body_rect,
         &view.arrangement_ribbon,
@@ -180,6 +182,11 @@ pub fn populate_display_list_animated(
         &frame_theme,
     );
     draw_corner_moons(dl, body_rect, &view.moons, &ui, &frame_theme);
+    draw_top_chrome_bar(dl, top_bar, view, &ui, &frame_theme);
+    draw_breadcrumb_pill(dl, body_rect, ribbon_rect, view, &ui, &frame_theme);
+    if !bottom_bar.is_empty() {
+        draw_bottom_hints_bar(dl, bottom_bar, view, &ui, &frame_theme);
+    }
 
     // Advance radial bloom animation cleanly without mutating stationary Starfield coordinates.
     let bloom = if let Some(a) = anim {
@@ -199,13 +206,21 @@ pub fn populate_display_list_animated(
                     .or(drawer_anchor)
                     .unwrap_or_else(|| body_rect.center()),
             };
-            draw_radial_halo(dl, halo, screen_anchor, workspace_area, bloom, &frame_theme);
+            draw_radial_halo(
+                dl,
+                halo,
+                screen_anchor,
+                workspace_area,
+                bloom,
+                &ui,
+                &frame_theme,
+            );
         }
         if let Some(sheet) = &view.sheet {
-            draw_sheet_modal(dl, viewport, sheet, &frame_theme);
+            draw_sheet_modal(dl, viewport, sheet, &ui, &frame_theme);
         }
         if let Some(confirm) = &view.confirm {
-            draw_confirm_modal(dl, viewport, confirm, &frame_theme);
+            draw_confirm_modal(dl, viewport, confirm, &ui, &frame_theme);
         }
     }
 }

@@ -7,10 +7,11 @@ pub mod starfield;
 pub mod surfaces;
 
 pub use lens::{
-    AdsrCurveLensView, BusSendView, ConductorOrbitLensView, DspLensView, LensBodyView, LensView,
-    MacroTargetView, OrbitPartView, PhraseBloomLensView, PhraseSpanView, PolyrhythmMatrixLensView,
-    SoundstageMacroLensView, TransformDiffEntryView, TransformDiffLensView, WaveformSliceLensView,
-    GROUP_BUS_CONTROLS_HINT, MASTER_OUT_CONTROLS_HINT,
+    meter_db_scale_ticks, AdsrCurveLensView, BusFeederView, BusInsertBadgeView, BusSendView,
+    BusStripMixView, ConductorOrbitLensView, DspLensView, LensBodyView, LensView, MacroTargetView,
+    OrbitPartView, PhraseBloomLensView, PhraseSpanView, PolyrhythmMatrixLensView,
+    SoundstageMacroLensView, StandbyPartView, TransformDiffEntryView, TransformDiffLensView,
+    WaveformSliceLensView, GROUP_BUS_CONTROLS_HINT, MASTER_OUT_CONTROLS_HINT,
 };
 pub use starfield::{
     ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView, CornerMoonCardView,
@@ -621,6 +622,7 @@ pub enum LeafDrawerView {
 pub struct JamHudView {
     pub target_node: Option<NodeId>,
     pub target_name: String,
+    pub target_is_split: bool,
     pub octave: i8,
     pub base_velocity: f32,
     pub accent_latch: bool,
