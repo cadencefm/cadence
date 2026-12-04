@@ -3,6 +3,7 @@
 
 pub mod global_menus;
 pub mod leaf_menus;
+pub mod lens_menus;
 pub mod menus;
 pub mod topology_menus;
 
@@ -116,6 +117,47 @@ pub enum SubRingKind {
     SpliceForWire {
         wire: WireId,
     },
+    BusSends {
+        bus: NodeId,
+    },
+    BusInserts {
+        bus: NodeId,
+    },
+    InlineInsertOps {
+        insert: NodeId,
+    },
+    PhraseVoicing {
+        node: NodeId,
+        tick: u32,
+    },
+    PhraseArticulation {
+        node: NodeId,
+        step: u16,
+        pitch: PitchSpec,
+    },
+    PhraseSplitTuplet {
+        node: NodeId,
+        tick: u32,
+    },
+    OrbitSwapPart {
+        section: NodeId,
+        current_part: NodeId,
+    },
+    SamplerRegion {
+        node: NodeId,
+        slice_index: Option<usize>,
+        total_frames: usize,
+    },
+    SamplerSlices {
+        node: NodeId,
+    },
+    SamplerBufferOps {
+        node: NodeId,
+        total_frames: usize,
+    },
+    NodeModulators {
+        node: NodeId,
+    },
     MorePetals {
         title: String,
         petals: Vec<RadialPetal>,
@@ -202,6 +244,15 @@ pub enum SculptTarget {
     PolyVoices(GroupId),
     PolyLegato(GroupId),
     PolyGlide(GroupId),
+    MasterLimiterCeiling(NodeId),
+    SectionPartTranspose {
+        section: NodeId,
+        part: NodeId,
+    },
+    SectionPartPhase {
+        section: NodeId,
+        part: NodeId,
+    },
     ProjectBpm,
     ProjectSwing,
 }
@@ -218,7 +269,12 @@ impl SculptTarget {
             Self::SectionLoop(node)
             | Self::SectionKeyRoot(node)
             | Self::SectionScale(node)
-            | Self::SectionMeter(node) => CoalesceKey::Param(ParamTarget::node(node, ParamId(0))),
+            | Self::SectionMeter(node)
+            | Self::SectionPartTranspose { section: node, .. }
+            | Self::SectionPartPhase { section: node, .. }
+            | Self::MasterLimiterCeiling(node) => {
+                CoalesceKey::Param(ParamTarget::node(node, ParamId(0)))
+            }
             Self::PolyVoices(_) | Self::PolyLegato(_) | Self::PolyGlide(_) => {
                 CoalesceKey::ProjectSwing
             }
@@ -380,6 +436,69 @@ pub enum RadialEffect {
     TransportToggleFollow,
     TransportToggleAudition,
     TransportToggleRecord,
+    ToggleNodeMute(NodeId),
+    ToggleNodeSolo(NodeId),
+    ToggleWireMute(WireId),
+    ToggleSendPrePost {
+        bus: NodeId,
+        wire: WireId,
+    },
+    CreateBusAuxSend {
+        bus: NodeId,
+        return_bus: Option<NodeId>,
+    },
+    ClearAudioClips,
+    AuditionSpecificNode(NodeId),
+    SampleProcessOp {
+        node: NodeId,
+        op: crate::action::SampleBufferOp,
+    },
+    PhraseApplyVoicing {
+        node: NodeId,
+        tick: u32,
+        op: crate::lens::PhraseVoicingOp,
+    },
+    PhraseSplitTuplet {
+        node: NodeId,
+        tick: u32,
+        divisor: u8,
+    },
+    PhraseTieMerge {
+        node: NodeId,
+        tick: u32,
+    },
+    PhraseClearNote {
+        node: NodeId,
+        tick: u32,
+    },
+    OrbitActivatePart {
+        section: NodeId,
+        part: NodeId,
+    },
+    OrbitSwapPart {
+        section: NodeId,
+        old_part: NodeId,
+        new_part: NodeId,
+    },
+    OrbitRemovePart {
+        section: NodeId,
+        part: NodeId,
+    },
+    OrbitSpawnPart {
+        section: NodeId,
+        name: &'static str,
+        body: NodeBody,
+    },
+    SplitAddZoneTarget {
+        split: NodeId,
+        target: NodeId,
+    },
+    SplitSpawnPadZone {
+        split: NodeId,
+        is_sampler: bool,
+    },
+    TonnetzFlip(cadence_core::music::NeoRiemannianOp),
+    ClearMoonPins,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -458,6 +577,7 @@ pub enum RadialStepOutcome {
     Close,
     ExpandFlashTwoHop,
     OpenParamBind(ParamTarget),
+    PinToMoon(ParamTarget),
     ExecuteAction(RadialEffect),
     SubmitRenameNode {
         node: NodeId,
@@ -526,6 +646,20 @@ impl RadialSession {
             flash_prefix: None,
             flash_pairs: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Canonical `"<Root> › <SubRing>"` breadcrumb title whenever `subring_stack` is non-empty.
+    pub fn breadcrumb_title(&self) -> String {
+        if self.subring_stack.is_empty() {
+            return self.title.clone();
+        }
+        let mut parts: Vec<&str> = self
+            .subring_stack
+            .iter()
+            .map(|f| f.title.as_str())
+            .collect();
+        parts.push(self.title.as_str());
+        parts.join(" › ")
     }
 
     /// Canonical display badge for petal `index` (`"a"` for 1-char tags, `"sa"` for 2-char Flash tags).
@@ -615,34 +749,66 @@ impl RadialSession {
             )
     }
 
-    /// Synchronize pitch across all note-sculpt petals when `Octave` or `ChordVoicing` mutates `span.pitch`.
+    /// Synchronize pitch across all note-sculpt petals (and parent sub-ring frames) when `Octave`
+    /// or `ChordVoicing` mutates `span.pitch`.
     pub fn update_note_pitch(&mut self, node: NodeId, step: u16, new_pitch: PitchSpec) {
-        if let RadialKind::Sculpt(SculptSubject::Note {
-            node: n,
-            step: s,
-            pitch,
-        }) = &mut self.kind
-        {
-            if *n == node && *s == step {
-                *pitch = new_pitch;
-            }
-        }
-        for petal in &mut self.petals {
-            if let PetalRole::Sculpt {
-                target:
-                    SculptTarget::Note {
-                        node: n,
-                        step: s,
-                        pitch,
-                        ..
-                    },
-                ..
-            } = &mut petal.role
+        fn sync_kind(kind: &mut RadialKind, node: NodeId, step: u16, new_pitch: PitchSpec) {
+            if let RadialKind::Sculpt(SculptSubject::Note {
+                node: n,
+                step: s,
+                pitch,
+            }) = kind
             {
                 if *n == node && *s == step {
                     *pitch = new_pitch;
                 }
             }
+        }
+        fn sync_petals(petals: &mut [RadialPetal], node: NodeId, step: u16, new_pitch: PitchSpec) {
+            for petal in petals {
+                match &mut petal.role {
+                    PetalRole::Sculpt {
+                        target:
+                            SculptTarget::Note {
+                                node: n,
+                                step: s,
+                                pitch,
+                                ..
+                            },
+                        ..
+                    } if *n == node && *s == step => {
+                        *pitch = new_pitch;
+                    }
+                    PetalRole::Action(
+                        RadialEffect::PushSubRing(
+                            SubRingKind::PhraseArticulation {
+                                node: n,
+                                step: s,
+                                pitch,
+                            }
+                            | SubRingKind::NotePitchChords {
+                                node: n,
+                                step: s,
+                                pitch,
+                            },
+                        )
+                        | RadialEffect::OpenNoteLocks {
+                            node: n,
+                            step: s,
+                            pitch,
+                        },
+                    ) if *n == node && *s == step => {
+                        *pitch = new_pitch;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        sync_kind(&mut self.kind, node, step, new_pitch);
+        sync_petals(&mut self.petals, node, step, new_pitch);
+        for parent in &mut self.subring_stack {
+            sync_kind(&mut parent.kind, node, step, new_pitch);
+            sync_petals(&mut parent.petals, node, step, new_pitch);
         }
     }
 
@@ -917,6 +1083,29 @@ impl RadialSession {
             };
         }
 
+        if key.plain_char() == Some('z')
+            && !matches!(self.kind, RadialKind::GroupMenu | RadialKind::Flash { .. })
+            && !self
+                .petals
+                .iter()
+                .any(|p| p.tag == PetalTag::Safe(SafeTag::Z))
+        {
+            if let Some(RadialPetal {
+                role:
+                    PetalRole::Sculpt {
+                        target: SculptTarget::Param(param_target),
+                        ..
+                    },
+                ..
+            }) = self.active_petal()
+            {
+                return RadialStepOutcome::PinToMoon(*param_target);
+            }
+            if let RadialKind::Sculpt(SculptSubject::Node(nid)) = self.kind {
+                return RadialStepOutcome::PinToMoon(ParamTarget::node(nid, ParamId(0)));
+            }
+        }
+
         if let Some(tag) = key.plain_char().and_then(PetalTag::from_key_char) {
             if let Some(idx) = self.petals.iter().position(|p| p.tag == tag) {
                 self.selected = idx;
@@ -1112,6 +1301,38 @@ pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueSca
                 _ => 0.0,
             };
             scale.normalize(glide)
+        }
+        SculptTarget::MasterLimiterCeiling(master_id) => {
+            let lim_norm = crate::lens::collect_bus_inline_insert_ids(
+                project,
+                master_id,
+                cadence_core::graph::BusRole::Master,
+            )
+            .into_iter()
+            .find_map(|ins_id| {
+                let n = project.graph.node(ins_id)?;
+                matches!(n.body, NodeBody::Limiter(_))
+                    .then(|| n.body.read_param_norm(ParamId(0)))
+                    .flatten()
+            })
+            .unwrap_or(17.7 / 17.9);
+            lim_norm
+        }
+        SculptTarget::SectionPartTranspose { section, part } => {
+            let semi = project
+                .resolve_section_orchestration(section)
+                .ok()
+                .and_then(|r| r.transposes.get(&part).copied())
+                .unwrap_or(0);
+            scale.normalize(f32::from(semi))
+        }
+        SculptTarget::SectionPartPhase { section, part } => {
+            let ph = project
+                .resolve_section_orchestration(section)
+                .ok()
+                .and_then(|r| r.phase_offsets.get(&part).copied())
+                .unwrap_or(0);
+            scale.normalize(f32::from(ph))
         }
         SculptTarget::ProjectBpm => scale.normalize(project.meta.bpm as f32),
         SculptTarget::ProjectSwing => scale.normalize(project.meta.swing),

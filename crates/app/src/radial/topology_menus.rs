@@ -193,12 +193,6 @@ fn is_signal_compatible_connection(
     if !can_connect(src_body, from.1, dst_body, in_port) {
         return false;
     }
-    // Audio sources must route strictly into Audio-rate inputs (`AudioIn`/`FmIn`), never CV ports.
-    if out_port_signal(src_body, from.1) == Some(SignalKind::Audio)
-        && !matches!(in_port, InPort::AudioIn | InPort::FmIn)
-    {
-        return false;
-    }
     if !matches!(payload, WirePayload::Score(_)) && creates_non_score_cycle(project, from.0, dst_id)
     {
         return false;
@@ -1045,6 +1039,45 @@ pub fn build_subring(
             });
             session.anchor = anchor;
             session
+        }
+        SubRingKind::BusSends { bus } => {
+            super::lens_menus::build_bus_sends_subring(project, bus, anchor)
+        }
+        SubRingKind::BusInserts { bus } => {
+            super::lens_menus::build_bus_inserts_subring(project, bus, anchor)
+        }
+        SubRingKind::InlineInsertOps { insert } => super::lens_menus::build_inline_insert_radial(
+            project, insert, anchor,
+        )
+        .unwrap_or_else(|| RadialSession::new(RadialKind::SubRing, "Insert", anchor, Vec::new())),
+        SubRingKind::PhraseVoicing { node, tick } => {
+            super::leaf_menus::build_phrase_voicing_subring(node, tick, anchor)
+        }
+        SubRingKind::PhraseArticulation { node, step, pitch } => {
+            super::leaf_menus::build_phrase_articulation_subring(node, step, pitch, anchor)
+        }
+        SubRingKind::PhraseSplitTuplet { node, tick } => {
+            super::leaf_menus::build_phrase_split_tuplet_subring(node, tick, anchor)
+        }
+        SubRingKind::OrbitSwapPart {
+            section,
+            current_part,
+        } => super::lens_menus::build_orbit_swap_subring(project, section, current_part, anchor),
+        SubRingKind::SamplerRegion {
+            node,
+            slice_index,
+            total_frames,
+        } => {
+            super::leaf_menus::build_sampler_region_subring(node, slice_index, total_frames, anchor)
+        }
+        SubRingKind::SamplerSlices { node } => {
+            super::leaf_menus::build_sampler_slices_subring(node, anchor)
+        }
+        SubRingKind::SamplerBufferOps { node, total_frames } => {
+            super::leaf_menus::build_sampler_buffer_ops_subring(project, node, total_frames, anchor)
+        }
+        SubRingKind::NodeModulators { node } => {
+            super::lens_menus::build_node_modulators_subring(project, node, anchor)
         }
         SubRingKind::MorePetals { title, petals } => {
             RadialSession::new(RadialKind::SubRing, title, anchor, petals)

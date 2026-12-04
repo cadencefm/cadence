@@ -112,11 +112,21 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         let active_ts = resolved
             .as_ref()
             .map_or(p.meta.time_signature, |r| r.time_signature);
+        let sf = app.starfield();
         let state = serde_json::json!({
             "title": p.meta.title,
             "revision": app.revision(),
             "dirty": app.dirty(),
             "mode": app.mode_name(),
+            "mode_badge": app.mode_badge(),
+            "workspace_mode": sf.mode,
+            "center_id": sf.center_id,
+            "cam_zoom": sf.cam_zoom,
+            "pan": [sf.pan_x, sf.pan_y],
+            "lens_kind": sf.active_lens().map(|f| f.lens_kind),
+            "lens_stack_depth": sf.lens_stack.len(),
+            "ribbon_visible": sf.show_ribbon,
+            "focused_moon": sf.focused_moon,
             "bpm": p.meta.bpm,
             "active_bpm": active_bpm,
             "time_signature": p.meta.time_signature,
@@ -194,7 +204,7 @@ mod tests {
             "\n",
             r#"{"label":"play + jam + advance","action":{"op":"set_play","playing":true},"keys":["Ctrl+Shift+j"],"advance":"1 bar","expect":{"mode":"JAM","playing":true,"step":16}}"#,
             "\n",
-            r#"{"label":"close jam and undo title","keys":["Ctrl+Shift+j","u"],"expect":{"mode":"CLUSTER","title":"Canonical Open-Graph Studio"}}"#,
+            r#"{"label":"close jam and undo title","keys":["Ctrl+Shift+j","u"],"expect":{"mode":"MAP","title":"Canonical Open-Graph Studio"}}"#,
             "\n"
         );
         let summary = replay_key_script_str(&mut app, script).unwrap();

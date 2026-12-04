@@ -682,7 +682,7 @@ pub(super) fn build_radial(
         .collect();
 
     Some(RadialHaloView {
-        title: rad.title.clone(),
+        title: rad.breadcrumb_title(),
         anchor: rad.anchor,
         petals,
         selected: rad.selected,

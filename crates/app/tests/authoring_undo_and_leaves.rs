@@ -324,10 +324,12 @@ fn piano_roll_note_sculpt_ghost_hits_and_section_ensemble_stave() {
     // Center `lead_notes`, open PianoRoll (`o`), toggle a note at step 0 (`Enter`), then sculpt via `e`!
     app.commit_center(lead_notes);
     press_steps(&mut app, &["o", "Enter"]);
-    // Sculpt Velocity (`v` -> `k`), Ratchet (`r` -> `k`), Gate (`g` -> `k`), Slide (`s` -> `k`) in zero-exit chain!
+    // Sculpt Velocity (`v` -> `k`), Ratchet (`r` -> `k`), Gate (`g` -> `k`), Slide (`s` -> `k`) in Articulation sub-ring!
     press_steps(
         &mut app,
-        &["e", "v", "k", "r", "k", "g", "k", "s", "k", "Esc"],
+        &[
+            "e", "a", "v", "k", "r", "k", "g", "k", "s", "k", "Esc", "Esc",
+        ],
     );
 
     let NodeBody::Notes(ns) = &app.project().graph.node(lead_notes).unwrap().body else {
@@ -466,7 +468,7 @@ fn waveform_drawer_slicing_and_undoable_destructive_buffer_ops() {
         "Transient detector populated Sampler slices"
     );
 
-    press_steps(&mut app, &["e", "n", "J", "J", "Esc"]);
+    press_steps(&mut app, &["e", "r", "n", "J", "J", "Esc", "Esc"]);
     press_steps(&mut app, &["N"]);
     let norm_peak = peak_abs(app.sample_buffer(sampler_id).unwrap());
     assert!(
@@ -497,8 +499,10 @@ fn console_strip_bus_fader_mute_solo_and_meter_telemetry() {
         .read_param_norm(ParamTarget::node(master, ParamId(0)))
         .unwrap();
 
-    // Open Console Strip via `g -> b`, nudge Master fader up (`k`), and toggle mute (`m`).
-    press_steps(&mut app, &["g", "b", "k", "m"]);
+    // `g -> b` dives directly to Master SoundstageMacro Lens; `Esc` pops back, and `o` on Master opens ConsoleStrip dock!
+    press_steps(&mut app, &["g", "b", "k", "m", "Esc"]);
+    app.commit_center(master);
+    press_steps(&mut app, &["o"]);
     let gain_after = app
         .read_param_norm(ParamTarget::node(master, ParamId(0)))
         .unwrap();
@@ -595,10 +599,10 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
 
     let mut app = App::from_project(proj, io);
 
-    // 1. Polyphonic step 0: focus Midi(60), nudge Octave (`o`) UP twice (`k`, `k`) in ONE radial session!
+    // 1. Polyphonic step 0: focus Midi(60), open Pitch & Mode sub-ring (`m`), nudge Octave (`o`) UP twice (`k`, `k`)!
     app.commit_center(notes_id);
     app.set_leaf_cursor(0, 60);
-    press_steps(&mut app, &["o", "e", "o", "k", "k", "Esc"]);
+    press_steps(&mut app, &["o", "e", "m", "o", "k", "k", "Esc", "Esc"]);
     let NodeBody::Notes(after_ns) = &app.project().graph.node(notes_id).unwrap().body else {
         unreachable!()
     };

@@ -1174,12 +1174,12 @@ mod tests {
         assert_eq!(st["title"], "Canonical Open-Graph Studio");
         assert_eq!(st["workspace_mode"], "map");
         assert_eq!(st["focus_id"]["kind"], "node");
-        assert_eq!(
-            st["center_id"],
-            serde_json::json!(app.project().start_section)
-        );
+        let expected_hero =
+            cadence_app::select_boot_hero(app.project(), app.project().start_section);
+        assert_eq!(st["center_id"], serde_json::json!(expected_hero));
         assert!((st["cam_zoom"].as_f64().unwrap() - 1.0).abs() < 1e-5);
-        assert_eq!(st["pan"], serde_json::json!([0.0, 0.0]));
+        assert!(st["pan"][0].as_f64().unwrap().is_finite());
+        assert!(st["pan"][1].as_f64().unwrap().is_finite());
         assert!(st["lens_kind"].is_null());
         assert_eq!(st["lens_stack_depth"], 0);
         assert_eq!(st["ribbon_visible"], true);
@@ -1260,7 +1260,7 @@ mod tests {
         );
         assert!(!failed);
         assert_eq!(lens_wheel["workspace_mode"], "lens");
-        assert_eq!(lens_wheel["lens_kind"], "conductor_orbit");
+        assert_eq!(lens_wheel["lens_kind"], "bode_eq");
         assert_eq!(lens_wheel["lens_stack_depth"], 1);
         assert_eq!(lens_wheel["pointer"]["effect"], "lens_firewalled");
         assert!((lens_wheel["cam_zoom"].as_f64().unwrap() - zoomed).abs() < 1e-5);

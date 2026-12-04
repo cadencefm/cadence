@@ -16,8 +16,8 @@ use crate::starfield::{
 use crate::App;
 use cadence_core::eval::{ControlEvalCtx, PartRole};
 use cadence_core::graph::{
-    BusRole, ClusterEndpoint, GroupId, GroupScope, MacroSpec, NodeBody, NodeId, ParamId,
-    ParamTarget, Project, ResolvedSection, SignalKind, WireId,
+    ClusterEndpoint, GroupId, GroupScope, MacroSpec, NodeBody, NodeId, ParamId, ParamTarget,
+    Project, ResolvedSection, SignalKind, WireId,
 };
 use cadence_core::music::NeoRiemannianOp;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,10 +26,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_CARD_PARAM_CHIPS: usize = 3;
 /// Minimum normalized delta between base and effective values to flag live modulation.
 const MODULATION_VISIBILITY_EPS: f32 = 1e-4;
-/// Maximum items surfaced on the BR Macros & Pins moon.
-const MAX_MACRO_MOON_ITEMS: usize = 6;
-/// Maximum user pins surfaced alongside Auto-Follow items on the BL moon.
-const MAX_PIN_MOON_ITEMS: usize = 4;
 
 /// Single node or folded-group card projected into [`StarfieldView`].
 #[derive(Clone, Debug, PartialEq)]
@@ -423,7 +419,10 @@ pub(super) fn build_starfield_view(
                     rect: sn.projected_rect(),
                     title,
                     kind_label: kind_label.clone(),
-                    summary_line: format!("{kind_label} · {member_count} nodes"),
+                    summary_line: format!(
+                        "{kind_label} · {}",
+                        crate::sheet::pluralize(member_count, "node", "nodes")
+                    ),
                     domain: sn.domain,
                     muted,
                     solo,
@@ -685,17 +684,8 @@ pub(super) fn build_corner_moons_view(
     };
 
     // 3. BL Moon: Contextual Downstream Chain (Auto-Follow for Phrase Bloom & Waveform Lens!) + Pins
-    let auto_follow_source = app
-        .starfield
-        .active_lens()
-        .filter(|frame| frame.lens_kind.enables_downstream_auto_follow())
-        .map(|frame| frame.node_id)
-        .or_else(|| {
-            let focused_nid = app.starfield.focus_id.as_node()?;
-            let body = &project.graph.node(focused_nid)?.body;
-            matches!(body, NodeBody::Notes(_) | NodeBody::Sampler(_)).then_some(focused_nid)
-        });
-
+    let auto_follow_source =
+        crate::starfield::ribbon_moons::resolve_bl_auto_follow_source(project, &app.starfield);
     let chain = auto_follow_source.map(|src| resolve_downstream_voice_chain(project, src));
     let auto_follow_chain = chain
         .as_ref()
@@ -703,36 +693,13 @@ pub(super) fn build_corner_moons_view(
         .unwrap_or_default();
 
     let bl_sel = app.starfield.moon_item_index[MoonCorner::BottomLeft.index()];
-    let mut bl_items: Vec<MoonControlView> = Vec::new();
-    for &nid in &auto_follow_chain {
-        if let Some(node) = project.graph.node(nid) {
-            let primary_param = preferred_auto_follow_param(&node.body);
-            if let Some((pid, spec)) = primary_param {
-                let target = ParamTarget::node(nid, pid);
-                let base = node.body.read_param_norm(pid).unwrap_or(spec.default_norm);
-                let eff = resolve_live_param_norm(&project.graph, target, eval_ctx).unwrap_or(base);
-                let idx = bl_items.len();
-                bl_items.push(MoonControlView {
-                    label: format!("{} · {}", node.name, spec.name),
-                    value_text: spec.format(eff),
-                    target: Some(target),
-                    node_id: Some(nid),
-                    norm: Some(base),
-                    effective_norm: Some(eff),
-                    selected: bl_sel == idx,
-                });
-            }
-        }
-    }
-    for &pin in app.starfield.pinned_params.iter().take(MAX_PIN_MOON_ITEMS) {
-        if bl_items.iter().any(|it| it.target == Some(pin)) {
-            continue;
-        }
-        if let Some(item) = build_moon_param_item(project, pin, eval_ctx, bl_sel == bl_items.len())
-        {
-            bl_items.push(item);
-        }
-    }
+    let bl_targets =
+        crate::starfield::ribbon_moons::resolve_bl_moon_targets(project, &app.starfield);
+    let bl_items: Vec<MoonControlView> = bl_targets
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, mt)| build_moon_param_item(project, mt.target, eval_ctx, bl_sel == idx))
+        .collect();
     let bl_subtitle = match auto_follow_source.and_then(|nid| project.graph.node(nid)) {
         Some(n) => format!("Auto-Follow · {}", n.name),
         None => "Pinned Controls".into(),
@@ -752,51 +719,15 @@ pub(super) fn build_corner_moons_view(
 
     // 4. BR Moon: Performance Macros & Pins
     let br_sel = app.starfield.moon_item_index[MoonCorner::BottomRight.index()];
-    let mut br_items: Vec<MoonControlView> = Vec::new();
-    for (&mid, node) in project.graph.nodes() {
-        if br_items.len() >= MAX_MACRO_MOON_ITEMS {
-            break;
-        }
-        let NodeBody::Macro(mac) = &node.body else {
-            continue;
-        };
-        let target = ParamTarget::node(mid, MacroSpec::PARAM_VALUE);
-        let base = mac.value.clamp(0.0, 1.0);
-        let eff = resolve_live_param_norm(&project.graph, target, eval_ctx)
-            .unwrap_or(base)
-            .clamp(0.0, 1.0);
-        let idx = br_items.len();
-        br_items.push(MoonControlView {
-            label: node.name.clone(),
-            value_text: cadence_core::graph::ValueScale::Percent {
-                bipolar: mac.bipolar,
-            }
-            .format(eff),
-            target: Some(target),
-            node_id: Some(mid),
-            norm: Some(base),
-            effective_norm: Some(eff),
-            selected: br_sel == idx,
-        });
-    }
-    for &pin in &app.starfield.pinned_params {
-        if br_items.len() >= MAX_MACRO_MOON_ITEMS {
-            break;
-        }
-        if br_items.iter().any(|it| it.target == Some(pin)) {
-            continue;
-        }
-        if let Some(item) = build_moon_param_item(project, pin, eval_ctx, br_sel == br_items.len())
-        {
-            br_items.push(item);
-        }
-    }
+    let br_targets =
+        crate::starfield::ribbon_moons::resolve_br_moon_targets(project, &app.starfield);
+    let br_items: Vec<MoonControlView> = br_targets
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, mt)| build_moon_param_item(project, mt.target, eval_ctx, br_sel == idx))
+        .collect();
     let br_ghost = ghost_flags[MoonCorner::BottomRight.index()];
-    let macro_subtitle = if br_items.len() == 1 {
-        "1 Macro".into()
-    } else {
-        format!("{} Macros", br_items.len())
-    };
+    let macro_subtitle = crate::sheet::pluralize(br_items.len(), "Macro", "Macros");
     let bottom_right = CornerMoonCardView {
         corner: MoonCorner::BottomRight,
         title: MoonCorner::BottomRight.title().into(),
@@ -821,20 +752,6 @@ pub(super) fn build_corner_moons_view(
     }
 }
 
-fn preferred_auto_follow_param(
-    body: &NodeBody,
-) -> Option<(ParamId, &'static cadence_core::graph::ParamSpec)> {
-    let preferred_id = match body {
-        NodeBody::Filter(_) => ParamId(1), // Cutoff Hz
-        NodeBody::Env(_) => ParamId(4),    // Release / Decay
-        NodeBody::Bus(b) if b.role == BusRole::Group || b.role == BusRole::Master => ParamId(0),
-        _ => ParamId(0),
-    };
-    body.param_spec(preferred_id)
-        .map(|s| (s.id, s))
-        .or_else(|| body.param_specs().first().map(|s| (s.id, s)))
-}
-
 fn build_moon_param_item(
     project: &Project,
     target: ParamTarget,
@@ -847,8 +764,13 @@ fn build_moon_param_item(
             let spec = n.body.param_spec(param)?;
             let base = n.body.read_param_norm(param).unwrap_or(spec.default_norm);
             let eff = resolve_live_param_norm(&project.graph, target, eval_ctx).unwrap_or(base);
+            let label = if matches!(n.body, NodeBody::Macro(_)) && param == MacroSpec::PARAM_VALUE {
+                n.name.clone()
+            } else {
+                format!("{} · {}", n.name, spec.name)
+            };
             Some(MoonControlView {
-                label: format!("{} · {}", n.name, spec.name),
+                label,
                 value_text: spec.format(eff),
                 target: Some(target),
                 node_id: Some(node),

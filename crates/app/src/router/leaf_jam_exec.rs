@@ -19,11 +19,13 @@ use cadence_core::graph::{
 pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
     let frame = app.starfield.active_lens()?;
     let node_id = frame.node_id;
+    let active_section = app.nav.active_section;
     let sample_frames = app.doc.sample_buffer(node_id).map(|s| s.frames);
     let outcome = handle_lens_key(
         &mut app.lens,
         key,
         app.doc.project(),
+        active_section,
         node_id,
         sample_frames,
     );
@@ -35,49 +37,140 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             Some(app.empty_outcome())
         }
         LensKeyOutcome::DiveLens(target_id) => {
-            if let Some(node) = app.doc.project().graph.node(target_id) {
-                let kind = crate::lens::lens_kind_for_body(&node.body);
-                let is_section = matches!(node.body, NodeBody::Section(_));
-                let prev_center = app.starfield.center_id;
-                let prev_focus = app.starfield.focus_id;
-                app.starfield
-                    .dive_lens(target_id, kind, prev_center, prev_focus);
-                app.lens.on_enter_node(app.doc.project(), target_id);
-                app.nav.center_id = target_id;
-                app.nav.focus = cadence_core::graph::ClusterEndpoint::Node(target_id);
-                if is_section {
-                    app.nav.active_section = target_id;
-                }
-            }
+            app.dive_lens_to(target_id);
             Some(app.empty_outcome())
         }
-        LensKeyOutcome::OpenNodeSculpt(nid) => {
+        LensKeyOutcome::FocusCornerMoon(corner) => {
+            app.starfield.focus_moon(corner);
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenNodeSculpt {
+            node: nid,
+            radial_target,
+        } => {
             if let Some(rad) = menus::build_node_sculpt_radial(
                 app.doc.project(),
                 nid,
                 crate::view::RadialAnchor::Drawer,
                 app.nav.last_sculpted_param,
             ) {
+                app.lens.active_radial_target = radial_target;
                 app.modals.open_radial(rad);
             }
             Some(app.empty_outcome())
         }
-        LensKeyOutcome::OpenNoteSculpt { node, step, pitch } => {
-            app.modals.open_radial(leaf_menus::build_note_sculpt_radial(
-                node,
-                step,
-                pitch,
-                crate::view::RadialAnchor::Drawer,
-            ));
+        LensKeyOutcome::OpenMasterMixRadial {
+            master_id,
+            radial_target,
+        } => {
+            app.lens.active_radial_target = Some(radial_target);
+            app.modals
+                .open_radial(crate::radial::lens_menus::build_master_mix_radial(
+                    app.doc.project(),
+                    master_id,
+                    crate::view::RadialAnchor::Drawer,
+                ));
             Some(app.empty_outcome())
         }
-        LensKeyOutcome::OpenCurvePointSculpt { node, index } => {
+        LensKeyOutcome::OpenBusMixRadial {
+            bus_id,
+            allow_dive,
+            radial_target,
+        } => {
+            app.lens.active_radial_target = Some(radial_target);
+            app.modals
+                .open_radial(crate::radial::lens_menus::build_bus_mix_radial(
+                    app.doc.project(),
+                    bus_id,
+                    allow_dive,
+                    crate::view::RadialAnchor::Drawer,
+                ));
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenBusFeederRadial {
+            wire_id,
+            source_node,
+            radial_target,
+        } => {
+            app.lens.active_radial_target = Some(radial_target);
+            app.modals
+                .open_radial(crate::radial::lens_menus::build_bus_feeder_radial(
+                    app.doc.project(),
+                    wire_id,
+                    source_node,
+                    crate::view::RadialAnchor::Drawer,
+                ));
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenInlineInsertRadial {
+            insert_id,
+            radial_target,
+        } => {
+            if let Some(rad) = crate::radial::lens_menus::build_inline_insert_radial(
+                app.doc.project(),
+                insert_id,
+                crate::view::RadialAnchor::Drawer,
+            ) {
+                app.lens.active_radial_target = Some(radial_target);
+                app.modals.open_radial(rad);
+            }
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenAuxSendRadial {
+            bus_id,
+            wire_id,
+            target_node,
+            radial_target,
+        } => {
+            let is_pre = app
+                .doc
+                .project()
+                .graph
+                .wire(wire_id)
+                .is_some_and(|w| w.from.0 != bus_id)
+                || app.lens.pre_fader_sends.contains(&wire_id);
+            app.lens.active_radial_target = Some(radial_target);
+            app.modals
+                .open_radial(crate::radial::lens_menus::build_aux_send_radial(
+                    app.doc.project(),
+                    bus_id,
+                    wire_id,
+                    target_node,
+                    is_pre,
+                    crate::view::RadialAnchor::Drawer,
+                ));
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenNoteSculpt {
+            node,
+            tick,
+            step,
+            pitch,
+            radial_target,
+        } => {
+            app.lens.active_radial_target = Some(radial_target);
+            app.modals
+                .open_radial(leaf_menus::build_note_sculpt_radial_at_tick(
+                    node,
+                    tick,
+                    step,
+                    pitch,
+                    crate::view::RadialAnchor::Drawer,
+                ));
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenCurvePointSculpt {
+            node,
+            index,
+            radial_target,
+        } => {
             if let Some(rad) = leaf_menus::build_curve_point_radial(
                 app.doc.project(),
                 node,
                 index,
                 crate::view::RadialAnchor::Drawer,
             ) {
+                app.lens.active_radial_target = Some(radial_target);
                 app.modals.open_radial(rad);
             }
             Some(app.empty_outcome())
@@ -86,6 +179,7 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             node,
             slice_index,
             total_frames,
+            radial_target,
         } => {
             if let Some(rad) = leaf_menus::build_slice_radial(
                 app.doc.project(),
@@ -94,17 +188,60 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
                 total_frames,
                 crate::view::RadialAnchor::Drawer,
             ) {
+                app.lens.active_radial_target = Some(radial_target);
                 app.modals.open_radial(rad);
             }
             Some(app.empty_outcome())
         }
-        LensKeyOutcome::OpenWireSculpt(wid) => {
+        LensKeyOutcome::OpenWireSculpt {
+            wire: wid,
+            radial_target,
+        } => {
             if let Some(mut rad) =
                 topology_menus::build_wire_sculpt_radial(app.doc.project(), wid, [0.0, 0.0])
             {
                 rad.anchor = crate::view::RadialAnchor::Drawer;
+                app.lens.active_radial_target = Some(radial_target);
                 app.modals.open_radial(rad);
             }
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenOrbitPartRadial {
+            section_id,
+            part_id,
+            radial_target,
+        } => {
+            app.lens.active_radial_target = Some(radial_target);
+            app.modals
+                .open_radial(crate::radial::lens_menus::build_orbit_ring_radial(
+                    app.doc.project(),
+                    section_id,
+                    part_id,
+                    crate::view::RadialAnchor::Drawer,
+                ));
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenOrbitActivateRadial { section_id } => {
+            app.lens.active_radial_target = Some((crate::lens::LENS_HANDLE_ORBIT_STANDBY, 0));
+            app.modals
+                .open_radial(crate::radial::lens_menus::build_orbit_activate_radial(
+                    app.doc.project(),
+                    section_id,
+                    crate::view::RadialAnchor::Drawer,
+                ));
+            Some(app.empty_outcome())
+        }
+        LensKeyOutcome::OpenSplitAddZoneRadial { split_id } => {
+            app.lens.active_radial_target = Some((
+                crate::lens::LENS_HANDLE_PAD_ZONE,
+                app.lens.selected_zone as u32,
+            ));
+            app.modals
+                .open_radial(crate::radial::lens_menus::build_split_add_zone_radial(
+                    app.doc.project(),
+                    split_id,
+                    crate::view::RadialAnchor::Drawer,
+                ));
             Some(app.empty_outcome())
         }
         LensKeyOutcome::DispatchAction(action) => Some(app.run_or_banner(action)),

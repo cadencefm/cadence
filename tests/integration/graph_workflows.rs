@@ -73,7 +73,7 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
     send_strokes(&mut app, &["l", "w"]);
     assert_eq!(app.mode_name(), "RADIAL");
     send_strokes(&mut app, &["a", "j", "j", "Esc"]);
-    assert_eq!(app.mode_name(), "CLUSTER");
+    assert_eq!(app.mode_name(), "MAP");
     let vco_vca_wire = app
         .project()
         .graph
@@ -119,7 +119,7 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
     );
 
     send_strokes(&mut app, &["W", "m"]);
-    assert_eq!(app.mode_name(), "CLUSTER");
+    assert_eq!(app.mode_name(), "MAP");
     let macro_id = find_node_by_kind(&app, |b| matches!(b, NodeBody::Macro(_)));
     assert!(
         app.project().graph.wires().values().any(|w| {
@@ -157,7 +157,7 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
         PetalTag::Comma => ",".to_string(),
     };
     send_strokes(&mut app, &[&jump_tag]);
-    assert_eq!(app.mode_name(), "CLUSTER");
+    assert_eq!(app.mode_name(), "MAP");
 
     // 6. Dissolve (`X` on `Filter` removes `Filter` and heals `VCO -> VCA` directly!).
     app.commit_center(filter_id);

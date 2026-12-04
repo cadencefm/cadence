@@ -284,6 +284,23 @@ pub fn build_node_sculpt_radial(
         );
     }
 
+    if super::lens_menus::node_has_incoming_modulators(project, node_id) {
+        let insert_idx = petals.len().min(super::MAX_RADIAL_PETALS.saturating_sub(1));
+        let mod_tag = alloc
+            .allocate_preferred(Some(SafeTag::M), "Modulators")
+            .unwrap_or(SafeTag::O);
+        petals.insert(
+            insert_idx,
+            RadialPetal {
+                tag: PetalTag::Safe(mod_tag),
+                label: "Modulators ▸".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::NodeModulators {
+                    node: node_id,
+                })),
+            },
+        );
+    }
+
     if petals.is_empty() {
         petals.push(RadialPetal {
             tag: PetalTag::Safe(SafeTag::O),

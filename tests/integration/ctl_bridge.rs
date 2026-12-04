@@ -298,10 +298,10 @@ fn ctl_cli_drives_state_keys_action_meters_listen_and_screenshot() {
     assert_eq!(drag["pointer"]["effect"], "map_pan");
     assert!(drag["pan"][0].as_f64().unwrap().abs() > 1.0);
 
-    // Dive into the start section's ConductorOrbit Lens via `Enter`, then test pointer `back` & `forward`.
+    // Dive into the boot Hero's BodeEq Lens via `Enter`, then test pointer `back` & `forward`.
     let in_lens = run_ctl_cli(sock, &["keys", "Enter"]);
     assert_eq!(in_lens["workspace_mode"], "lens");
-    assert_eq!(in_lens["lens_kind"], "conductor_orbit");
+    assert_eq!(in_lens["lens_kind"], "bode_eq");
     assert_eq!(in_lens["lens_stack_depth"], 1);
 
     let back = run_ctl_cli(sock, &["pointer", r#"{"kind":"back"}"#]);
@@ -315,7 +315,7 @@ fn ctl_cli_drives_state_keys_action_meters_listen_and_screenshot() {
     assert_eq!(forward["ok"], true);
     assert_eq!(forward["pointer"]["effect"], "forward_lens");
     assert_eq!(forward["workspace_mode"], "lens");
-    assert_eq!(forward["lens_kind"], "conductor_orbit");
+    assert_eq!(forward["lens_kind"], "bode_eq");
     assert_eq!(forward["lens_stack_depth"], 1);
 
     // Toggle Ribbon visibility (`g r`) and Corner Moon focus (`Alt+2`) and verify live telemetry.

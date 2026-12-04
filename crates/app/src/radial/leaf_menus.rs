@@ -1,15 +1,24 @@
-//! Leaf-drawer Sculpt radials (`e` on Piano Roll `NoteSpan`, `CurvePoint`, and `Sampler` Slice)
-//! plus normalized value readers.
+//! Leaf-drawer & Lens Sculpt radials (`e` on `NoteSpan`, `CurvePoint`, and `Sampler` Slice)
+//! with composable `<= 8`-petal sub-rings plus normalized value readers.
 
 use super::{
     CurvePointSculptField, NoteSculptField, PetalRole, PetalTag, RadialEffect, RadialKind,
     RadialPetal, RadialSession, SculptSubject, SculptTarget, SheetRequest, SliceSculptField,
     SubRingKind,
 };
+use crate::action::SampleBufferOp;
+use crate::lens::{
+    PhraseVoicingOp, WAVEFORM_GRID_SLICE_DIVISIONS, WAVEFORM_TRANSIENT_MAX_SLICES,
+    WAVEFORM_TRANSIENT_MIN_GAP_MS, WAVEFORM_TRANSIENT_SENSITIVITY,
+};
+use cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS;
 use cadence_core::graph::{
     ChordVoicing, NodeBody, NodeId, PitchSpec, Project, SafeTag, SegmentShape, ValueScale,
+    TICKS_PER_STEP,
 };
-use cadence_core::music::{DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS};
+use cadence_core::music::{
+    analyze_chord, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS,
+};
 
 const CHORD_VOICING_LABELS: &[&str] = &[
     "Single",
@@ -25,8 +34,107 @@ const SEGMENT_SHAPE_LABELS: &[&str] = &["Hold", "Linear", "Smooth", "Exp"];
 const LOOP_MODE_LABELS: &[&str] = &["One-Shot / Off", "Forward Loop", "Ping-Pong"];
 const PITCH_MODE_LABELS: &[&str] = &["Trigger", "MIDI", "Degree"];
 
-/// Build `e` Note Radial inside `PianoRollCanvas`.
+/// Build `e` Note / Phrase Event Radial (`<= 8` petals) working uniformly across BOTH
+/// `PitchSpec::Midi` and `PitchSpec::Degree` spans:
+/// `[c] Voicing ▸`, `[a] Articulation ▸`, `[d] Split Tuplet ▸`, `[m] Pitch & Mode ▸`,
+/// `[n] Param Locks`, `[t] Tie Merge`, `[x] Clear`.
 pub fn build_note_sculpt_radial(
+    node: NodeId,
+    step: u16,
+    pitch: PitchSpec,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    build_note_sculpt_radial_at_tick(node, u32::from(step) * TICKS_PER_STEP, step, pitch, anchor)
+}
+
+/// Build `e` Phrase Event Radial anchored at exact rational `tick` (`960 PPQ`).
+pub fn build_note_sculpt_radial_at_tick(
+    node: NodeId,
+    tick: u32,
+    step: u16,
+    pitch: PitchSpec,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let petals =
+        vec![
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::C),
+                label: "Voicing ▸".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::PhraseVoicing {
+                    node,
+                    tick,
+                })),
+            },
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::A),
+                label: "Articulation ▸".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(
+                    SubRingKind::PhraseArticulation { node, step, pitch },
+                )),
+            },
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::D),
+                label: "Split Tuplet ▸".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(
+                    SubRingKind::PhraseSplitTuplet { node, tick },
+                )),
+            },
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::M),
+                label: "Pitch & Mode ▸".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::NotePitchChords {
+                    node,
+                    step,
+                    pitch,
+                })),
+            },
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::N),
+                label: "Param Locks".into(),
+                role: PetalRole::Action(RadialEffect::OpenNoteLocks { node, step, pitch }),
+            },
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::T),
+                label: "Tie Merge".into(),
+                role: PetalRole::Action(RadialEffect::PhraseTieMerge { node, tick }),
+            },
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::X),
+                label: "Clear".into(),
+                role: PetalRole::Action(RadialEffect::PhraseClearNote { node, tick }),
+            },
+        ];
+    RadialSession::new(
+        RadialKind::Sculpt(SculptSubject::Note { node, step, pitch }),
+        format!("Note · Step {}", step + 1),
+        anchor,
+        petals,
+    )
+}
+
+/// Build `[c] Voicing ▸` sub-ring (`Single`, `Triad`, `7th`, `9th`, `Invert ↑`).
+pub fn build_phrase_voicing_subring(
+    node: NodeId,
+    tick: u32,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let mk = |tag: SafeTag, label: &str, op: PhraseVoicingOp| RadialPetal {
+        tag: PetalTag::Safe(tag),
+        label: label.into(),
+        role: PetalRole::Action(RadialEffect::PhraseApplyVoicing { node, tick, op }),
+    };
+    let petals = vec![
+        mk(SafeTag::S, "Single", PhraseVoicingOp::Single),
+        mk(SafeTag::T, "Triad", PhraseVoicingOp::Triad),
+        mk(SafeTag::V, "7th", PhraseVoicingOp::Seventh),
+        mk(SafeTag::N, "9th", PhraseVoicingOp::Ninth),
+        mk(SafeTag::I, "Invert ↑", PhraseVoicingOp::InvertUp),
+    ];
+    RadialSession::new(RadialKind::SubRing, "Voicing", anchor, petals)
+}
+
+/// Build `[a] Articulation ▸` sub-ring (`Velocity`, `Gate`, `Probability`, `Ratchet`, `Slide`).
+pub fn build_phrase_articulation_subring(
     node: NodeId,
     step: u16,
     pitch: PitchSpec,
@@ -89,48 +197,41 @@ pub fn build_note_sculpt_radial(
             0.0,
         ),
         mk(
-            SafeTag::O,
-            "Octave",
-            NoteSculptField::Octave,
-            ValueScale::Linear {
-                min: -5.0,
-                max: 5.0,
-                step: 1.0,
-                unit: "oct",
-            },
-            0.5,
-        ),
-        mk(
             SafeTag::S,
             "Slide",
             NoteSculptField::Slide,
             ValueScale::Bool,
             0.0,
         ),
-        RadialPetal {
-            tag: PetalTag::Safe(SafeTag::C),
-            label: "Pitch & Chords >".into(),
-            role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::NotePitchChords {
-                node,
-                step,
-                pitch,
-            })),
-        },
-        RadialPetal {
-            tag: PetalTag::Safe(SafeTag::A),
-            label: "Param Locks".into(),
-            role: PetalRole::Action(RadialEffect::OpenNoteLocks { node, step, pitch }),
-        },
     ];
-    RadialSession::new(
-        RadialKind::Sculpt(SculptSubject::Note { node, step, pitch }),
-        format!("Note · Step {}", step + 1),
-        anchor,
-        petals,
-    )
+    RadialSession::new(RadialKind::SubRing, "Articulation", anchor, petals)
 }
 
-/// Build composable `Pitch & Chords >` sub-ring for `NoteSpan` sculpting (4 petals).
+/// Build `[d] Split Tuplet ▸` sub-ring (`÷2`, `÷3`, `÷4`, `÷5`).
+pub fn build_phrase_split_tuplet_subring(
+    node: NodeId,
+    tick: u32,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let mk = |tag: SafeTag, label: &str, divisor: u8| RadialPetal {
+        tag: PetalTag::Safe(tag),
+        label: label.into(),
+        role: PetalRole::Action(RadialEffect::PhraseSplitTuplet {
+            node,
+            tick,
+            divisor,
+        }),
+    };
+    let petals = vec![
+        mk(SafeTag::D, "÷2 Duplet", 2),
+        mk(SafeTag::T, "÷3 Triplet", 3),
+        mk(SafeTag::F, "÷4 Four", 4),
+        mk(SafeTag::Q, "÷5 Quintuplet", 5),
+    ];
+    RadialSession::new(RadialKind::SubRing, "Split Tuplet", anchor, petals)
+}
+
+/// Build composable `Pitch & Mode ▸` sub-ring for `NoteSpan` sculpting (5 petals).
 pub fn build_note_pitch_chords_subring(
     node: NodeId,
     step: u16,
@@ -161,6 +262,18 @@ pub fn build_note_pitch_chords_subring(
             NoteSculptField::ChordVoicing,
             ValueScale::Choice(CHORD_VOICING_LABELS),
             0.0,
+        ),
+        mk(
+            SafeTag::O,
+            "Octave",
+            NoteSculptField::Octave,
+            ValueScale::Linear {
+                min: -5.0,
+                max: 5.0,
+                step: 1.0,
+                unit: "oct",
+            },
+            0.5,
         ),
         mk(
             SafeTag::T,
@@ -194,15 +307,10 @@ pub fn build_note_pitch_chords_subring(
             0.5,
         ),
     ];
-    RadialSession::new(
-        RadialKind::SubRing,
-        format!("Pitch & Chords · Step {}", step + 1),
-        anchor,
-        petals,
-    )
+    RadialSession::new(RadialKind::SubRing, "Pitch & Mode", anchor, petals)
 }
 
-/// Build `e` Breakpoint Radial inside `CurveCanvas`.
+/// Build `e` Breakpoint Radial inside `CurveCanvas` / `AdsrCurve`.
 pub fn build_curve_point_radial(
     project: &Project,
     node: NodeId,
@@ -276,7 +384,8 @@ pub fn build_curve_point_radial(
     ))
 }
 
-/// Build `e` Region / Slice Radial inside `WaveformCanvas`.
+/// Build `e` Sampler / Slice Radial (`<= 8` petals):
+/// `[r] Region ▸`, `[s] Slices ▸`, `[b] Buffer Ops ▸`, `[z] Zero-Snap`, `[a] Audition`.
 pub fn build_slice_radial(
     project: &Project,
     node: NodeId,
@@ -287,6 +396,61 @@ pub fn build_slice_radial(
     let NodeBody::Sampler(_) = &project.graph.node(node)?.body else {
         return None;
     };
+    let title = match slice_index {
+        Some(idx) => format!("Sampler · S{}", idx + 1),
+        None => "Sampler".into(),
+    };
+    let petals = vec![
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::R),
+            label: "Region ▸".into(),
+            role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::SamplerRegion {
+                node,
+                slice_index,
+                total_frames,
+            })),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::S),
+            label: "Slices ▸".into(),
+            role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::SamplerSlices {
+                node,
+            })),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::B),
+            label: "Buffer Ops ▸".into(),
+            role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::SamplerBufferOps {
+                node,
+                total_frames,
+            })),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::Z),
+            label: "Zero-Snap".into(),
+            role: PetalRole::Action(RadialEffect::ToggleSamplerZeroSnap),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::A),
+            label: "Audition".into(),
+            role: PetalRole::Action(RadialEffect::AuditionSpecificNode(node)),
+        },
+    ];
+    Some(RadialSession::new(
+        RadialKind::Sculpt(SculptSubject::SamplerSlice { node, slice_index }),
+        title,
+        anchor,
+        petals,
+    ))
+}
+
+/// Build `[r] Region ▸` sub-ring for `WaveformSlice` (`Start`, `End`, `Loop Mode`, `Loop XFade`, `Root MIDI`).
+pub fn build_sampler_region_subring(
+    node: NodeId,
+    slice_index: Option<usize>,
+    total_frames: usize,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
     let horizon = (total_frames.max(1_000)) as f32;
     let petals = vec![
         RadialPetal {
@@ -328,21 +492,16 @@ pub fn build_slice_radial(
             },
         },
         RadialPetal {
-            tag: PetalTag::Safe(SafeTag::R),
-            label: "Root MIDI".into(),
+            tag: PetalTag::Safe(SafeTag::M),
+            label: "Loop Mode".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Slice {
                     node,
                     slice_index,
-                    field: SliceSculptField::RootMidi,
+                    field: SliceSculptField::LoopMode,
                 },
-                scale: ValueScale::Linear {
-                    min: 0.0,
-                    max: 127.0,
-                    step: 1.0,
-                    unit: "",
-                },
-                default_norm: 60.0 / 127.0,
+                scale: ValueScale::Choice(LOOP_MODE_LABELS),
+                default_norm: 0.0,
                 modulatable: false,
             },
         },
@@ -366,18 +525,56 @@ pub fn build_slice_radial(
             },
         },
         RadialPetal {
-            tag: PetalTag::Safe(SafeTag::M),
-            label: "Loop Mode".into(),
+            tag: PetalTag::Safe(SafeTag::R),
+            label: "Root MIDI".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::Slice {
                     node,
                     slice_index,
-                    field: SliceSculptField::LoopMode,
+                    field: SliceSculptField::RootMidi,
                 },
-                scale: ValueScale::Choice(LOOP_MODE_LABELS),
-                default_norm: 0.0,
+                scale: ValueScale::Linear {
+                    min: 0.0,
+                    max: 127.0,
+                    step: 1.0,
+                    unit: "",
+                },
+                default_norm: 60.0 / 127.0,
                 modulatable: false,
             },
+        },
+    ];
+    RadialSession::new(RadialKind::SubRing, "Region", anchor, petals)
+}
+
+/// Build `[s] Slices ▸` sub-ring (`Transient Slice`, `Grid 8`, `Browse Sample`).
+pub fn build_sampler_slices_subring(
+    node: NodeId,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let petals = vec![
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::T),
+            label: "Transient Slice".into(),
+            role: PetalRole::Action(RadialEffect::SampleProcessOp {
+                node,
+                op: SampleBufferOp::SliceTransients {
+                    sensitivity: WAVEFORM_TRANSIENT_SENSITIVITY,
+                    min_gap_ms: WAVEFORM_TRANSIENT_MIN_GAP_MS,
+                    max_slices: WAVEFORM_TRANSIENT_MAX_SLICES,
+                },
+            }),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::G),
+            label: "Grid 8".into(),
+            role: PetalRole::Action(RadialEffect::SampleProcessOp {
+                node,
+                op: SampleBufferOp::SliceGrid {
+                    divisions: WAVEFORM_GRID_SLICE_DIVISIONS,
+                    snap_zero: true,
+                },
+            }),
         },
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::B),
@@ -387,12 +584,59 @@ pub fn build_slice_radial(
             })),
         },
     ];
-    Some(RadialSession::new(
-        RadialKind::Sculpt(SculptSubject::SamplerSlice { node, slice_index }),
-        "Sampler Region / Slice",
-        anchor,
-        petals,
-    ))
+    RadialSession::new(RadialKind::SubRing, "Slices", anchor, petals)
+}
+
+/// Build `[b] Buffer Ops ▸` sub-ring (`Reverse`, `Normalize`, `Trim`).
+pub fn build_sampler_buffer_ops_subring(
+    project: &Project,
+    node: NodeId,
+    total_frames: usize,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let (start_frame, end_frame) = match project.graph.node(node).map(|n| &n.body) {
+        Some(NodeBody::Sampler(sm)) => {
+            let end = if sm.sample_end > 0 {
+                sm.sample_end
+            } else {
+                total_frames.max(1)
+            };
+            (sm.sample_start, end.max(sm.sample_start + 1))
+        }
+        _ => (0, total_frames.max(1)),
+    };
+    let petals = vec![
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::R),
+            label: "Reverse".into(),
+            role: PetalRole::Action(RadialEffect::SampleProcessOp {
+                node,
+                op: SampleBufferOp::Reverse,
+            }),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::N),
+            label: "Normalize".into(),
+            role: PetalRole::Action(RadialEffect::SampleProcessOp {
+                node,
+                op: SampleBufferOp::Normalize {
+                    target_dbfs: DEFAULT_NORMALIZE_TARGET_DBFS,
+                },
+            }),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::T),
+            label: "Trim Region".into(),
+            role: PetalRole::Action(RadialEffect::SampleProcessOp {
+                node,
+                op: SampleBufferOp::Trim {
+                    start_frame,
+                    end_frame,
+                },
+            }),
+        },
+    ];
+    RadialSession::new(RadialKind::SubRing, "Buffer Ops", anchor, petals)
 }
 
 pub(super) fn read_note_sculpt_norm(
@@ -432,7 +676,35 @@ pub(super) fn read_note_sculpt_norm(
                 .iter()
                 .position(|&c| c == chord)
                 .unwrap_or(0) as f32,
-            _ => 0.0,
+            PitchSpec::Midi(_) => {
+                let midi_tones: Vec<u8> = span
+                    .notes
+                    .iter()
+                    .filter_map(|p| match *p {
+                        PitchSpec::Midi(m) => Some(m),
+                        _ => None,
+                    })
+                    .collect();
+                let inferred = match midi_tones.len() {
+                    0 | 1 => ChordVoicing::Single,
+                    2 => ChordVoicing::Fifth,
+                    3 => {
+                        let inv = analyze_chord(&midi_tones).is_some_and(|c| c.bass_pc.is_some());
+                        if inv {
+                            ChordVoicing::TriadInv1
+                        } else {
+                            ChordVoicing::Triad
+                        }
+                    }
+                    4 => ChordVoicing::Seventh,
+                    _ => ChordVoicing::Ninth,
+                };
+                ChordVoicing::ALL
+                    .iter()
+                    .position(|&c| c == inferred)
+                    .unwrap_or(0) as f32
+            }
+            PitchSpec::Trigger => 0.0,
         },
         NoteSculptField::PitchMode => match primary {
             PitchSpec::Trigger => 0.0,
@@ -486,7 +758,7 @@ pub(super) fn read_slice_sculpt_norm(
     let native = match field {
         SliceSculptField::Start => slice_index
             .and_then(|i| sm.slices.get(i))
-            .map_or(sm.sample_start as f32, |s| s.frame as f32),
+            .map_or(sm.sample_start, |sl| sl.frame) as f32,
         SliceSculptField::End => sm.sample_end as f32,
         SliceSculptField::RootMidi => f32::from(sm.root_midi),
         SliceSculptField::LoopXfade => sm.loop_xfade_ms,

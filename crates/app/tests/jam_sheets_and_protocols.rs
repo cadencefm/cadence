@@ -1233,11 +1233,16 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         .unwrap();
     let seq_id = notes_out.created_node.unwrap();
     app.commit_center(seq_id);
-    // Open Leaf Drawer (`Enter` on hub) and open Note Sculpt radial (`e`).
-    press_steps(&mut app, &["Enter", "e"]);
+    // Dive into PhraseBloom Lens (`Enter`), open Note Sculpt radial (`e`), and push `Pitch & Mode` (`m`).
+    press_steps(&mut app, &["Enter", "e", "m"]);
     let view = app.workspace_view(&AudioTelemetry::default());
     let halo = view.radial.expect("Note Sculpt radial open");
     assert_eq!(halo.anchor, RadialAnchor::Drawer);
+    assert!(
+        halo.title.contains("› Pitch & Mode"),
+        "expected sub-ring breadcrumb title, got {:?}",
+        halo.title
+    );
     let oct_petal = halo
         .petals
         .iter()
@@ -1248,7 +1253,7 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         oct_label.contains("oct") && !oct_label.contains("st"),
         "Note Radial Octave petal must format in octaves ('oct'), got {oct_label:?}"
     );
-    press_steps(&mut app, &["Esc"]);
+    press_steps(&mut app, &["Esc", "Esc", "Esc"]);
 
     // 5. Interactive Action Palette `Save Project` on an unsaved project emits `HostCommand::PromptSaveProject`.
     let save_seq = KeySequence::from_steps([

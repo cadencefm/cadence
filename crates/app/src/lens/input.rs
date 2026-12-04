@@ -1,8 +1,18 @@
 //! Strict Option A Lens keyboard handlers with complete input firewall against background Map pan/zoom/roam.
 
+use super::flash::handle_lens_flash_key;
+use super::phrase_ops::{
+    apply_compose_petal, apply_phrase_degree_punch, apply_phrase_plr_extended,
+    apply_phrase_tie_merge, apply_phrase_tuplet_split, cycle_phrase_chord_voicing,
+    find_focused_span_index, handle_compose_duration_key, shifted_degree_from_char,
+    transpose_focused_phrase_span,
+};
 use super::{
-    collect_bus_mix_targets, collect_master_console_buses, lens_kind_for_body, BusMixTarget,
-    LensController, LensKind, BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH,
+    collect_bus_mix_targets, collect_master_mix_targets, lens_kind_for_body, BusMixTarget,
+    LensController, LensKind, MasterMixTarget, BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH,
+    LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT,
+    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART, LENS_HANDLE_PAD_ZONE,
+    LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, MASTER_INSERT_HANDLE_STRIDE,
     PHRASE_VELOCITY_COARSE_STEP, PHRASE_VELOCITY_STEP, WAVEFORM_GRID_SLICE_DIVISIONS,
     WAVEFORM_MAX_ZOOM_POWER, WAVEFORM_PAN_STEP, WAVEFORM_TRANSIENT_MAX_SLICES,
     WAVEFORM_TRANSIENT_MIN_GAP_MS, WAVEFORM_TRANSIENT_SENSITIVITY, WIRE_PARAM_AMOUNT,
@@ -10,13 +20,14 @@ use super::{
 use crate::action::{Action, SampleBufferOp};
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use crate::leaf::LeafController;
+use crate::starfield::MoonCorner;
 use cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS;
 use cadence_core::graph::{
     BusRole, CurvePoint, NodeBody, NodeId, NoteSpan, ParamId, ParamTarget, PitchSpec, Project,
-    SectionDelta, SegmentShape, TupletGroup, WireId, MAX_CHORD_TONES, TICKS_PER_BEAT,
-    TICKS_PER_STEP,
+    SectionDelta, SegmentShape, TupletGroup, WireId, TICKS_PER_BEAT, TICKS_PER_STEP,
 };
-use cadence_core::music::{transform_midi_triad, NeoRiemannianOp};
+use cadence_core::music::NeoRiemannianOp;
+use std::collections::BTreeSet;
 
 /// Canonical Euclidean parameter IDs matching `EuclidSpec` (`Pulses`, `Steps`, `Rotate`).
 const EUCLID_PARAM_PULSES: ParamId = ParamId(0);
@@ -46,24 +57,78 @@ pub enum LensKeyOutcome {
     /// Push a new `LensFrame` onto `lens_stack` and dive directly into `NodeId`'s Lens
     /// (so `Backspace` returns cleanly to the parent Lens).
     DiveLens(NodeId),
-    /// Open Node Sculpt radial (`e`) anchored cleanly over the Lens.
-    OpenNodeSculpt(NodeId),
-    /// Open Note Sculpt radial (`e`) for a specific step/pitch inside `PhraseBloom`.
+    /// Focus a Corner Moon (`1..4` inside Lens-local `f`-Flash).
+    FocusCornerMoon(MoonCorner),
+    /// Open Node Sculpt radial (`e`) anchored on `radial_target` inside the Lens.
+    OpenNodeSculpt {
+        node: NodeId,
+        radial_target: Option<(u16, u32)>,
+    },
+    /// Open `Master Out` Mix radial (`e`).
+    OpenMasterMixRadial {
+        master_id: NodeId,
+        radial_target: (u16, u32),
+    },
+    /// Open `Group`/`Return` Bus Mix radial (`e`).
+    OpenBusMixRadial {
+        bus_id: NodeId,
+        allow_dive: bool,
+        radial_target: (u16, u32),
+    },
+    /// Open Feeder radial (`e`) inside `Group`/`Return` Bus.
+    OpenBusFeederRadial {
+        wire_id: WireId,
+        source_node: NodeId,
+        radial_target: (u16, u32),
+    },
+    /// Open Inline Insert radial (`e`).
+    OpenInlineInsertRadial {
+        insert_id: NodeId,
+        radial_target: (u16, u32),
+    },
+    /// Open Aux FX Send radial (`e`).
+    OpenAuxSendRadial {
+        bus_id: NodeId,
+        wire_id: WireId,
+        target_node: NodeId,
+        radial_target: (u16, u32),
+    },
+    /// Open Note / Phrase Event radial (`e`) inside `PhraseBloom`.
     OpenNoteSculpt {
         node: NodeId,
+        tick: u32,
         step: u16,
         pitch: PitchSpec,
+        radial_target: (u16, u32),
     },
     /// Open Curve Breakpoint radial (`e`) inside `AdsrCurve`.
-    OpenCurvePointSculpt { node: NodeId, index: usize },
+    OpenCurvePointSculpt {
+        node: NodeId,
+        index: usize,
+        radial_target: (u16, u32),
+    },
     /// Open Sampler Slice/Region radial (`e`) inside `WaveformSlice`.
     OpenSliceSculpt {
         node: NodeId,
         slice_index: Option<usize>,
         total_frames: usize,
+        radial_target: (u16, u32),
     },
-    /// Open Wire Sculpt radial (`e`/`w`) for a selected Split zone or Bus send.
-    OpenWireSculpt(WireId),
+    /// Open Wire Sculpt radial (`w` / `e` on Split zone).
+    OpenWireSculpt {
+        wire: WireId,
+        radial_target: (u16, u32),
+    },
+    /// Open `ConductorOrbit` 6-petal Orbit Ring radial (`e` on active part).
+    OpenOrbitPartRadial {
+        section_id: NodeId,
+        part_id: NodeId,
+        radial_target: (u16, u32),
+    },
+    /// Open `ConductorOrbit` `+ Activate / Spawn Part` radial (`a`).
+    OpenOrbitActivateRadial { section_id: NodeId },
+    /// Open `SoundstageMacro::Split` `+ Add Pad Zone` radial (`a`).
+    OpenSplitAddZoneRadial { split_id: NodeId },
     /// Dispatch a domain [`Action`] through `App::run_or_banner`.
     DispatchAction(Action),
     /// Nudge a specific parameter target via `ValueScale::nudge`.
@@ -76,11 +141,13 @@ pub enum LensKeyOutcome {
     StatusToast(String),
 }
 
-/// True when `key` is a Global Leader (`Space`, `g`, lowercase `z`, `f`, `;`, `:`, `?`, `t`, `c`,
+/// True when `key` is a Global Leader (`Space`, `g`, lowercase `z`, `;`, `:`, `?`, `t`,
 /// `u`, `U`, `C`, `Ctrl+Shift+P`, `Ctrl+Shift+J`) or Corner Moon shortcut (`Alt+1..4`, `Tab`/`Shift+Tab`).
 ///
-/// Crucially, uppercase `Z` (`Shift+Z`) is NOT a global leader so `WaveformSlice` owns `Z`/`Shift+Z`
-/// Zero-Snap cleanly while lowercase `z` stays reserved globally as the Pin & Group leader.
+/// Crucially:
+/// - `'f'` is NEVER passed through to Map Flash — every Lens owns Lens-local `f`-Flash!
+/// - Uppercase `Z` (`Shift+Z`) is NOT a global leader so `WaveformSlice` owns `Z`/`Shift+Z` Zero-Snap
+///   while lowercase `z` stays reserved globally as the Pin & Group leader.
 #[inline]
 pub fn is_lens_global_passthrough(key: KeyEvent) -> bool {
     if key.modifiers.contains(KeyModifiers::ALT) {
@@ -98,46 +165,85 @@ pub fn is_lens_global_passthrough(key: KeyEvent) -> bool {
         || key.is_ctrl_shift_j()
         || matches!(
             key.plain_char(),
-            Some('g' | 'z' | 'f' | ';' | ':' | '?' | 't' | 'u' | 'U' | 'C')
+            Some('g' | 'z' | ';' | ':' | '?' | 't' | 'u' | 'U' | 'C')
         )
 }
 
 /// Route a single [`KeyEvent`] through the active Option A Graphic Lens.
 ///
-/// Enforces the strict Lens Input Firewall: any Map navigation, zoom (`0`, `1`, `-`, `=`),
+/// Enforces the strict Lens Input Firewall: any Map navigation, Flash (`f`), zoom (`0`, `1`, `-`, `=`),
 /// or pan (`Home`, `hjkl`, `HJKL`, arrows, `[`, `]`) key not explicitly delegated to global
 /// leaders is consumed locally and NEVER bleeds to the background Starfield Map.
 pub fn handle_lens_key(
     lens: &mut LensController,
     key: KeyEvent,
     project: &Project,
+    active_section: NodeId,
     node_id: NodeId,
     sample_frames: Option<usize>,
 ) -> LensKeyOutcome {
-    if is_lens_global_passthrough(key) {
-        return LensKeyOutcome::PassthroughGlobal;
-    }
-
     let Some(node) = project.graph.node(node_id) else {
+        lens.clear_transient_overlays();
         return LensKeyOutcome::PopLens;
     };
     let kind = lens_kind_for_body(&node.body);
 
-    // `Esc` or `Backspace` at top of Lens pops `lens_stack` cleanly back to exact saved Map state.
-    if key.code == KeyCode::Esc {
-        if kind == LensKind::PhraseBloom && lens.phrase_velocity_lane {
-            lens.phrase_velocity_lane = false;
-            return LensKeyOutcome::StatusToast("Phrase Bloom: Pitch Lane".into());
+    // 1. Active Lens-local `f`-Flash modal captures all non-emergency keys locally!
+    if lens.flash_open {
+        if key.is_space() || key.is_ctrl_shift_p() || key.is_ctrl_shift_j() {
+            return LensKeyOutcome::PassthroughGlobal;
         }
+        return handle_lens_flash_key(lens, key, project, active_section, node_id);
+    }
+
+    // 2. In `PhraseBloom` `COMPOSE` mode (`a`), `'u'` writes `Step ↑` instead of triggering global Undo!
+    let compose_owns_u =
+        kind == LensKind::PhraseBloom && lens.compose_mode && key.plain_char() == Some('u');
+
+    if !compose_owns_u && is_lens_global_passthrough(key) {
+        return LensKeyOutcome::PassthroughGlobal;
+    }
+
+    // 3. Lowercase `'f'` inside ANY Lens opens Lens-local `f`-Flash (never Map `StarfieldFlash`!).
+    if key.plain_char() == Some('f') {
+        lens.flash_open = true;
+        lens.flash_prefix = None;
+        lens.flash_dive = false;
+        return LensKeyOutcome::Consumed;
+    }
+
+    // 4. `Esc` exits sub-modes (`tuplet_split_prompt` -> `compose_mode` -> `phrase_velocity_lane`)
+    // cleanly before popping `lens_stack`!
+    if key.code == KeyCode::Esc {
+        if kind == LensKind::PhraseBloom {
+            if lens.tuplet_split_prompt {
+                lens.tuplet_split_prompt = false;
+                return LensKeyOutcome::StatusToast("Cancelled tuplet split".into());
+            }
+            if lens.compose_mode {
+                lens.compose_mode = false;
+                return LensKeyOutcome::StatusToast("Phrase Bloom: Browse Mode".into());
+            }
+            if lens.phrase_velocity_lane {
+                lens.phrase_velocity_lane = false;
+                return LensKeyOutcome::StatusToast("Phrase Bloom: Pitch Lane".into());
+            }
+        }
+        lens.clear_transient_overlays();
         return LensKeyOutcome::PopLens;
     }
     if key.code == KeyCode::Backspace {
+        if kind == LensKind::PhraseBloom && lens.tuplet_split_prompt {
+            lens.tuplet_split_prompt = false;
+            return LensKeyOutcome::Consumed;
+        }
+        lens.clear_transient_overlays();
         return LensKeyOutcome::PopLens;
     }
 
     match kind {
         LensKind::ConductorOrbit => handle_conductor_orbit(lens, key, project, node_id),
-        LensKind::PhraseBloom => handle_phrase_bloom(lens, key, project, node_id),
+        LensKind::PhraseBloom => handle_phrase_bloom(lens, key, project, active_section, node_id),
         LensKind::WaveformSlice => handle_waveform_slice(
             lens,
             key,
@@ -156,6 +262,24 @@ pub fn handle_lens_key(
     }
 }
 
+fn collect_orbit_part_ids(project: &Project, section_id: NodeId) -> Vec<NodeId> {
+    let resolved = project.resolve_section_orchestration(section_id).ok();
+    let suppressed: BTreeSet<NodeId> = match project.graph.node(section_id).map(|n| &n.body) {
+        Some(NodeBody::Section(sec)) => sec
+            .deltas
+            .iter()
+            .filter_map(|d| match *d {
+                SectionDelta::Suppress { node } => Some(node),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    let mut all_ids: BTreeSet<NodeId> = resolved.map(|r| r.active_nodes).unwrap_or_default();
+    all_ids.extend(suppressed);
+    all_ids.into_iter().collect()
+}
+
 fn handle_conductor_orbit(
     lens: &mut LensController,
     key: KeyEvent,
@@ -163,10 +287,7 @@ fn handle_conductor_orbit(
     section_id: NodeId,
 ) -> LensKeyOutcome {
     let resolved = project.resolve_section_orchestration(section_id).ok();
-    let parts: Vec<NodeId> = resolved
-        .as_ref()
-        .map(|r| r.active_nodes.iter().copied().collect())
-        .unwrap_or_default();
+    let parts = collect_orbit_part_ids(project, section_id);
     if !parts.is_empty() {
         lens.orbit_selected_part = lens.orbit_selected_part.min(parts.len() - 1);
     } else {
@@ -187,6 +308,10 @@ fn handle_conductor_orbit(
             }
             LensKeyOutcome::Consumed
         }
+        KeyCode::Enter if !parts.is_empty() => {
+            LensKeyOutcome::DiveLens(parts[lens.orbit_selected_part])
+        }
+        KeyCode::Char('a') => LensKeyOutcome::OpenOrbitActivateRadial { section_id },
         KeyCode::Char('m') if !parts.is_empty() => {
             let target_node = parts[lens.orbit_selected_part];
             let currently_muted = resolved
@@ -255,8 +380,21 @@ fn handle_conductor_orbit(
                 remove: false,
             })
         }
-        KeyCode::Char('e') => LensKeyOutcome::OpenNodeSculpt(section_id),
-        // Strict firewall: absorb every other key so nothing bleeds to Map.
+        KeyCode::Char('e') => {
+            if !parts.is_empty() {
+                let idx = lens.orbit_selected_part;
+                LensKeyOutcome::OpenOrbitPartRadial {
+                    section_id,
+                    part_id: parts[idx],
+                    radial_target: (LENS_HANDLE_ORBIT_PART, idx as u32),
+                }
+            } else {
+                LensKeyOutcome::OpenNodeSculpt {
+                    node: section_id,
+                    radial_target: None,
+                }
+            }
+        }
         _ => LensKeyOutcome::Consumed,
     }
 }
@@ -265,18 +403,112 @@ fn handle_phrase_bloom(
     lens: &mut LensController,
     key: KeyEvent,
     project: &Project,
+    active_section: NodeId,
     node_id: NodeId,
 ) -> LensKeyOutcome {
     let Some(NodeBody::Notes(ns)) = project.graph.node(node_id).map(|n| &n.body) else {
         return LensKeyOutcome::Consumed;
     };
-    let total_ticks = ns
-        .total_ticks(project.meta.time_signature)
-        .max(TICKS_PER_STEP);
+    let resolved_sec = project.resolve_section(active_section).ok();
+    let scale = resolved_sec
+        .as_ref()
+        .map(|r| r.scale.clone())
+        .unwrap_or_else(|| project.meta.scale.clone());
+    let time_sig = resolved_sec
+        .as_ref()
+        .map(|r| r.time_signature)
+        .unwrap_or(project.meta.time_signature);
+
+    let total_ticks = ns.total_ticks(time_sig).max(TICKS_PER_STEP);
     let stride = lens.phrase_grid_ticks.max(1);
     lens.phrase_cursor_tick %= total_ticks;
 
+    // 1. Active `/` rational tuplet subdivision prompt (`2`, `3`, `4`, `5` splits focused span!).
+    if lens.tuplet_split_prompt {
+        if let KeyCode::Char(ch) = key.code {
+            match ch {
+                '/' => {
+                    lens.tuplet_split_prompt = false;
+                    return LensKeyOutcome::Consumed;
+                }
+                '2'..='5' => {
+                    return apply_phrase_tuplet_split(
+                        lens,
+                        ns,
+                        node_id,
+                        &scale,
+                        total_ticks,
+                        ch as u8 - b'0',
+                    );
+                }
+                _ => {
+                    lens.tuplet_split_prompt = false;
+                }
+            }
+        } else {
+            lens.tuplet_split_prompt = false;
+        }
+    }
+
+    if key.plain_char() == Some('/') {
+        lens.tuplet_split_prompt = !lens.tuplet_split_prompt;
+        return LensKeyOutcome::StatusToast(if lens.tuplet_split_prompt {
+            "Split Span: press 2, 3, 4, or 5 (Esc cancel)".into()
+        } else {
+            "Cancelled tuplet split".into()
+        });
+    }
+
+    if key.plain_char() == Some('a') {
+        lens.compose_mode = !lens.compose_mode;
+        return LensKeyOutcome::StatusToast(if lens.compose_mode {
+            "Phrase Bloom: COMPOSE Mode (uiopymnbr · 1-4 dur · . dot · Esc browse)".into()
+        } else {
+            "Phrase Bloom: Browse Mode".into()
+        });
+    }
+
+    // 2. `COMPOSE` mode (`uiopymnbr` continuation petals + `1..4` duration + `.` dotted)!
+    if lens.compose_mode {
+        if let Some(ch) = key.plain_char() {
+            if let Some(out) = handle_compose_duration_key(lens, ch) {
+                return out;
+            }
+            if let Some(out) = apply_compose_petal(lens, ns, node_id, &scale, total_ticks, ch) {
+                return out;
+            }
+        }
+    }
+
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+
+    // 3. Browse mode `b` / `B` ghost spans toggle (note: in `compose_mode`, `'b'` was already handled above as `5th ↓`!).
+    if !lens.compose_mode && matches!(key.code, KeyCode::Char('b' | 'B')) {
+        lens.phrase_ghosts_visible = !lens.phrase_ghosts_visible;
+        return LensKeyOutcome::StatusToast(if lens.phrase_ghosts_visible {
+            "Sibling Ghost Spans: ON".into()
+        } else {
+            "Sibling Ghost Spans: OFF".into()
+        });
+    }
+
+    // 4. Browse mode `1..7` scale-degree punch & `Shift+1..7` (`!@#$%^&`) chord degree stack!
+    if !lens.compose_mode {
+        if let KeyCode::Char(ch) = key.code {
+            if let Some((deg, stack)) = shifted_degree_from_char(ch, shift) {
+                return apply_phrase_degree_punch(
+                    lens,
+                    ns,
+                    node_id,
+                    &scale,
+                    total_ticks,
+                    deg,
+                    stack,
+                );
+            }
+        }
+    }
+
     match (key.code, shift) {
         (KeyCode::Char('h'), _) | (KeyCode::Left, false) => {
             lens.phrase_cursor_tick =
@@ -306,8 +538,7 @@ fn handle_phrase_bloom(
                     PHRASE_VELOCITY_STEP,
                 );
             }
-            lens.phrase_cursor_midi = (lens.phrase_cursor_midi + 1).min(127);
-            LensKeyOutcome::Consumed
+            transpose_focused_phrase_span(lens, ns, node_id, &scale, total_ticks, 1, false)
         }
         (KeyCode::Char('j'), _) | (KeyCode::Down, false) => {
             if lens.phrase_velocity_lane {
@@ -318,8 +549,7 @@ fn handle_phrase_bloom(
                     -PHRASE_VELOCITY_STEP,
                 );
             }
-            lens.phrase_cursor_midi = lens.phrase_cursor_midi.saturating_sub(1);
-            LensKeyOutcome::Consumed
+            transpose_focused_phrase_span(lens, ns, node_id, &scale, total_ticks, -1, false)
         }
         (KeyCode::Char('K'), _) | (KeyCode::Up, true) => {
             if lens.phrase_velocity_lane {
@@ -330,8 +560,7 @@ fn handle_phrase_bloom(
                     PHRASE_VELOCITY_COARSE_STEP,
                 );
             }
-            lens.phrase_cursor_midi = lens.phrase_cursor_midi.saturating_add(12).min(127);
-            LensKeyOutcome::Consumed
+            transpose_focused_phrase_span(lens, ns, node_id, &scale, total_ticks, 7, true)
         }
         (KeyCode::Char('J'), _) | (KeyCode::Down, true) => {
             if lens.phrase_velocity_lane {
@@ -342,8 +571,7 @@ fn handle_phrase_bloom(
                     -PHRASE_VELOCITY_COARSE_STEP,
                 );
             }
-            lens.phrase_cursor_midi = lens.phrase_cursor_midi.saturating_sub(12);
-            LensKeyOutcome::Consumed
+            transpose_focused_phrase_span(lens, ns, node_id, &scale, total_ticks, -7, true)
         }
         (KeyCode::Char('v'), _) => {
             lens.phrase_velocity_lane = !lens.phrase_velocity_lane;
@@ -353,104 +581,44 @@ fn handle_phrase_bloom(
                 "Phrase Bloom: Pitch Lane".into()
             })
         }
-        (KeyCode::Char('2'), _) => {
-            lens.set_phrase_subdivision(2);
-            LensKeyOutcome::StatusToast(format!("Grid: {}", lens.phrase_grid_label()))
-        }
-        (KeyCode::Char('3'), _) => {
-            lens.set_phrase_subdivision(3);
-            LensKeyOutcome::StatusToast(format!("Grid: {}", lens.phrase_grid_label()))
-        }
-        (KeyCode::Char('4'), _) => {
-            lens.set_phrase_subdivision(4);
-            LensKeyOutcome::StatusToast(format!("Grid: {}", lens.phrase_grid_label()))
-        }
-        (KeyCode::Char('5'), _) => {
-            lens.set_phrase_subdivision(5);
-            LensKeyOutcome::StatusToast(format!("Grid: {}", lens.phrase_grid_label()))
-        }
-        (KeyCode::Char('='), _) => {
-            // Toggle rational tie (`tie_next`) on the span at `phrase_cursor_tick`.
-            if let Some(mut span) = find_span_at_tick(ns, lens.phrase_cursor_tick).cloned() {
-                span.tie_next = !span.tie_next;
-                LensKeyOutcome::DispatchAction(Action::SetNote {
-                    node: node_id,
-                    note: span,
-                })
-            } else {
-                LensKeyOutcome::Consumed
-            }
-        }
-        (KeyCode::Char('P'), _) => apply_phrase_plr(
+        (KeyCode::Char('='), _) => apply_phrase_tie_merge(lens, ns, node_id, total_ticks),
+        (KeyCode::Char('P'), _) => apply_phrase_plr_extended(
             ns,
             node_id,
             lens.phrase_cursor_tick,
+            &scale,
             NeoRiemannianOp::Parallel,
         ),
-        (KeyCode::Char('L'), _) => apply_phrase_plr(
+        (KeyCode::Char('L'), _) => apply_phrase_plr_extended(
             ns,
             node_id,
             lens.phrase_cursor_tick,
+            &scale,
             NeoRiemannianOp::Leittonwechsel,
         ),
-        (KeyCode::Char('R'), _) => apply_phrase_plr(
+        (KeyCode::Char('R'), _) => apply_phrase_plr_extended(
             ns,
             node_id,
             lens.phrase_cursor_tick,
+            &scale,
             NeoRiemannianOp::Relative,
         ),
         (KeyCode::Char('c'), _) => {
-            // Add/stack chord tone (`cursor_midi`) onto an existing span at `phrase_cursor_tick`
-            // or create a consonant major triad at `phrase_cursor_tick` if empty.
-            let pitch = PitchSpec::Midi(lens.phrase_cursor_midi);
-            if let Some(existing) = find_span_at_tick(ns, lens.phrase_cursor_tick) {
-                let mut updated = existing.clone();
-                if !updated.notes.contains(&pitch) && updated.notes.len() < MAX_CHORD_TONES {
-                    updated.notes.push(pitch);
-                    return LensKeyOutcome::DispatchAction(Action::Transaction {
-                        actions: vec![
-                            Action::DeleteNote {
-                                node: node_id,
-                                step: existing.step_index(),
-                                pitch: Some(existing.primary_pitch()),
-                            },
-                            Action::SetNote {
-                                node: node_id,
-                                note: updated,
-                            },
-                        ],
-                    });
-                }
-                LensKeyOutcome::Consumed
-            } else {
-                let root = lens.phrase_cursor_midi;
-                let notes = vec![
-                    PitchSpec::Midi(root),
-                    PitchSpec::Midi(root.saturating_add(4).min(127)),
-                    PitchSpec::Midi(root.saturating_add(7).min(127)),
-                ];
-                let mut span = NoteSpan::chord(lens.phrase_cursor_tick, stride, notes);
-                if let Some((actual, normal)) = lens.phrase_tuplet_ratio {
-                    let idx = ((lens.phrase_cursor_tick / stride) % u32::from(actual)) as u8;
-                    span.tuplet_group = Some(TupletGroup::new(actual, normal, idx));
-                }
-                LensKeyOutcome::DispatchAction(Action::SetNote {
-                    node: node_id,
-                    note: span,
-                })
-            }
+            cycle_phrase_chord_voicing(lens, ns, node_id, &scale, total_ticks)
         }
         (KeyCode::Enter, _) => {
             let pitch = PitchSpec::Midi(lens.phrase_cursor_midi);
-            if ns
+            if let Some(idx) = ns
                 .events
                 .iter()
-                .any(|ev| ev.start_tick == lens.phrase_cursor_tick && ev.primary_pitch() == pitch)
+                .position(|ev| ev.start_tick == lens.phrase_cursor_tick)
             {
-                LensKeyOutcome::DispatchAction(Action::DeleteNote {
+                let mut events = ns.events.clone();
+                events.remove(idx);
+                LensKeyOutcome::DispatchAction(Action::SetNotesEvents {
                     node: node_id,
-                    step: lens.phrase_step_index(),
-                    pitch: Some(pitch),
+                    events,
+                    coalesce_step: None,
                 })
             } else {
                 let mut span = NoteSpan::new(lens.phrase_cursor_tick, stride, pitch);
@@ -464,38 +632,47 @@ fn handle_phrase_bloom(
                 })
             }
         }
-        (KeyCode::Char('x'), _) => LensKeyOutcome::DispatchAction(Action::DeleteNote {
-            node: node_id,
-            step: lens.phrase_step_index(),
-            pitch: None,
-        }),
-        (KeyCode::Char('e'), _) => {
-            let step = lens.phrase_step_index();
-            let pitch = find_span_at_tick(ns, lens.phrase_cursor_tick)
-                .or_else(|| ns.events.iter().find(|ev| ev.step_index() == step))
-                .map_or(
-                    PitchSpec::Midi(lens.phrase_cursor_midi),
-                    NoteSpan::primary_pitch,
-                );
-            LensKeyOutcome::OpenNoteSculpt {
-                node: node_id,
-                step,
-                pitch,
+        (KeyCode::Char('x'), _) => {
+            if let Some(idx) = find_focused_span_index(ns, lens.phrase_cursor_tick) {
+                let mut events = ns.events.clone();
+                events.remove(idx);
+                LensKeyOutcome::DispatchAction(Action::SetNotesEvents {
+                    node: node_id,
+                    events,
+                    coalesce_step: None,
+                })
+            } else {
+                LensKeyOutcome::Consumed
             }
         }
-        // Strict firewall: block Map zoom (`0`/`1`/`-`) and all other unbound keys.
+        (KeyCode::Char('e'), _) => {
+            let focused_idx = find_focused_span_index(ns, lens.phrase_cursor_tick);
+            let (tick, step, pitch, handle_idx) = if let Some(idx) = focused_idx {
+                let ev = &ns.events[idx];
+                (
+                    ev.start_tick,
+                    ev.step_index(),
+                    ev.primary_pitch(),
+                    idx as u32,
+                )
+            } else {
+                (
+                    lens.phrase_cursor_tick,
+                    lens.phrase_step_index(),
+                    PitchSpec::Midi(lens.phrase_cursor_midi),
+                    0,
+                )
+            };
+            LensKeyOutcome::OpenNoteSculpt {
+                node: node_id,
+                tick,
+                step,
+                pitch,
+                radial_target: (LENS_HANDLE_NOTE_EVENT, handle_idx),
+            }
+        }
         _ => LensKeyOutcome::Consumed,
     }
-}
-
-fn find_span_at_tick(ns: &cadence_core::graph::NotesSpec, tick: u32) -> Option<&NoteSpan> {
-    ns.events
-        .iter()
-        .find(|ev| ev.start_tick == tick)
-        .or_else(|| {
-            let step = (tick / TICKS_PER_STEP) as u16;
-            ns.events.iter().find(|ev| ev.step_index() == step)
-        })
 }
 
 fn nudge_phrase_note_velocity(
@@ -504,52 +681,16 @@ fn nudge_phrase_note_velocity(
     tick: u32,
     delta: f32,
 ) -> LensKeyOutcome {
-    let Some(mut span) = find_span_at_tick(ns, tick).cloned() else {
+    let Some(idx) = find_focused_span_index(ns, tick) else {
         return LensKeyOutcome::Consumed;
     };
-    span.velocity = (span.velocity + delta).clamp(0.05, 1.0);
-    LensKeyOutcome::DispatchAction(Action::SetNote {
+    let mut events = ns.events.clone();
+    events[idx].velocity = (events[idx].velocity + delta).clamp(0.05, 1.0);
+    let step = events[idx].step_index();
+    LensKeyOutcome::DispatchAction(Action::SetNotesEvents {
         node: node_id,
-        note: span,
-    })
-}
-
-fn apply_phrase_plr(
-    ns: &cadence_core::graph::NotesSpec,
-    node_id: NodeId,
-    tick: u32,
-    op: NeoRiemannianOp,
-) -> LensKeyOutcome {
-    let Some(existing) = find_span_at_tick(ns, tick) else {
-        return LensKeyOutcome::Consumed;
-    };
-    let midi_notes: Vec<u8> = existing
-        .notes
-        .iter()
-        .filter_map(|p| match *p {
-            PitchSpec::Midi(m) => Some(m),
-            _ => None,
-        })
-        .collect();
-    let Some(transformed) = transform_midi_triad(&midi_notes, op) else {
-        return LensKeyOutcome::StatusToast(
-            "P/L/R requires a consonant Major/Minor triad at cursor".into(),
-        );
-    };
-    let mut updated = existing.clone();
-    updated.notes = transformed.into_iter().map(PitchSpec::Midi).collect();
-    LensKeyOutcome::DispatchAction(Action::Transaction {
-        actions: vec![
-            Action::DeleteNote {
-                node: node_id,
-                step: existing.step_index(),
-                pitch: Some(existing.primary_pitch()),
-            },
-            Action::SetNote {
-                node: node_id,
-                note: updated,
-            },
-        ],
+        events,
+        coalesce_step: Some(step),
     })
 }
 
@@ -576,7 +717,6 @@ fn handle_waveform_slice(
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
     match (key.code, shift) {
-        // `Z` (`Shift+Z`) toggles Zero-Snap strictly inside WaveformSlice; lowercase `z` stays global Pin/Group leader!
         (KeyCode::Char('Z'), _) => {
             let on = lens.toggle_zero_snap();
             LensKeyOutcome::StatusToast(if on {
@@ -668,11 +808,16 @@ fn handle_waveform_slice(
                 fade_frames: fade_len,
             },
         }),
-        (KeyCode::Char('e'), _) => LensKeyOutcome::OpenSliceSculpt {
-            node: node_id,
-            slice_index: (slice_len > 0).then_some(lens.selected_slice),
-            total_frames,
-        },
+        (KeyCode::Char('e'), _) => {
+            let slice_index = (slice_len > 0).then_some(lens.selected_slice);
+            let radial_target = (LENS_HANDLE_SLICE, slice_index.unwrap_or(0) as u32);
+            LensKeyOutcome::OpenSliceSculpt {
+                node: node_id,
+                slice_index,
+                total_frames,
+                radial_target,
+            }
+        }
         _ => LensKeyOutcome::Consumed,
     }
 }
@@ -713,7 +858,10 @@ fn handle_polyrhythm_matrix(key: KeyEvent, project: &Project, node_id: NodeId) -
             steps: 1,
             coarse: false,
         },
-        (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt(node_id),
+        (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt {
+            node: node_id,
+            radial_target: Some((LENS_HANDLE_PARAM_ROW, 0)),
+        },
         _ => LensKeyOutcome::Consumed,
     }
 }
@@ -828,8 +976,12 @@ fn handle_adsr_or_curve(
             (KeyCode::Char('e'), _) if count > 0 => LensKeyOutcome::OpenCurvePointSculpt {
                 node: node_id,
                 index: lens.selected_breakpoint,
+                radial_target: (LENS_HANDLE_2D_POINT, lens.selected_breakpoint as u32),
             },
-            (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt(node_id),
+            (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt {
+                node: node_id,
+                radial_target: None,
+            },
             _ => LensKeyOutcome::Consumed,
         };
     }
@@ -859,10 +1011,16 @@ fn handle_split_soundstage(
     project: &Project,
     node_id: NodeId,
 ) -> LensKeyOutcome {
+    if key.plain_char() == Some('a') {
+        return LensKeyOutcome::OpenSplitAddZoneRadial { split_id: node_id };
+    }
     let zones = LeafController::ordered_split_zones(project, node_id);
     if zones.is_empty() {
         return if key.plain_char() == Some('e') {
-            LensKeyOutcome::OpenNodeSculpt(node_id)
+            LensKeyOutcome::OpenNodeSculpt {
+                node: node_id,
+                radial_target: None,
+            }
         } else {
             LensKeyOutcome::Consumed
         };
@@ -889,12 +1047,21 @@ fn handle_split_soundstage(
                 LensKeyOutcome::Consumed
             }
         }
-        KeyCode::Char('e' | 'w') => LensKeyOutcome::OpenWireSculpt(wid),
+        KeyCode::Char('e' | 'w') => LensKeyOutcome::OpenWireSculpt {
+            wire: wid,
+            radial_target: (LENS_HANDLE_PAD_ZONE, lens.selected_zone as u32),
+        },
         KeyCode::Char('p') => project
             .graph
             .wire(wid)
             .map_or(LensKeyOutcome::Consumed, |w| {
                 LensKeyOutcome::DispatchAction(Action::AuditionNode { node: Some(w.to.0) })
+            }),
+        KeyCode::Enter => project
+            .graph
+            .wire(wid)
+            .map_or(LensKeyOutcome::Consumed, |w| {
+                LensKeyOutcome::DiveLens(w.to.0)
             }),
         _ => LensKeyOutcome::Consumed,
     }
@@ -906,93 +1073,144 @@ fn handle_master_bus_soundstage(
     project: &Project,
     master_id: NodeId,
 ) -> LensKeyOutcome {
-    let buses = collect_master_console_buses(project, master_id);
-    if buses.is_empty() {
+    let slots = collect_master_mix_targets(project, master_id);
+    if slots.is_empty() {
         return handle_param_lens(lens, key, project, master_id);
     }
-    lens.selected_send = lens.selected_send.min(buses.len() - 1);
-    let target_bus = buses[lens.selected_send];
+    lens.selected_send = lens.selected_send.min(slots.len() - 1);
+    let selected = slots[lens.selected_send];
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+
+    let target_node = match selected {
+        MasterMixTarget::UpstreamBus { bus_id, .. } => bus_id,
+        MasterMixTarget::InlineInsert { insert_id, .. } => insert_id,
+        MasterMixTarget::MasterSelf { master_id, .. } => master_id,
+    };
+    let primary_level_target = match selected {
+        MasterMixTarget::UpstreamBus { bus_id, .. } => ParamTarget::node(bus_id, BUS_PARAM_GAIN),
+        MasterMixTarget::MasterSelf { master_id, .. } => {
+            ParamTarget::node(master_id, BUS_PARAM_GAIN)
+        }
+        MasterMixTarget::InlineInsert { insert_id, .. } => {
+            let pid = project
+                .graph
+                .node(insert_id)
+                .and_then(|n| n.body.param_specs().first().map(|s| s.id))
+                .unwrap_or(ParamId(0));
+            ParamTarget::node(insert_id, pid)
+        }
+    };
+    let bus_for_pan_width = match selected {
+        MasterMixTarget::UpstreamBus { bus_id, .. } => bus_id,
+        MasterMixTarget::InlineInsert { bus_id, .. } => bus_id,
+        MasterMixTarget::MasterSelf { master_id, .. } => master_id,
+    };
 
     match (key.code, shift) {
         (KeyCode::Char('h'), false) | (KeyCode::Left, false) => {
-            lens.selected_send = (lens.selected_send + buses.len() - 1) % buses.len();
+            lens.selected_send = (lens.selected_send + slots.len() - 1) % slots.len();
             LensKeyOutcome::Consumed
         }
         (KeyCode::Char('l'), false) | (KeyCode::Right, false) => {
-            lens.selected_send = (lens.selected_send + 1) % buses.len();
+            lens.selected_send = (lens.selected_send + 1) % slots.len();
             LensKeyOutcome::Consumed
         }
         (KeyCode::Char('k'), false) | (KeyCode::Up, false) => LensKeyOutcome::NudgeParam {
-            target: ParamTarget::node(target_bus, BUS_PARAM_GAIN),
+            target: primary_level_target,
             steps: 1,
             coarse: false,
         },
         (KeyCode::Char('j'), false) | (KeyCode::Down, false) => LensKeyOutcome::NudgeParam {
-            target: ParamTarget::node(target_bus, BUS_PARAM_GAIN),
+            target: primary_level_target,
             steps: -1,
             coarse: false,
         },
         (KeyCode::Char('K'), _) | (KeyCode::Char('k'), true) | (KeyCode::Up, true) => {
             LensKeyOutcome::NudgeParam {
-                target: ParamTarget::node(target_bus, BUS_PARAM_GAIN),
+                target: primary_level_target,
                 steps: 1,
                 coarse: true,
             }
         }
         (KeyCode::Char('J'), _) | (KeyCode::Char('j'), true) | (KeyCode::Down, true) => {
             LensKeyOutcome::NudgeParam {
-                target: ParamTarget::node(target_bus, BUS_PARAM_GAIN),
+                target: primary_level_target,
                 steps: -1,
                 coarse: true,
             }
         }
         (KeyCode::Char('H'), _) | (KeyCode::Char('h'), true) | (KeyCode::Left, true) => {
             LensKeyOutcome::NudgeParam {
-                target: ParamTarget::node(target_bus, BUS_PARAM_PAN),
+                target: ParamTarget::node(bus_for_pan_width, BUS_PARAM_PAN),
                 steps: -1,
                 coarse: false,
             }
         }
         (KeyCode::Char('L'), _) | (KeyCode::Char('l'), true) | (KeyCode::Right, true) => {
             LensKeyOutcome::NudgeParam {
-                target: ParamTarget::node(target_bus, BUS_PARAM_PAN),
+                target: ParamTarget::node(bus_for_pan_width, BUS_PARAM_PAN),
                 steps: 1,
                 coarse: false,
             }
         }
         (KeyCode::Char('['), _) => LensKeyOutcome::NudgeParam {
-            target: ParamTarget::node(target_bus, BUS_PARAM_WIDTH),
+            target: ParamTarget::node(bus_for_pan_width, BUS_PARAM_WIDTH),
             steps: -1,
             coarse: false,
         },
         (KeyCode::Char(']'), _) => LensKeyOutcome::NudgeParam {
-            target: ParamTarget::node(target_bus, BUS_PARAM_WIDTH),
+            target: ParamTarget::node(bus_for_pan_width, BUS_PARAM_WIDTH),
             steps: 1,
             coarse: false,
         },
         (KeyCode::Char('m'), false) => {
-            let currently_muted = project.graph.node(target_bus).is_some_and(|n| n.muted);
+            let currently_muted = project.graph.node(target_node).is_some_and(|n| n.muted);
             LensKeyOutcome::DispatchAction(Action::SetNodeMute {
-                node: target_bus,
+                node: target_node,
                 muted: !currently_muted,
             })
         }
         (KeyCode::Char('s'), false) => {
-            let currently_solo = project.graph.node(target_bus).is_some_and(|n| n.solo);
+            let currently_solo = project.graph.node(target_node).is_some_and(|n| n.solo);
             LensKeyOutcome::DispatchAction(Action::SetNodeSolo {
-                node: target_bus,
+                node: target_node,
                 solo: !currently_solo,
             })
         }
-        (KeyCode::Enter, _) => {
-            if target_bus != master_id {
-                LensKeyOutcome::DiveLens(target_bus)
-            } else {
-                LensKeyOutcome::Consumed
-            }
-        }
-        (KeyCode::Char('e'), false) => LensKeyOutcome::OpenNodeSculpt(target_bus),
+        (KeyCode::Enter, _) => match selected {
+            MasterMixTarget::UpstreamBus { bus_id, .. } => LensKeyOutcome::DiveLens(bus_id),
+            MasterMixTarget::InlineInsert { insert_id, .. } => LensKeyOutcome::DiveLens(insert_id),
+            MasterMixTarget::MasterSelf { .. } => LensKeyOutcome::Consumed,
+        },
+        (KeyCode::Char('e'), false) => match selected {
+            MasterMixTarget::UpstreamBus {
+                bus_id,
+                strip_index,
+            } => LensKeyOutcome::OpenBusMixRadial {
+                bus_id,
+                allow_dive: true,
+                radial_target: (LENS_HANDLE_BUS_STRIP, strip_index as u32),
+            },
+            MasterMixTarget::InlineInsert {
+                insert_id,
+                strip_index,
+                insert_index,
+                ..
+            } => LensKeyOutcome::OpenInlineInsertRadial {
+                insert_id,
+                radial_target: (
+                    LENS_HANDLE_BUS_INSERT,
+                    (strip_index * MASTER_INSERT_HANDLE_STRIDE + insert_index) as u32,
+                ),
+            },
+            MasterMixTarget::MasterSelf {
+                master_id,
+                strip_index,
+            } => LensKeyOutcome::OpenMasterMixRadial {
+                master_id,
+                radial_target: (LENS_HANDLE_BUS_STRIP, strip_index as u32),
+            },
+        },
         _ => LensKeyOutcome::Consumed,
     }
 }
@@ -1016,6 +1234,14 @@ fn handle_group_bus_soundstage(
             ParamTarget::wire(wire_id, WIRE_PARAM_AMOUNT)
         }
         BusMixTarget::BusSelf(nid) => ParamTarget::node(nid, BUS_PARAM_GAIN),
+        BusMixTarget::InlineInsert { insert_id, .. } => {
+            let pid = project
+                .graph
+                .node(insert_id)
+                .and_then(|n| n.body.param_specs().first().map(|s| s.id))
+                .unwrap_or(ParamId(0));
+            ParamTarget::node(insert_id, pid)
+        }
     };
 
     match (key.code, shift) {
@@ -1090,6 +1316,13 @@ fn handle_group_bus_soundstage(
                     muted: !muted,
                 })
             }
+            BusMixTarget::InlineInsert { insert_id, .. } => {
+                let muted = project.graph.node(insert_id).is_some_and(|n| n.muted);
+                LensKeyOutcome::DispatchAction(Action::SetNodeMute {
+                    node: insert_id,
+                    muted: !muted,
+                })
+            }
             BusMixTarget::AuxSend { wire_id, .. } => {
                 project
                     .graph
@@ -1107,6 +1340,7 @@ fn handle_group_bus_soundstage(
             let solo_node = match selected {
                 BusMixTarget::Feeder { source_node, .. } => source_node,
                 BusMixTarget::BusSelf(nid) => nid,
+                BusMixTarget::InlineInsert { insert_id, .. } => insert_id,
                 BusMixTarget::AuxSend { target_node, .. } => target_node,
             };
             let solo = project.graph.node(solo_node).is_some_and(|n| n.solo);
@@ -1117,19 +1351,93 @@ fn handle_group_bus_soundstage(
         }
         (KeyCode::Enter, _) => match selected {
             BusMixTarget::Feeder { source_node, .. } => LensKeyOutcome::DiveLens(source_node),
+            BusMixTarget::InlineInsert { insert_id, .. } => LensKeyOutcome::DiveLens(insert_id),
             BusMixTarget::AuxSend { target_node, .. } => LensKeyOutcome::DiveLens(target_node),
             BusMixTarget::BusSelf(_) => LensKeyOutcome::Consumed,
         },
         (KeyCode::Char('w'), false) => match selected {
-            BusMixTarget::Feeder { wire_id, .. } | BusMixTarget::AuxSend { wire_id, .. } => {
-                LensKeyOutcome::OpenWireSculpt(wire_id)
+            BusMixTarget::Feeder { wire_id, .. } => {
+                let f_idx = targets
+                    .iter()
+                    .take(lens.selected_send)
+                    .filter(|t| matches!(t, BusMixTarget::Feeder { .. }))
+                    .count() as u32;
+                LensKeyOutcome::OpenWireSculpt {
+                    wire: wire_id,
+                    radial_target: (LENS_HANDLE_BUS_FEEDER, f_idx),
+                }
             }
-            BusMixTarget::BusSelf(nid) => LensKeyOutcome::OpenNodeSculpt(nid),
+            BusMixTarget::AuxSend {
+                wire_id,
+                target_node,
+            } => {
+                let s_idx = targets
+                    .iter()
+                    .take(lens.selected_send)
+                    .filter(|t| matches!(t, BusMixTarget::AuxSend { .. }))
+                    .count() as u32;
+                LensKeyOutcome::OpenAuxSendRadial {
+                    bus_id,
+                    wire_id,
+                    target_node,
+                    radial_target: (LENS_HANDLE_SEND_BAR, s_idx),
+                }
+            }
+            BusMixTarget::InlineInsert { insert_id, index } => {
+                LensKeyOutcome::OpenInlineInsertRadial {
+                    insert_id,
+                    radial_target: (LENS_HANDLE_BUS_INSERT, index as u32),
+                }
+            }
+            BusMixTarget::BusSelf(nid) => LensKeyOutcome::OpenBusMixRadial {
+                bus_id: nid,
+                allow_dive: false,
+                radial_target: (LENS_HANDLE_BUS_CORE, 0),
+            },
         },
         (KeyCode::Char('e'), false) => match selected {
-            BusMixTarget::Feeder { source_node, .. } => LensKeyOutcome::OpenNodeSculpt(source_node),
-            BusMixTarget::BusSelf(nid) => LensKeyOutcome::OpenNodeSculpt(nid),
-            BusMixTarget::AuxSend { wire_id, .. } => LensKeyOutcome::OpenWireSculpt(wire_id),
+            BusMixTarget::Feeder {
+                wire_id,
+                source_node,
+            } => {
+                let f_idx = targets
+                    .iter()
+                    .take(lens.selected_send)
+                    .filter(|t| matches!(t, BusMixTarget::Feeder { .. }))
+                    .count() as u32;
+                LensKeyOutcome::OpenBusFeederRadial {
+                    wire_id,
+                    source_node,
+                    radial_target: (LENS_HANDLE_BUS_FEEDER, f_idx),
+                }
+            }
+            BusMixTarget::BusSelf(nid) => LensKeyOutcome::OpenBusMixRadial {
+                bus_id: nid,
+                allow_dive: false,
+                radial_target: (LENS_HANDLE_BUS_CORE, 0),
+            },
+            BusMixTarget::InlineInsert { insert_id, index } => {
+                LensKeyOutcome::OpenInlineInsertRadial {
+                    insert_id,
+                    radial_target: (LENS_HANDLE_BUS_INSERT, index as u32),
+                }
+            }
+            BusMixTarget::AuxSend {
+                wire_id,
+                target_node,
+            } => {
+                let s_idx = targets
+                    .iter()
+                    .take(lens.selected_send)
+                    .filter(|t| matches!(t, BusMixTarget::AuxSend { .. }))
+                    .count() as u32;
+                LensKeyOutcome::OpenAuxSendRadial {
+                    bus_id,
+                    wire_id,
+                    target_node,
+                    radial_target: (LENS_HANDLE_SEND_BAR, s_idx),
+                }
+            }
         },
         _ => LensKeyOutcome::Consumed,
     }
@@ -1148,7 +1456,10 @@ fn handle_param_lens(
         .unwrap_or(&[]);
     if specs.is_empty() {
         return if key.plain_char() == Some('e') {
-            LensKeyOutcome::OpenNodeSculpt(node_id)
+            LensKeyOutcome::OpenNodeSculpt {
+                node: node_id,
+                radial_target: None,
+            }
         } else {
             LensKeyOutcome::Consumed
         };
@@ -1185,7 +1496,10 @@ fn handle_param_lens(
             steps: -1,
             coarse: true,
         },
-        (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt(node_id),
+        (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt {
+            node: node_id,
+            radial_target: Some((LENS_HANDLE_PARAM_ROW, lens.selected_param as u32)),
+        },
         _ => LensKeyOutcome::Consumed,
     }
 }
@@ -1193,6 +1507,7 @@ fn handle_param_lens(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lens::collect_master_console_buses;
     use crate::{App, KeySequence, KeyStep, MemoryHostIo, WorkspaceMode};
     use cadence_core::graph::demo::canonical_open_graph_project;
     use std::sync::Arc;
@@ -1221,66 +1536,53 @@ mod tests {
     }
 
     #[test]
-    fn master_soundstage_cycles_buses_sculpts_gain_pan_width_mute_solo_and_dives_with_stack() {
+    fn master_soundstage_cycles_buses_inserts_sculpts_and_dives_with_stack() {
         let project = canonical_open_graph_project();
         let mut app = App::from_project(project, Arc::new(MemoryHostIo::default()));
         let master = app.project().graph.master_bus_id().unwrap();
         let drums_bus = find_node(&app, "Drums Bus");
         let synth_bus = find_node(&app, "Synth Bus");
         let hall_return = find_node(&app, "Hall Return");
+        let synth_duck = find_node(&app, "Synth Duck");
 
         let buses = collect_master_console_buses(app.project(), master);
         assert!(buses.contains(&drums_bus));
-        assert!(
-            buses.contains(&synth_bus),
-            "insert-chained Synth Bus -> Synth Duck -> Master must be discovered"
-        );
-        assert!(
-            buses.contains(&hall_return),
-            "insert-chained Hall Return -> Hall Reverb -> Master must be discovered"
-        );
+        assert!(buses.contains(&synth_bus));
+        assert!(buses.contains(&hall_return));
         assert_eq!(buses.last().copied(), Some(master));
 
-        // Enter Master Out SoundstageMacro Lens with a custom saved camera state.
+        let master_slots = collect_master_mix_targets(app.project(), master);
+        assert!(
+            master_slots.iter().any(|s| matches!(
+                s,
+                MasterMixTarget::InlineInsert { insert_id, .. } if *insert_id == synth_duck
+            )),
+            "Synth Duck inline insert must be a first-class focusable slot on Master"
+        );
+
         app.starfield_mut().set_zoom(1.35);
         app.starfield_mut().pan_by(42.0, -18.0);
+        let expected_pan_x = app.starfield().pan_x;
+        let expected_pan_y = app.starfield().pan_y;
         app.commit_center(master);
         assert!(app.dive_active_lens());
         assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
         assert_eq!(app.starfield().lens_stack.len(), 1);
         assert_eq!(app.lens().selected_send, 0);
 
-        // `l` moves selection to the second upstream bus (`buses[1]`).
         send_keys(&mut app, &["l"]);
         assert_eq!(app.lens().selected_send, 1);
         let sel_bus = buses[1];
         let before = bus_spec(&app, sel_bus);
 
-        // `k` / `Shift+Up` sculpt Gain, `Shift+l` sculpts Pan, `]` sculpts Width, `m`/`s` toggle Mute/Solo.
         send_keys(&mut app, &["k", "Shift+l", "]", "m", "s"]);
         let after = bus_spec(&app, sel_bus);
-        assert!(
-            after.gain > before.gain,
-            "k must raise selected bus Gain: before={} after={}",
-            before.gain,
-            after.gain
-        );
-        assert!(
-            after.pan > before.pan,
-            "Shift+l must pan selected bus right: before={} after={}",
-            before.pan,
-            after.pan
-        );
-        assert!(
-            after.width > before.width,
-            "] must widen selected bus stereo width: before={} after={}",
-            before.width,
-            after.width
-        );
+        assert!(after.gain > before.gain);
+        assert!(after.pan > before.pan);
+        assert!(after.width > before.width);
         assert!(app.project().graph.node(sel_bus).unwrap().muted);
         assert!(app.project().graph.node(sel_bus).unwrap().solo);
 
-        // `Shift+j` coarse lowers Gain; `Shift+h` pans left; `[` narrows Width; `m`/`s` unmute/unsolo.
         send_keys(&mut app, &["Shift+j", "Shift+h", "[", "m", "s"]);
         let after_rev = bus_spec(&app, sel_bus);
         assert!(after_rev.gain < after.gain);
@@ -1289,7 +1591,6 @@ mod tests {
         assert!(!app.project().graph.node(sel_bus).unwrap().muted);
         assert!(!app.project().graph.node(sel_bus).unwrap().solo);
 
-        // `Enter` on upstream bus dives straight into its Confluence Lens onto `lens_stack`!
         send_keys(&mut app, &["Enter"]);
         assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
         assert_eq!(app.starfield().lens_stack.len(), 2);
@@ -1298,7 +1599,6 @@ mod tests {
             Some(sel_bus)
         );
 
-        // `Backspace` pops straight back to `Master Out`, and a second `Backspace` restores Map camera!
         send_keys(&mut app, &["Backspace"]);
         assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
         assert_eq!(app.starfield().lens_stack.len(), 1);
@@ -1311,16 +1611,17 @@ mod tests {
         assert_eq!(app.workspace_mode(), WorkspaceMode::Map);
         assert_eq!(app.starfield().lens_stack.len(), 0);
         assert!((app.starfield().cam_zoom - 1.35).abs() < 1e-5);
-        assert!((app.starfield().pan_x - 42.0).abs() < 1e-5);
-        assert!((app.starfield().pan_y - (-18.0)).abs() < 1e-5);
+        assert!((app.starfield().pan_x - expected_pan_x).abs() < 1e-5);
+        assert!((app.starfield().pan_y - expected_pan_y).abs() < 1e-5);
     }
 
     #[test]
-    fn group_bus_soundstage_cycles_feeders_self_and_sends_and_dives_to_feeder() {
+    fn group_bus_soundstage_cycles_feeders_self_inserts_and_sends_and_dives() {
         let project = canonical_open_graph_project();
         let mut app = App::from_project(project, Arc::new(MemoryHostIo::default()));
         let synth_bus = find_node(&app, "Synth Bus");
         let poly_vca = find_node(&app, "Poly VCA");
+        let synth_duck = find_node(&app, "Synth Duck");
         let hall_return = find_node(&app, "Hall Return");
 
         let targets = collect_bus_mix_targets(app.project(), synth_bus);
@@ -1332,10 +1633,17 @@ mod tests {
             .iter()
             .position(|t| *t == BusMixTarget::BusSelf(synth_bus))
             .expect("BusSelf lane present");
+        let ins_idx = targets
+            .iter()
+            .position(
+                |t| matches!(t, BusMixTarget::InlineInsert { insert_id, .. } if *insert_id == synth_duck),
+            )
+            .expect("Synth Duck InlineInsert lane present");
         let send_idx = targets
             .iter()
             .position(|t| matches!(t, BusMixTarget::AuxSend { target_node, .. } if *target_node == hall_return))
             .expect("Hall Return AuxSend lane present");
+        assert!(self_idx < ins_idx && ins_idx < send_idx);
         let BusMixTarget::AuxSend {
             wire_id: send_wire, ..
         } = targets[send_idx]
@@ -1347,7 +1655,6 @@ mod tests {
         assert!(app.dive_active_lens());
         assert_eq!(app.lens().selected_send, 0);
 
-        // On Feeder (`Poly VCA`): `m`/`s` mute/solo feeder.
         send_keys(&mut app, &["m", "s"]);
         assert!(app.project().graph.node(poly_vca).unwrap().muted);
         assert!(app.project().graph.node(poly_vca).unwrap().solo);
@@ -1355,7 +1662,6 @@ mod tests {
         assert!(!app.project().graph.node(poly_vca).unwrap().muted);
         assert!(!app.project().graph.node(poly_vca).unwrap().solo);
 
-        // Cycle to `BusSelf` and raise Bus Gain via `k`.
         for _ in 0..self_idx {
             send_keys(&mut app, &["l"]);
         }
@@ -1364,11 +1670,23 @@ mod tests {
         send_keys(&mut app, &["k"]);
         assert!(bus_spec(&app, synth_bus).gain > gain_before);
 
-        // Cycle to `AuxSend` (`Synth Bus -> Hall Return`) and sculpt send amount via `k`, mute wire via `m`.
-        for _ in self_idx..send_idx {
+        for _ in self_idx..ins_idx {
             send_keys(&mut app, &["l"]);
         }
-        assert_eq!(app.lens().selected_send, send_idx);
+        assert_eq!(app.lens().selected_send, ins_idx);
+        send_keys(&mut app, &["Enter"]);
+        assert_eq!(
+            app.starfield().active_lens().map(|f| f.node_id),
+            Some(synth_duck),
+            "Enter on InlineInsert must dive straight into FX Lens"
+        );
+        send_keys(&mut app, &["Backspace"]);
+        assert_eq!(
+            app.starfield().active_lens().map(|f| f.node_id),
+            Some(synth_bus)
+        );
+
+        app.lens_mut().selected_send = send_idx;
         let send_before = app
             .project()
             .graph
@@ -1379,16 +1697,9 @@ mod tests {
         send_keys(&mut app, &["k", "m"]);
         let send_wire_after = app.project().graph.wire(send_wire).unwrap();
         let send_after = send_wire_after.read_param_norm(WIRE_PARAM_AMOUNT).unwrap();
-        assert!(
-            send_after > send_before,
-            "k on AuxSend must raise send wire amount: before={send_before} after={send_after}"
-        );
-        assert!(
-            send_wire_after.muted,
-            "m on AuxSend must toggle send wire mute"
-        );
+        assert!(send_after > send_before);
+        assert!(send_wire_after.muted);
 
-        // Wrap back to index 0 (`Poly VCA` feeder) and press `Enter` to dive straight into `Poly VCA`!
         app.lens_mut().selected_send = 0;
         send_keys(&mut app, &["Enter"]);
         assert_eq!(app.starfield().lens_stack.len(), 2);
@@ -1397,7 +1708,6 @@ mod tests {
             Some(poly_vca)
         );
 
-        // `Backspace` returns cleanly to `Synth Bus`.
         send_keys(&mut app, &["Backspace"]);
         assert_eq!(app.starfield().lens_stack.len(), 1);
         assert_eq!(

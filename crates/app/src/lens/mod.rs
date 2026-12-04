@@ -1,9 +1,17 @@
 //! Full-Stage Option A Graphic Lenses covering all 25 [`cadence_core::graph::NodeBody`] kinds
 //! with strict input isolation so background Map pan/zoom/roam keys never bleed through.
 
+pub mod flash;
 pub mod input;
+pub mod phrase_ops;
 
+pub use flash::{allocate_flash_tags, build_lens_flash_badges, collect_lens_flash_targets};
 pub use input::{handle_lens_key, is_lens_global_passthrough, LensKeyOutcome};
+pub use phrase_ops::{
+    apply_phrase_plr_extended, apply_phrase_tie_merge, apply_phrase_tuplet_split,
+    apply_phrase_voicing_op, build_compose_continuation_view, expand_note_span_midi_pitches,
+    find_focused_span_index, PhraseVoicingOp, COMPOSE_PETAL_SPECS,
+};
 
 use cadence_core::graph::{
     BusRole, BusSpec, InPort, NodeBody, NodeId, OutPort, ParamId, Project, WireId, TICKS_PER_BEAT,
@@ -11,6 +19,30 @@ use cadence_core::graph::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
+
+/// Typed interactive Lens hit/focus target kind identifiers shared across controller, Flash, Radials, and GUI.
+pub const LENS_HANDLE_CLOSE: u16 = 0;
+pub const LENS_HANDLE_2D_POINT: u16 = 1;
+pub const LENS_HANDLE_PARAM_ROW: u16 = 2;
+pub const LENS_HANDLE_FADER: u16 = 3;
+pub const LENS_HANDLE_SEND_BAR: u16 = 4;
+pub const LENS_HANDLE_ORBIT_PART: u16 = 5;
+pub const LENS_HANDLE_NOTE_EVENT: u16 = 6;
+pub const LENS_HANDLE_SLICE: u16 = 7;
+pub const LENS_HANDLE_ZERO_SNAP: u16 = 8;
+pub const LENS_HANDLE_EUCLID_STEP: u16 = 9;
+pub const LENS_HANDLE_PAD_ZONE: u16 = 10;
+pub const LENS_HANDLE_MACRO_TARGET: u16 = 11;
+pub const LENS_HANDLE_HARMONY_OP: u16 = 12;
+pub const LENS_HANDLE_ORBIT_STANDBY: u16 = 13;
+pub const LENS_HANDLE_BUS_STRIP: u16 = 14;
+pub const LENS_HANDLE_BUS_INSERT: u16 = 15;
+pub const LENS_HANDLE_BUS_FEEDER: u16 = 16;
+pub const LENS_HANDLE_FILTER_MODE: u16 = 17;
+pub const LENS_HANDLE_BUS_CORE: u16 = 18;
+pub const LENS_HANDLE_BUS_DESTINATION: u16 = 19;
+pub const LENS_HANDLE_LOOP_REGION: u16 = 20;
+pub const LENS_HANDLE_CORNER_MOON: u16 = 21;
 
 /// Canonical `BusSpec` Gain parameter slot (`ParamId(0)`, console dB taper).
 pub const BUS_PARAM_GAIN: ParamId = ParamId(0);
@@ -22,9 +54,15 @@ pub const BUS_PARAM_WIDTH: ParamId = ParamId(2);
 pub const WIRE_PARAM_AMOUNT: ParamId = ParamId(0);
 /// Maximum upstream hops traversed when discovering console buses feeding `Master Out`.
 const MAX_BUS_TRAVERSAL_HOPS: usize = 32;
+/// Maximum downstream hops searched when resolving inline post-bus FX inserts.
+pub const MAX_BUS_INSERT_CHAIN_HOPS: usize = 4;
+/// Stride multiplier packing `(strip_index * 8 + insert_index)` into `LENS_HANDLE_BUS_INSERT` on `Master`.
+pub const MASTER_INSERT_HANDLE_STRIDE: usize = 8;
 
 /// Default rational 960 PPQ grid division inside `PhraseBloom` (16th note = 240 ticks).
 pub const DEFAULT_PHRASE_GRID_TICKS: u32 = TICKS_PER_STEP;
+/// Rational tick stride for quarter-note (`1/4`) duration inside `PhraseBloom` (`960 ticks`).
+pub const PHRASE_DUR_QUARTER_TICKS: u32 = TICKS_PER_BEAT;
 /// Rational tick stride for 8th-note (`/2`) subdivision inside `PhraseBloom` (`480 ticks`).
 pub const PHRASE_GRID_DUPLET_TICKS: u32 = TICKS_PER_BEAT / 2;
 /// Rational tick stride for triplet (`/3`) subdivision inside `PhraseBloom` (`320 ticks`).
@@ -129,7 +167,7 @@ pub const fn lens_kind_for_body(body: &NodeBody) -> LensKind {
     }
 }
 
-/// Interactive per-lens cursor, selection, subdivision, and toggle state owned by [`crate::App`].
+/// Interactive per-lens cursor, selection, subdivision, Flash, COMPOSE, and radial-anchor state.
 #[derive(Clone, Debug)]
 pub struct LensController {
     /// Rational 960 PPQ horizontal cursor position inside `PhraseBloom`.
@@ -142,6 +180,24 @@ pub struct LensController {
     pub phrase_tuplet_ratio: Option<(u8, u8)>,
     /// True when `k`/`j` in `PhraseBloom` sculpts the velocity lane instead of moving pitch.
     pub phrase_velocity_lane: bool,
+    /// True when `PhraseBloom` is in note-head `COMPOSE` continuation mode (`a` -> `uiopymnbr`).
+    pub compose_mode: bool,
+    /// Base write duration in ticks (`240`, `480`, `320`, `960`) inside `PhraseBloom` `COMPOSE` mode.
+    pub compose_base_dur_ticks: u32,
+    /// Dotted duration modifier (`× 3 / 2`) inside `PhraseBloom` `COMPOSE` mode.
+    pub compose_dotted: bool,
+    /// True when `/` rational tuplet subdivision prompt (`2..5`) is armed in `PhraseBloom`.
+    pub tuplet_split_prompt: bool,
+    /// True when sibling `Notes` ghost spans are overlaid in `PhraseBloom` (`b` / `B`).
+    pub phrase_ghosts_visible: bool,
+    /// True when Lens-local `f`-Flash badges are open over the active Lens.
+    pub flash_open: bool,
+    /// Active first character of a 2-char Lens-local `f`-Flash tag (`s`, `q`, `z`).
+    pub flash_prefix: Option<char>,
+    /// True when the leading character of a 2-char Lens-local `f`-Flash tag was typed with `Shift` (Dive).
+    pub flash_dive: bool,
+    /// Element-anchored `(target_kind, target_index)` inside the active Lens while a Radial is open.
+    pub active_radial_target: Option<(u16, u32)>,
     /// Sampler Zero-Snap toggle (`Z` / `Shift+Z` inside `WaveformSlice`, never lowercase `z`).
     pub zero_snap: bool,
     /// Selected slice index inside `WaveformSlice`.
@@ -158,8 +214,10 @@ pub struct LensController {
     pub selected_param: usize,
     /// Selected zone index inside `SoundstageMacro` (`Split`).
     pub selected_zone: usize,
-    /// Selected send route index inside `SoundstageMacro` (`Bus`).
+    /// Selected mixing slot index inside `SoundstageMacro` (`Bus` / `Macro`).
     pub selected_send: usize,
+    /// Explicit pre-fader flags toggled on Aux FX Send wires when no single upstream feeder is rewired.
+    pub pre_fader_sends: BTreeSet<WireId>,
 }
 
 impl Default for LensController {
@@ -176,6 +234,15 @@ impl LensController {
             phrase_cursor_midi: DEFAULT_PHRASE_CURSOR_MIDI,
             phrase_tuplet_ratio: None,
             phrase_velocity_lane: false,
+            compose_mode: false,
+            compose_base_dur_ticks: PHRASE_GRID_DUPLET_TICKS,
+            compose_dotted: false,
+            tuplet_split_prompt: false,
+            phrase_ghosts_visible: true,
+            flash_open: false,
+            flash_prefix: None,
+            flash_dive: false,
+            active_radial_target: None,
             zero_snap: true,
             selected_slice: 0,
             waveform_zoom_power: 0,
@@ -185,11 +252,45 @@ impl LensController {
             selected_param: 0,
             selected_zone: 0,
             selected_send: 0,
+            pre_fader_sends: BTreeSet::new(),
+        }
+    }
+
+    /// Clear transient Lens overlays (`f`-Flash, `/` tuplet prompt, and radial target anchor).
+    #[inline]
+    pub fn clear_transient_overlays(&mut self) {
+        self.flash_open = false;
+        self.flash_prefix = None;
+        self.flash_dive = false;
+        self.tuplet_split_prompt = false;
+        self.active_radial_target = None;
+    }
+
+    /// Close Lens-local `f`-Flash cleanly.
+    #[inline]
+    pub fn close_flash(&mut self) {
+        self.flash_open = false;
+        self.flash_prefix = None;
+        self.flash_dive = false;
+    }
+
+    /// Effective write duration in ticks inside `PhraseBloom` `COMPOSE` mode (applying `.` dotted `× 3 / 2`).
+    #[inline]
+    pub const fn compose_effective_dur_ticks(&self) -> u32 {
+        let base = if self.compose_base_dur_ticks == 0 {
+            PHRASE_GRID_DUPLET_TICKS
+        } else {
+            self.compose_base_dur_ticks
+        };
+        if self.compose_dotted {
+            (base * 3) / 2
+        } else {
+            base
         }
     }
 
     /// Reset transient per-lens selection cursors cleanly when entering a node's Option A Lens.
-    pub fn on_enter_node(&mut self, _project: &Project, _node_id: NodeId) {
+    pub fn on_enter_node(&mut self, project: &Project, node_id: NodeId) {
         self.selected_param = 0;
         self.selected_breakpoint = 0;
         self.selected_zone = 0;
@@ -197,6 +298,14 @@ impl LensController {
         self.selected_slice = 0;
         self.orbit_selected_part = 0;
         self.phrase_velocity_lane = false;
+        self.compose_mode = false;
+        self.clear_transient_overlays();
+        if matches!(
+            project.graph.node(node_id).map(|n| &n.body),
+            Some(NodeBody::Notes(_))
+        ) {
+            self.phrase_ghosts_visible = has_sibling_notes_in_project(project, node_id);
+        }
     }
 
     #[inline]
@@ -240,7 +349,7 @@ impl LensController {
         (self.phrase_cursor_tick / TICKS_PER_STEP) as u16
     }
 
-    /// Human-readable subdivision badge (e.g. `"/4 (16th)"`, `"/3 (Triplet)"`, `"/5 (Quintuplet)"`).
+    /// Human-readable subdivision badge (e.g. `"/4 16th"`, `"/3 Triplet"`, `"/5 Quintuplet"`).
     #[inline]
     pub const fn phrase_grid_label(&self) -> &'static str {
         match self.phrase_grid_ticks {
@@ -252,21 +361,159 @@ impl LensController {
     }
 }
 
-/// Selectable mixing lane cycled via `h`/`l` inside a `Group` or `Return` `Bus` `SoundstageMacro` Lens.
+/// True when the project contains at least one sibling `Notes` node distinct from `node_id`.
+pub fn has_sibling_notes_in_project(project: &Project, node_id: NodeId) -> bool {
+    project
+        .graph
+        .nodes()
+        .iter()
+        .any(|(&nid, n)| nid != node_id && matches!(n.body, NodeBody::Notes(_)))
+}
+
+/// Selectable mixing slot cycled via `h`/`l` inside the `Master Out` `SoundstageMacro` Lens:
+/// `[UpstreamBuses..., UpstreamInserts..., MasterInserts..., MasterSelf]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasterMixTarget {
+    /// Upstream `Group` or `Return` Bus strip/medallion (`strip_index` in `0..n_buses`).
+    UpstreamBus { bus_id: NodeId, strip_index: usize },
+    /// Inline FX insert node chained after an upstream bus (`strip_index` in `0..n_buses`)
+    /// or directly preceding `Master Out` (`strip_index == n_buses`).
+    InlineInsert {
+        bus_id: NodeId,
+        insert_id: NodeId,
+        strip_index: usize,
+        insert_index: usize,
+    },
+    /// The `Master Out` core stage itself (`strip_index == n_buses`).
+    MasterSelf {
+        master_id: NodeId,
+        strip_index: usize,
+    },
+}
+
+/// Selectable mixing lane cycled via `h`/`l` inside a `Group` or `Return` `Bus` `SoundstageMacro` Lens:
+/// `[Feeders..., BusSelf, InlineInserts..., AuxSends...]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusMixTarget {
-    /// Upstream voice or node pouring audio directly into this Bus (`InPort::AudioIn`).
+    /// Upstream voice or node pouring audio directly into this Bus (`InPort::AudioIn` / `MainIn`).
     Feeder {
         wire_id: WireId,
         source_node: NodeId,
     },
     /// The Bus's own output stage (`Gain`, `Pan`, `Width`, `Mute`, `Solo`).
     BusSelf(NodeId),
+    /// Downstream inline FX insert node chained after this Bus (`Synth Duck`, `Hall Reverb`, etc.).
+    InlineInsert { insert_id: NodeId, index: usize },
     /// Outgoing Aux FX send wire targeting a `Reverb`, `Delay`, `Chorus`, or `Return` Bus.
     AuxSend {
         wire_id: WireId,
         target_node: NodeId,
     },
+}
+
+/// Authoritative predicate identifying inline FX insert nodes for a `Bus` role.
+#[inline]
+pub fn is_inline_insert_body(body: &NodeBody, role: BusRole) -> bool {
+    match role {
+        BusRole::Return => matches!(
+            body,
+            NodeBody::Reverb(_)
+                | NodeBody::Delay(_)
+                | NodeBody::Chorus(_)
+                | NodeBody::Eq(_)
+                | NodeBody::Compressor(_)
+                | NodeBody::Limiter(_)
+                | NodeBody::Drive(_)
+                | NodeBody::Filter(_)
+                | NodeBody::LoFi(_)
+        ),
+        BusRole::Group | BusRole::Master => matches!(
+            body,
+            NodeBody::Eq(_)
+                | NodeBody::Compressor(_)
+                | NodeBody::Limiter(_)
+                | NodeBody::Drive(_)
+                | NodeBody::Filter(_)
+                | NodeBody::LoFi(_)
+        ),
+    }
+}
+
+/// Authoritative SPOT collecting inline FX insert node IDs for `bus_id` in signal-chain order.
+pub fn collect_bus_inline_insert_ids(
+    project: &Project,
+    bus_id: NodeId,
+    role: BusRole,
+) -> Vec<NodeId> {
+    let mut inserts = Vec::new();
+    let mut visited = BTreeSet::new();
+    visited.insert(bus_id);
+
+    if role == BusRole::Master {
+        for w in project.graph.wires().values() {
+            if w.muted || w.to.0 != bus_id || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
+                continue;
+            }
+            let src_id = w.from.0;
+            if !visited.insert(src_id) {
+                continue;
+            }
+            let Some(src) = project.graph.node(src_id) else {
+                continue;
+            };
+            if !is_inline_insert_body(&src.body, BusRole::Master) {
+                continue;
+            }
+            let bus_feeders = project
+                .graph
+                .wires()
+                .values()
+                .filter(|iw| {
+                    !iw.muted
+                        && iw.to.0 == src_id
+                        && matches!(iw.to.1, InPort::AudioIn | InPort::MainIn)
+                        && matches!(
+                            project.graph.node(iw.from.0).map(|n| &n.body),
+                            Some(NodeBody::Bus(b)) if b.role != BusRole::Master
+                        )
+                })
+                .count();
+            if bus_feeders == 1 {
+                continue;
+            }
+            inserts.push(src_id);
+        }
+        return inserts;
+    }
+
+    let mut frontier = vec![bus_id];
+    for _ in 0..MAX_BUS_INSERT_CHAIN_HOPS {
+        let mut next_frontier = Vec::new();
+        for cur in frontier {
+            for w in project.graph.wires().values() {
+                if w.from.0 != cur || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
+                    continue;
+                }
+                let dst_id = w.to.0;
+                if !visited.insert(dst_id) {
+                    continue;
+                }
+                let Some(dst) = project.graph.node(dst_id) else {
+                    continue;
+                };
+                if !is_inline_insert_body(&dst.body, role) {
+                    continue;
+                }
+                inserts.push(dst_id);
+                next_frontier.push(dst_id);
+            }
+        }
+        if next_frontier.is_empty() {
+            break;
+        }
+        frontier = next_frontier;
+    }
+    inserts
 }
 
 /// Collect all upstream `Group` and `Return` buses feeding `master_id` (directly or through
@@ -302,7 +549,11 @@ pub fn collect_master_console_buses(project: &Project, master_id: NodeId) -> Vec
         let mut upstream: Vec<NodeId> = graph
             .wires()
             .values()
-            .filter(|w| w.to == (cur, InPort::AudioIn) && w.from.1 == OutPort::Out)
+            .filter(|w| {
+                w.to.0 == cur
+                    && matches!(w.to.1, InPort::AudioIn | InPort::MainIn)
+                    && w.from.1 == OutPort::Out
+            })
             .map(|w| w.from.0)
             .collect();
         upstream.sort_unstable();
@@ -326,35 +577,72 @@ pub fn collect_master_console_buses(project: &Project, master_id: NodeId) -> Vec
     out
 }
 
-/// Collect selectable mixing lanes for a `Group` or `Return` Bus in deterministic left-to-right
-/// confluence order: upstream audio feeders, the Bus output itself, then outgoing Aux FX sends.
-pub fn collect_bus_mix_targets(project: &Project, bus_id: NodeId) -> Vec<BusMixTarget> {
-    let graph = &project.graph;
-    if graph.node(bus_id).is_none() {
+/// Collect focusable mixing slots inside `Master Out` in deterministic order:
+/// `[UpstreamBuses..., UpstreamInserts..., MasterInserts..., MasterSelf]`.
+pub fn collect_master_mix_targets(project: &Project, master_id: NodeId) -> Vec<MasterMixTarget> {
+    let buses = collect_master_console_buses(project, master_id);
+    if buses.is_empty() {
         return Vec::new();
     }
-
+    let upstream: Vec<NodeId> = buses.into_iter().filter(|&b| b != master_id).collect();
+    let n_buses = upstream.len();
     let mut out = Vec::new();
-    for (&wid, w) in graph.wires() {
-        if w.to == (bus_id, InPort::AudioIn) && graph.node(w.from.0).is_some() {
-            out.push(BusMixTarget::Feeder {
-                wire_id: wid,
-                source_node: w.from.0,
+
+    for (strip_index, &bus_id) in upstream.iter().enumerate() {
+        out.push(MasterMixTarget::UpstreamBus {
+            bus_id,
+            strip_index,
+        });
+    }
+    for (strip_index, &bus_id) in upstream.iter().enumerate() {
+        let Some(NodeBody::Bus(bspec)) = project.graph.node(bus_id).map(|n| &n.body) else {
+            continue;
+        };
+        for (insert_index, insert_id) in collect_bus_inline_insert_ids(project, bus_id, bspec.role)
+            .into_iter()
+            .enumerate()
+        {
+            out.push(MasterMixTarget::InlineInsert {
+                bus_id,
+                insert_id,
+                strip_index,
+                insert_index,
             });
         }
     }
+    for (insert_index, insert_id) in
+        collect_bus_inline_insert_ids(project, master_id, BusRole::Master)
+            .into_iter()
+            .enumerate()
+    {
+        out.push(MasterMixTarget::InlineInsert {
+            bus_id: master_id,
+            insert_id,
+            strip_index: n_buses,
+            insert_index,
+        });
+    }
+    out.push(MasterMixTarget::MasterSelf {
+        master_id,
+        strip_index: n_buses,
+    });
+    out
+}
 
-    out.push(BusMixTarget::BusSelf(bus_id));
-
-    for (&wid, w) in graph.wires() {
-        if w.from.0 != bus_id {
-            continue;
-        }
-        let Some(target) = graph.node(w.to.0) else {
-            continue;
-        };
-        let is_fx_or_return = matches!(
-            &target.body,
+/// True when `target` is a valid Aux FX Send destination for a Bus of `role`.
+#[inline]
+pub fn is_bus_aux_send_destination(target_body: &NodeBody, role: BusRole) -> bool {
+    match role {
+        BusRole::Master => false,
+        BusRole::Return => matches!(
+            target_body,
+            NodeBody::Bus(BusSpec {
+                role: BusRole::Return,
+                ..
+            })
+        ),
+        BusRole::Group => matches!(
+            target_body,
             NodeBody::Reverb(_)
                 | NodeBody::Delay(_)
                 | NodeBody::Chorus(_)
@@ -362,12 +650,88 @@ pub fn collect_bus_mix_targets(project: &Project, bus_id: NodeId) -> Vec<BusMixT
                     role: BusRole::Return,
                     ..
                 })
-        );
-        if is_fx_or_return {
+        ),
+    }
+}
+
+/// Collect selectable mixing lanes for a `Group` or `Return` Bus in deterministic left-to-right
+/// confluence order: `[Feeders..., BusSelf, InlineInserts..., AuxSends...]`.
+pub fn collect_bus_mix_targets(project: &Project, bus_id: NodeId) -> Vec<BusMixTarget> {
+    let graph = &project.graph;
+    let Some(NodeBody::Bus(bus)) = graph.node(bus_id).map(|n| &n.body) else {
+        return Vec::new();
+    };
+
+    let mut feeders: Vec<(NodeId, WireId)> = graph
+        .wires()
+        .iter()
+        .filter_map(|(&wid, w)| {
+            if w.to.0 == bus_id
+                && matches!(w.to.1, InPort::AudioIn | InPort::MainIn)
+                && graph.node(w.from.0).is_some()
+            {
+                Some((w.from.0, wid))
+            } else {
+                None
+            }
+        })
+        .collect();
+    feeders.sort_by_key(|&(nid, wid)| (nid, wid));
+
+    let mut out = Vec::new();
+    for &(source_node, wire_id) in &feeders {
+        out.push(BusMixTarget::Feeder {
+            wire_id,
+            source_node,
+        });
+    }
+
+    out.push(BusMixTarget::BusSelf(bus_id));
+
+    for (index, insert_id) in collect_bus_inline_insert_ids(project, bus_id, bus.role)
+        .into_iter()
+        .enumerate()
+    {
+        out.push(BusMixTarget::InlineInsert { insert_id, index });
+    }
+
+    let mut seen_send_wires = BTreeSet::new();
+    for (&wid, w) in graph.wires() {
+        if w.from.0 != bus_id {
+            continue;
+        }
+        let Some(target) = graph.node(w.to.0) else {
+            continue;
+        };
+        if is_bus_aux_send_destination(&target.body, bus.role) && seen_send_wires.insert(wid) {
             out.push(BusMixTarget::AuxSend {
                 wire_id: wid,
                 target_node: w.to.0,
             });
+        }
+    }
+    // Include upstream feeder -> Return Bus pre-fader taps so toggling Pre/Post keeps the send focusable.
+    for &(feeder_node, _) in &feeders {
+        for (&wid, w) in graph.wires() {
+            if w.from.0 != feeder_node {
+                continue;
+            }
+            let Some(target) = graph.node(w.to.0) else {
+                continue;
+            };
+            let is_return_bus = matches!(
+                &target.body,
+                NodeBody::Bus(BusSpec {
+                    role: BusRole::Return,
+                    ..
+                })
+            );
+            if is_return_bus && seen_send_wires.insert(wid) {
+                out.push(BusMixTarget::AuxSend {
+                    wire_id: wid,
+                    target_node: w.to.0,
+                });
+            }
         }
     }
 

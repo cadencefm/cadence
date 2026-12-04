@@ -189,15 +189,21 @@ pub fn write_sculpt_norm(
             field,
         } => {
             let v = scale.denormalize(clamped);
+            let active_sec = app.nav.active_section;
             let new_pitch = app.doc.commit(
                 "Sculpt Note",
                 Some(CoalesceKey::Note { node, step }),
                 |p, _| {
+                    let resolved_scale = p
+                        .resolve_section(active_sec)
+                        .map(|r| r.scale)
+                        .unwrap_or_else(|_| p.meta.scale.clone());
+                    let time_sig = p.meta.time_signature;
                     let Some(NodeBody::Notes(ns)) = p.graph.node_mut(node).map(|n| &mut n.body)
                     else {
                         bail!("Node {node} is not Notes");
                     };
-                    let max_ticks = ns.total_ticks(p.meta.time_signature);
+                    let max_ticks = ns.total_ticks(time_sig);
                     let idx = ns
                         .events
                         .iter()
@@ -243,26 +249,65 @@ pub fn write_sculpt_norm(
                         NoteSculptField::ChordVoicing => {
                             let chord = ChordVoicing::ALL
                                 [(v.round().max(0.0) as usize).min(ChordVoicing::ALL.len() - 1)];
-                            let next = match span.primary_pitch() {
+                            let scale = &resolved_scale;
+                            match span.primary_pitch() {
                                 PitchSpec::Degree {
                                     degree,
                                     accidental,
                                     octave,
                                     ..
-                                } => PitchSpec::Degree {
-                                    degree,
-                                    accidental,
-                                    octave,
-                                    chord,
-                                },
-                                _ => PitchSpec::Degree {
-                                    degree: 1,
-                                    accidental: 0,
-                                    octave: 0,
-                                    chord,
-                                },
-                            };
-                            span.set_primary_pitch(next);
+                                } => {
+                                    span.notes = vec![PitchSpec::Degree {
+                                        degree,
+                                        accidental,
+                                        octave,
+                                        chord,
+                                    }];
+                                }
+                                PitchSpec::Midi(m) => {
+                                    let root = cadence_core::music::analyze_chord(
+                                        &span
+                                            .notes
+                                            .iter()
+                                            .filter_map(|pt| match *pt {
+                                                PitchSpec::Midi(n) => Some(n),
+                                                _ => None,
+                                            })
+                                            .collect::<Vec<_>>(),
+                                    )
+                                    .and_then(|ca| {
+                                        span.notes.iter().find_map(|pt| match *pt {
+                                            PitchSpec::Midi(n) if n % 12 == ca.root_pc => Some(n),
+                                            _ => None,
+                                        })
+                                    })
+                                    .unwrap_or(m);
+                                    let mut midi_tones: Vec<u8> = chord
+                                        .degree_offsets()
+                                        .iter()
+                                        .map(|&off| {
+                                            cadence_core::music::step_midi_in_scale(
+                                                root,
+                                                i16::from(off),
+                                                scale.root_midi,
+                                                &scale.intervals,
+                                            )
+                                        })
+                                        .collect();
+                                    midi_tones.sort_unstable();
+                                    midi_tones.dedup();
+                                    span.notes =
+                                        midi_tones.into_iter().map(PitchSpec::Midi).collect();
+                                }
+                                PitchSpec::Trigger => {
+                                    span.notes = vec![PitchSpec::Degree {
+                                        degree: 1,
+                                        accidental: 0,
+                                        octave: 0,
+                                        chord,
+                                    }];
+                                }
+                            }
                         }
                         NoteSculptField::PitchMode => {
                             let idx = v.round().max(0.0) as usize;
@@ -539,6 +584,107 @@ pub fn write_sculpt_norm(
                 },
             )?;
             Ok(app.empty_outcome())
+        }
+        SculptTarget::MasterLimiterCeiling(master_id) => {
+            if let Some(lim_id) = crate::lens::collect_bus_inline_insert_ids(
+                app.doc.project(),
+                master_id,
+                cadence_core::graph::BusRole::Master,
+            )
+            .into_iter()
+            .find(|&ins_id| {
+                matches!(
+                    app.doc.project().graph.node(ins_id).map(|n| &n.body),
+                    Some(NodeBody::Limiter(_))
+                )
+            }) {
+                return super::execute_action(
+                    app,
+                    Action::SetParam {
+                        target: cadence_core::graph::ParamTarget::node(
+                            lim_id,
+                            cadence_core::graph::ParamId(0),
+                        ),
+                        value: ParamValueInput::Norm(clamped),
+                    },
+                );
+            }
+            app.doc.commit(
+                "Insert Master Limiter",
+                Some(CoalesceKey::Param(cadence_core::graph::ParamTarget::node(
+                    master_id,
+                    cadence_core::graph::ParamId(0),
+                ))),
+                |p, _| {
+                    let mut lim_body =
+                        NodeBody::Limiter(cadence_core::mixer::LimiterPatch::default());
+                    let _ = lim_body.write_param_norm(cadence_core::graph::ParamId(0), clamped);
+                    let lim_id = p.graph.insert_node("Master Limiter", lim_body)?;
+                    let incoming: Vec<(
+                        cadence_core::graph::WireId,
+                        (cadence_core::graph::NodeId, cadence_core::graph::OutPort),
+                        cadence_core::graph::WirePayload,
+                        bool,
+                    )> = p
+                        .graph
+                        .wires()
+                        .iter()
+                        .filter_map(|(&wid, w)| {
+                            (w.to.0 == master_id
+                                && matches!(
+                                    w.to.1,
+                                    cadence_core::graph::InPort::AudioIn
+                                        | cadence_core::graph::InPort::MainIn
+                                ))
+                            .then_some((wid, w.from, w.payload, w.muted))
+                        })
+                        .collect();
+                    for (wid, _, _, _) in &incoming {
+                        let _ = p.graph.disconnect_wire(*wid);
+                    }
+                    for (_, from, payload, muted) in incoming {
+                        let nw = p.graph.connect_wire(
+                            from,
+                            (lim_id, cadence_core::graph::InPort::AudioIn),
+                            payload,
+                        )?;
+                        if muted {
+                            if let Some(wm) = p.graph.wire_mut(nw) {
+                                wm.muted = true;
+                            }
+                        }
+                    }
+                    p.graph.connect_wire(
+                        (lim_id, cadence_core::graph::OutPort::Out),
+                        (master_id, cadence_core::graph::InPort::AudioIn),
+                        cadence_core::graph::WirePayload::signal_default(),
+                    )?;
+                    Ok(())
+                },
+            )?;
+            Ok(app.empty_outcome())
+        }
+        SculptTarget::SectionPartTranspose { section, part } => {
+            let semi = scale.denormalize(clamped).round().clamp(-24.0, 24.0) as i8;
+            super::execute_action(
+                app,
+                Action::SetSectionDelta {
+                    section,
+                    delta: SectionDelta::transpose(part, semi),
+                    remove: false,
+                },
+            )
+        }
+        SculptTarget::SectionPartPhase { section, part } => {
+            let ph = scale.denormalize(clamped).round().clamp(-16.0, 16.0) as i16;
+            super::execute_action(
+                app,
+                Action::SetSectionDelta {
+                    section,
+                    delta: SectionDelta::phase_offset(part, ph),
+                    remove: false,
+                },
+            )
         }
     }
 }
