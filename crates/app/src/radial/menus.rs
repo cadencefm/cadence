@@ -2,13 +2,15 @@
 //! `f`/`ff` Flash Jump, and `W` Parameter Bind Radial.
 
 use super::{
-    PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal, RadialSession, SculptSubject,
-    SculptTarget, SheetRequest,
+    cap_petals_with_overflow, PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal,
+    RadialSession, SculptSubject, SculptTarget, SheetRequest, SubRingKind, FLASH_SINGLE_CHAR_CAP,
+    FLASH_TWO_CHAR_PREFIXES,
 };
 use crate::cluster::{ClusterSolver, SolvedCluster};
+use crate::starfield::StarfieldLayout;
 use cadence_core::graph::{
     BusRole, ClusterEndpoint, CurveSpec, GroupId, MacroSpec, NodeBody, NodeId, OutPort, ParamId,
-    ParamTarget, PitchSpec, Project, SafeTag, SafeTagAllocator, SectionDelta, ValueScale,
+    ParamTarget, PitchSpec, Project, SafeTag, SafeTagAllocator, SectionDelta, ValueScale, WireId,
 };
 use cadence_core::music::TimeSignature;
 use cadence_core::rack::LfoModule;
@@ -45,16 +47,67 @@ pub const METER_LABELS: &[&str] = &[
     "3/2",
 ];
 
+fn allocate_flash_petals(
+    project: &Project,
+    endpoints: Vec<ClusterEndpoint>,
+    two_hop: bool,
+) -> (
+    Vec<RadialPetal>,
+    std::collections::BTreeMap<usize, (char, char)>,
+) {
+    let mut alloc = SafeTagAllocator::new();
+    if !two_hop {
+        alloc.reserve(SafeTag::F);
+    }
+    let needs_two_char = endpoints.len() > FLASH_SINGLE_CHAR_CAP;
+    if needs_two_char {
+        for lead in FLASH_TWO_CHAR_PREFIXES {
+            if let Some(st) = SafeTag::from_char(lead) {
+                alloc.reserve(st);
+            }
+        }
+    }
+
+    let mut pair_iter = FLASH_TWO_CHAR_PREFIXES.into_iter().flat_map(|lead| {
+        SafeTag::ALL
+            .into_iter()
+            .map(move |second| (lead, second.as_char()))
+    });
+
+    let mut petals = Vec::with_capacity(endpoints.len());
+    let mut pairs = std::collections::BTreeMap::new();
+    for (idx, ep) in endpoints.into_iter().enumerate() {
+        let label = endpoint_title(project, ep);
+        let tag = if idx < FLASH_SINGLE_CHAR_CAP {
+            if let Some(single) = alloc.allocate(&label) {
+                PetalTag::Safe(single)
+            } else if let Some((a, b)) = pair_iter.next() {
+                pairs.insert(petals.len(), (a, b));
+                PetalTag::Safe(SafeTag::from_char(a).unwrap_or(SafeTag::S))
+            } else {
+                break;
+            }
+        } else if let Some((a, b)) = pair_iter.next() {
+            pairs.insert(petals.len(), (a, b));
+            PetalTag::Safe(SafeTag::from_char(a).unwrap_or(SafeTag::S))
+        } else {
+            break;
+        };
+        petals.push(RadialPetal {
+            tag,
+            label,
+            role: PetalRole::Action(RadialEffect::CommitEndpoint(ep)),
+        });
+    }
+    (petals, pairs)
+}
+
 /// Build `f` (1-hop) or `ff` (2-hop outer neighborhood) Flash Jump radial.
 pub fn build_flash_radial(
     project: &Project,
     cluster: &SolvedCluster,
     two_hop: bool,
 ) -> RadialSession {
-    let mut alloc = SafeTagAllocator::new();
-    if !two_hop {
-        alloc.reserve(SafeTag::F);
-    }
     let mut endpoints: Vec<ClusterEndpoint> = cluster
         .all_cards()
         .into_iter()
@@ -62,35 +115,75 @@ pub fn build_flash_radial(
         .map(|c| c.endpoint)
         .collect();
     if two_hop {
-        endpoints.extend(ClusterSolver::outer_ring_endpoints(project, cluster));
+        for ep in ClusterSolver::outer_ring_endpoints(project, cluster) {
+            if !endpoints.contains(&ep) {
+                endpoints.push(ep);
+            }
+        }
     }
 
-    let mut petals = Vec::new();
-    for ep in endpoints {
-        let label = endpoint_title(project, ep);
-        let Some(tag) = alloc.allocate(&label) else {
-            break;
-        };
-        petals.push(RadialPetal {
-            tag: PetalTag::Safe(tag),
-            label,
-            role: PetalRole::Action(RadialEffect::CommitEndpoint(ep)),
-        });
-    }
+    let (petals, pairs) = allocate_flash_petals(project, endpoints, two_hop);
     let title = if two_hop {
         "Flash Jump (2-Hop)".to_string()
     } else {
         "Flash Jump (ff = 2-Hop)".to_string()
     };
-    RadialSession::new(
+    let mut session = RadialSession::new(
         RadialKind::Flash { two_hop },
         title,
         crate::view::RadialAnchor::Cluster(cluster.hub.rect.center()),
         petals,
-    )
+    );
+    session.flash_pairs = pairs;
+    session
 }
 
-/// Build `e` Sculpt Radial for a Graph Node (`ParamSpec`s + `e -> b` Sample Browser on `Sampler`).
+/// Build Starfield-wide `f` Flash Jump radial prioritizing 1-hop cluster neighbors
+/// for 1-char lowercase tags and extending into 2-char lowercase prefixes (`sa`, `sb`, …)
+/// beyond 20 visible nodes.
+pub fn build_starfield_flash_radial(
+    project: &Project,
+    cluster: &SolvedCluster,
+    layout: &StarfieldLayout,
+    two_hop: bool,
+) -> RadialSession {
+    let mut endpoints: Vec<ClusterEndpoint> = cluster
+        .all_cards()
+        .into_iter()
+        .filter(|c| c.endpoint != cluster.hub.endpoint)
+        .map(|c| c.endpoint)
+        .collect();
+    if two_hop {
+        for ep in ClusterSolver::outer_ring_endpoints(project, cluster) {
+            if !endpoints.contains(&ep) {
+                endpoints.push(ep);
+            }
+        }
+    }
+    for node in &layout.nodes {
+        let ep = node.endpoint;
+        if ep != cluster.hub.endpoint && !endpoints.contains(&ep) {
+            endpoints.push(ep);
+        }
+    }
+    let (petals, pairs) = allocate_flash_petals(project, endpoints, two_hop);
+    let title = if two_hop {
+        "Flash Jump (All Starfield)".to_string()
+    } else {
+        "Flash Jump (ff = Expand)".to_string()
+    };
+    let mut session = RadialSession::new(
+        RadialKind::Flash { two_hop },
+        title,
+        crate::view::RadialAnchor::Cluster(cluster.hub.rect.center()),
+        petals,
+    );
+    session.flash_pairs = pairs;
+    session
+}
+
+/// Build `e` Sculpt Radial for a Graph Node (purely non-destructive parameter sculpting,
+/// capped at 8 petals via composable sub-rings; destructive node ops live strictly in `x`).
 pub fn build_node_sculpt_radial(
     project: &Project,
     node_id: NodeId,
@@ -141,46 +234,29 @@ pub fn build_node_sculpt_radial(
             0.0,
         );
         add_sculpt(
-            SafeTag::R,
-            "Key Root",
-            SculptTarget::SectionKeyRoot(node_id),
-            ValueScale::Choice(KEY_ROOT_LABELS),
-            0.0,
-        );
-        add_sculpt(
-            SafeTag::C,
-            "Scale",
-            SculptTarget::SectionScale(node_id),
-            ValueScale::Choice(SCALE_LABELS),
-            1.0 / (SCALE_LABELS.len().saturating_sub(1) as f32),
-        );
-        add_sculpt(
             SafeTag::M,
             "Meter",
             SculptTarget::SectionMeter(node_id),
             ValueScale::Choice(METER_LABELS),
             2.0 / (METER_LABELS.len().saturating_sub(1) as f32),
         );
-        for (pref, label, eff) in [
-            (
-                SafeTag::D,
-                "Δ Base",
-                RadialEffect::OpenSectionBasePicker(node_id),
-            ),
-            (SafeTag::P, "Δ Pins", RadialEffect::OpenSectionPins(node_id)),
-            (
-                SafeTag::U,
-                "Δ Mutes",
-                RadialEffect::OpenSectionMutes(node_id),
-            ),
-        ] {
-            if let Some(tag) = alloc.allocate_preferred(Some(pref), label) {
-                petals.push(RadialPetal {
-                    tag: PetalTag::Safe(tag),
-                    label: label.into(),
-                    role: PetalRole::Action(eff),
-                });
-            }
+        if let Some(tag) = alloc.allocate_preferred(Some(SafeTag::C), "Key") {
+            petals.push(RadialPetal {
+                tag: PetalTag::Safe(tag),
+                label: "Key & Scale >".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::SectionKey {
+                    section: node_id,
+                })),
+            });
+        }
+        if let Some(tag) = alloc.allocate_preferred(Some(SafeTag::D), "Deltas") {
+            petals.push(RadialPetal {
+                tag: PetalTag::Safe(tag),
+                label: "Δ Deltas >".into(),
+                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::SectionDeltas {
+                    section: node_id,
+                })),
+            });
         }
     }
 
@@ -195,31 +271,28 @@ pub fn build_node_sculpt_radial(
         } else {
             alloc.reserve(SafeTag::B);
         }
+        let insert_idx = petals.len().min(super::MAX_RADIAL_PETALS.saturating_sub(2));
+        petals.insert(
+            insert_idx,
+            RadialPetal {
+                tag: PetalTag::Safe(SafeTag::B),
+                label: "Browse Sample".into(),
+                role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::SampleBrowser {
+                    target_sampler: Some(node_id),
+                })),
+            },
+        );
+    }
+
+    if petals.is_empty() {
         petals.push(RadialPetal {
-            tag: PetalTag::Safe(SafeTag::B),
-            label: "Browse Sample".into(),
-            role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::SampleBrowser {
-                target_sampler: Some(node_id),
-            })),
+            tag: PetalTag::Safe(SafeTag::O),
+            label: "Open Lens".into(),
+            role: PetalRole::Action(RadialEffect::OpenNodeLens(node_id)),
         });
     }
 
-    if let Some(tag) = alloc.allocate_preferred(Some(SafeTag::N), "Rename") {
-        petals.push(RadialPetal {
-            tag: PetalTag::Safe(tag),
-            label: "Rename".into(),
-            role: PetalRole::Action(RadialEffect::BeginRenameNode(node_id)),
-        });
-    }
-    if !matches!(&node.body, NodeBody::Bus(b) if b.role == BusRole::Master) {
-        if let Some(tag) = alloc.allocate_preferred(Some(SafeTag::X), "Delete Node") {
-            petals.push(RadialPetal {
-                tag: PetalTag::Safe(tag),
-                label: "Delete Node".into(),
-                role: PetalRole::Action(RadialEffect::DeleteNode(node_id)),
-            });
-        }
-    }
+    let petals = cap_petals_with_overflow(format!("Sculpt · {}", node.name), petals);
 
     let mut session = RadialSession::new(
         RadialKind::Sculpt(SculptSubject::Node(node_id)),
@@ -243,6 +316,124 @@ pub fn build_node_sculpt_radial(
         }
     }
     Some(session)
+}
+
+/// Build `x` Node Ops radial (`[x]` Dissolve, `[d]` Delete, `[r]` Rename, optional `[w]` Unplug).
+/// Destructive node operations live exclusively here and never in `e` Sculpt.
+pub fn build_node_ops_radial(
+    project: &Project,
+    node_id: NodeId,
+    focused_wire: Option<WireId>,
+    anchor: crate::view::RadialAnchor,
+) -> Option<RadialSession> {
+    let node = project.graph.node(node_id)?;
+    let is_master = matches!(&node.body, NodeBody::Bus(b) if b.role == BusRole::Master);
+    let mut petals = Vec::new();
+    if !is_master {
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(SafeTag::X),
+            label: "Dissolve Node".into(),
+            role: PetalRole::Action(RadialEffect::DissolveNode(node_id)),
+        });
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(SafeTag::D),
+            label: "Delete Node".into(),
+            role: PetalRole::Action(RadialEffect::DeleteNode(node_id)),
+        });
+    }
+    petals.push(RadialPetal {
+        tag: PetalTag::Safe(SafeTag::R),
+        label: "Rename Node".into(),
+        role: PetalRole::Action(RadialEffect::BeginRenameNode(node_id)),
+    });
+    if let Some(wid) = focused_wire {
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(SafeTag::W),
+            label: "Unplug Wire".into(),
+            role: PetalRole::Action(RadialEffect::DisconnectWire(wid)),
+        });
+    }
+    Some(RadialSession::new(
+        RadialKind::NodeOps { node: node_id },
+        format!("Node Ops · {}", node.name),
+        anchor,
+        petals,
+    ))
+}
+
+/// Build composable `Key & Scale >` sub-ring for a `Section` node.
+pub fn build_section_key_subring(
+    project: &Project,
+    section_id: NodeId,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let name = project
+        .graph
+        .node(section_id)
+        .map_or("Section", |n| n.name.as_str());
+    let petals = vec![
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::R),
+            label: "Key Root".into(),
+            role: PetalRole::Sculpt {
+                target: SculptTarget::SectionKeyRoot(section_id),
+                scale: ValueScale::Choice(KEY_ROOT_LABELS),
+                default_norm: 0.0,
+                modulatable: false,
+            },
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::C),
+            label: "Scale".into(),
+            role: PetalRole::Sculpt {
+                target: SculptTarget::SectionScale(section_id),
+                scale: ValueScale::Choice(SCALE_LABELS),
+                default_norm: 1.0 / (SCALE_LABELS.len().saturating_sub(1) as f32),
+                modulatable: false,
+            },
+        },
+    ];
+    RadialSession::new(
+        RadialKind::SubRing,
+        format!("Key & Scale · {name}"),
+        anchor,
+        petals,
+    )
+}
+
+/// Build composable `Δ Deltas >` sub-ring for a `Section` node (`Δ Base`, `Δ Pins`, `Δ Mutes`).
+pub fn build_section_deltas_subring(
+    project: &Project,
+    section_id: NodeId,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let name = project
+        .graph
+        .node(section_id)
+        .map_or("Section", |n| n.name.as_str());
+    let petals = vec![
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::D),
+            label: "Δ Base".into(),
+            role: PetalRole::Action(RadialEffect::OpenSectionBasePicker(section_id)),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::P),
+            label: "Δ Pins".into(),
+            role: PetalRole::Action(RadialEffect::OpenSectionPins(section_id)),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::U),
+            label: "Δ Mutes".into(),
+            role: PetalRole::Action(RadialEffect::OpenSectionMutes(section_id)),
+        },
+    ];
+    RadialSession::new(
+        RadialKind::SubRing,
+        format!("Δ Deltas · {name}"),
+        anchor,
+        petals,
+    )
 }
 
 /// Build `e` Sculpt Radial for a Folded `Group`, exposing curated `group.macro_pins`.
@@ -298,9 +489,11 @@ pub fn build_folded_group_sculpt_radial(
         }
     }
 
+    let title = format!("Group · {}", group.name);
+    let petals = cap_petals_with_overflow(title.clone(), petals);
     Some(RadialSession::new(
         RadialKind::Sculpt(SculptSubject::FoldedGroup(group_id)),
-        format!("Group · {}", group.name),
+        title,
         anchor,
         petals,
     ))
@@ -393,6 +586,7 @@ pub fn build_param_bind_radial(
         }
     }
 
+    let petals = cap_petals_with_overflow("Bind Parameter (W)", petals);
     RadialSession::new(
         RadialKind::ParamBind { target },
         "Bind Parameter (W)",
@@ -490,11 +684,13 @@ pub fn build_section_base_picker_radial(
             base_section: None,
         }),
     });
+    let title = format!("Δ Base · {}", node.name);
+    let petals = cap_petals_with_overflow(title.clone(), petals);
     Some(RadialSession::new(
         RadialKind::SectionBasePicker {
             section: section_id,
         },
-        format!("Δ Base · {}", node.name),
+        title,
         anchor,
         petals,
     ))
@@ -581,11 +777,13 @@ pub fn build_section_pins_radial(
         });
     }
 
+    let title = format!("Δ Pins · {} (Backspace clears)", node.name);
+    let petals = cap_petals_with_overflow(title.clone(), petals);
     Some(RadialSession::new(
         RadialKind::SectionPins {
             section: section_id,
         },
-        format!("Δ Pins · {} (Backspace clears)", node.name),
+        title,
         anchor,
         petals,
     ))
@@ -649,11 +847,13 @@ pub fn build_section_mutes_radial(
         });
     }
 
+    let title = format!("Δ Mutes · {}", node.name);
+    let petals = cap_petals_with_overflow(title.clone(), petals);
     Some(RadialSession::new(
         RadialKind::SectionMutes {
             section: section_id,
         },
-        format!("Δ Mutes · {}", node.name),
+        title,
         anchor,
         petals,
     ))
@@ -783,13 +983,15 @@ pub fn build_note_locks_radial(
         });
     }
 
+    let title = format!("Param Locks · Step {} (Backspace clears)", step + 1);
+    let petals = cap_petals_with_overflow(title.clone(), petals);
     Some(RadialSession::new(
         RadialKind::NoteLocks {
             node,
             step,
             pitch: primary_pitch,
         },
-        format!("Param Locks · Step {} (Backspace clears)", step + 1),
+        title,
         anchor,
         petals,
     ))

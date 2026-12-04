@@ -78,7 +78,7 @@ pub(super) fn trace_downstream_voice(
     let node = project.graph.node(nid)?;
     if matches!(
         node.body,
-        NodeBody::Vco(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_)
+        NodeBody::Split(_) | NodeBody::Vco(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_)
     ) {
         return Some(nid);
     }

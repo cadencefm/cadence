@@ -6,13 +6,19 @@ use crate::apply::{live_ops, wire_attached_node_in_graph};
 use crate::authoring::plan_cord_plug;
 use crate::cluster::{ClusterSolver, FocusPane};
 use crate::midi::MidiTarget;
-use crate::radial::{menus, read_sculpt_norm, PetalRole, RadialEffect, RadialStepOutcome};
-use crate::score_walk::resolve_endpoint_audition_target;
-use crate::App;
-use cadence_core::graph::{
-    ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, SectionDelta,
-    ValueScale, WirePayload, MAX_MODULES_PER_ZONE,
+use crate::radial::{
+    menus, read_sculpt_norm, topology_menus, PetalRole, RadialEffect, RadialStepOutcome,
+    StarterRigKind,
 };
+use crate::score_walk::resolve_endpoint_audition_target;
+use crate::starfield::{solve_starfield, STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W};
+use crate::{App, DEFAULT_TOAST_TTL_SECS};
+use cadence_core::graph::{
+    BusSpec, ClusterEndpoint, EventRoute, GroupScope, InPort, NodeBody, NodeId, NoteSpan,
+    NotesSpec, OutPort, ParamTarget, PitchSpec, ScoreEdge, SectionDelta, SplitSpec, ValueScale,
+    WirePayload, MAX_MODULES_PER_ZONE,
+};
+use cadence_core::rack::{EnvModule, FilterModule, SamplerModule, VcaModule, VcoModule};
 use std::collections::BTreeSet;
 
 pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
@@ -37,8 +43,13 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
         RadialStepOutcome::ExpandFlashTwoHop => {
             let solved =
                 ClusterSolver::solve(app.doc.project(), app.nav.center_id, app.nav.active_section);
-            app.modals
-                .open_radial(menus::build_flash_radial(app.doc.project(), &solved, true));
+            let layout = solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+            app.modals.open_radial(menus::build_starfield_flash_radial(
+                app.doc.project(),
+                &solved,
+                &layout,
+                true,
+            ));
             app.empty_outcome()
         }
         RadialStepOutcome::OpenParamBind(target) => {
@@ -169,6 +180,12 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                 }
             }
         }
+        RadialStepOutcome::ExecuteAction(RadialEffect::PushSubRing(sub)) => {
+            let child = topology_menus::build_subring(app.doc.project(), sub, anchor);
+            rad.push_subring(child);
+            app.modals.open_radial(rad);
+            app.empty_outcome()
+        }
         RadialStepOutcome::ExecuteAction(effect) => {
             if is_press {
                 app.doc.break_coalesce();
@@ -278,7 +295,7 @@ fn execute_radial_effect(
                 body,
             });
             if let Some(new_id) = out.created_node {
-                app.nav.commit_node(new_id, app.doc.project());
+                app.commit_center(new_id);
                 if let Some(rad) =
                     menus::build_node_sculpt_radial(app.doc.project(), new_id, anchor, None)
                 {
@@ -300,7 +317,7 @@ fn execute_radial_effect(
                 Ok(nid)
             }) {
                 Ok(nid) => {
-                    app.nav.focus = ClusterEndpoint::Node(nid);
+                    app.set_focus(ClusterEndpoint::Node(nid));
                     let mut out = app.empty_outcome();
                     out.created_node = Some(nid);
                     out
@@ -338,7 +355,139 @@ fn execute_radial_effect(
         RadialEffect::DisconnectWire(wid) => {
             app.run_or_banner(Action::DisconnectWire { wire: wid })
         }
-        RadialEffect::DeleteNode(nid) => app.run_or_banner(Action::DeleteNode { node: nid }),
+        RadialEffect::DissolveNode(nid) => {
+            let solved =
+                ClusterSolver::solve(app.doc.project(), app.nav.center_id, app.nav.active_section);
+            let fallback = solved
+                .west
+                .first()
+                .or_else(|| solved.east.first())
+                .and_then(|c| c.endpoint.as_node());
+            let out = app.run_or_banner(Action::DissolveNode { node: nid });
+            if let Some(next_center) = fallback.filter(|_| nid == app.nav.center_id) {
+                app.commit_center(next_center);
+            }
+            app.sanitize_nav();
+            out
+        }
+        RadialEffect::DeleteNode(nid) => {
+            let solved =
+                ClusterSolver::solve(app.doc.project(), app.nav.center_id, app.nav.active_section);
+            let fallback = solved
+                .west
+                .first()
+                .or_else(|| solved.east.first())
+                .and_then(|c| c.endpoint.as_node());
+            let out = app.run_or_banner(Action::DeleteNode { node: nid });
+            if let Some(next_center) = fallback.filter(|_| nid == app.nav.center_id) {
+                app.commit_center(next_center);
+            }
+            app.sanitize_nav();
+            out
+        }
+        RadialEffect::PushSubRing(sub) => {
+            let child = topology_menus::build_subring(app.doc.project(), sub, anchor);
+            app.modals.open_radial(child);
+            app.empty_outcome()
+        }
+        RadialEffect::SpawnStarterRig { hub, rig } => spawn_starter_rig(app, hub, rig),
+        RadialEffect::SetScoreTransition { wire, transition } => {
+            match app.doc.commit("Set Score Transition", None, |p, _| {
+                let w = p
+                    .graph
+                    .wire_mut(wire)
+                    .ok_or_else(|| anyhow::anyhow!("Wire {wire} not found"))?;
+                let existing_pickup = match w.payload {
+                    WirePayload::Score(e) => e.pickup_steps,
+                    _ => 0,
+                };
+                w.payload = WirePayload::Score(ScoreEdge {
+                    transition,
+                    pickup_steps: existing_pickup,
+                });
+                Ok(())
+            }) {
+                Ok(()) => {
+                    app.set_status_toast(
+                        format!("Score Jump set: {transition:?}"),
+                        DEFAULT_TOAST_TTL_SECS,
+                    );
+                    let mut out = app.empty_outcome();
+                    out.non_param_mutation = true;
+                    out
+                }
+                Err(e) => {
+                    app.set_status_toast(format!("{e:#}"), DEFAULT_TOAST_TTL_SECS);
+                    app.empty_outcome()
+                }
+            }
+        }
+        RadialEffect::ToggleArrangementRibbon => {
+            let shown = app.starfield.toggle_ribbon();
+            app.set_status_toast(
+                if shown {
+                    "Arrangement Ribbon: Shown"
+                } else {
+                    "Arrangement Ribbon: Hidden"
+                },
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            app.empty_outcome()
+        }
+        RadialEffect::StarfieldZoomFit => {
+            // `g 0` pops Lens -> Map cleanly BEFORE fitting the Starfield camera.
+            if let Some(restored) = app.starfield.pop_all_to_map() {
+                app.nav.center_id = restored.center_id;
+                app.nav.focus = restored.focus_id;
+            }
+            let layout = solve_starfield(app.doc.project(), app.nav.active_section, &app.starfield);
+            app.starfield
+                .zoom_fit(&layout, STARFIELD_VIEWPORT_W, STARFIELD_VIEWPORT_H);
+            app.set_status_toast(
+                format!("Starfield Fit ({:.2}×)", app.starfield.cam_zoom),
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            app.empty_outcome()
+        }
+        RadialEffect::StarfieldZoomOneToOne => {
+            // `g 1` pops Lens -> Map cleanly BEFORE resetting zoom to 1.00×.
+            if let Some(restored) = app.starfield.pop_all_to_map() {
+                app.nav.center_id = restored.center_id;
+                app.nav.focus = restored.focus_id;
+            }
+            app.starfield.zoom_one_to_one();
+            app.set_status_toast("Starfield Zoom: 1.00×", DEFAULT_TOAST_TTL_SECS);
+            app.empty_outcome()
+        }
+        RadialEffect::ToggleSamplerZeroSnap => {
+            let on = app.lens.toggle_zero_snap();
+            app.set_status_toast(
+                if on {
+                    "Zero-Crossing Snap: ON"
+                } else {
+                    "Zero-Crossing Snap: OFF"
+                },
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            app.empty_outcome()
+        }
+        RadialEffect::PinParamToMoon(target) => {
+            let pinned = app.starfield.toggle_pin_param(target);
+            app.set_status_toast(
+                if pinned {
+                    "Pinned parameter to Corner Moon"
+                } else {
+                    "Unpinned parameter from Corner Moon"
+                },
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            app.empty_outcome()
+        }
+        RadialEffect::OpenNodeLens(nid) => {
+            app.commit_center(nid);
+            app.dive_active_lens();
+            app.empty_outcome()
+        }
         RadialEffect::BeginRenameNode(nid) => {
             if let Some(rad) = menus::build_rename_node_radial(app.doc.project(), nid, anchor) {
                 app.modals.open_radial(rad);
@@ -678,4 +827,226 @@ pub(crate) fn collect_group_wrap_members(app: &App, scope: &GroupScope) -> BTree
         }
     }
     members
+}
+
+const STARTER_DRUM_KICK_MIDI: u8 = 36;
+const STARTER_DRUM_SNARE_MIDI: u8 = 38;
+const STARTER_DRUM_HAT_MIDI: u8 = 42;
+
+fn spawn_starter_rig(app: &mut App, hub: NodeId, rig: StarterRigKind) -> AppOutcome {
+    let section_id = if app
+        .doc
+        .project()
+        .graph
+        .node(hub)
+        .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
+    {
+        hub
+    } else {
+        app.nav.active_section
+    };
+
+    let res = app.doc.commit("Spawn Starter Rig", None, |p, _| {
+        let master = p
+            .graph
+            .master_bus_id()
+            .ok_or_else(|| anyhow::anyhow!("Master bus missing"))?;
+        match rig {
+            StarterRigKind::SynthVoice => {
+                let notes = p.graph.insert_node(
+                    "Synth Notes",
+                    NodeBody::Notes(NotesSpec {
+                        length_bars: 1,
+                        events: vec![
+                            NoteSpan::at_step(0, PitchSpec::Midi(48)),
+                            NoteSpan::at_step(4, PitchSpec::Midi(55)),
+                            NoteSpan::at_step(8, PitchSpec::Midi(51)),
+                            NoteSpan::at_step(12, PitchSpec::Midi(53)),
+                        ],
+                    }),
+                )?;
+                let vco = p
+                    .graph
+                    .insert_node("Lead VCO", NodeBody::Vco(VcoModule::default()))?;
+                let flt = p
+                    .graph
+                    .insert_node("Lead Filter", NodeBody::Filter(FilterModule::default()))?;
+                let env = p
+                    .graph
+                    .insert_node("Amp Env", NodeBody::Env(EnvModule::default()))?;
+                let vca = p
+                    .graph
+                    .insert_node("Lead VCA", NodeBody::Vca(VcaModule::default()))?;
+
+                p.graph.connect_wire(
+                    (section_id, OutPort::Activate),
+                    (notes, InPort::ScoreActivate),
+                    WirePayload::Activate,
+                )?;
+                p.graph.connect_wire(
+                    (notes, OutPort::Out),
+                    (vco, InPort::Events),
+                    WirePayload::events_default(),
+                )?;
+                p.graph.connect_wire(
+                    (notes, OutPort::Out),
+                    (env, InPort::Events),
+                    WirePayload::events_default(),
+                )?;
+                p.graph.connect_wire(
+                    (vco, OutPort::Out),
+                    (flt, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )?;
+                p.graph.connect_wire(
+                    (flt, OutPort::Out),
+                    (vca, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )?;
+                p.graph.connect_wire(
+                    (env, OutPort::Out),
+                    (vca, InPort::Cv),
+                    WirePayload::signal_default(),
+                )?;
+                p.graph.connect_wire(
+                    (vca, OutPort::Out),
+                    (master, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )?;
+                Ok(notes)
+            }
+            StarterRigKind::SamplerVoice => {
+                let notes = p.graph.insert_node(
+                    "Sampler Notes",
+                    NodeBody::Notes(NotesSpec {
+                        length_bars: 1,
+                        events: vec![
+                            NoteSpan::at_step(0, PitchSpec::Midi(60)),
+                            NoteSpan::at_step(8, PitchSpec::Midi(60)),
+                        ],
+                    }),
+                )?;
+                let sampler = p
+                    .graph
+                    .insert_node("Sampler", NodeBody::Sampler(SamplerModule::default()))?;
+                let flt = p
+                    .graph
+                    .insert_node("Sampler Filter", NodeBody::Filter(FilterModule::default()))?;
+                p.graph.connect_wire(
+                    (section_id, OutPort::Activate),
+                    (notes, InPort::ScoreActivate),
+                    WirePayload::Activate,
+                )?;
+                p.graph.connect_wire(
+                    (notes, OutPort::Out),
+                    (sampler, InPort::Events),
+                    WirePayload::events_default(),
+                )?;
+                p.graph.connect_wire(
+                    (sampler, OutPort::Out),
+                    (flt, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )?;
+                p.graph.connect_wire(
+                    (flt, OutPort::Out),
+                    (master, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )?;
+                Ok(sampler)
+            }
+            StarterRigKind::DrumKit => {
+                let notes = p.graph.insert_node(
+                    "Drum Pattern",
+                    NodeBody::Notes(NotesSpec {
+                        length_bars: 1,
+                        events: vec![
+                            NoteSpan::at_step(0, PitchSpec::Midi(STARTER_DRUM_KICK_MIDI)),
+                            NoteSpan::at_step(4, PitchSpec::Midi(STARTER_DRUM_SNARE_MIDI)),
+                            NoteSpan::at_step(8, PitchSpec::Midi(STARTER_DRUM_KICK_MIDI)),
+                            NoteSpan::at_step(12, PitchSpec::Midi(STARTER_DRUM_SNARE_MIDI)),
+                            NoteSpan::at_step(2, PitchSpec::Midi(STARTER_DRUM_HAT_MIDI)),
+                            NoteSpan::at_step(6, PitchSpec::Midi(STARTER_DRUM_HAT_MIDI)),
+                            NoteSpan::at_step(10, PitchSpec::Midi(STARTER_DRUM_HAT_MIDI)),
+                            NoteSpan::at_step(14, PitchSpec::Midi(STARTER_DRUM_HAT_MIDI)),
+                        ],
+                    }),
+                )?;
+                let split = p
+                    .graph
+                    .insert_node("Drum Kit", NodeBody::Split(SplitSpec::default()))?;
+                let kick = p
+                    .graph
+                    .insert_node("Kick", NodeBody::Sampler(SamplerModule::default()))?;
+                let snare = p
+                    .graph
+                    .insert_node("Snare", NodeBody::Sampler(SamplerModule::default()))?;
+                let hat = p
+                    .graph
+                    .insert_node("Hat", NodeBody::Sampler(SamplerModule::default()))?;
+                let bus = p
+                    .graph
+                    .insert_node("Drums Bus", NodeBody::Bus(BusSpec::group()))?;
+
+                p.graph.connect_wire(
+                    (section_id, OutPort::Activate),
+                    (notes, InPort::ScoreActivate),
+                    WirePayload::Activate,
+                )?;
+                p.graph.connect_wire(
+                    (notes, OutPort::Out),
+                    (split, InPort::Events),
+                    WirePayload::events_default(),
+                )?;
+                for (dst, midi) in [
+                    (kick, STARTER_DRUM_KICK_MIDI),
+                    (snare, STARTER_DRUM_SNARE_MIDI),
+                    (hat, STARTER_DRUM_HAT_MIDI),
+                ] {
+                    p.graph.connect_wire(
+                        (split, OutPort::Out),
+                        (dst, InPort::Events),
+                        WirePayload::Events(EventRoute {
+                            low_midi: midi,
+                            high_midi: midi,
+                            ..EventRoute::default()
+                        }),
+                    )?;
+                    p.graph.connect_wire(
+                        (dst, OutPort::Out),
+                        (bus, InPort::AudioIn),
+                        WirePayload::signal_default(),
+                    )?;
+                }
+                p.graph.connect_wire(
+                    (bus, OutPort::Out),
+                    (master, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )?;
+                Ok(split)
+            }
+        }
+    });
+
+    match res {
+        Ok(primary_node) => {
+            app.commit_center(primary_node);
+            let label = match rig {
+                StarterRigKind::SynthVoice => "Synth Voice",
+                StarterRigKind::SamplerVoice => "Sampler Voice",
+                StarterRigKind::DrumKit => "Drum Kit",
+            };
+            app.set_status_toast(
+                format!("Spawned starter rig: {label}"),
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            let mut out = app.empty_outcome();
+            out.created_node = Some(primary_node);
+            out.non_param_mutation = true;
+            out
+        }
+        Err(e) => {
+            app.set_status_toast(format!("{e:#}"), DEFAULT_TOAST_TTL_SECS);
+            app.empty_outcome()
+        }
+    }
 }

@@ -28,11 +28,78 @@ use cadence_core::rack::{
 
 const DEFAULT_PLOT_SR: f64 = 48_000.0;
 const FILTER_CUTOFF_PARAM: ParamId = ParamId(1);
-const FILTER_CUTOFF_MIN_HZ: f64 = 20.0;
-const FILTER_CUTOFF_MAX_HZ: f32 = 20_000.0;
 const FILTER_CUTOFF_FALLBACK_HZ: f64 = 1_000.0;
 const FILTER_CV_OCTAVE_BOUND: f64 = 12.0;
 const FILTER_MOD_VISIBLE_DELTA_HZ: f32 = 1.0;
+
+/// Minimum analytical Bode / spectrum frequency axis bound (Hz).
+pub const BODE_MIN_HZ: f32 = 20.0;
+/// Maximum analytical Bode / spectrum frequency axis bound (Hz).
+pub const BODE_MAX_HZ: f32 = 20_000.0;
+/// Canonical low-shelf probe frequency for 3-band EQ handle placement (Hz).
+pub const EQ_LOW_SHELF_HANDLE_HZ: f32 = 120.0;
+/// Canonical high-shelf probe frequency for 3-band EQ handle placement (Hz).
+pub const EQ_HIGH_SHELF_HANDLE_HZ: f32 = 8_000.0;
+/// Lower dB axis bound for the 3-band EQ Bode response (`-18 dB .. +18 dB`).
+pub const EQ_PLOT_DB_MIN: f32 = -18.0;
+/// Total vertical dB span for the 3-band EQ Bode response (`36 dB`).
+pub const EQ_PLOT_DB_SPAN: f32 = 36.0;
+/// Lower dB axis bound for the ZDF Filter Bode response (`-36 dB .. +18 dB`).
+pub const FILTER_PLOT_DB_MIN: f32 = -36.0;
+/// Total vertical dB span for the ZDF Filter Bode response (`54 dB`).
+pub const FILTER_PLOT_DB_SPAN: f32 = 54.0;
+/// Lower dB axis bound for the Compressor soft-knee transfer curve (`-60 dB .. 0 dB`).
+pub const COMPRESSOR_PLOT_DB_MIN: f32 = -60.0;
+/// Total dB span for the Compressor soft-knee transfer curve (`60 dB`).
+pub const COMPRESSOR_PLOT_DB_SPAN: f32 = 60.0;
+/// Lower dB axis bound for the Limiter brickwall transfer curve (`-48 dB .. +12 dB`).
+pub const LIMITER_PLOT_DB_MIN: f32 = -48.0;
+/// Total dB span for the Limiter brickwall transfer curve (`60 dB`).
+pub const LIMITER_PLOT_DB_SPAN: f32 = 60.0;
+/// Lower dB axis bound for the Noise filtered spectral contour (`-36 dB .. +12 dB`).
+pub const NOISE_PLOT_DB_MIN: f32 = -36.0;
+/// Total dB span for the Noise filtered spectral contour (`48 dB`).
+pub const NOISE_PLOT_DB_SPAN: f32 = 48.0;
+/// Symmetric amplitude axis limit for the Drive waveshaper transfer plot (`±1.5`).
+pub const DRIVE_PLOT_AMP_LIMIT: f32 = 1.5;
+/// Symmetric amplitude axis limit for the Lo-Fi quantizer staircase transfer plot (`±1.1`).
+pub const LOFI_PLOT_AMP_LIMIT: f32 = 1.1;
+/// Default bin resolution for analytical DSP response curves.
+pub const DEFAULT_CURVE_PLOT_BINS: usize = 96;
+/// Minimum bin resolution enforced by curve evaluators.
+pub const MIN_CURVE_PLOT_BINS: usize = 8;
+/// Minimum fallback audio sample rate used when telemetry reports 0 Hz.
+pub const FALLBACK_AUDIO_SAMPLE_RATE_HZ: u32 = 44_100;
+
+/// Map a frequency in Hz onto `[0.0, 1.0]` along the logarithmic Bode axis (`20 Hz .. 20 kHz`).
+#[inline]
+pub fn bode_freq_to_norm(hz: f32) -> f32 {
+    log_to_norm(hz.clamp(BODE_MIN_HZ, BODE_MAX_HZ), BODE_MIN_HZ, BODE_MAX_HZ)
+}
+
+/// Map a normalized `[0.0, 1.0]` horizontal Bode coordinate back into Hz (`20 Hz .. 20 kHz`).
+#[inline]
+pub fn bode_norm_to_freq(norm: f32) -> f32 {
+    norm_to_log(norm.clamp(0.0, 1.0), BODE_MIN_HZ, BODE_MAX_HZ)
+}
+
+/// Map a Filter Bode magnitude (dB) onto `[0.0, 1.0]` (`-36 dB .. +18 dB`).
+#[inline]
+pub fn filter_db_to_norm(db: f32) -> f32 {
+    ((db - FILTER_PLOT_DB_MIN) / FILTER_PLOT_DB_SPAN).clamp(0.0, 1.0)
+}
+
+/// Map an EQ Bode magnitude (dB) onto `[0.0, 1.0]` (`-18 dB .. +18 dB`).
+#[inline]
+pub fn eq_db_to_norm(db: f32) -> f32 {
+    ((db - EQ_PLOT_DB_MIN) / EQ_PLOT_DB_SPAN).clamp(0.0, 1.0)
+}
+
+/// Map a dynamics transfer value (dB) onto `[0.0, 1.0]` over `[min_db, min_db + span_db]`.
+#[inline]
+pub fn dynamics_db_to_norm(db: f32, min_db: f32, span_db: f32) -> f32 {
+    ((db - min_db) / span_db).clamp(0.0, 1.0)
+}
 
 /// Compute the true peak modulation cutoff frequency (Hz) for a [`FilterModule`] from all
 /// connected `InPort::Cv` (octave-domain via [`scale_wire_to_cable_amount`]) and
@@ -142,36 +209,22 @@ pub fn compute_filter_mod_peak_hz(
         .graph
         .node(node_id)
         .and_then(|n| n.body.read_param_norm(FILTER_CUTOFF_PARAM))
-        .unwrap_or_else(|| {
-            log_to_norm(
-                flt.cutoff_hz,
-                FILTER_CUTOFF_MIN_HZ as f32,
-                FILTER_CUTOFF_MAX_HZ,
-            )
-        });
+        .unwrap_or_else(|| bode_freq_to_norm(flt.cutoff_hz));
     let section_pin = eval_ctx.pins.and_then(|m| m.get(&cutoff_target).copied());
     let live_value = eval_ctx.live.and_then(|m| m.get(&cutoff_target).copied());
 
     let eff_lo_norm = resolve_effective_param(base_norm, section_pin, live_value, &param_wires_lo);
     let eff_hi_norm = resolve_effective_param(base_norm, section_pin, live_value, &param_wires_hi);
 
-    let lo_param_hz = f64::from(norm_to_log(
-        eff_lo_norm,
-        FILTER_CUTOFF_MIN_HZ as f32,
-        FILTER_CUTOFF_MAX_HZ,
-    ));
-    let hi_param_hz = f64::from(norm_to_log(
-        eff_hi_norm,
-        FILTER_CUTOFF_MIN_HZ as f32,
-        FILTER_CUTOFF_MAX_HZ,
-    ));
+    let lo_param_hz = f64::from(bode_norm_to_freq(eff_lo_norm));
+    let hi_param_hz = f64::from(bode_norm_to_freq(eff_hi_norm));
 
     let low_hz = clamp_freq_hz(
         lo_param_hz
             * octaves_to_ratio_f64(
                 cv_min_oct.clamp(-FILTER_CV_OCTAVE_BOUND, FILTER_CV_OCTAVE_BOUND),
             ),
-        FILTER_CUTOFF_MIN_HZ,
+        f64::from(BODE_MIN_HZ),
         sr,
         FILTER_CUTOFF_FALLBACK_HZ,
     ) as f32;
@@ -180,7 +233,7 @@ pub fn compute_filter_mod_peak_hz(
             * octaves_to_ratio_f64(
                 cv_max_oct.clamp(-FILTER_CV_OCTAVE_BOUND, FILTER_CV_OCTAVE_BOUND),
             ),
-        FILTER_CUTOFF_MIN_HZ,
+        f64::from(BODE_MIN_HZ),
         sr,
         FILTER_CUTOFF_FALLBACK_HZ,
     ) as f32;
@@ -224,7 +277,7 @@ pub fn eval_primary_curve(
     bins: usize,
     eval_ctx: &ControlEvalCtx<'_>,
 ) -> Vec<[f32; 2]> {
-    let n_bins = bins.max(8);
+    let n_bins = bins.max(MIN_CURVE_PLOT_BINS);
     let Some(effective_body) = resolve_effective_body(project, node_id, eval_ctx) else {
         return Vec::new();
     };
@@ -233,7 +286,7 @@ pub fn eval_primary_curve(
 }
 
 fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
-    let n = n_bins.max(8);
+    let n = n_bins.max(MIN_CURVE_PLOT_BINS);
     match body {
         NodeBody::Curve(spec) => {
             let len = f32::from(spec.length_steps.max(1));
@@ -253,7 +306,7 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
         NodeBody::Filter(flt) => (0..n)
             .map(|i| {
                 let t = i as f32 / (n - 1) as f32;
-                let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
+                let freq = f64::from(bode_norm_to_freq(t));
                 let db = filter_mix_magnitude_db(
                     flt.mode,
                     flt.cutoff_hz,
@@ -262,15 +315,15 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
                     freq,
                     sr,
                 ) as f32;
-                [t, ((db + 36.0) / 54.0).clamp(0.0, 1.0)]
+                [t, filter_db_to_norm(db)]
             })
             .collect(),
         NodeBody::Eq(eq) => (0..n)
             .map(|i| {
                 let t = i as f32 / (n - 1) as f32;
-                let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
+                let freq = f64::from(bode_norm_to_freq(t));
                 let db = eq_response_db(eq, freq, sr) as f32;
-                [t, ((db + 18.0) / 36.0).clamp(0.0, 1.0)]
+                [t, eq_db_to_norm(db)]
             })
             .collect(),
         NodeBody::Compressor(comp) => {
@@ -278,12 +331,19 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
             (0..n)
                 .map(|i| {
                     let t = i as f32 / (n - 1) as f32;
-                    let in_db = -60.0 + t * 60.0;
+                    let in_db = COMPRESSOR_PLOT_DB_MIN + t * COMPRESSOR_PLOT_DB_SPAN;
                     let gr =
                         soft_knee_gr_db(in_db, comp.threshold_db, comp.ratio, COMPRESSOR_KNEE_DB);
                     let wet_db = in_db - gr + comp.makeup_db;
                     let out_db = in_db * (1.0 - mix) + wet_db * mix;
-                    [t, ((out_db + 60.0) / 60.0).clamp(0.0, 1.0)]
+                    [
+                        t,
+                        dynamics_db_to_norm(
+                            out_db,
+                            COMPRESSOR_PLOT_DB_MIN,
+                            COMPRESSOR_PLOT_DB_SPAN,
+                        ),
+                    ]
                 })
                 .collect()
         }
@@ -292,13 +352,16 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
             (0..n)
                 .map(|i| {
                     let t = i as f32 / (n - 1) as f32;
-                    let in_db = -48.0 + t * 60.0; // -48 dB .. +12 dB
+                    let in_db = LIMITER_PLOT_DB_MIN + t * LIMITER_PLOT_DB_SPAN;
                     let driven = in_db + lim.input_drive_db;
                     let gr =
                         soft_knee_gr_db(driven, lim.ceiling_db, f32::INFINITY, LIMITER_KNEE_DB);
                     let wet_db = driven - gr;
                     let out_db = in_db * (1.0 - mix) + wet_db * mix;
-                    [t, ((out_db + 48.0) / 60.0).clamp(0.0, 1.0)]
+                    [
+                        t,
+                        dynamics_db_to_norm(out_db, LIMITER_PLOT_DB_MIN, LIMITER_PLOT_DB_SPAN),
+                    ]
                 })
                 .collect()
         }
@@ -311,23 +374,39 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
                 output_db: drv.output_db,
                 mix: drv.mix,
             };
+            let span = DRIVE_PLOT_AMP_LIMIT * 2.0;
             (0..n)
                 .map(|i| {
                     let t = i as f32 / (n - 1) as f32;
                     let x = t * 2.0 - 1.0;
                     let y = drive_transfer_sample(x, &patch);
-                    [t, ((y.clamp(-1.5, 1.5) + 1.5) / 3.0).clamp(0.0, 1.0)]
+                    [
+                        t,
+                        ((y.clamp(-DRIVE_PLOT_AMP_LIMIT, DRIVE_PLOT_AMP_LIMIT)
+                            + DRIVE_PLOT_AMP_LIMIT)
+                            / span)
+                            .clamp(0.0, 1.0),
+                    ]
                 })
                 .collect()
         }
-        NodeBody::LoFi(lofi) => (0..n)
-            .map(|i| {
-                let t = i as f32 / (n - 1) as f32;
-                let x = t * 2.0 - 1.0;
-                let y = lofi_transfer_sample(x, lofi.bits, lofi.mix);
-                [t, ((y.clamp(-1.1, 1.1) + 1.1) / 2.2).clamp(0.0, 1.0)]
-            })
-            .collect(),
+        NodeBody::LoFi(lofi) => {
+            let span = LOFI_PLOT_AMP_LIMIT * 2.0;
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let x = t * 2.0 - 1.0;
+                    let y = lofi_transfer_sample(x, lofi.bits, lofi.mix);
+                    [
+                        t,
+                        ((y.clamp(-LOFI_PLOT_AMP_LIMIT, LOFI_PLOT_AMP_LIMIT)
+                            + LOFI_PLOT_AMP_LIMIT)
+                            / span)
+                            .clamp(0.0, 1.0),
+                    ]
+                })
+                .collect()
+        }
         NodeBody::Delay(del) => {
             let tap_count = 7_usize;
             let fb = del.feedback.clamp(0.0, 0.96);
@@ -413,10 +492,13 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
                     let t = i as f32 / (n - 1) as f32;
                     let mut peak = 0.0_f32;
                     for m in &modes {
-                        if !m.active || m.freq_hz < 20.0 || m.freq_hz > 20_000.0 {
+                        if !m.active
+                            || m.freq_hz < f64::from(BODE_MIN_HZ)
+                            || m.freq_hz > f64::from(BODE_MAX_HZ)
+                        {
                             continue;
                         }
-                        let mx = log_to_norm(m.freq_hz as f32, 20.0, 20_000.0);
+                        let mx = bode_freq_to_norm(m.freq_hz as f32);
                         let dx = (t - mx) / 0.011;
                         let height = (m.gain as f32 / max_gain).clamp(0.0, 1.0);
                         peak = peak.max(height * (-dx * dx).exp());
@@ -434,7 +516,7 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
             (0..n)
                 .map(|i| {
                     let t = i as f32 / (n - 1) as f32;
-                    let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
+                    let freq = f64::from(bode_norm_to_freq(t));
                     let oct_from_1k = (freq / 1000.0).log2();
                     let color_db = slope_db_per_oct * oct_from_1k;
                     let hp_db = if ns.highpass_hz > 22.0 {
@@ -448,7 +530,10 @@ fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
                         0.0
                     };
                     let total_db = (color_db + hp_db + lp_db + lvl_db) as f32;
-                    [t, ((total_db + 36.0) / 48.0).clamp(0.0, 1.0)]
+                    [
+                        t,
+                        dynamics_db_to_norm(total_db, NOISE_PLOT_DB_MIN, NOISE_PLOT_DB_SPAN),
+                    ]
                 })
                 .collect()
         }
@@ -515,8 +600,8 @@ pub fn build_dsp_plot_view(
 ) -> Option<(Vec<[f32; 2]>, Vec<f32>, DspPlotView)> {
     let node = project.graph.node(node_id)?;
     let eff_body = resolve_effective_body(project, node_id, eval_ctx)?;
-    let sr = f64::from(telemetry.sample_rate.max(44_100));
-    let n_bins = 96_usize;
+    let sr = f64::from(telemetry.sample_rate.max(FALLBACK_AUDIO_SAMPLE_RATE_HZ));
+    let n_bins = DEFAULT_CURVE_PLOT_BINS;
     let primary = eval_body_curve(&eff_body, n_bins, sr);
 
     // Parameter rows for right-hand studio control rack.
@@ -628,33 +713,36 @@ pub fn build_dsp_plot_view(
     ) = match &eff_body {
         NodeBody::Eq(eq) => {
             let flat = vec![[0.0, 0.5], [1.0, 0.5]];
-            let y_for_db = |db: f32| ((db + 18.0) / 36.0).clamp(0.0, 1.0);
-            let hpf_x = log_to_norm(eq.hpf_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
-            let low_x = log_to_norm(120.0, 20.0, 20_000.0);
-            let mid_x = log_to_norm(eq.mid_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
-            let hi_x = log_to_norm(8_000.0, 20.0, 20_000.0);
+            let hpf_x = bode_freq_to_norm(eq.hpf_hz);
+            let low_x = bode_freq_to_norm(EQ_LOW_SHELF_HANDLE_HZ);
+            let mid_x = bode_freq_to_norm(eq.mid_hz);
+            let hi_x = bode_freq_to_norm(EQ_HIGH_SHELF_HANDLE_HZ);
             let handles = vec![
                 DspHandleView {
                     x_norm: hpf_x,
-                    y_norm: y_for_db(eq_response_db(eq, f64::from(eq.hpf_hz), sr) as f32),
+                    y_norm: eq_db_to_norm(eq_response_db(eq, f64::from(eq.hpf_hz), sr) as f32),
                     label: format!("HPF {:.0}Hz", eq.hpf_hz),
                     selected: sel_idx == 0,
                 },
                 DspHandleView {
                     x_norm: low_x,
-                    y_norm: y_for_db(eq_response_db(eq, 120.0, sr) as f32),
+                    y_norm: eq_db_to_norm(
+                        eq_response_db(eq, f64::from(EQ_LOW_SHELF_HANDLE_HZ), sr) as f32,
+                    ),
                     label: format!("LOW {:+.1}dB", eq.low_db),
                     selected: sel_idx == 1,
                 },
                 DspHandleView {
                     x_norm: mid_x,
-                    y_norm: y_for_db(eq_response_db(eq, f64::from(eq.mid_hz), sr) as f32),
+                    y_norm: eq_db_to_norm(eq_response_db(eq, f64::from(eq.mid_hz), sr) as f32),
                     label: format!("MID {:+.1}dB @ {:.0}Hz", eq.mid_db, eq.mid_hz),
                     selected: sel_idx == 2 || sel_idx == 3 || sel_idx == 4,
                 },
                 DspHandleView {
                     x_norm: hi_x,
-                    y_norm: y_for_db(eq_response_db(eq, 8_000.0, sr) as f32),
+                    y_norm: eq_db_to_norm(
+                        eq_response_db(eq, f64::from(EQ_HIGH_SHELF_HANDLE_HZ), sr) as f32,
+                    ),
                     label: format!("HIGH {:+.1}dB", eq.high_db),
                     selected: sel_idx == 5,
                 },
@@ -680,7 +768,7 @@ pub fn build_dsp_plot_view(
             )
         }
         NodeBody::Filter(flt) => {
-            let cutoff_x = log_to_norm(flt.cutoff_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
+            let cutoff_x = bode_freq_to_norm(flt.cutoff_hz);
             let cutoff_db = filter_mix_magnitude_db(
                 flt.mode,
                 flt.cutoff_hz,
@@ -689,7 +777,7 @@ pub fn build_dsp_plot_view(
                 f64::from(flt.cutoff_hz),
                 sr,
             ) as f32;
-            let cutoff_y = ((cutoff_db + 36.0) / 54.0).clamp(0.0, 1.0);
+            let cutoff_y = filter_db_to_norm(cutoff_db);
 
             // Overlay base response when live-modulated, or true peak modulation sweep bounds
             // derived via `resolve_effective_param` + `scale_wire_to_cable_amount`.
@@ -744,7 +832,11 @@ pub fn build_dsp_plot_view(
         }
         NodeBody::Compressor(comp) => {
             let unity = vec![[0.0, 0.0], [1.0, 1.0]];
-            let thr_x = ((comp.threshold_db + 60.0) / 60.0).clamp(0.0, 1.0);
+            let thr_x = dynamics_db_to_norm(
+                comp.threshold_db,
+                COMPRESSOR_PLOT_DB_MIN,
+                COMPRESSOR_PLOT_DB_SPAN,
+            );
             let gr_at_thr = soft_knee_gr_db(
                 comp.threshold_db,
                 comp.threshold_db,
@@ -752,7 +844,8 @@ pub fn build_dsp_plot_view(
                 COMPRESSOR_KNEE_DB,
             );
             let out_at_thr = comp.threshold_db - gr_at_thr * comp.mix + comp.makeup_db * comp.mix;
-            let thr_y = ((out_at_thr + 60.0) / 60.0).clamp(0.0, 1.0);
+            let thr_y =
+                dynamics_db_to_norm(out_at_thr, COMPRESSOR_PLOT_DB_MIN, COMPRESSOR_PLOT_DB_SPAN);
             let handles = vec![DspHandleView {
                 x_norm: thr_x,
                 y_norm: thr_y,
@@ -781,8 +874,13 @@ pub fn build_dsp_plot_view(
         }
         NodeBody::Limiter(lim) => {
             let unity = vec![[0.0, 0.0], [1.0, 1.0]];
-            let ceil_x = ((lim.ceiling_db - lim.input_drive_db + 48.0) / 60.0).clamp(0.0, 1.0);
-            let ceil_y = ((lim.ceiling_db + 48.0) / 60.0).clamp(0.0, 1.0);
+            let ceil_x = dynamics_db_to_norm(
+                lim.ceiling_db - lim.input_drive_db,
+                LIMITER_PLOT_DB_MIN,
+                LIMITER_PLOT_DB_SPAN,
+            );
+            let ceil_y =
+                dynamics_db_to_norm(lim.ceiling_db, LIMITER_PLOT_DB_MIN, LIMITER_PLOT_DB_SPAN);
             let handles = vec![DspHandleView {
                 x_norm: ceil_x,
                 y_norm: ceil_y,
@@ -810,7 +908,11 @@ pub fn build_dsp_plot_view(
             )
         }
         NodeBody::Drive(drv) => {
-            let dry_diag = vec![[0.0, (0.5 / 3.0)], [1.0, (2.5 / 3.0)]];
+            let span = DRIVE_PLOT_AMP_LIMIT * 2.0;
+            let dry_diag = vec![
+                [0.0, (DRIVE_PLOT_AMP_LIMIT - 1.0) / span],
+                [1.0, (DRIVE_PLOT_AMP_LIMIT + 1.0) / span],
+            ];
             let readouts = vec![
                 format!("{:?}", drv.mode),
                 format!("Drive {:.0}%", drv.drive * 100.0),
@@ -836,7 +938,11 @@ pub fn build_dsp_plot_view(
             )
         }
         NodeBody::LoFi(lofi) => {
-            let dry_diag = vec![[0.0, 0.1 / 2.2], [1.0, 2.1 / 2.2]];
+            let span = LOFI_PLOT_AMP_LIMIT * 2.0;
+            let dry_diag = vec![
+                [0.0, (LOFI_PLOT_AMP_LIMIT - 1.0) / span],
+                [1.0, (LOFI_PLOT_AMP_LIMIT + 1.0) / span],
+            ];
             let readouts = vec![
                 format!("{:.1} bit", lofi.bits),
                 format!("{:.1} kHz", lofi.rate_hz / 1000.0),
@@ -1037,11 +1143,15 @@ pub fn build_dsp_plot_view(
             let mut active_modes: Vec<(usize, f32, f32)> = modes
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| m.active && m.freq_hz >= 20.0 && m.freq_hz <= 20_000.0)
+                .filter(|(_, m)| {
+                    m.active
+                        && m.freq_hz >= f64::from(BODE_MIN_HZ)
+                        && m.freq_hz <= f64::from(BODE_MAX_HZ)
+                })
                 .map(|(idx, m)| {
                     (
                         idx + 1,
-                        log_to_norm(m.freq_hz as f32, 20.0, 20_000.0),
+                        bode_freq_to_norm(m.freq_hz as f32),
                         (m.gain as f32 / max_gain).clamp(0.0, 1.0),
                     )
                 })
@@ -1079,8 +1189,8 @@ pub fn build_dsp_plot_view(
             )
         }
         NodeBody::Noise(ns) => {
-            let hp_x = log_to_norm(ns.highpass_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
-            let lp_x = log_to_norm(ns.lowpass_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
+            let hp_x = bode_freq_to_norm(ns.highpass_hz);
+            let lp_x = bode_freq_to_norm(ns.lowpass_hz);
             let handles = vec![
                 DspHandleView {
                     x_norm: hp_x,

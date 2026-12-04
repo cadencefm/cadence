@@ -4,6 +4,7 @@
 use super::{
     CurvePointSculptField, NoteSculptField, PetalRole, PetalTag, RadialEffect, RadialKind,
     RadialPetal, RadialSession, SculptSubject, SculptTarget, SheetRequest, SliceSculptField,
+    SubRingKind,
 };
 use cadence_core::graph::{
     ChordVoicing, NodeBody, NodeId, PitchSpec, Project, SafeTag, SegmentShape, ValueScale,
@@ -100,24 +101,60 @@ pub fn build_note_sculpt_radial(
             0.5,
         ),
         mk(
-            SafeTag::M,
-            "Micro-Timing",
-            NoteSculptField::Micro,
-            ValueScale::Linear {
-                min: -45.0,
-                max: 45.0,
-                step: 5.0,
-                unit: "%",
-            },
-            0.5,
-        ),
-        mk(
             SafeTag::S,
             "Slide",
             NoteSculptField::Slide,
             ValueScale::Bool,
             0.0,
         ),
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::C),
+            label: "Pitch & Chords >".into(),
+            role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::NotePitchChords {
+                node,
+                step,
+                pitch,
+            })),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::A),
+            label: "Param Locks".into(),
+            role: PetalRole::Action(RadialEffect::OpenNoteLocks { node, step, pitch }),
+        },
+    ];
+    RadialSession::new(
+        RadialKind::Sculpt(SculptSubject::Note { node, step, pitch }),
+        format!("Note · Step {}", step + 1),
+        anchor,
+        petals,
+    )
+}
+
+/// Build composable `Pitch & Chords >` sub-ring for `NoteSpan` sculpting (4 petals).
+pub fn build_note_pitch_chords_subring(
+    node: NodeId,
+    step: u16,
+    pitch: PitchSpec,
+    anchor: crate::view::RadialAnchor,
+) -> RadialSession {
+    let mk = |tag: SafeTag, label: &str, field: NoteSculptField, scale: ValueScale, def: f32| {
+        RadialPetal {
+            tag: PetalTag::Safe(tag),
+            label: label.into(),
+            role: PetalRole::Sculpt {
+                target: SculptTarget::Note {
+                    node,
+                    step,
+                    pitch,
+                    field,
+                },
+                scale,
+                default_norm: def,
+                modulatable: false,
+            },
+        }
+    };
+    let petals = vec![
         mk(
             SafeTag::C,
             "Chord Voicing",
@@ -144,15 +181,22 @@ pub fn build_note_sculpt_radial(
             },
             15.0 / 28.0,
         ),
-        RadialPetal {
-            tag: PetalTag::Safe(SafeTag::A),
-            label: "Param Locks".into(),
-            role: PetalRole::Action(RadialEffect::OpenNoteLocks { node, step, pitch }),
-        },
+        mk(
+            SafeTag::M,
+            "Micro-Timing",
+            NoteSculptField::Micro,
+            ValueScale::Linear {
+                min: -45.0,
+                max: 45.0,
+                step: 5.0,
+                unit: "%",
+            },
+            0.5,
+        ),
     ];
     RadialSession::new(
-        RadialKind::Sculpt(SculptSubject::Note { node, step, pitch }),
-        format!("Note · Step {}", step + 1),
+        RadialKind::SubRing,
+        format!("Pitch & Chords · Step {}", step + 1),
         anchor,
         petals,
     )

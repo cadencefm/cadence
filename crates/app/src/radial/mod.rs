@@ -15,7 +15,14 @@ use cadence_core::graph::{
     WirePayload,
 };
 
-/// `{h, j, k, l}`-free radial petal tag (`SafeTag` plus explicit `,` punctuation in `g`).
+/// Maximum petals shown simultaneously on any radial ring (enforces composable 4–8 petal sub-rings).
+pub const MAX_RADIAL_PETALS: usize = 8;
+/// Primary single-character lowercase Flash tag capacity before extending into 2-char prefixes (`sa`, `sb`, …).
+pub const FLASH_SINGLE_CHAR_CAP: usize = 20;
+/// Reserved `{h, j, k, l}`-free lowercase lead characters used for 2-char Flash tags (`sa..sz`, `qa..qz`, `za..zz`).
+pub const FLASH_TWO_CHAR_PREFIXES: [char; 3] = ['s', 'q', 'z'];
+
+/// `{h, j, k, l}`-free radial petal tag (`SafeTag`, or explicit `,` in `g`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PetalTag {
     Safe(SafeTag),
@@ -33,10 +40,7 @@ impl PetalTag {
 
     #[inline]
     pub fn badge(self) -> String {
-        match self {
-            Self::Safe(t) => t.as_char().to_string(),
-            Self::Comma => ",".into(),
-        }
+        self.as_char().to_string()
     }
 
     #[inline]
@@ -53,6 +57,69 @@ impl PetalTag {
             None
         }
     }
+}
+
+/// Starter rig templates offered when attaching on an empty project (`--empty`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StarterRigKind {
+    SynthVoice,
+    SamplerVoice,
+    DrumKit,
+}
+
+/// Target context for composable `Transform >` / `Audio >` splice & attach sub-rings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubRingAttachTarget {
+    Splice(WireId),
+    Attach { hub: NodeId, dir: CompassDir },
+}
+
+/// Composable sub-ring definitions keeping every visible radial ring within 4–8 petals.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SubRingKind {
+    Sections,
+    ScoreJump {
+        wire: WireId,
+    },
+    TransformPitch {
+        target: SubRingAttachTarget,
+    },
+    TransformTime {
+        target: SubRingAttachTarget,
+    },
+    TransformCombine {
+        target: SubRingAttachTarget,
+    },
+    AudioSpaceMod {
+        target: SubRingAttachTarget,
+    },
+    AudioDynamicsBuses {
+        target: SubRingAttachTarget,
+    },
+    StarterRigs {
+        hub: NodeId,
+    },
+    SectionKey {
+        section: NodeId,
+    },
+    SectionDeltas {
+        section: NodeId,
+    },
+    NotePitchChords {
+        node: NodeId,
+        step: u16,
+        pitch: PitchSpec,
+    },
+    PolySettings {
+        group: GroupId,
+    },
+    SpliceForWire {
+        wire: WireId,
+    },
+    MorePetals {
+        title: String,
+        petals: Vec<RadialPetal>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,9 +300,25 @@ pub enum RadialEffect {
         target: NodeId,
     },
     DisconnectWire(WireId),
+    DissolveNode(NodeId),
     DeleteNode(NodeId),
     BeginRenameNode(NodeId),
     BeginRenameGroup(GroupId),
+    PushSubRing(SubRingKind),
+    SpawnStarterRig {
+        hub: NodeId,
+        rig: StarterRigKind,
+    },
+    SetScoreTransition {
+        wire: WireId,
+        transition: ScoreTransition,
+    },
+    ToggleArrangementRibbon,
+    StarfieldZoomFit,
+    StarfieldZoomOneToOne,
+    ToggleSamplerZeroSnap,
+    PinParamToMoon(ParamTarget),
+    OpenNodeLens(NodeId),
     OpenSectionBasePicker(NodeId),
     SetSectionBase {
         section: NodeId,
@@ -358,6 +441,10 @@ pub enum RadialKind {
         step: u16,
         pitch: PitchSpec,
     },
+    NodeOps {
+        node: NodeId,
+    },
+    SubRing,
     GroupMenu,
     Go,
     Cue,
@@ -396,7 +483,16 @@ pub enum RadialStepOutcome {
     },
 }
 
-/// Live interactive Radial Halo session.
+/// Saved parent radial ring pushed when entering a composable sub-ring.
+#[derive(Clone, Debug)]
+pub struct RadialRingFrame {
+    pub kind: RadialKind,
+    pub title: String,
+    pub petals: Vec<RadialPetal>,
+    pub selected: usize,
+}
+
+/// Live interactive Radial Halo session with composable sub-ring stack and 2-char Flash prefixing.
 #[derive(Clone, Debug)]
 pub struct RadialSession {
     pub kind: RadialKind,
@@ -405,6 +501,10 @@ pub struct RadialSession {
     pub petals: Vec<RadialPetal>,
     pub selected: usize,
     pub value_input: Option<String>,
+    pub subring_stack: Vec<RadialRingFrame>,
+    pub flash_prefix: Option<char>,
+    /// Optional 2-char lowercase Flash tags (`sa`, `sb`, …) keyed by petal index beyond `FLASH_SINGLE_CHAR_CAP`.
+    pub flash_pairs: std::collections::BTreeMap<usize, (char, char)>,
 }
 
 impl RadialSession {
@@ -421,7 +521,76 @@ impl RadialSession {
             petals,
             selected: 0,
             value_input: None,
+            subring_stack: Vec::new(),
+            flash_prefix: None,
+            flash_pairs: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Canonical display badge for petal `index` (`"a"` for 1-char tags, `"sa"` for 2-char Flash tags).
+    pub fn petal_badge(&self, index: usize) -> Option<String> {
+        if let Some(&(a, b)) = self.flash_pairs.get(&index) {
+            return Some(format!("{a}{b}"));
+        }
+        self.petals.get(index).map(|p| p.tag.as_char().to_string())
+    }
+
+    /// Push the current ring onto `subring_stack` and activate `child` while preserving `anchor`.
+    pub fn push_subring(&mut self, child: Self) {
+        let frame = RadialRingFrame {
+            kind: self.kind,
+            title: std::mem::replace(&mut self.title, child.title),
+            petals: std::mem::replace(&mut self.petals, child.petals),
+            selected: self.selected,
+        };
+        self.subring_stack.push(frame);
+        self.kind = child.kind;
+        self.selected = child.selected;
+        self.value_input = child.value_input;
+        self.flash_prefix = None;
+    }
+
+    /// Pop back to the previous parent ring if inside a composable sub-ring.
+    pub fn pop_subring(&mut self) -> bool {
+        let Some(parent) = self.subring_stack.pop() else {
+            return false;
+        };
+        self.kind = parent.kind;
+        self.title = parent.title;
+        self.petals = parent.petals;
+        self.selected = parent.selected.min(self.petals.len().saturating_sub(1));
+        self.value_input = None;
+        self.flash_prefix = None;
+        true
+    }
+
+    /// Human-readable exact value / enum hint displayed whenever `=` exact value input is active.
+    pub fn exact_input_hint(&self) -> Option<String> {
+        self.value_input.as_ref()?;
+        let PetalRole::Sculpt { scale, .. } = self.active_petal().map(|p| &p.role)? else {
+            return None;
+        };
+        Some(match scale {
+            ValueScale::Choice(labels) => format!("Options: {}", labels.join(" | ")),
+            ValueScale::Bool => "Options: On | Off".to_string(),
+            ValueScale::LogHz { min_hz, max_hz } => {
+                format!("Hz ({min_hz:.0}..{max_hz:.0}Hz, e.g. 440Hz)")
+            }
+            ValueScale::DbFader => "dB (-inf..+6dB, e.g. -6dB)".to_string(),
+            ValueScale::DbLinear { min_db, max_db, .. } => {
+                format!("dB ({min_db:.0}..{max_db:+.0}dB)")
+            }
+            ValueScale::Semitones { min, max } => format!("Semitones ({min:+}..{max:+}st)"),
+            ValueScale::Percent { bipolar: true } => "Percent (-100%..+100%)".to_string(),
+            ValueScale::Percent { bipolar: false } => "Percent (0%..100%)".to_string(),
+            ValueScale::Log { min, max, unit } | ValueScale::Linear { min, max, unit, .. } => {
+                if unit.is_empty() {
+                    format!("Range: {min}..{max}")
+                } else {
+                    format!("Range: {min}..{max} {unit}")
+                }
+            }
+        })
     }
 
     #[inline]
@@ -559,11 +728,95 @@ impl RadialSession {
             };
         }
 
-        if key.code == KeyCode::Esc || self.petals.is_empty() {
+        if key.code == KeyCode::Esc {
+            if self.flash_prefix.take().is_some() {
+                return RadialStepOutcome::Consumed;
+            }
+            if self.pop_subring() {
+                return RadialStepOutcome::Consumed;
+            }
             return RadialStepOutcome::Close;
         }
-        if self.kind == (RadialKind::Flash { two_hop: false }) && key.plain_char() == Some('f') {
-            return RadialStepOutcome::ExpandFlashTwoHop;
+        if self.petals.is_empty() {
+            return RadialStepOutcome::Close;
+        }
+
+        if let RadialKind::Flash { two_hop } = self.kind {
+            let lower = match key.code {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    Some(c.to_ascii_lowercase())
+                }
+                _ => None,
+            };
+            if self.flash_prefix.is_none() && !two_hop && lower == Some('f') {
+                return RadialStepOutcome::ExpandFlashTwoHop;
+            }
+            if let Some(prefix) = self.flash_prefix {
+                if key.code == KeyCode::Backspace {
+                    self.flash_prefix = None;
+                    return RadialStepOutcome::Consumed;
+                }
+                if let Some(ch) = lower {
+                    self.flash_prefix = None;
+                    if let Some((&idx, _)) = self
+                        .flash_pairs
+                        .iter()
+                        .find(|&(_, &(a, b))| a == prefix && b == ch)
+                    {
+                        if let Some(petal) = self.petals.get(idx) {
+                            self.selected = idx;
+                            return match &petal.role {
+                                PetalRole::Action(eff) => {
+                                    RadialStepOutcome::ExecuteAction(eff.clone())
+                                }
+                                PetalRole::Sculpt { .. } => RadialStepOutcome::Consumed,
+                            };
+                        }
+                    }
+                    return RadialStepOutcome::Consumed;
+                }
+            } else if let Some(ch) = lower {
+                if self.flash_pairs.values().any(|&(first, _)| first == ch) {
+                    self.flash_prefix = Some(ch);
+                    return RadialStepOutcome::Consumed;
+                }
+                if let Some(idx) = self.petals.iter().enumerate().position(|(i, p)| {
+                    !self.flash_pairs.contains_key(&i)
+                        && matches!(p.tag, PetalTag::Safe(t) if t.as_char() == ch)
+                }) {
+                    self.selected = idx;
+                    return match &self.petals[idx].role {
+                        PetalRole::Action(eff) => RadialStepOutcome::ExecuteAction(eff.clone()),
+                        PetalRole::Sculpt { .. } => RadialStepOutcome::Consumed,
+                    };
+                }
+            }
+        }
+
+        if self.kind == RadialKind::Go {
+            if let Some(ch) = key.plain_char() {
+                match ch {
+                    '0' => {
+                        return RadialStepOutcome::ExecuteAction(RadialEffect::StarfieldZoomFit);
+                    }
+                    '1' => {
+                        return RadialStepOutcome::ExecuteAction(
+                            RadialEffect::StarfieldZoomOneToOne,
+                        );
+                    }
+                    'b' => {
+                        return RadialStepOutcome::ExecuteAction(RadialEffect::OpenConsoleStrip);
+                    }
+                    'p' => {
+                        return RadialStepOutcome::ExecuteAction(RadialEffect::ToggleJamHud);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         let len = self.petals.len();
@@ -669,6 +922,38 @@ impl RadialSession {
         }
         RadialStepOutcome::Consumed
     }
+}
+
+/// Cap any radial petal list at `MAX_RADIAL_PETALS` (8), folding overflow into composable `More >` sub-rings.
+pub fn cap_petals_with_overflow(
+    overflow_title: impl Into<String>,
+    mut petals: Vec<RadialPetal>,
+) -> Vec<RadialPetal> {
+    if petals.len() <= MAX_RADIAL_PETALS {
+        return petals;
+    }
+    let title = overflow_title.into();
+    let keep = MAX_RADIAL_PETALS.saturating_sub(1);
+    let rest = petals.split_off(keep);
+    let capped_rest = cap_petals_with_overflow(format!("{title} (More)"), rest);
+    let mut alloc = cadence_core::graph::SafeTagAllocator::new();
+    for p in &petals {
+        if let PetalTag::Safe(t) = p.tag {
+            alloc.reserve(t);
+        }
+    }
+    let overflow_tag = alloc
+        .allocate_preferred(Some(SafeTag::M), "More")
+        .unwrap_or(SafeTag::Q);
+    petals.push(RadialPetal {
+        tag: PetalTag::Safe(overflow_tag),
+        label: "More >".into(),
+        role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::MorePetals {
+            title,
+            petals: capped_rest,
+        })),
+    });
+    petals
 }
 
 pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueScale) -> Result<f32> {
