@@ -17,14 +17,13 @@ pub use io_loop::{
 
 use super::{EngineRuntimeState, OutcomeHooks};
 use anyhow::{bail, ensure, Result};
-use cadence_app::starfield::{
-    CAM_ZOOM_MAX, CAM_ZOOM_MIN, CAM_ZOOM_STEP_FACTOR, STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W,
-};
 use cadence_app::view::AudioTelemetry;
-use cadence_app::{Action, App, AppOutcome, HostCommand, KeySequence, WorkspaceMode};
+use cadence_app::{Action, App, AppOutcome, HostCommand, KeySequence};
 use cadence_core::graph::{ClusterEndpoint, GroupId, NodeId};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_engine::audio::AudioRuntime;
+#[cfg(feature = "gui")]
+use capture::build_request_telemetry;
 use capture::{
     active_tempo_and_meter, audio_health_json, audio_input_json, bus_meters_json,
     effect_meters_json, execute_listen_bars, execute_screenshot, finish_state_response,
@@ -43,6 +42,7 @@ const MAX_LIVE_LISTEN_SECS: f64 = 30.0;
 pub const DEFAULT_SCREENSHOT_WIDTH: u32 = 1440;
 pub const DEFAULT_SCREENSHOT_HEIGHT: u32 = 900;
 pub const MAX_REQUEST_BYTES: usize = 65_536;
+#[cfg(not(feature = "gui"))]
 const MAX_POINTER_WHEEL_STEPS: f32 = 6.0;
 
 /// Tagged Starfield cursor endpoint report distinguishing individual nodes from folded groups.
@@ -179,7 +179,7 @@ pub struct CapturedScreenshot {
 }
 
 /// Capability supplied by a live GPU host (`WindowGpu` `FrameCapture`) to render the active
-/// `WorkspaceView` into a PNG.
+/// `WorkspaceView` into a PNG and dispatch live `HitMap` pointer gestures.
 pub trait ScreenshotCapture {
     fn capture(
         &mut self,
@@ -189,6 +189,16 @@ pub trait ScreenshotCapture {
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<CapturedScreenshot>;
+
+    #[cfg(feature = "gui")]
+    fn dispatch_pointer(
+        &mut self,
+        _app: &mut App,
+        _telemetry: &AudioTelemetry,
+        _gesture: cadence_gui::SyntheticPointerGesture,
+    ) -> Option<cadence_gui::PointerDispatchResult> {
+        None
+    }
 }
 
 /// One unified request envelope shared by `--script`, `--stdio`, `--ctl`, and `cadence mcp`.
@@ -377,13 +387,28 @@ pub fn execute_host_request(
     }
 
     if let Some(pointer_req) = request.pointer {
-        return match execute_pointer_request(app, pointer_req) {
-            Ok((pointer_meta, mutated)) => {
-                let outcome = AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                };
+        let prev_rev = app.revision();
+        return match execute_pointer_request(app, pointer_req, ctx) {
+            Ok((pointer_meta, outcome, mutated)) => {
+                let had_export = outcome
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, HostCommand::ExportWav { .. }));
+                let had_fatal_side_effect = has_fatal_side_effect(&outcome);
+                let changed =
+                    mutated || outcome.revision != prev_rev || !outcome.commands.is_empty();
+                let quit = outcome.quit;
+                let mut host_error = None;
+                if changed {
+                    if let Err(err) = ctx.runtime_state.apply_outcome(
+                        app,
+                        ctx.audio.as_deref_mut(),
+                        &outcome,
+                        hooks,
+                    ) {
+                        host_error = Some(format!("{err:#}"));
+                    }
+                }
                 let (mut response, failed) = finish_state_response(
                     app,
                     ctx,
@@ -391,10 +416,10 @@ pub fn execute_host_request(
                     StateResponseOptions {
                         id,
                         compact: request.compact,
-                        prefer_model_bpm: false,
-                        had_export: false,
-                        had_fatal_side_effect: false,
-                        host_error: None,
+                        prefer_model_bpm: changed,
+                        had_export,
+                        had_fatal_side_effect,
+                        host_error,
                         outcome,
                         keys_sent: None,
                     },
@@ -404,8 +429,8 @@ pub fn execute_host_request(
                 }
                 HostRequestOutcome::Immediate {
                     response,
-                    mutated,
-                    quit: false,
+                    mutated: changed,
+                    quit,
                     failed,
                 }
             }
@@ -722,13 +747,136 @@ pub fn execute_host_request(
     }
 }
 
-/// Execute a typed [`PointerRequest`] cleanly on the headless controller where supported
-/// (`Back`/`Forward` lens stack navigation, `Map` cursor-anchored `Wheel` zoom, `Map` `Drag` pan),
-/// returning structured pointer telemetry for every gesture kind.
+#[cfg(feature = "gui")]
+fn hit_target_json(target: Option<cadence_gui::hit::HitTarget>) -> serde_json::Value {
+    use cadence_gui::hit::HitTarget;
+    match target {
+        None => serde_json::Value::Null,
+        Some(HitTarget::EmptySky) => serde_json::json!({ "kind": "empty_sky" }),
+        Some(HitTarget::Node(id)) => serde_json::json!({ "kind": "node", "id": id }),
+        Some(HitTarget::Port {
+            node,
+            port_index,
+            is_output,
+        }) => serde_json::json!({
+            "kind": "port",
+            "node": node,
+            "port_index": port_index,
+            "is_output": is_output,
+        }),
+        Some(HitTarget::Wire(id)) => serde_json::json!({ "kind": "wire", "id": id }),
+        Some(HitTarget::RibbonStage(index)) => {
+            serde_json::json!({ "kind": "ribbon_stage", "index": index })
+        }
+        Some(HitTarget::CornerMoon { quadrant, index }) => serde_json::json!({
+            "kind": "corner_moon",
+            "quadrant": quadrant,
+            "index": index,
+        }),
+        Some(HitTarget::RadialPetal(index)) => {
+            serde_json::json!({ "kind": "radial_petal", "index": index })
+        }
+        Some(HitTarget::ChromeControl(slot)) => {
+            serde_json::json!({ "kind": "chrome_control", "slot": slot })
+        }
+        Some(HitTarget::LensStage) => serde_json::json!({ "kind": "lens_stage" }),
+        Some(HitTarget::LensHandle { kind, index }) => serde_json::json!({
+            "kind": "lens_handle",
+            "handle_kind": kind,
+            "index": index,
+        }),
+        Some(HitTarget::ModalBackdrop) => serde_json::json!({ "kind": "modal_backdrop" }),
+        Some(HitTarget::SheetControl { kind, index }) => serde_json::json!({
+            "kind": "sheet_control",
+            "control_kind": kind,
+            "index": index,
+        }),
+        Some(HitTarget::ConfirmAction(confirm)) => {
+            serde_json::json!({ "kind": "confirm_action", "confirm": confirm })
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+fn to_synthetic_gesture(req: PointerRequest) -> Result<cadence_gui::SyntheticPointerGesture> {
+    let button = match req.button {
+        PointerButton::Left => cadence_gui::PointerButtonKind::Left,
+        PointerButton::Right => cadence_gui::PointerButtonKind::Right,
+        PointerButton::Middle => cadence_gui::PointerButtonKind::Middle,
+    };
+    let mods = cadence_gui::PointerMods {
+        shift: req.modifiers.shift,
+        ctrl: req.modifiers.ctrl,
+        alt: req.modifiers.alt,
+        meta: req.modifiers.meta,
+    };
+    let pos = [req.x, req.y];
+    Ok(match req.kind {
+        PointerKind::Move => cadence_gui::SyntheticPointerGesture::Move { pos, mods },
+        PointerKind::Down => cadence_gui::SyntheticPointerGesture::Down { pos, button, mods },
+        PointerKind::Up => cadence_gui::SyntheticPointerGesture::Up { pos, button, mods },
+        PointerKind::Click => cadence_gui::SyntheticPointerGesture::Click { pos, button, mods },
+        PointerKind::Dblclick => {
+            cadence_gui::SyntheticPointerGesture::DblClick { pos, button, mods }
+        }
+        PointerKind::Drag => {
+            let (Some(to_x), Some(to_y)) = (req.to_x, req.to_y) else {
+                bail!("Pointer kind 'drag' requires finite 'to_x' and 'to_y'");
+            };
+            cadence_gui::SyntheticPointerGesture::Drag {
+                from: pos,
+                to: [to_x, to_y],
+                button,
+                mods,
+            }
+        }
+        PointerKind::Wheel => {
+            let Some(delta_y) = req.delta_y else {
+                bail!("Pointer kind 'wheel' requires finite 'delta_y'");
+            };
+            cadence_gui::SyntheticPointerGesture::Wheel { pos, delta_y, mods }
+        }
+        PointerKind::Back => cadence_gui::SyntheticPointerGesture::Back,
+        PointerKind::Forward => cadence_gui::SyntheticPointerGesture::Forward,
+    })
+}
+
+#[cfg(feature = "gui")]
+struct HeadlessPointerSession {
+    pointer: cadence_gui::PointerController,
+    display_list: cadence_gui::display::DisplayList,
+    last_revision: u64,
+}
+
+#[cfg(feature = "gui")]
+impl Default for HeadlessPointerSession {
+    fn default() -> Self {
+        Self {
+            pointer: cadence_gui::PointerController::default(),
+            display_list: cadence_gui::display::DisplayList::new(
+                DEFAULT_SCREENSHOT_WIDTH as f32,
+                DEFAULT_SCREENSHOT_HEIGHT as f32,
+                1.0,
+            ),
+            last_revision: 0,
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+std::thread_local! {
+    static HEADLESS_POINTER: std::cell::RefCell<HeadlessPointerSession> =
+        std::cell::RefCell::new(HeadlessPointerSession::default());
+}
+
+/// Execute a typed [`PointerRequest`] against the live window's `DisplayList` `HitMap` (or
+/// headless `DisplayList` + `HitMap` fallback when `feature = "gui"` is enabled), returning
+/// structured pointer telemetry and the resulting [`AppOutcome`].
 fn execute_pointer_request(
     app: &mut App,
     req: PointerRequest,
-) -> Result<(serde_json::Value, bool)> {
+    ctx: &mut HostRequestContext<'_, '_>,
+) -> Result<(serde_json::Value, AppOutcome, bool)> {
     ensure!(
         req.x.is_finite() && req.y.is_finite(),
         "Pointer coordinates (x, y) must be finite"
@@ -743,85 +891,152 @@ fn execute_pointer_request(
         ensure!(delta_y.is_finite(), "Pointer delta_y must be finite");
     }
 
-    let (handled, effect, mutated) = match req.kind {
-        PointerKind::Back => {
-            if app.pop_lens() {
-                (true, "pop_lens", true)
-            } else {
-                (false, "noop", false)
-            }
-        }
-        PointerKind::Forward => {
-            if let Some(frame) = app.starfield_mut().forward_lens() {
-                app.commit_center(frame.node_id);
-                let proj = app.project_arc();
-                app.lens_mut().on_enter_node(&proj, frame.node_id);
-                (true, "forward_lens", true)
-            } else {
-                (false, "noop", false)
-            }
-        }
-        PointerKind::Wheel => {
-            let Some(dy) = req.delta_y else {
-                bail!("Pointer kind 'wheel' requires finite 'delta_y'");
-            };
-            if app.workspace_mode() == WorkspaceMode::Map {
-                if dy.abs() > f32::EPSILON {
-                    let steps = dy.clamp(-MAX_POINTER_WHEEL_STEPS, MAX_POINTER_WHEEL_STEPS);
-                    let factor = CAM_ZOOM_STEP_FACTOR.powf(steps);
-                    app.starfield_mut().zoom_at_screen_point(
-                        factor,
-                        req.x,
-                        req.y,
-                        STARFIELD_VIEWPORT_W,
-                        STARFIELD_VIEWPORT_H,
-                    );
-                    (true, "map_zoom", true)
+    #[cfg(feature = "gui")]
+    {
+        let gesture = to_synthetic_gesture(req)?;
+        let telemetry = build_request_telemetry(app, ctx);
+        let live_res = ctx
+            .capture_screenshot
+            .as_deref_mut()
+            .and_then(|cap| cap.dispatch_pointer(app, &telemetry, gesture));
+        let res = match live_res {
+            Some(r) => r,
+            None => HEADLESS_POINTER.with(|slot| {
+                let mut sess = slot.borrow_mut();
+                if app.revision() < sess.last_revision
+                    || (app.revision() == 0 && sess.last_revision != 0)
+                {
+                    *sess = HeadlessPointerSession::default();
+                }
+                let (w, h) = app.config().window_dimensions();
+                let HeadlessPointerSession {
+                    ref mut pointer,
+                    ref mut display_list,
+                    ..
+                } = *sess;
+                let out = pointer.dispatch_gesture(
+                    gesture,
+                    app,
+                    &telemetry,
+                    display_list,
+                    w.max(64) as f32,
+                    h.max(64) as f32,
+                    1.0,
+                );
+                sess.last_revision = app.revision();
+                out
+            }),
+        };
+        let meta = serde_json::json!({
+            "kind": req.kind,
+            "x": req.x,
+            "y": req.y,
+            "to_x": req.to_x,
+            "to_y": req.to_y,
+            "delta_y": req.delta_y,
+            "button": req.button,
+            "modifiers": req.modifiers,
+            "handled": res.handled,
+            "effect": res.effect,
+            "target": hit_target_json(res.target),
+        });
+        Ok((meta, res.outcome, res.mutated))
+    }
+
+    #[cfg(not(feature = "gui"))]
+    {
+        use cadence_app::starfield::{
+            CAM_ZOOM_MAX, CAM_ZOOM_MIN, CAM_ZOOM_STEP_FACTOR, STARFIELD_VIEWPORT_H,
+            STARFIELD_VIEWPORT_W,
+        };
+        use cadence_app::WorkspaceMode;
+        let _ = ctx;
+        let (handled, effect, mutated) = match req.kind {
+            PointerKind::Back => {
+                if app.pop_lens() {
+                    (true, "pop_lens", true)
                 } else {
                     (false, "noop", false)
                 }
-            } else {
-                (false, "lens_firewalled", false)
             }
-        }
-        PointerKind::Drag => {
-            let (Some(to_x), Some(to_y)) = (req.to_x, req.to_y) else {
-                bail!("Pointer kind 'drag' requires finite 'to_x' and 'to_y'");
-            };
-            if app.workspace_mode() == WorkspaceMode::Map
-                && matches!(req.button, PointerButton::Left | PointerButton::Middle)
-            {
-                let zoom = app.starfield().cam_zoom.clamp(CAM_ZOOM_MIN, CAM_ZOOM_MAX);
-                let dx_world = -(to_x - req.x) / zoom;
-                let dy_world = -(to_y - req.y) / zoom;
-                app.starfield_mut().pan_by(dx_world, dy_world);
-                (true, "map_pan", true)
-            } else if app.workspace_mode() == WorkspaceMode::Lens {
-                (false, "lens_firewalled", false)
-            } else {
-                (false, "deferred_hitmap", false)
+            PointerKind::Forward => {
+                if let Some(frame) = app.starfield_mut().forward_lens() {
+                    app.commit_center(frame.node_id);
+                    let proj = app.project_arc();
+                    app.lens_mut().on_enter_node(&proj, frame.node_id);
+                    (true, "forward_lens", true)
+                } else {
+                    (false, "noop", false)
+                }
             }
-        }
-        PointerKind::Move
-        | PointerKind::Down
-        | PointerKind::Up
-        | PointerKind::Click
-        | PointerKind::Dblclick => (false, "deferred_hitmap", false),
-    };
+            PointerKind::Wheel => {
+                let Some(dy) = req.delta_y else {
+                    bail!("Pointer kind 'wheel' requires finite 'delta_y'");
+                };
+                if app.workspace_mode() == WorkspaceMode::Map {
+                    if dy.abs() > f32::EPSILON {
+                        let steps = dy.clamp(-MAX_POINTER_WHEEL_STEPS, MAX_POINTER_WHEEL_STEPS);
+                        let factor = CAM_ZOOM_STEP_FACTOR.powf(steps);
+                        app.starfield_mut().zoom_at_screen_point(
+                            factor,
+                            req.x,
+                            req.y,
+                            STARFIELD_VIEWPORT_W,
+                            STARFIELD_VIEWPORT_H,
+                        );
+                        (true, "map_zoom", true)
+                    } else {
+                        (false, "noop", false)
+                    }
+                } else {
+                    (false, "lens_firewalled", false)
+                }
+            }
+            PointerKind::Drag => {
+                let (Some(to_x), Some(to_y)) = (req.to_x, req.to_y) else {
+                    bail!("Pointer kind 'drag' requires finite 'to_x' and 'to_y'");
+                };
+                if app.workspace_mode() == WorkspaceMode::Map
+                    && matches!(req.button, PointerButton::Left | PointerButton::Middle)
+                {
+                    let zoom = app.starfield().cam_zoom.clamp(CAM_ZOOM_MIN, CAM_ZOOM_MAX);
+                    let dx_world = -(to_x - req.x) / zoom;
+                    let dy_world = -(to_y - req.y) / zoom;
+                    app.starfield_mut().pan_by(dx_world, dy_world);
+                    (true, "map_pan", true)
+                } else if app.workspace_mode() == WorkspaceMode::Lens {
+                    (false, "lens_firewalled", false)
+                } else {
+                    (false, "noop", false)
+                }
+            }
+            PointerKind::Move
+            | PointerKind::Down
+            | PointerKind::Up
+            | PointerKind::Click
+            | PointerKind::Dblclick => (false, "noop", false),
+        };
 
-    let meta = serde_json::json!({
-        "kind": req.kind,
-        "x": req.x,
-        "y": req.y,
-        "to_x": req.to_x,
-        "to_y": req.to_y,
-        "delta_y": req.delta_y,
-        "button": req.button,
-        "modifiers": req.modifiers,
-        "handled": handled,
-        "effect": effect,
-    });
-    Ok((meta, mutated))
+        let outcome = AppOutcome {
+            revision: app.revision(),
+            dirty: app.dirty(),
+            ..AppOutcome::default()
+        };
+        let meta = serde_json::json!({
+            "kind": req.kind,
+            "x": req.x,
+            "y": req.y,
+            "to_x": req.to_x,
+            "to_y": req.to_y,
+            "delta_y": req.delta_y,
+            "button": req.button,
+            "modifiers": req.modifiers,
+            "handled": handled,
+            "effect": effect,
+            "target": serde_json::Value::Null,
+        });
+        Ok((meta, outcome, mutated))
+    }
 }
 
 /// Parse one newline-delimited JSON [`HostRequest`] and dispatch it via [`execute_host_request`].
@@ -1187,7 +1402,7 @@ mod tests {
         assert_eq!(st["font_family"], "intel_one_mono");
         assert!((st["ui_scale"].as_f64().unwrap() - 1.0).abs() < 1e-5);
 
-        // 2. Wheel & Drag mutate Map camera, Click returns structured deferred_hitmap response.
+        // 2. Wheel mutates Map camera, and Click / Dblclick hit-test against DisplayList::hits!
         let (wheel_resp, failed) = dispatch(
             &mut app,
             &mut ctx,
@@ -1211,35 +1426,136 @@ mod tests {
         let zoomed = wheel_resp["cam_zoom"].as_f64().unwrap();
         assert!(zoomed > 1.2);
 
-        let (click_resp, failed) = dispatch(
-            &mut app,
-            &mut ctx,
-            HostRequest {
-                compact: true,
-                pointer: Some(PointerRequest {
-                    kind: PointerKind::Click,
-                    x: 320.0,
-                    y: 200.0,
-                    to_x: None,
-                    to_y: None,
-                    delta_y: None,
-                    button: PointerButton::Left,
-                    modifiers: PointerModifiers {
-                        shift: true,
-                        ..PointerModifiers::default()
-                    },
-                }),
-                ..HostRequest::default()
-            },
-        );
-        assert!(!failed);
-        assert_eq!(click_resp["ok"], true);
-        assert_eq!(click_resp["pointer"]["kind"], "click");
-        assert_eq!(click_resp["pointer"]["effect"], "deferred_hitmap");
-        assert_eq!(click_resp["pointer"]["modifiers"]["shift"], true);
+        #[cfg(feature = "gui")]
+        {
+            use cadence_gui::display::DisplayList;
+            use cadence_gui::hit::HitTarget;
+            use cadence_gui::theme::Theme;
+
+            let (w, h) = app.config().window_dimensions();
+            let view = app.workspace_view(&AudioTelemetry::default());
+            let mut dl = DisplayList::new(w as f32, h as f32, 1.0);
+            cadence_gui::populate_display_list(
+                &mut dl,
+                &view,
+                w as f32,
+                h as f32,
+                1.0,
+                &Theme::from_id(view.theme),
+            );
+            let (peer_node, peer_pt) = dl
+                .hits
+                .regions()
+                .iter()
+                .find_map(|r| match r.target {
+                    HitTarget::Node(id) if id != expected_hero => {
+                        let pt = r.shape.anchor_point();
+                        (dl.hits.hit_test(pt[0], pt[1]) == Some(HitTarget::Node(id)))
+                            .then_some((id, pt))
+                    }
+                    _ => None,
+                })
+                .expect("visible unobstructed peer node in demo project");
+            let hero_pt = dl
+                .hits
+                .find_region(HitTarget::Node(expected_hero))
+                .expect("hero node hit region")
+                .shape
+                .anchor_point();
+
+            let (click_resp, failed) = dispatch(
+                &mut app,
+                &mut ctx,
+                HostRequest {
+                    compact: true,
+                    pointer: Some(PointerRequest {
+                        kind: PointerKind::Click,
+                        x: peer_pt[0],
+                        y: peer_pt[1],
+                        to_x: None,
+                        to_y: None,
+                        delta_y: None,
+                        button: PointerButton::Left,
+                        modifiers: PointerModifiers {
+                            shift: true,
+                            ..PointerModifiers::default()
+                        },
+                    }),
+                    ..HostRequest::default()
+                },
+            );
+            assert!(!failed);
+            assert_eq!(click_resp["ok"], true);
+            assert_eq!(click_resp["pointer"]["kind"], "click");
+            assert_eq!(click_resp["pointer"]["handled"], true);
+            assert_eq!(click_resp["pointer"]["effect"], "shift_focus_node");
+            assert_eq!(click_resp["pointer"]["target"]["kind"], "node");
+            assert_eq!(
+                click_resp["pointer"]["target"]["id"],
+                serde_json::json!(peer_node)
+            );
+            assert_eq!(click_resp["pointer"]["modifiers"]["shift"], true);
+            assert_eq!(click_resp["focus_id"]["id"], serde_json::json!(peer_node));
+            assert_eq!(click_resp["center_id"], serde_json::json!(expected_hero));
+
+            let (dbl_resp, failed) = dispatch(
+                &mut app,
+                &mut ctx,
+                HostRequest {
+                    compact: true,
+                    pointer: Some(PointerRequest {
+                        kind: PointerKind::Dblclick,
+                        x: hero_pt[0],
+                        y: hero_pt[1],
+                        to_x: None,
+                        to_y: None,
+                        delta_y: None,
+                        button: PointerButton::Left,
+                        modifiers: PointerModifiers::default(),
+                    }),
+                    ..HostRequest::default()
+                },
+            );
+            assert!(!failed);
+            assert_eq!(dbl_resp["pointer"]["handled"], true);
+            assert_eq!(dbl_resp["pointer"]["effect"], "dblclick_node");
+            assert_eq!(dbl_resp["workspace_mode"], "lens");
+            assert_eq!(dbl_resp["lens_kind"], "bode_eq");
+            assert_eq!(dbl_resp["lens_stack_depth"], 1);
+        }
+
+        #[cfg(not(feature = "gui"))]
+        {
+            let (click_resp, failed) = dispatch(
+                &mut app,
+                &mut ctx,
+                HostRequest {
+                    compact: true,
+                    pointer: Some(PointerRequest {
+                        kind: PointerKind::Click,
+                        x: 320.0,
+                        y: 200.0,
+                        to_x: None,
+                        to_y: None,
+                        delta_y: None,
+                        button: PointerButton::Left,
+                        modifiers: PointerModifiers {
+                            shift: true,
+                            ..PointerModifiers::default()
+                        },
+                    }),
+                    ..HostRequest::default()
+                },
+            );
+            assert!(!failed);
+            assert_eq!(click_resp["ok"], true);
+            assert_eq!(click_resp["pointer"]["kind"], "click");
+            assert_eq!(click_resp["pointer"]["effect"], "noop");
+            assert_eq!(click_resp["pointer"]["modifiers"]["shift"], true);
+            assert!(app.dive_active_lens());
+        }
 
         // 3. Inside a Lens, Wheel & Drag are firewalled, and Back/Forward navigate lens_stack!
-        assert!(app.dive_active_lens());
         let (lens_wheel, failed) = dispatch(
             &mut app,
             &mut ctx,

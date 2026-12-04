@@ -350,6 +350,17 @@ impl HostBridge for GuiHostBridge<'_> {
                     scale: captured.scale,
                 })
             }
+
+            fn dispatch_pointer(
+                &mut self,
+                app_mut: &mut App,
+                telemetry: &AudioTelemetry,
+                gesture: cadence_gui::SyntheticPointerGesture,
+            ) -> Option<cadence_gui::PointerDispatchResult> {
+                self.capture
+                    .as_deref_mut()?
+                    .dispatch_pointer(app_mut, telemetry, gesture)
+            }
         }
 
         let mut redraw = false;
