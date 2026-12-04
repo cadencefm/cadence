@@ -8,12 +8,13 @@
 //! clicks. All storage is allocated once in `Reverb::new`; zero RT allocations.
 
 use crate::dsp::biquad::TptOnePoleLpf;
+use crate::dsp::delay::MonoDelayLine;
 use crate::dsp::gain::stereo_ms_width_uncorrelated;
 use crate::dsp::math::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f32, hann_fade_in,
-    log_to_norm, mix_stereo_f32, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
-    sanitize_sample_rate, BypassFader, BypassStep, LogSmoother, Smoother, NYQUIST_SAFE_RATIO,
-    TAIL_SILENCE_FLOOR_F32,
+    clamp_freq_hz, control_stride_last_tick, control_stride_mask, hann_fade_in, log_to_norm,
+    mix_stereo_f32, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame, sanitize_sample_rate,
+    BypassFader, BypassStep, LogSmoother, Smoother, DEFAULT_SAMPLE_RATE_HZ,
+    MAX_AUDIO_SAMPLE_RATE_HZ, MIN_AUDIO_SAMPLE_RATE_HZ, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F32,
 };
 use crate::mixer::{EffectParam, ReverbPatch};
 
@@ -27,6 +28,18 @@ const RIGHT: [f32; LINES] = [1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0];
 const NORM: f32 = std::f32::consts::FRAC_1_SQRT_2 * 0.5;
 const ALLPASS_GAIN: f32 = 0.6;
 
+#[inline]
+fn rt60_gain(elapsed_sec: f64, decay_seconds: f64) -> f64 {
+    let (dec_lo, dec_hi) = EffectParam::Decay.range();
+    let decay = sanitize_clamp_f64(
+        decay_seconds,
+        f64::from(dec_lo),
+        f64::from(dec_hi),
+        f64::from(ReverbPatch::default().decay_seconds),
+    );
+    10.0_f64.powf(-3.0 * elapsed_sec / decay)
+}
+
 /// Exact perceptual RT60 decay amplitude envelope (`10^(-3 * t / decay_seconds)`),
 /// reaching `-60 dB` (`0.001`) at `t_sec == decay_seconds`.
 #[inline]
@@ -34,10 +47,7 @@ pub fn reverb_rt60_envelope(decay_seconds: f32, t_sec: f32) -> f32 {
     if !t_sec.is_finite() || t_sec <= 0.0 {
         return 1.0;
     }
-    let decay = sanitize_clamp_f64(f64::from(decay_seconds), 0.05, 60.0, 2.4);
-    10.0_f64
-        .powf(-3.0 * f64::from(t_sec) / decay)
-        .clamp(0.0, 1.0) as f32
+    rt60_gain(f64::from(t_sec), f64::from(decay_seconds)).clamp(0.0, 1.0) as f32
 }
 
 /// High-frequency damped RT60 envelope for UI reverb tail curves.
@@ -48,10 +58,7 @@ pub fn reverb_hf_rt60_envelope(decay_seconds: f32, damping_hz: f32, t_sec: f32) 
     }
     let damp_norm = f64::from(log_to_norm(damping_hz, 500.0, 18_000.0));
     let hf_mult = 1.0 + 3.0 * (1.0 - damp_norm);
-    let decay = sanitize_clamp_f64(f64::from(decay_seconds), 0.05, 60.0, 2.4);
-    10.0_f64
-        .powf(-3.0 * hf_mult * f64::from(t_sec) / decay)
-        .clamp(0.0, 1.0) as f32
+    rt60_gain(hf_mult * f64::from(t_sec), f64::from(decay_seconds)).clamp(0.0, 1.0) as f32
 }
 
 #[inline]
@@ -106,83 +113,12 @@ fn coprime_scaled_lengths<const N: usize>(
     max_len: usize,
 ) -> [usize; N] {
     let mut out = [2usize; N];
+    let ref_sr = f64::from(DEFAULT_SAMPLE_RATE_HZ);
     for (i, base) in base_48k.into_iter().enumerate() {
-        let target = (base * scale * sample_rate / 48_000.0).round() as usize;
+        let target = (base * scale * sample_rate / ref_sr).round() as usize;
         out[i] = nearest_distinct_prime(target, &out[..i], 5, max_len);
     }
     out
-}
-
-struct MonoRing {
-    data: Box<[f32]>,
-    write: usize,
-    valid: usize,
-}
-
-impl MonoRing {
-    fn new(capacity: usize) -> Self {
-        Self {
-            data: vec![0.0; capacity.max(8) + 2].into_boxed_slice(),
-            write: 0,
-            valid: 0,
-        }
-    }
-
-    fn capacity(&self) -> usize {
-        self.data.len().saturating_sub(2)
-    }
-
-    fn reset(&mut self) {
-        self.write = 0;
-        self.valid = 0;
-    }
-
-    #[inline]
-    fn read_integer(&self, distance: usize) -> f32 {
-        let len = self.data.len();
-        if distance == 0 || self.valid < distance || distance >= len {
-            return 0.0;
-        }
-        let idx = if self.write >= distance {
-            self.write - distance
-        } else {
-            self.write + len - distance
-        };
-        self.data[idx]
-    }
-
-    #[inline]
-    fn read_linear(&self, distance: f64) -> f32 {
-        let d = sanitize_clamp_f64(distance, 1.0, self.capacity().max(1) as f64, 1.0);
-        let whole = d.floor() as usize;
-        let frac = (d - whole as f64) as f32;
-        let a = self.read_integer(whole);
-        let b = self.read_integer(whole + 1);
-        a + (b - a) * frac
-    }
-
-    #[inline]
-    fn write(&mut self, value: f32) {
-        let len = self.data.len();
-        self.data[self.write] = flush_denormal_f32(value);
-        self.write += 1;
-        if self.write >= len {
-            self.write = 0;
-        }
-        if self.valid < len - 1 {
-            self.valid += 1;
-        }
-    }
-
-    /// Exact integer-delay Schroeder allpass: `H(z) = (z^{-d} - g) / (1 - g z^{-d})`,
-    /// guaranteeing exact unity magnitude `|H(e^{jω})| == 1.0` at every frequency!
-    #[inline]
-    fn allpass_integer(&mut self, input: f32, distance: usize) -> f32 {
-        let delayed = self.read_integer(distance);
-        let output = delayed - input * ALLPASS_GAIN;
-        self.write(input + output * ALLPASS_GAIN);
-        output
-    }
 }
 
 /// Stereo 8×8 Hadamard FDN reverb with 4 integer-prime Schroeder diffusers,
@@ -190,9 +126,9 @@ impl MonoRing {
 /// predelay/mix/width/size transitions, and click-free bypass crossfade.
 pub struct Reverb {
     sample_rate: f64,
-    lines: [MonoRing; LINES],
-    predelay: [MonoRing; 2],
-    diffuser: [MonoRing; 4],
+    lines: [MonoDelayLine; LINES],
+    predelay: [MonoDelayLine; 2],
+    diffuser: [MonoDelayLine; 4],
     diffuser_lengths: [usize; 4],
     damping_lpf: [TptOnePoleLpf; LINES],
     lengths_a: [usize; LINES],
@@ -220,7 +156,9 @@ impl Reverb {
     const SIZE_XFADE_SEC: f64 = 0.015;
 
     pub fn new(sample_rate: u32) -> Self {
-        let sr = sanitize_sample_rate(f64::from(sample_rate.clamp(8_000, 384_000)));
+        let sr = sanitize_sample_rate(f64::from(
+            sample_rate.clamp(MIN_AUDIO_SAMPLE_RATE_HZ, MAX_AUDIO_SAMPLE_RATE_HZ),
+        ));
         let line_cap = (sr * 0.115).ceil() as usize;
         let predelay_cap = (sr * 0.125).ceil() as usize;
         let diff_cap = (sr * 0.008).ceil() as usize;
@@ -243,9 +181,9 @@ impl Reverb {
         let xfade_frames = (sr * Self::SIZE_XFADE_SEC).max(16.0);
         let mut effect = Self {
             sample_rate: sr,
-            lines: std::array::from_fn(|_| MonoRing::new(line_cap)),
-            predelay: std::array::from_fn(|_| MonoRing::new(predelay_cap)),
-            diffuser: std::array::from_fn(|_| MonoRing::new(diff_cap)),
+            lines: std::array::from_fn(|_| MonoDelayLine::new(line_cap)),
+            predelay: std::array::from_fn(|_| MonoDelayLine::new(predelay_cap)),
+            diffuser: std::array::from_fn(|_| MonoDelayLine::new(diff_cap)),
             diffuser_lengths,
             damping_lpf: std::array::from_fn(|_| TptOnePoleLpf::new(sr, init_damp)),
             lengths_a: initial_lengths,
@@ -400,7 +338,7 @@ impl Reverb {
         let mut target_fb = [0.0_f64; LINES];
         for (i, &len) in new_lengths.iter().enumerate() {
             let delay_sec = len as f64 / self.sample_rate;
-            target_fb[i] = 10.0_f64.powf(-3.0 * delay_sec / decay).min(0.9995);
+            target_fb[i] = rt60_gain(delay_sec, decay).min(0.9995);
         }
 
         let predelay_frames =
@@ -523,8 +461,8 @@ impl Reverb {
             self.predelay[ch].write(feed[ch]);
             let d0 = self.diffuser_lengths[ch * 2];
             let d1 = self.diffuser_lengths[ch * 2 + 1];
-            let v0 = self.diffuser[ch * 2].allpass_integer(predelayed, d0);
-            diffuse[ch] = self.diffuser[ch * 2 + 1].allpass_integer(v0, d1);
+            let v0 = self.diffuser[ch * 2].allpass_integer(predelayed, d0, ALLPASS_GAIN);
+            diffuse[ch] = self.diffuser[ch * 2 + 1].allpass_integer(v0, d1, ALLPASS_GAIN);
         }
 
         let size_w = if self.size_xfade < 1.0 {
@@ -646,21 +584,9 @@ impl crate::dsp::StereoEffect for Reverb {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Reverb::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]
@@ -718,14 +644,14 @@ mod tests {
 
             // Direct Schroeder allpass magnitude verification near Nyquist (NYQUIST_SAFE_RATIO * sr) & midband.
             for &freq in &[400.0_f64, 4_000.0, f64::from(sr) * NYQUIST_SAFE_RATIO] {
-                let mut ap = MonoRing::new(diffs[0] + 8);
+                let mut ap = MonoDelayLine::new(diffs[0] + 8);
                 let warmup = sr as usize / 4;
                 let measure = sr as usize / 4;
                 let mut in_sq = 0.0;
                 let mut out_sq = 0.0;
                 for i in 0..(warmup + measure) {
                     let x = (TAU * freq * i as f64 / f64::from(sr)).sin() as f32 * 0.5;
-                    let y = ap.allpass_integer(x, diffs[0]);
+                    let y = ap.allpass_integer(x, diffs[0], ALLPASS_GAIN);
                     if i >= warmup {
                         in_sq += f64::from(x) * f64::from(x);
                         out_sq += f64::from(y) * f64::from(y);

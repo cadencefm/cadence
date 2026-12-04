@@ -107,6 +107,7 @@ fn cross_port_pitch_and_trig_resonator_renders_pitch_shifts_without_false_retrig
                         .with_gate_steps(16.0)
                         .with_velocity(0.9),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("prog");
@@ -354,6 +355,7 @@ fn macro_inverse_fanout_and_live_runtime_hotswap_drive_opposite_audio_changes() 
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(55))
                     .with_gate_steps(14.0)
                     .with_velocity(0.9)],
+                ..NotesSpec::default()
             }),
         )
         .expect("notes");
@@ -495,6 +497,7 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
                             .with_velocity(0.85)
                     })
                     .collect(),
+                ..NotesSpec::default()
             }),
         )
         .expect("low pat");
@@ -511,6 +514,7 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
                             .with_velocity(0.90)
                     })
                     .collect(),
+                ..NotesSpec::default()
             }),
         )
         .expect("high pat");
@@ -860,4 +864,148 @@ fn audition_compiler_renders_synth_waveform_release_tail_and_loaded_graph_sample
         "auditioned Sampler node must render non-silent pitched WAV audio: {:?}",
         smp_rep.output
     );
+}
+
+#[test]
+fn stream_rhythmic_filter_trig_in_sweeps_cutoff_audibly_and_stays_rt_safe() {
+    let sr = 48_000_u32;
+    let spf = 6_000_usize; // 120 BPM @ 48 kHz = 6_000 frames/step
+    let mut project = Project::new("Stream Rhythmic Filter TrigIn");
+    project.meta.bpm = 120.0;
+    project.meta.end_rule = EndRule::Stop;
+    let sec = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 1;
+    }
+
+    // Continuous harmonic-rich Saw drone -> Group Bus -> Stream Filter (dark 140 Hz cutoff, +4.0 oct rhythmic env) -> Master.
+    let vco = project
+        .graph
+        .insert_node(
+            "Saw Drone",
+            NodeBody::Vco(VcoModule {
+                waveform: Waveform::Saw,
+                pitch_tracking: cadence_core::rack::PitchTracking::Fixed,
+                fixed_hz: 660.0,
+                level: 0.6,
+                ..VcoModule::default()
+            }),
+        )
+        .expect("vco");
+    let bus = project
+        .graph
+        .insert_node("Drone Bus", NodeBody::Bus(BusSpec::group()))
+        .expect("bus");
+    let flt = project
+        .graph
+        .insert_node(
+            "Stream Acid Filter",
+            NodeBody::Filter(FilterModule {
+                mode: cadence_core::rack::FilterMode::AcidLowPass,
+                cutoff_hz: 140.0,
+                resonance: 0.55,
+                env_amount: 4.0,
+                env_decay_ms: 80.0,
+                ..FilterModule::default()
+            }),
+        )
+        .expect("flt");
+
+    // Normal trigger at step 0 (vel 0.65), silent steps 1..7, accented trigger at step 8 (vel 1.0)!
+    let trigs = project
+        .graph
+        .insert_node(
+            "Groove Trigs",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::at_step(0, PitchSpec::Trigger).with_velocity(0.65),
+                    NoteSpan::at_step(8, PitchSpec::Trigger).with_velocity(1.0),
+                ],
+                ..NotesSpec::default()
+            }),
+        )
+        .expect("trigs");
+
+    project
+        .graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (trigs, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .expect("act");
+    project
+        .graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("vco->bus");
+    project
+        .graph
+        .connect_wire(
+            (bus, OutPort::Out),
+            (flt, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("bus->flt");
+    project
+        .graph
+        .connect_wire(
+            (flt, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("flt->master");
+    project
+        .graph
+        .connect_wire(
+            (trigs, OutPort::Out),
+            (flt, InPort::TrigIn),
+            WirePayload::signal_default(),
+        )
+        .expect("trigs->flt");
+
+    let (_, frames) =
+        render_graph_project_f32(&project, Vec::new(), sr).expect("render stream filter");
+    // Measure high-frequency slew (1st-difference RMS) on triggered step 0, decayed step 6, and accented step 8!
+    let hf_energy = |start: usize, end: usize| -> f64 {
+        let slice = &frames[start..end];
+        let sum: f64 = slice
+            .windows(2)
+            .map(|w| {
+                let d = f64::from(w[1][0] - w[0][0]);
+                d * d
+            })
+            .sum();
+        (sum / slice.len().max(1) as f64).sqrt()
+    };
+    let hf_step0 = hf_energy(64, spf / 2);
+    let hf_step6_idle = hf_energy(6 * spf, 7 * spf);
+    let hf_step8_accent = hf_energy(8 * spf + 64, 8 * spf + spf / 2);
+
+    assert!(
+        hf_step0 > hf_step6_idle * 4.0,
+        "Events -> stream Filter.TrigIn must open cutoff brightly at step 0 vs decayed step 6 (step0={hf_step0:.5}, step6={hf_step6_idle:.5})"
+    );
+    assert!(
+        hf_step8_accent > hf_step0 * 1.25,
+        "Accented velocity=1.0 trigger at step 8 must sweep filter higher than unaccented step 0 (step8={hf_step8_accent:.5}, step0={hf_step0:.5})"
+    );
+
+    // Zero heap allocations on real-time audio path across all filter triggers.
+    let plan = compile_execution_plan(&project, sr).expect("compile plan");
+    let shared = Shared::new_arc();
+    shared.ctrl.playing.store(true, Ordering::Release);
+    let mut engine = Engine::new(plan.score, Vec::new(), sr, Arc::clone(&shared));
+    let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    engine.render_block(&mut block);
+    assert_no_heap_operations(|| {
+        for _ in 0..900 {
+            engine.render_block(&mut block);
+        }
+    });
 }

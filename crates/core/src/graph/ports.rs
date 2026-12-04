@@ -136,7 +136,10 @@ pub fn out_port_signal(body: &NodeBody, port: OutPort) -> Option<SignalKind> {
 /// Expected [`SignalKind`] on `Transform.SideIn` for binary/sidechain operators.
 fn transform_side_in_domain(op: &TransformOp) -> Option<SignalKind> {
     match op {
-        TransformOp::Follow { .. } | TransformOp::Shape => Some(SignalKind::Control),
+        TransformOp::Follow { .. }
+        | TransformOp::Shape
+        | TransformOp::SamplePitch { .. }
+        | TransformOp::Lock { .. } => Some(SignalKind::Control),
         TransformOp::Mask | TransformOp::Concat | TransformOp::Stack => Some(SignalKind::Events),
         TransformOp::Every { op: inner, .. } => transform_side_in_domain(inner),
         _ => None,
@@ -203,7 +206,8 @@ pub fn coerce_port(
             Some(PortCoercion::Identity(SignalKind::Events))
         }
         (sig, NodeBody::Transform(op), InPort::SideIn)
-            if transform_side_in_domain(op) == Some(sig) =>
+            if transform_side_in_domain(op) == Some(sig)
+                || (sig == SignalKind::Events && matches!(op, TransformOp::Every { .. })) =>
         {
             Some(PortCoercion::Identity(sig))
         }
@@ -228,7 +232,7 @@ pub fn coerce_port(
         ) => Some(PortCoercion::EventsToPitchCv),
         (
             SignalKind::Events,
-            NodeBody::Env(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_),
+            NodeBody::Env(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_) | NodeBody::Filter(_),
             InPort::TrigIn,
         ) => Some(PortCoercion::EventsToTrigGate),
         (

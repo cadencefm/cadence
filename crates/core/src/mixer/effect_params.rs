@@ -108,8 +108,8 @@ impl EffectParam {
         Self::Decay,
         Self::Damping,
         Self::Predelay,
-        Self::Mix,
         Self::Width,
+        Self::Mix,
     ];
     pub const EQ: [Self; 6] = [
         Self::Hpf,
@@ -174,6 +174,8 @@ impl EffectParam {
         let s = self.spec();
         if s.log {
             log_to_norm(value, s.min, s.max)
+        } else if !value.is_finite() || (s.max - s.min).abs() <= f32::EPSILON {
+            0.0
         } else {
             ((value - s.min) / (s.max - s.min)).clamp(0.0, 1.0)
         }
@@ -181,10 +183,20 @@ impl EffectParam {
 
     pub fn denormalize(self, value: f32) -> f32 {
         let s = self.spec();
-        if s.log {
-            norm_to_log(value, s.min, s.max)
+        let n = if value.is_finite() {
+            value.clamp(0.0, 1.0)
         } else {
-            s.min + value.clamp(0.0, 1.0) * (s.max - s.min)
+            0.0
+        };
+        if s.log {
+            norm_to_log(n, s.min, s.max)
+        } else {
+            let v = (s.min + n * (s.max - s.min)).clamp(s.min, s.max);
+            if s.discrete {
+                v.round().clamp(s.min, s.max)
+            } else {
+                v
+            }
         }
     }
 

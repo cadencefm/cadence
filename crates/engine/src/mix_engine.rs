@@ -502,6 +502,7 @@ impl ActiveEffect {
         score: &ScoreWindow,
         clock_pos: f64,
         bpm: f64,
+        event_triggered: bool,
     ) {
         match (self, kind) {
             (Self::Delay(fx), EffectKind::Delay(patch)) => fx.set_parameters(patch, bpm),
@@ -510,10 +511,19 @@ impl ActiveEffect {
             (Self::Chorus(fx), EffectKind::Chorus(patch)) => fx.set_parameters(patch),
             (Self::Drive(fx), EffectKind::Drive(patch)) => fx.set_parameters(patch),
             (Self::Filter(fx), EffectKind::Filter(patch)) => {
-                let compiled = patch
+                let mut compiled = patch
                     .env_node_id
-                    .and_then(|_| score.mixer.filter_env_trigger(id))
+                    .and_then(|nid| {
+                        score
+                            .mixer
+                            .filter_env_trigger(id)
+                            .or_else(|| score.mixer.filter_env_trigger(nid))
+                    })
                     .unwrap_or_else(|| score.mixer.resolve_filter_groove(patch.env_pattern));
+                if event_triggered {
+                    compiled.steps = [0; cadence_core::filter_patterns::MAX_FILTER_ENV_STEPS];
+                    compiled.length = 1;
+                }
                 fx.set_parameters_with_clock(patch, compiled, clock_pos, bpm);
             }
             (Self::Compressor(fx), EffectKind::Compressor(patch)) => fx.set_parameters(patch),
@@ -545,6 +555,7 @@ struct EffectSlot {
     id: Option<u64>,
     effect: Option<ActiveEffect>,
     bypassed: bool,
+    event_triggered: bool,
     gr_hold: PeakHold,
     render_gr_max_db: f32,
     render_gr_sum_db: f64,
@@ -557,6 +568,7 @@ impl EffectSlot {
             id: None,
             effect: None,
             bypassed: false,
+            event_triggered: false,
             gr_hold: PeakHold::new(),
             render_gr_max_db: 0.0,
             render_gr_sum_db: 0.0,
@@ -1347,10 +1359,16 @@ impl MixerEngine {
 
         self.active_effect_count = 0;
         self.dynamic_effect_count = 0;
-        for (slot_idx, slot) in self.effects.iter().enumerate() {
+        for (slot_idx, slot) in self.effects.iter_mut().enumerate() {
             let Some(id) = slot.id else {
+                slot.event_triggered = false;
                 continue;
             };
+            let trig_lane = cadence_core::score::FILTER_TRIG_LANE_BIT | id;
+            slot.event_triggered = score.events.iter().any(|ev| {
+                ev.inst_idx == cadence_core::score::SIDECHAIN_ONLY_INST
+                    && ev.lane_id == Some(trig_lane)
+            });
             self.active_effects[self.active_effect_count] = slot_idx;
             self.active_effect_count += 1;
             let is_dynamic = score.find_device(id).is_some_and(|(_, device)| {
@@ -1595,7 +1613,7 @@ impl MixerEngine {
                 }
             }
             if let Some(effect) = slot.effect.as_mut() {
-                effect.set_parameters(id, kind, score, clock_pos, bpm);
+                effect.set_parameters(id, kind, score, clock_pos, bpm, slot.event_triggered);
             }
             slot.bypassed = device.bypassed;
             if slot.bypassed {
@@ -2010,6 +2028,23 @@ fn apply_pan_lr(input: [f32; 2], pan_lr: [f32; 2]) -> [f32; 2] {
 
 impl MixerEngine {
     pub(crate) fn trigger_lane(&mut self, lane: u64) {
+        self.trigger_lane_with_velocity(lane, 1.0);
+    }
+
+    pub(crate) fn trigger_lane_with_velocity(&mut self, lane: u64, velocity: f32) {
+        if lane & cadence_core::score::FILTER_TRIG_LANE_BIT != 0 {
+            let dev_id = lane & !cadence_core::score::FILTER_TRIG_LANE_BIT;
+            let active_effects = self.active_effects;
+            for &slot_idx in &active_effects[..self.active_effect_count] {
+                let slot = &mut self.effects[slot_idx];
+                if slot.id == Some(dev_id) {
+                    if let Some(ActiveEffect::Filter(fx)) = slot.effect.as_mut() {
+                        fx.trigger_hit(velocity);
+                    }
+                }
+            }
+            return;
+        }
         let active_ducks = self.active_ducks;
         for &duck_idx in &active_ducks[..self.active_duck_count] {
             let duck = &mut self.ducks[duck_idx];

@@ -110,6 +110,23 @@ impl LivePeakRecorder {
     }
 }
 
+#[inline]
+fn validate_stereo_buffers(left: &[f32], right: Option<&[f32]>, op: &'static str) -> Result<usize> {
+    let total = left.len();
+    ensure!(total > 0, "Cannot {op} an empty sample");
+    if let Some(r) = right {
+        ensure!(r.len() == total, "Stereo channel length mismatch");
+    }
+    Ok(total)
+}
+
+#[inline]
+fn clamp_frame_window(total: usize, start_frame: usize, end_frame: usize) -> (usize, usize) {
+    let start = start_frame.min(total.saturating_sub(1));
+    let end = end_frame.clamp(start + 1, total);
+    (start, end)
+}
+
 /// Extract the cropped frame range `[start_frame, end_frame)` into new mono/stereo buffers.
 pub fn trim_sample_buffers(
     left: &[f32],
@@ -117,13 +134,8 @@ pub fn trim_sample_buffers(
     start_frame: usize,
     end_frame: usize,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
-    let total = left.len();
-    ensure!(total > 0, "Cannot trim an empty sample");
-    if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
-    }
-    let start = start_frame.min(total.saturating_sub(1));
-    let end = end_frame.clamp(start + 1, total);
+    let total = validate_stereo_buffers(left, right, "trim")?;
+    let (start, end) = clamp_frame_window(total, start_frame, end_frame);
     ensure!(end > start, "Trim range is empty");
     let new_left = left[start..end].to_vec();
     let new_right = right.map(|r| r[start..end].to_vec());
@@ -137,11 +149,7 @@ pub fn normalize_sample_buffers(
     right: Option<&[f32]>,
     target_dbfs: f32,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>, f32)> {
-    let total = left.len();
-    ensure!(total > 0, "Cannot normalize an empty sample");
-    if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
-    }
+    validate_stereo_buffers(left, right, "normalize")?;
     ensure!(target_dbfs.is_finite(), "Normalize target must be finite");
     let target_db = target_dbfs.clamp(MIN_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS);
     let mut peak = 0.0_f32;
@@ -174,11 +182,7 @@ pub fn reverse_sample_buffers(
     left: &[f32],
     right: Option<&[f32]>,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
-    let total = left.len();
-    ensure!(total > 0, "Cannot reverse an empty sample");
-    if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
-    }
+    validate_stereo_buffers(left, right, "reverse")?;
     let mut new_left = left.to_vec();
     new_left.reverse();
     let new_right = right.map(|r| {
@@ -199,13 +203,8 @@ pub fn fade_sample_buffers(
     fade_frames: usize,
     fade_in: bool,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
-    let total = left.len();
-    ensure!(total > 0, "Cannot fade an empty sample");
-    if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
-    }
-    let start = start_frame.min(total.saturating_sub(1));
-    let end = end_frame.clamp(start + 1, total);
+    let total = validate_stereo_buffers(left, right, "fade")?;
+    let (start, end) = clamp_frame_window(total, start_frame, end_frame);
     let span = end - start;
     let fade = fade_frames.clamp(1, span);
     let mut new_left = left.to_vec();
@@ -256,8 +255,7 @@ pub fn compute_waveform_peaks_window(
     if total == 0 || max_bins == 0 {
         return Vec::new();
     }
-    let start = start_frame.min(total.saturating_sub(1));
-    let end = end_frame.clamp(start + 1, total);
+    let (start, end) = clamp_frame_window(total, start_frame, end_frame);
     let span = end - start;
     let bins = max_bins.min(span).max(1);
     let mut peaks = Vec::with_capacity(bins);
@@ -266,11 +264,8 @@ pub fn compute_waveform_peaks_window(
         let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
         let mut lo = 0.0_f32;
         let mut hi = 0.0_f32;
-        for (i, &l) in left.iter().enumerate().take(e).skip(s) {
-            let mono = match right {
-                Some(r) => stereo_mid_f32([l, r.get(i).copied().unwrap_or(l)]),
-                None => l,
-            };
+        for i in s..e {
+            let mono = mono_sample(left, right, i);
             lo = lo.min(mono);
             hi = hi.max(mono);
         }

@@ -5,7 +5,10 @@ use super::{lin, param_table, semi, NodeSpec};
 use crate::graph::ids::{NodeId, ParamId, ParamTarget};
 use crate::graph::params::ParamSpec;
 use crate::graph::project::ProjectGraph;
-use crate::music::{named_scale, pitch_midi, scale_label, scale_name, TimeSignature, NAMED_SCALES};
+use crate::music::{
+    named_scale, pitch_midi, scale_label, scale_name, TimeSignature, DEFAULT_BPM, MAX_BPM, MIN_BPM,
+    NAMED_SCALES,
+};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,6 +106,8 @@ impl ScaleSpec {
 pub enum SectionDelta {
     Activate {
         node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<(u16, u16)>,
     },
     Suppress {
         node: NodeId,
@@ -132,7 +137,15 @@ pub enum SectionDelta {
 impl SectionDelta {
     #[inline]
     pub const fn activate(node: NodeId) -> Self {
-        Self::Activate { node }
+        Self::Activate { node, window: None }
+    }
+
+    #[inline]
+    pub const fn activate_window(node: NodeId, start_step: u16, end_step: u16) -> Self {
+        Self::Activate {
+            node,
+            window: Some((start_step, end_step)),
+        }
     }
 
     #[inline]
@@ -231,6 +244,7 @@ pub struct ResolvedSection {
     pub is_coda: bool,
     pub is_fine: bool,
     pub active_nodes: BTreeSet<NodeId>,
+    pub active_windows: BTreeMap<NodeId, (u16, u16)>,
     pub harmony_source: Option<NodeId>,
     pub pins: BTreeMap<ParamTarget, f32>,
     pub mute_overrides: BTreeMap<NodeId, bool>,
@@ -307,8 +321,8 @@ param_table!(
             1,
             T,
             "BPM",
-            lin(20.0, 300.0, 0.5, "BPM"),
-            100.0 / 280.0,
+            lin(MIN_BPM as f32, MAX_BPM as f32, 0.5, "BPM"),
+            ((DEFAULT_BPM - MIN_BPM) / (MAX_BPM - MIN_BPM)) as f32,
             Continuous
         ),
         (2, S, "Swing", lin(0.0, 0.5, 0.01, ""), 0.0, Continuous),
@@ -335,7 +349,7 @@ impl NodeSpec for SectionSpec {
     fn read_native_param(&self, id: u16) -> Option<f32> {
         match id {
             0 => Some(f32::from(self.bars)),
-            1 => Some(self.bpm.unwrap_or(120.0) as f32),
+            1 => Some(self.bpm.unwrap_or(DEFAULT_BPM) as f32),
             2 => Some(self.swing.unwrap_or(0.0)),
             3 => Some(f32::from(self.capo.unwrap_or(0))),
             _ => None,
@@ -366,8 +380,8 @@ impl NodeSpec for SectionSpec {
         );
         if let Some(bpm) = self.bpm {
             ensure!(
-                bpm.is_finite() && (20.0..=300.0).contains(&bpm),
-                "Section BPM must be finite and within 20.0..=300.0"
+                bpm.is_finite() && (MIN_BPM..=MAX_BPM).contains(&bpm),
+                "Section BPM must be finite and within {MIN_BPM}..={MAX_BPM}"
             );
         }
         if let Some(ts) = self.time_signature {
@@ -390,6 +404,15 @@ impl NodeSpec for SectionSpec {
         }
         for delta in &self.deltas {
             match *delta {
+                SectionDelta::Activate {
+                    window: Some((start, end)),
+                    ..
+                } => {
+                    ensure!(
+                        start < end,
+                        "Section Activate window ({start}..{end}) requires start_step < end_step"
+                    );
+                }
                 SectionDelta::Pin { norm, .. } => {
                     ensure!(
                         norm.is_finite() && (0.0..=1.0).contains(&norm),
@@ -408,7 +431,7 @@ impl NodeSpec for SectionSpec {
                         "Section Transpose semitones must be within {SECTION_TRANSPOSE_MIN}..={SECTION_TRANSPOSE_MAX}, got {semitones}"
                     );
                 }
-                SectionDelta::Activate { .. }
+                SectionDelta::Activate { window: None, .. }
                 | SectionDelta::Suppress { .. }
                 | SectionDelta::Swap { .. }
                 | SectionDelta::MuteOverride { .. } => {}

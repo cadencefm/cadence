@@ -1066,7 +1066,8 @@ impl Engine {
             &self.shared.out.event_overflows,
             |event, locks, seed, mod_pos| {
                 if let Some(binding) = event.lane_id {
-                    self.mixer.trigger_lane(binding);
+                    self.mixer
+                        .trigger_lane_with_velocity(binding, event.velocity);
                 }
                 self.voice_pool
                     .trigger_score_event(&ctx, event, locks, seed, mod_pos, origin);
@@ -1083,7 +1084,8 @@ impl Engine {
         let ctx = trigger_ctx!(self);
         self.scheduler.fire_due(|event, locks, seed, mod_pos| {
             if let Some(binding) = event.lane_id {
-                self.mixer.trigger_lane(binding);
+                self.mixer
+                    .trigger_lane_with_velocity(binding, event.velocity);
             }
             self.voice_pool
                 .trigger_score_event(&ctx, event, locks, seed, mod_pos, origin);

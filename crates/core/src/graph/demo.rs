@@ -4,9 +4,8 @@
 use crate::graph::{
     ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
     EuclidSpec, EventRoute, GroupScope, InPort, MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort,
-    ParamId, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge, SectionDelta, SectionSpec,
-    SegmentShape, SplitSpec, TransformOp, TupletGroup, WireCurve, WirePayload, TICKS_PER_BEAT,
-    TICKS_PER_STEP,
+    ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge, SectionDelta, SectionSpec, SegmentShape,
+    SplitSpec, TransformOp, TupletGroup, WireCurve, WirePayload, TICKS_PER_BEAT, TICKS_PER_STEP,
 };
 use crate::mixer::{CompressorPatch, ReverbPatch};
 use crate::music::{EndRule, TimeSignature};
@@ -586,7 +585,7 @@ pub fn canonical_open_graph_project() -> Project {
     .expect("env -> flt cv");
     g.connect_wire(
         (synth_lfo, OutPort::Out),
-        (synth_flt, InPort::Param(ParamId(1))),
+        (synth_flt, InPort::Param(FilterModule::PARAM_CUTOFF)),
         WirePayload::Signal {
             mode: CombineMode::Add,
             amount: 0.14,
@@ -754,7 +753,10 @@ pub fn canonical_open_graph_project() -> Project {
         ],
     )
     .with_velocity(0.78);
-    chord_ev_1.locks = vec![(ParamTarget::node(synth_flt, ParamId(1)), 0.72)];
+    chord_ev_1.locks = vec![(
+        ParamTarget::node(synth_flt, FilterModule::PARAM_CUTOFF),
+        0.72,
+    )];
 
     let mut chord_ev_2 = NoteSpan::new(
         HALF_NOTE_TICKS,
@@ -768,7 +770,10 @@ pub fn canonical_open_graph_project() -> Project {
     )
     .with_velocity(0.74)
     .with_tie(true);
-    chord_ev_2.locks = vec![(ParamTarget::node(synth_flt, ParamId(1)), 0.56)];
+    chord_ev_2.locks = vec![(
+        ParamTarget::node(synth_flt, FilterModule::PARAM_CUTOFF),
+        0.56,
+    )];
 
     let chord_ev_2_tie = NoteSpan::new(
         HALF_NOTE_TICKS + QUARTER_NOTE_TICKS,
@@ -788,6 +793,7 @@ pub fn canonical_open_graph_project() -> Project {
             NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![chord_ev_1, chord_ev_2, chord_ev_2_tie],
+                ..NotesSpec::default()
             }),
         )
         .expect("chord harmony");
@@ -825,6 +831,7 @@ pub fn canonical_open_graph_project() -> Project {
                     )
                     .with_velocity(0.72),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("seed motif");
@@ -864,6 +871,7 @@ pub fn canonical_open_graph_project() -> Project {
                     .with_velocity(0.88),
                     hook_ornament,
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("chorus hook");
@@ -934,6 +942,7 @@ pub fn canonical_open_graph_project() -> Project {
                     .with_velocity(0.86),
                     sub_slide,
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("sub rolling");
@@ -963,6 +972,7 @@ pub fn canonical_open_graph_project() -> Project {
                         .with_gate_steps(1.5)
                         .with_velocity(0.70),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("kit groove");
@@ -985,6 +995,7 @@ pub fn canonical_open_graph_project() -> Project {
                 velocity: 0.68,
                 accent: 0.24,
                 gate: 0.5,
+                ..EuclidSpec::default()
             }),
         )
         .expect("euclid hats");
@@ -1076,6 +1087,7 @@ pub fn canonical_open_graph_project() -> Project {
                         shape: SegmentShape::Smooth,
                     },
                 ],
+                ..CurveSpec::default()
             }),
         )
         .expect("rise curve");
@@ -1093,7 +1105,7 @@ pub fn canonical_open_graph_project() -> Project {
     .expect("rise curve -> macro");
     g.connect_wire(
         (tone_macro, OutPort::Out),
-        (synth_flt, InPort::Param(ParamId(1))),
+        (synth_flt, InPort::Param(FilterModule::PARAM_CUTOFF)),
         WirePayload::Signal {
             mode: CombineMode::Add,
             amount: 0.26,
@@ -1104,7 +1116,7 @@ pub fn canonical_open_graph_project() -> Project {
     .expect("macro -> flt cutoff");
     g.connect_wire(
         (tone_macro, OutPort::Out),
-        (hall_reverb, InPort::Param(ParamId(0))),
+        (hall_reverb, InPort::Param(ReverbPatch::PARAM_MIX)),
         WirePayload::Signal {
             mode: CombineMode::Add,
             amount: 0.15,

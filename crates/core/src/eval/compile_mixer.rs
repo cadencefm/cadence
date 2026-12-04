@@ -15,7 +15,7 @@ use crate::graph::{
 use crate::mixer::{
     Channel, ChannelKind, ChannelRef, ChannelSend, ChannelStrip, DrivePatch, EffectDevice,
     EffectKind, EffectKindTag, FilterPatch, LiveFlags, MasterChannel, Mixer, MAX_AUDIO_CHANNELS,
-    MAX_EFFECT_DEVICES, MAX_GROUPS as MAX_MIXER_GROUPS, MAX_INSERTS, MAX_RETURNS, MAX_SENDS,
+    MAX_EFFECT_DEVICES, MAX_GROUP_BUSES as MAX_MIXER_GROUPS, MAX_INSERTS, MAX_RETURNS, MAX_SENDS,
 };
 use crate::rack::{DriveModule, FilterModule};
 use crate::score::ScoreInstrument;
@@ -336,6 +336,9 @@ fn body_to_effect_kind(body: &NodeBody) -> Option<EffectKind> {
             resonance,
             drive,
             mix,
+            env_pattern,
+            env_amount,
+            env_decay_ms,
             ..
         }) => Some(EffectKind::Filter(FilterPatch {
             mode: *mode,
@@ -343,7 +346,11 @@ fn body_to_effect_kind(body: &NodeBody) -> Option<EffectKind> {
             resonance: *resonance,
             drive: *drive,
             mix: *mix,
-            ..FilterPatch::default()
+            env_pattern: (*env_pattern)
+                .min((crate::filter_patterns::FILTER_ENV_PATTERN_COUNT - 1) as u8),
+            env_node_id: None,
+            env_amount: env_amount.clamp(-4.0, 4.0),
+            env_decay_ms: env_decay_ms.clamp(15.0, 1_500.0),
         })),
         NodeBody::Drive(DriveModule {
             mode,

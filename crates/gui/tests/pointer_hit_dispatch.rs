@@ -2164,6 +2164,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
             NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::new(0, 480, PitchSpec::Midi(84)).with_velocity(0.8)],
+                ..NotesSpec::default()
             }),
         )
         .expect("insert High Ghost notes");
@@ -2177,6 +2178,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
                     NoteSpan::new(0, 120, PitchSpec::Midi(60)).with_velocity(0.9),
                     NoteSpan::new(960, 240, PitchSpec::Midi(36)).with_velocity(0.8),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("insert Wide Voicing notes");

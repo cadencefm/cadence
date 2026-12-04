@@ -83,6 +83,9 @@ fn default_filter_cutoff() -> f32 {
 fn default_filter_res() -> f32 {
     0.12
 }
+fn default_filter_env_decay_ms() -> f32 {
+    240.0
+}
 fn default_drive_amount() -> f32 {
     0.35
 }
@@ -156,16 +159,6 @@ impl ModuleKindTag {
 
     pub fn default_name(self) -> &'static str {
         self.label()
-    }
-
-    /// Semantic Patchbay column (`0=SOURCES`, `1=MODULATORS`, `2=PROCESSORS`, `3=VCA/OUT`).
-    pub const fn column(self) -> u8 {
-        match self {
-            Self::Vco | Self::Sampler | Self::Noise => 0,
-            Self::Env | Self::Lfo => 1,
-            Self::Filter | Self::Drive | Self::LoFi | Self::Resonator => 2,
-            Self::Vca | Self::Out => 3,
-        }
     }
 
     /// Whether this module kind produces a patchable `OutPort::Out` signal.
@@ -293,7 +286,7 @@ impl ModuleKindTag {
                 ModuleParam::VcoPitchTrack,
                 ModuleParam::Tune,
                 ModuleParam::Fine,
-                ModuleParam::FixedHz,
+                ModuleParam::ResonatorFixedHz,
                 ModuleParam::Structure,
                 ModuleParam::ResonatorDecay,
                 ModuleParam::Brightness,
@@ -502,24 +495,42 @@ impl SamplerParams {
             0.0
         };
         if param.is_frame_based() {
-            let max_f = total_frames.max(self.sample_end).max(self.loop_end).max(1);
+            let raw_frame = param.denormalize(n, total_frames).max(0.0) as usize;
+            let frame = if total_frames > 0 {
+                raw_frame.min(total_frames)
+            } else {
+                raw_frame
+            };
             match param {
                 ModuleParam::SampleStart => {
                     let limit = self.effective_frame(ModuleParam::SampleEnd, total_frames);
-                    self.sample_start =
-                        (param.denormalize(n, max_f) as usize).min(limit.saturating_sub(1));
+                    self.sample_start = if limit > 0 {
+                        frame.min(limit.saturating_sub(1))
+                    } else {
+                        frame
+                    };
                 }
                 ModuleParam::SampleEnd => {
-                    self.sample_end =
-                        (param.denormalize(n, max_f) as usize).max(self.sample_start + 1);
+                    self.sample_end = if frame == 0 {
+                        0
+                    } else {
+                        frame.max(self.sample_start + 1)
+                    };
                 }
                 ModuleParam::LoopStart => {
                     let limit = self.effective_frame(ModuleParam::LoopEnd, total_frames);
-                    self.loop_start =
-                        (param.denormalize(n, max_f) as usize).min(limit.saturating_sub(1));
+                    self.loop_start = if limit > 0 {
+                        frame.min(limit.saturating_sub(1))
+                    } else {
+                        frame
+                    };
                 }
                 ModuleParam::LoopEnd => {
-                    self.loop_end = (param.denormalize(n, max_f) as usize).max(self.loop_start + 1);
+                    self.loop_end = if frame == 0 {
+                        0
+                    } else {
+                        frame.max(self.loop_start + 1)
+                    };
                 }
                 _ => {}
             }
@@ -870,7 +881,8 @@ impl LfoModule {
     #[inline]
     pub fn effective_hz(&self, bpm: f64) -> f64 {
         if self.sync {
-            (bpm.clamp(20.0, 300.0) / 15.0) / f64::from(self.division_steps.max(0.25))
+            1.0 / (crate::dsp::step_seconds_at_bpm(bpm.min(crate::music::MAX_BPM))
+                * f64::from(self.division_steps.max(0.25)))
         } else {
             f64::from(self.rate_hz)
         }
@@ -878,7 +890,8 @@ impl LfoModule {
 }
 
 /// Multi-mode ZDF filter (`LowPass`, `BandPass`, `HighPass`, `AcidLowPass`, `LowPass6`)
-/// with pre-drive, key tracking, velocity/Acid accent modulation, and parallel dry/wet mix.
+/// with pre-drive, key tracking, velocity/Acid accent modulation, rhythmic groove envelope,
+/// and parallel dry/wet mix.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FilterModule {
@@ -896,6 +909,12 @@ pub struct FilterModule {
     pub vel_amount: f32,
     #[serde(default = "default_one")]
     pub mix: f32,
+    #[serde(default)]
+    pub env_pattern: u8,
+    #[serde(default)]
+    pub env_amount: f32,
+    #[serde(default = "default_filter_env_decay_ms")]
+    pub env_decay_ms: f32,
 }
 
 impl Default for FilterModule {
@@ -908,7 +927,55 @@ impl Default for FilterModule {
             key_tracking: 0.0,
             vel_amount: 0.0,
             mix: 1.0,
+            env_pattern: 0,
+            env_amount: 0.0,
+            env_decay_ms: 240.0,
         }
+    }
+}
+
+impl FilterModule {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.cutoff_hz.is_finite() && (20.0..=20_000.0).contains(&self.cutoff_hz),
+            "Filter Cutoff must be finite and within 20..=20000"
+        );
+        ensure!(
+            self.resonance.is_finite() && (0.0..=0.95).contains(&self.resonance),
+            "Filter Resonance must be finite and within 0..=0.95"
+        );
+        ensure!(
+            self.drive.is_finite() && (0.0..=1.0).contains(&self.drive),
+            "Filter Drive must be finite and within 0..=1"
+        );
+        ensure!(
+            self.key_tracking.is_finite() && (0.0..=1.0).contains(&self.key_tracking),
+            "Filter Key Track must be finite and within 0..=1"
+        );
+        ensure!(
+            self.vel_amount.is_finite() && (0.0..=4.0).contains(&self.vel_amount),
+            "Filter Vel Mod must be finite and within 0..=4"
+        );
+        ensure!(
+            self.mix.is_finite() && (0.0..=1.0).contains(&self.mix),
+            "Filter Mix must be finite and within 0..=1"
+        );
+        ensure!(
+            self.env_pattern <= 127,
+            "Filter Groove must be 0..=127, got {}",
+            self.env_pattern
+        );
+        ensure!(
+            self.env_amount.is_finite() && (-4.0..=4.0).contains(&self.env_amount),
+            "Filter Env Depth must be finite and within -4..=4, got {}",
+            self.env_amount
+        );
+        ensure!(
+            self.env_decay_ms.is_finite() && (15.0..=1_500.0).contains(&self.env_decay_ms),
+            "Filter Env Decay must be finite and within 15..=1500 ms, got {}",
+            self.env_decay_ms
+        );
+        Ok(())
     }
 }
 
@@ -1117,10 +1184,6 @@ impl ModuleKind {
         self.tag().label()
     }
 
-    pub const fn column(&self) -> u8 {
-        self.tag().column()
-    }
-
     pub const fn has_output(&self) -> bool {
         self.tag().has_output()
     }
@@ -1142,6 +1205,9 @@ impl ModuleKind {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Self::Filter(flt) = self {
+            return flt.validate();
+        }
         if let Self::Sampler(smp) = self {
             if let Some(p) = &smp.path {
                 ensure!(
@@ -1251,7 +1317,7 @@ impl ModuleKind {
             }
             (Self::Resonator(m), ModuleParam::Tune) => Some(m.tune_semitones),
             (Self::Resonator(m), ModuleParam::Fine) => Some(m.fine_cents),
-            (Self::Resonator(m), ModuleParam::FixedHz) => Some(m.fixed_hz),
+            (Self::Resonator(m), ModuleParam::ResonatorFixedHz) => Some(m.fixed_hz),
             (Self::Resonator(m), ModuleParam::Structure) => Some(m.structure),
             (Self::Resonator(m), ModuleParam::ResonatorDecay) => Some(m.decay_ms),
             (Self::Resonator(m), ModuleParam::Brightness) => Some(m.brightness),
@@ -1359,7 +1425,7 @@ impl ModuleKind {
             }
             (Self::Resonator(m), ModuleParam::Tune) => m.tune_semitones = value,
             (Self::Resonator(m), ModuleParam::Fine) => m.fine_cents = value,
-            (Self::Resonator(m), ModuleParam::FixedHz) => m.fixed_hz = value,
+            (Self::Resonator(m), ModuleParam::ResonatorFixedHz) => m.fixed_hz = value,
             (Self::Resonator(m), ModuleParam::Structure) => m.structure = value,
             (Self::Resonator(m), ModuleParam::ResonatorDecay) => m.decay_ms = value,
             (Self::Resonator(m), ModuleParam::Brightness) => m.brightness = value,
@@ -1374,14 +1440,7 @@ impl ModuleKind {
         Ok(())
     }
 
-    pub fn read_normalized(&self, param: ModuleParam, total_frames: usize) -> Option<f32> {
-        if let Self::Sampler(smp) = self {
-            if param.is_frame_based() {
-                let max_f = total_frames.max(smp.sample_end).max(smp.loop_end).max(1) as f32;
-                let raw = smp.params().effective_frame(param, total_frames);
-                return Some((raw as f32 / max_f).clamp(0.0, 1.0));
-            }
-        }
+    pub fn read_normalized(&self, param: ModuleParam, _total_frames: usize) -> Option<f32> {
         Some(param.normalize(self.read_native(param)?))
     }
 
@@ -1593,7 +1652,8 @@ mod tests {
 
         // `write_native` & `write_normalized` round-trip via `apply_params` preserving `path`.
         p.write_native(ModuleParam::CoarseTune, 7.0).unwrap();
-        assert!(p.write_normalized(ModuleParam::SampleStart, 0.25, 4000));
+        let start_norm = ModuleParam::SampleStart.normalize(1000.0);
+        assert!(p.write_normalized(ModuleParam::SampleStart, start_norm, 4000));
         assert!(!p.write_normalized(ModuleParam::Cutoff, 0.5, 4000));
         module.apply_params(p);
         assert_eq!(module.path.as_deref(), Some("drums/kick.wav"));

@@ -2,7 +2,7 @@
 
 use super::{
     Channel, ChannelKind, ChannelRef, ChannelSend, EffectDevice, Mixer, MixerParamTarget,
-    MAX_AUDIO_CHANNELS, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_GROUPS, MAX_INSERTS,
+    MAX_AUDIO_CHANNELS, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_GROUP_BUSES, MAX_INSERTS,
     MAX_MIXER_AUTOMATIONS, MAX_RETURNS, MAX_SENDS,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -54,8 +54,8 @@ impl Mixer {
                 .iter()
                 .filter(|c| c.kind == ChannelKind::Group)
                 .count()
-                <= MAX_GROUPS,
-            "At most {MAX_GROUPS} Groups are supported"
+                <= MAX_GROUP_BUSES,
+            "At most {MAX_GROUP_BUSES} Groups are supported"
         );
         ensure!(
             self.channels

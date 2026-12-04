@@ -7,7 +7,7 @@ use crate::dsp::math::{
     sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f64, NYQUIST_SAFE_RATIO,
 };
 use crate::dsp::saturate::Halfband2x;
-use crate::rack::Waveform;
+use crate::rack::{LfoShape, Waveform};
 use std::f64::consts::{SQRT_2, TAU};
 
 /// Maximum unison voices supported per oscillator in `VcoModule`.
@@ -99,23 +99,38 @@ pub fn ideal_waveform(waveform: Waveform, phase: f32, pulse_width: f32) -> f32 {
     ideal_waveform_f64(waveform, f64::from(phase), f64::from(pulse_width)) as f32
 }
 
+/// Evaluate a bipolar (`[-1.0, 1.0]`) LFO waveform at wrapped `phase` (`0.0..1.0`),
+/// using `sample_hold` when `shape == LfoShape::SampleHold`.
+///
+/// Single source of truth shared by `cadence-engine` modular voice LFOs and
+/// `cadence-core::eval::control` control-rate LFO evaluation.
+#[inline]
+pub fn eval_lfo_shape_f64(shape: LfoShape, phase: f64, sample_hold: f64) -> f64 {
+    match shape {
+        LfoShape::Sine => ideal_waveform_f64(Waveform::Sine, phase, 0.5),
+        LfoShape::Triangle => ideal_waveform_f64(Waveform::Triangle, phase, 0.5),
+        LfoShape::Saw => ideal_waveform_f64(Waveform::Saw, phase, 0.5),
+        LfoShape::Square => ideal_waveform_f64(Waveform::Pulse, phase, 0.5),
+        LfoShape::SampleHold => sanitize_sample_f64(sample_hold).clamp(-1.0, 1.0),
+    }
+}
+
 /// Bandlimited oscillator sample with PolyBLEP/PolyBLAMP alias suppression and
 /// exact DC compensation on variable-width Pulse waves. Supports signed `dt`.
 #[inline]
 pub fn oscillator_sample(waveform: Waveform, phase: f64, dt: f64, pulse_width: f64) -> f64 {
     let phase = phase_wrap(phase);
+    let base = ideal_waveform_f64(waveform, phase, pulse_width);
     match waveform {
-        Waveform::Sine => (TAU * phase).sin(),
-        Waveform::Saw => 2.0 * phase - 1.0 - poly_blep(phase, dt),
+        Waveform::Sine => base,
+        Waveform::Saw => base - poly_blep(phase, dt),
         Waveform::Pulse => {
             let pw = sanitize_sample_f64(pulse_width).clamp(0.02, 0.98);
-            (if phase < pw { 1.0 } else { -1.0 }) - (2.0 * pw - 1.0) + poly_blep(phase, dt)
-                - poly_blep(phase_wrap(phase - pw), dt)
+            base + poly_blep(phase, dt) - poly_blep(phase_wrap(phase - pw), dt)
         }
         Waveform::Triangle => {
             let t = phase_wrap(phase + 0.25);
-            1.0 - 4.0 * (t - 0.5).abs() + 4.0 * poly_blamp(t, dt)
-                - 4.0 * poly_blamp(phase_wrap(t + 0.5), dt)
+            base + 4.0 * poly_blamp(t, dt) - 4.0 * poly_blamp(phase_wrap(t + 0.5), dt)
         }
     }
 }

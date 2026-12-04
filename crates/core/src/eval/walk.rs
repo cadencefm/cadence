@@ -99,6 +99,8 @@ pub struct SectionSpan {
     pub is_fine: bool,
     /// Active root generator/modulator nodes (`Empty` when the section node itself is muted).
     pub active_nodes: BTreeSet<NodeId>,
+    /// Optional section-local `[start_step, end_step)` sub-windows restricting activated nodes.
+    pub active_windows: BTreeMap<NodeId, (u16, u16)>,
     /// Optional harmonic progression `Control` node feeding `Section.HarmonyIn`.
     pub harmony_source: Option<NodeId>,
     /// Resolved section-scoped parameter `Pin`s (`base_section` `Δ` inheritance applied).
@@ -357,6 +359,7 @@ pub fn walk_score_with_live(
             is_coda,
             is_fine,
             active_nodes,
+            active_windows: resolved.active_windows,
             harmony_source: resolved.harmony_source,
             pins: resolved.pins,
             mute_overrides: resolved.mute_overrides,

@@ -465,6 +465,7 @@ fn script_key_script_and_portable_cadpkg_bundle_roundtrip() {
         NodeBody::Notes(NotesSpec {
             length_bars: 1,
             events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))],
+            ..NotesSpec::default()
         }),
     );
     common::wire_activate(&mut bundle_src, sec, pat);

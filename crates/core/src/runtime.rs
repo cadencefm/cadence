@@ -3,6 +3,10 @@
 //! Pure data structures shared across `core`, `engine`, `app`, `gui`,
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
+pub use crate::dsp::math::{
+    DEFAULT_SAMPLE_RATE_HZ, DSP_REF_SAMPLE_RATE_HZ, MAX_AUDIO_SAMPLE_RATE_HZ,
+    MIN_AUDIO_SAMPLE_RATE_HZ,
+};
 use crate::mixer::{ChannelRef, EffectParam, MAX_EFFECT_DEVICES};
 use crate::rack::{ModuleParam, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
@@ -40,8 +44,8 @@ pub fn lookup_sample_in_bank(
 }
 
 /// Supported audio device sample-rate range (`Hz`).
-pub const MIN_AUDIO_SAMPLE_RATE: u32 = 8_000;
-pub const MAX_AUDIO_SAMPLE_RATE: u32 = 384_000;
+pub const MIN_AUDIO_SAMPLE_RATE: u32 = MIN_AUDIO_SAMPLE_RATE_HZ;
+pub const MAX_AUDIO_SAMPLE_RATE: u32 = MAX_AUDIO_SAMPLE_RATE_HZ;
 /// Supported explicit audio callback buffer size range (`frames`).
 pub const MIN_AUDIO_BUFFER_FRAMES: u32 = 32;
 pub const MAX_AUDIO_BUFFER_FRAMES: u32 = 8_192;
@@ -569,7 +573,7 @@ pub struct EffectMeter {
 /// modulation cables report normalized `0.0..=1.0` activity magnitudes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackActivityTelemetry {
-    /// Watched instrument ID (`0` when inactive / no Patchbay target is watched).
+    /// Watched instrument ID (`0` when inactive / no voice-group target is watched).
     pub instrument_id: u64,
     /// Watched zone ID inside `instrument_id`.
     pub zone_id: u16,
@@ -593,6 +597,32 @@ impl Default for RackActivityTelemetry {
             cable_ids: [0; MAX_CABLES_PER_ZONE],
             cable_peaks: [0.0; MAX_CABLES_PER_ZONE],
         }
+    }
+}
+
+#[inline]
+fn upsert_peak_slot<const N: usize>(
+    ids: &mut [u16; N],
+    peaks: &mut [f32; N],
+    count: &mut u8,
+    id: u16,
+    peak: f32,
+    keep_max: bool,
+) {
+    let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
+    let n = usize::from(*count).min(N);
+    for i in 0..n {
+        if ids[i] == id {
+            if !keep_max || sanitized > peaks[i] {
+                peaks[i] = sanitized;
+            }
+            return;
+        }
+    }
+    if n < N {
+        ids[n] = id;
+        peaks[n] = sanitized;
+        *count = (n + 1) as u8;
     }
 }
 
@@ -646,77 +676,53 @@ impl RackActivityTelemetry {
     /// Record or raise `module_id`'s peak magnitude in place (zero allocations).
     #[inline]
     pub fn merge_module_peak(&mut self, module_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                if sanitized > self.module_peaks[i] {
-                    self.module_peaks[i] = sanitized;
-                }
-                return;
-            }
-        }
-        if count < MAX_MODULES_PER_ZONE {
-            self.module_ids[count] = module_id;
-            self.module_peaks[count] = sanitized;
-            self.module_count = (count + 1) as u8;
-        }
+        upsert_peak_slot(
+            &mut self.module_ids,
+            &mut self.module_peaks,
+            &mut self.module_count,
+            module_id,
+            peak,
+            true,
+        );
     }
 
     /// Record or raise `cable_id`'s peak magnitude in place (zero allocations).
     #[inline]
     pub fn merge_cable_peak(&mut self, cable_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                if sanitized > self.cable_peaks[i] {
-                    self.cable_peaks[i] = sanitized;
-                }
-                return;
-            }
-        }
-        if count < MAX_CABLES_PER_ZONE {
-            self.cable_ids[count] = cable_id;
-            self.cable_peaks[count] = sanitized;
-            self.cable_count = (count + 1) as u8;
-        }
+        upsert_peak_slot(
+            &mut self.cable_ids,
+            &mut self.cable_peaks,
+            &mut self.cable_count,
+            cable_id,
+            peak,
+            true,
+        );
     }
 
     /// Set `module_id`'s peak magnitude directly (overwriting any existing value).
     #[inline]
     pub fn set_module_peak(&mut self, module_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                self.module_peaks[i] = sanitized;
-                return;
-            }
-        }
-        if count < MAX_MODULES_PER_ZONE {
-            self.module_ids[count] = module_id;
-            self.module_peaks[count] = sanitized;
-            self.module_count = (count + 1) as u8;
-        }
+        upsert_peak_slot(
+            &mut self.module_ids,
+            &mut self.module_peaks,
+            &mut self.module_count,
+            module_id,
+            peak,
+            false,
+        );
     }
 
     /// Set `cable_id`'s peak magnitude directly (overwriting any existing value).
     #[inline]
     pub fn set_cable_peak(&mut self, cable_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                self.cable_peaks[i] = sanitized;
-                return;
-            }
-        }
-        if count < MAX_CABLES_PER_ZONE {
-            self.cable_ids[count] = cable_id;
-            self.cable_peaks[count] = sanitized;
-            self.cable_count = (count + 1) as u8;
-        }
+        upsert_peak_slot(
+            &mut self.cable_ids,
+            &mut self.cable_peaks,
+            &mut self.cable_count,
+            cable_id,
+            peak,
+            false,
+        );
     }
 
     /// Apply uniform exponential decay across all tracked module and cable peaks,
@@ -786,7 +792,7 @@ pub struct AudioSnapshot {
     /// Fixed-size zero-alloc live effect metering (e.g. dynamics gain reduction dB).
     pub effect_meters: [EffectMeter; MAX_EFFECT_DEVICES],
     pub effect_meter_count: usize,
-    /// Fixed-size zero-alloc live Eurorack Patchbay per-module and per-cable telemetry.
+    /// Fixed-size zero-alloc live modular voice per-module and per-cable telemetry.
     pub rack_activity: RackActivityTelemetry,
     pub pending: bool,
     /// The step the transport triggers next; live boundaries are computed from it.

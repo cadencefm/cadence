@@ -164,10 +164,10 @@ fn format_value_with_unit(v: f32, prec: usize, unit: &str) -> String {
         format!("{v:.prec$}")
     } else if unit == ":1" || unit == "%" {
         format!("{v:.prec$}{unit}")
-    } else if prec == 0 && unit == "bars" && (v.round() - 1.0).abs() < 1e-4 {
-        "1 bar".into()
-    } else if prec == 0 && unit == "steps" && (v.round() - 1.0).abs() < 1e-4 {
-        "1 step".into()
+    } else if prec == 0 && unit == "bars" && (v.round().abs() - 1.0).abs() < 1e-4 {
+        format!("{v:.0} bar")
+    } else if prec == 0 && unit == "steps" && (v.round().abs() - 1.0).abs() < 1e-4 {
+        format!("{v:.0} step")
     } else {
         format!("{v:.prec$} {unit}")
     }
@@ -188,6 +188,7 @@ pub fn normalize_choice_token(input: &str) -> String {
 /// and wrapping cycle navigation.
 pub trait ChoiceEnum: Copy + Eq + Sized + 'static {
     const ALL: &'static [Self];
+    const LABELS: &'static [&'static str];
 
     fn slug(self) -> &'static str;
     fn label(self) -> &'static str;
@@ -214,7 +215,7 @@ pub trait ChoiceEnum: Copy + Eq + Sized + 'static {
 
 /// Define a closed `#[repr(u8)]` choice enum with `serde(rename_all = "snake_case")`,
 /// a [`crate::ChoiceEnum`] implementation, and idiomatic inherent methods
-/// (`ALL`, `slug`, `label`, `to_index`, `from_index`, `parse`, `cycle`).
+/// (`ALL`, `LABELS`, `slug`, `label`, `to_index`, `from_index`, `parse`, `cycle`).
 #[macro_export]
 macro_rules! define_choice_enum {
     (@enum
@@ -329,11 +330,13 @@ macro_rules! define_choice_enum {
 
         impl $name {
             pub const ALL: [Self; [ $( Self::$variant ),+ ].len()] = [ $( Self::$variant ),+ ];
+            pub const LABELS: [&'static str; [ $( Self::$variant ),+ ].len()] = [ $( $label ),+ ];
             $crate::define_choice_enum!(@inherent);
         }
 
         impl $crate::ChoiceEnum for $name {
             const ALL: &'static [Self] = &Self::ALL;
+            const LABELS: &'static [&'static str] = &Self::LABELS;
             $crate::define_choice_enum! {
                 @trait_body {
                     $(
@@ -366,11 +369,13 @@ macro_rules! define_choice_enum {
 
         impl $name {
             pub const ALL: &'static [Self] = &[ $( Self::$variant ),+ ];
+            pub const LABELS: &'static [&'static str] = &[ $( $label ),+ ];
             $crate::define_choice_enum!(@inherent);
         }
 
         impl $crate::ChoiceEnum for $name {
             const ALL: &'static [Self] = Self::ALL;
+            const LABELS: &'static [&'static str] = Self::LABELS;
             $crate::define_choice_enum! {
                 @trait_body {
                     $(
@@ -691,6 +696,7 @@ impl ValueScale {
                     let stripped = stripped
                         .strip_suffix("steps")
                         .or_else(|| stripped.strip_suffix("step"))
+                        .or_else(|| stripped.strip_suffix("bars"))
                         .or_else(|| stripped.strip_suffix("bar"))
                         .unwrap_or(stripped)
                         .trim();
@@ -828,7 +834,13 @@ impl ValueScale {
             Self::Choice(labels) => {
                 ensure!(!labels.is_empty(), "Empty choice table");
                 let key = normalize_token(trimmed);
-                if let Some(idx) = labels.iter().position(|lbl| normalize_token(lbl) == key) {
+                if let Some(idx) = labels.iter().position(|lbl| {
+                    normalize_token(lbl) == key
+                        || lbl
+                            .split_once('(')
+                            .is_some_and(|(head, _)| normalize_token(head) == key)
+                        || lbl.split('/').any(|part| normalize_token(part) == key)
+                }) {
                     return Ok(self.normalize(idx as f32));
                 }
                 if let Ok(idx) = trimmed.parse::<usize>() {

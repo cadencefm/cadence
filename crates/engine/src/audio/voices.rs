@@ -40,19 +40,6 @@ pub(super) struct Voice {
     pub(super) track_id: u64,
     pub(super) zone_id: u16,
     pub(super) modular: Box<ModularVoice>,
-    /// Bitmask of P-locked [`cadence_core::rack::RackParam`]s (`1 << param.id()`).
-    pub(super) rack_locks: u8,
-    /// Bitmask of P-locked [`cadence_core::rack::ZoneParam`]s (`1 << (param as u8)`).
-    pub(super) zone_locks: u8,
-    /// Trigger-time Rack bus snapshots preserved for locked parameters.
-    pub(super) rack_gain_db: f32,
-    pub(super) rack_pan: f32,
-    pub(super) rack_tune: f32,
-    pub(super) rack_cutoff_hz: f32,
-    pub(super) rack_resonance: f32,
-    /// Trigger-time Zone bus snapshots preserved for locked parameters.
-    pub(super) zone_gain_db: f32,
-    pub(super) zone_pan: f32,
     /// Smoothed unclamped bus gain (`db_to_lin(rack_gain_db + zone_gain_db)`).
     pub(super) gain_scale: Smoother,
     /// Smoothed Rack bus stereo balance pan (`pan_stereo_balance_f64`).
@@ -90,15 +77,6 @@ impl Voice {
             track_id: 0,
             zone_id: 0,
             modular: ModularVoice::new_boxed_inactive(sr),
-            rack_locks: 0,
-            zone_locks: 0,
-            rack_gain_db: 0.0,
-            rack_pan: 0.0,
-            rack_tune: 0.0,
-            rack_cutoff_hz: 20_000.0,
-            rack_resonance: 0.0,
-            zone_gain_db: 0.0,
-            zone_pan: 0.0,
             gain_scale: Smoother::new(1.0, 4.0, sr),
             rack_pan_sm: Smoother::new(0.0, 4.0, sr),
             cached_rack_pan_bits: 0.0_f64.to_bits(),
@@ -134,8 +112,6 @@ impl Voice {
         self.live_key = None;
         self.choke_group = 0;
         self.choke_scope_id = 0;
-        self.rack_locks = 0;
-        self.zone_locks = 0;
         self.age = 0;
         self.last_output = [0.0; 2];
         self.rack_svf.reset();

@@ -384,6 +384,7 @@ fn remove_node_protects_master_and_atomically_prunes_all_references() {
                     locks: vec![(cutoff_target, 0.8)],
                     ..NoteSpan::at_step(0, PitchSpec::degree(1))
                 }],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();

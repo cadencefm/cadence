@@ -880,7 +880,7 @@ fn sibling_variant_exhaustive_coverage() {
     let start_sec = app.project().start_section;
     let master_id = app.project().graph.master_bus_id().expect("Master bus");
 
-    // 1. All 16 `TransformOp` variants (exhaustive compile-time check).
+    // 1. All 18 `TransformOp` variants (exhaustive compile-time check).
     let all_transforms: Vec<TransformOp> = vec![
         TransformOp::Transpose {
             amount: 5,
@@ -915,12 +915,16 @@ fn sibling_variant_exhaustive_coverage() {
             cycle_hit: 3,
             op: Box::new(TransformOp::Reverse),
         },
+        TransformOp::SamplePitch { offset_degrees: 0 },
+        TransformOp::Lock {
+            target: ParamTarget::node(master_id, ParamId(0)),
+        },
         TransformOp::Mask,
         TransformOp::Shape,
         TransformOp::Concat,
         TransformOp::Stack,
     ];
-    assert_eq!(all_transforms.len(), 16);
+    assert_eq!(all_transforms.len(), 18);
     for op in &all_transforms {
         // Exhaustive match forces compile-time update whenever a TransformOp variant is added.
         match op {
@@ -936,6 +940,8 @@ fn sibling_variant_exhaustive_coverage() {
             | TransformOp::Ratchet { .. }
             | TransformOp::Degrade { .. }
             | TransformOp::Every { .. }
+            | TransformOp::SamplePitch { .. }
+            | TransformOp::Lock { .. }
             | TransformOp::Mask
             | TransformOp::Shape
             | TransformOp::Concat

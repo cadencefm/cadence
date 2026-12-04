@@ -1,33 +1,39 @@
-//! Polymorphic event & time algebra (`TransformOp`, 16 atomic operators).
+//! Polymorphic event & time algebra (`TransformOp`, 18 atomic operators).
 
 use super::generators::MAX_RATCHET;
 use super::{lin, param_table, semi, NodeSpec, BIP_PCT, PCT};
-use crate::graph::params::{ParamSpec, ValueScale};
+use crate::graph::ids::{ParamId, ParamTarget};
+use crate::graph::params::{ChoiceEnum, ParamSpec, ValueScale};
 use crate::music::{DEFAULT_GATE, MIN_GATE_STEPS};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 const MAX_NESTED_EVERY_DEPTH: usize = 4;
+pub const MAX_DEGRADE_SEED: u32 = 65_535;
+pub const SAMPLE_PITCH_OFFSET_MIN: i8 = -48;
+pub const SAMPLE_PITCH_OFFSET_MAX: i8 = 48;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransposeMode {
-    #[default]
-    Semitones,
-    Degrees,
+crate::define_choice_enum! {
+    #[derive(Default)]
+    pub enum TransposeMode [array] {
+        #[default]
+        Semitones => ("semitones", "Semitones", ["0", "semi", "st"]),
+        Degrees => ("degrees", "Degrees", ["1", "deg"]),
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArpMode {
-    #[default]
-    Up,
-    Down,
-    UpDown,
-    Random,
+crate::define_choice_enum! {
+    #[derive(Default)]
+    pub enum ArpMode [array] {
+        #[default]
+        Up => ("up", "Up", ["0"]),
+        Down => ("down", "Down", ["1"]),
+        UpDown => ("up_down", "Up-Down", ["2", "updown"]),
+        Random => ("random", "Random", ["3", "rnd", "rand"]),
+    }
 }
 
-/// Atomic polymorphic event & time algebra operator (`Events -> Events`, 16 operators).
+/// Atomic polymorphic event & time algebra operator (`Events -> Events` / `Events × Control -> Events`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransformOp {
@@ -80,10 +86,41 @@ pub enum TransformOp {
         cycle_hit: u8,
         op: Box<TransformOp>,
     },
+    SamplePitch {
+        #[serde(default)]
+        offset_degrees: i8,
+    },
+    Lock {
+        target: ParamTarget,
+    },
     Mask,
     Shape,
     Concat,
     Stack,
+}
+
+impl TransformOp {
+    pub const PARAM_TRANSPOSE_AMOUNT: ParamId = ParamId(0);
+    pub const PARAM_TRANSPOSE_MODE: ParamId = ParamId(1);
+    pub const PARAM_FOLD_LOW: ParamId = ParamId(0);
+    pub const PARAM_FOLD_HIGH: ParamId = ParamId(1);
+    pub const PARAM_ARP_MODE: ParamId = ParamId(0);
+    pub const PARAM_ARP_RATE: ParamId = ParamId(1);
+    pub const PARAM_ARP_OCTAVES: ParamId = ParamId(2);
+    pub const PARAM_ARP_GATE: ParamId = ParamId(3);
+    pub const PARAM_FOLLOW_VOICE_LEAD: ParamId = ParamId(0);
+    pub const PARAM_VELOCITY_SCALE: ParamId = ParamId(0);
+    pub const PARAM_TIMESCALE_NUM: ParamId = ParamId(0);
+    pub const PARAM_TIMESCALE_DEN: ParamId = ParamId(1);
+    pub const PARAM_SWING_AMOUNT: ParamId = ParamId(0);
+    pub const PARAM_ROTATE_STEPS: ParamId = ParamId(0);
+    pub const PARAM_RATCHET_COUNT: ParamId = ParamId(0);
+    pub const PARAM_RATCHET_DECAY: ParamId = ParamId(1);
+    pub const PARAM_DEGRADE_PROB: ParamId = ParamId(0);
+    pub const PARAM_DEGRADE_SEED: ParamId = ParamId(1);
+    pub const PARAM_EVERY_PERIOD: ParamId = ParamId(0);
+    pub const PARAM_EVERY_HIT: ParamId = ParamId(1);
+    pub const PARAM_SAMPLE_PITCH_OFFSET: ParamId = ParamId(0);
 }
 
 param_table!(
@@ -93,7 +130,7 @@ param_table!(
             1,
             M,
             "Mode",
-            ValueScale::Choice(&["Semitones", "Degrees"]),
+            ValueScale::Choice(<TransposeMode as ChoiceEnum>::LABELS),
             0.0,
             Structural
         ),
@@ -125,7 +162,7 @@ param_table!(
             0,
             M,
             "Mode",
-            ValueScale::Choice(&["Up", "Down", "Up-Down", "Random"]),
+            ValueScale::Choice(<ArpMode as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -183,7 +220,14 @@ param_table!(
 param_table!(
     TX_DEGRADE_SPECS = [
         (0, P, "Probability", PCT, 1.0, Continuous),
-        (1, S, "Seed", lin(0.0, 1_000.0, 1.0, ""), 0.0, OnTrigger),
+        (
+            1,
+            S,
+            "Seed",
+            lin(0.0, MAX_DEGRADE_SEED as f32, 1.0, ""),
+            0.0,
+            OnTrigger
+        ),
     ]
 );
 param_table!(
@@ -205,6 +249,21 @@ param_table!(
             Structural
         ),
     ]
+);
+param_table!(
+    TX_SAMPLE_PITCH_SPECS = [(
+        0,
+        O,
+        "Offset",
+        lin(
+            SAMPLE_PITCH_OFFSET_MIN as f32,
+            SAMPLE_PITCH_OFFSET_MAX as f32,
+            1.0,
+            "deg"
+        ),
+        0.5,
+        Continuous
+    )]
 );
 
 impl TransformOp {
@@ -279,10 +338,10 @@ impl TransformOp {
                     "Ratchet count or decay out of bounds"
                 );
             }
-            Self::Degrade { prob, .. } => {
+            Self::Degrade { prob, seed } => {
                 ensure!(
-                    prob.is_finite() && (0.0..=1.0).contains(prob),
-                    "Degrade prob must be within 0.0..=1.0"
+                    prob.is_finite() && (0.0..=1.0).contains(prob) && *seed <= MAX_DEGRADE_SEED,
+                    "Degrade prob (0.0..=1.0) or seed (0..={MAX_DEGRADE_SEED}) out of bounds"
                 );
             }
             Self::Every {
@@ -296,7 +355,14 @@ impl TransformOp {
                 );
                 op.validate_depth(depth + 1)?;
             }
+            Self::SamplePitch { offset_degrees } => {
+                ensure!(
+                    (SAMPLE_PITCH_OFFSET_MIN..=SAMPLE_PITCH_OFFSET_MAX).contains(offset_degrees),
+                    "SamplePitch offset_degrees must be within {SAMPLE_PITCH_OFFSET_MIN}..={SAMPLE_PITCH_OFFSET_MAX}"
+                );
+            }
             Self::Follow { .. }
+            | Self::Lock { .. }
             | Self::Reverse
             | Self::Mask
             | Self::Shape
@@ -322,6 +388,8 @@ impl NodeSpec for TransformOp {
             Self::Ratchet { .. } => "Ratchet",
             Self::Degrade { .. } => "Degrade",
             Self::Every { .. } => "Every",
+            Self::SamplePitch { .. } => "SamplePitch",
+            Self::Lock { .. } => "Lock",
             Self::Mask => "Mask",
             Self::Shape => "Shape",
             Self::Concat => "Concat",
@@ -342,17 +410,23 @@ impl NodeSpec for TransformOp {
             Self::Ratchet { .. } => TX_RATCHET_SPECS,
             Self::Degrade { .. } => TX_DEGRADE_SPECS,
             Self::Every { .. } => TX_EVERY_SPECS,
-            Self::Reverse | Self::Mask | Self::Shape | Self::Concat | Self::Stack => &[],
+            Self::SamplePitch { .. } => TX_SAMPLE_PITCH_SPECS,
+            Self::Lock { .. }
+            | Self::Reverse
+            | Self::Mask
+            | Self::Shape
+            | Self::Concat
+            | Self::Stack => &[],
         }
     }
 
     fn read_native_param(&self, id: u16) -> Option<f32> {
         match (self, id) {
             (Self::Transpose { amount, .. }, 0) => Some(f32::from(*amount)),
-            (Self::Transpose { mode, .. }, 1) => Some(*mode as u8 as f32),
+            (Self::Transpose { mode, .. }, 1) => Some(mode.to_index() as f32),
             (Self::Fold { low_midi, .. }, 0) => Some(f32::from(*low_midi)),
             (Self::Fold { high_midi, .. }, 1) => Some(f32::from(*high_midi)),
-            (Self::Arp { mode, .. }, 0) => Some(*mode as u8 as f32),
+            (Self::Arp { mode, .. }, 0) => Some(mode.to_index() as f32),
             (Self::Arp { rate_div, .. }, 1) => Some(f32::from(*rate_div)),
             (Self::Arp { octaves, .. }, 2) => Some(f32::from(*octaves)),
             (Self::Arp { gate, .. }, 3) => Some(*gate),
@@ -368,6 +442,7 @@ impl NodeSpec for TransformOp {
             (Self::Degrade { seed, .. }, 1) => Some(*seed as f32),
             (Self::Every { period, .. }, 0) => Some(f32::from(*period)),
             (Self::Every { cycle_hit, .. }, 1) => Some(f32::from(*cycle_hit)),
+            (Self::SamplePitch { offset_degrees }, 0) => Some(f32::from(*offset_degrees)),
             _ => None,
         }
     }
@@ -376,11 +451,7 @@ impl NodeSpec for TransformOp {
         match (self, id) {
             (Self::Transpose { amount, .. }, 0) => *amount = v.round() as i16,
             (Self::Transpose { mode, .. }, 1) => {
-                *mode = if v.round() >= 1.0 {
-                    TransposeMode::Degrees
-                } else {
-                    TransposeMode::Semitones
-                }
+                *mode = TransposeMode::from_index(v.round().max(0.0) as usize);
             }
             (
                 Self::Fold {
@@ -403,12 +474,7 @@ impl NodeSpec for TransformOp {
                 *low_midi = (*low_midi).min(*high_midi);
             }
             (Self::Arp { mode, .. }, 0) => {
-                *mode = match v.round() as usize {
-                    1 => ArpMode::Down,
-                    2 => ArpMode::UpDown,
-                    3 => ArpMode::Random,
-                    _ => ArpMode::Up,
-                }
+                *mode = ArpMode::from_index(v.round().max(0.0) as usize);
             }
             (Self::Arp { rate_div, .. }, 1) => *rate_div = v.round().clamp(1.0, 16.0) as u8,
             (Self::Arp { octaves, .. }, 2) => *octaves = v.round().clamp(1.0, 4.0) as u8,
@@ -424,7 +490,9 @@ impl NodeSpec for TransformOp {
             }
             (Self::Ratchet { decay, .. }, 1) => *decay = v,
             (Self::Degrade { prob, .. }, 0) => *prob = v,
-            (Self::Degrade { seed, .. }, 1) => *seed = v.round().max(0.0) as u32,
+            (Self::Degrade { seed, .. }, 1) => {
+                *seed = v.round().clamp(0.0, MAX_DEGRADE_SEED as f32) as u32
+            }
             (
                 Self::Every {
                     period, cycle_hit, ..
@@ -440,6 +508,12 @@ impl NodeSpec for TransformOp {
                 },
                 1,
             ) => *cycle_hit = (v.round().clamp(1.0, 64.0) as u8).min(*period),
+            (Self::SamplePitch { offset_degrees }, 0) => {
+                *offset_degrees = v.round().clamp(
+                    SAMPLE_PITCH_OFFSET_MIN as f32,
+                    SAMPLE_PITCH_OFFSET_MAX as f32,
+                ) as i8
+            }
             _ => return false,
         }
         true

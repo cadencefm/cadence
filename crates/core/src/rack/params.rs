@@ -1,22 +1,28 @@
 //! Parameter identifiers, domains, and `[0.0, 1.0]` normalization for lowered
-//! execution-plan Racks (`InstrumentParam`, `RackParam`, `ZoneParam`, `ModuleParam`).
+//! execution-plan Racks (`InstrumentParam`, `ModuleParam`).
 
 use crate::dsp::env::EnvMode;
 use crate::dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
 use crate::dsp::math::{log_to_norm, norm_to_log};
-use crate::dsp::resonator::{RESONATOR_MAX_DECAY_MS, RESONATOR_MIN_DECAY_MS};
+use crate::dsp::resonator::{
+    RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ, RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
+};
 use crate::dsp::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
 use crate::mixer::DriveMode;
 use crate::rack::modules::{OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{
-    FilterMode, LfoShape, NoiseColor, PitchTracking, RackPatch, RackZone, ResonatorMode,
-    TriggerMode, UpdatePolicy, VoiceMode, VoiceSettings, Waveform,
+    FilterMode, LfoShape, NoiseColor, PitchTracking, ResonatorMode, TriggerMode, UpdatePolicy,
+    Waveform,
 };
 use crate::sampler::SampleLoopMode;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+
+/// Exact `f32` integer frame horizon (`2^24 = 16,777,216` frames, ~5.8 minutes at 48 kHz)
+/// shared across `SAMPLER_SPECS`, `ModuleParam` frame normalization, and `SamplerParams`.
+pub const SAMPLER_PARAM_MAX_FRAMES: usize = 1 << 24;
 
 pub const LFO_DIVISIONS: &[f32] = &[
     0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 32.0, 64.0,
@@ -30,13 +36,6 @@ pub const LFO_DIVISION_LABELS: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "scope", rename_all = "snake_case")]
 pub enum InstrumentParam {
-    Rack {
-        param: RackParam,
-    },
-    Zone {
-        zone: u16,
-        param: ZoneParam,
-    },
     Module {
         zone: u16,
         module: u16,
@@ -52,8 +51,6 @@ impl InstrumentParam {
     #[inline]
     pub fn is_automatable(self) -> bool {
         match self {
-            Self::Rack { param } => param.is_automatable(),
-            Self::Zone { param, .. } => param.is_automatable(),
             Self::Module { param, .. } => param.is_automatable(),
             Self::Cable { .. } => true,
         }
@@ -62,260 +59,6 @@ impl InstrumentParam {
     #[inline]
     pub fn is_frame_based(self) -> bool {
         matches!(self, Self::Module { param, .. } if param.is_frame_based())
-    }
-}
-
-macro_rules! define_rack_params {
-    (
-        $(
-            $variant:ident => (
-                $name:literal,
-                $label:literal,
-                $field:ident,
-                ($lo:expr, $hi:expr)
-            )
-        ),+ $(,)?
-    ) => {
-        /// Rack-wide output bus parameters shared across all zones of a [`RackPatch`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        #[repr(u8)]
-        pub enum RackParam {
-            $( $variant, )+
-        }
-
-        impl RackParam {
-            pub const ALL: [Self; [ $( Self::$variant ),+ ].len()] = [ $( Self::$variant, )+ ];
-
-            pub fn name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $name, )+
-                }
-            }
-
-            pub fn label(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $label, )+
-                }
-            }
-
-            pub fn range(self) -> (f32, f32) {
-                match self {
-                    $( Self::$variant => ($lo, $hi), )+
-                }
-            }
-
-            pub fn read_native(self, rack: &RackPatch) -> f32 {
-                match self {
-                    $( Self::$variant => rack.$field, )+
-                }
-            }
-
-            pub fn write_native(self, rack: &mut RackPatch, value: f32) -> Result<()> {
-                let (lo, hi) = self.range();
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Rack {} must be finite and within {lo}..={hi}",
-                    self.label()
-                );
-                match self {
-                    $( Self::$variant => rack.$field = value, )+
-                }
-                Ok(())
-            }
-        }
-    };
-}
-
-define_rack_params! {
-    Gain      => ("gain",      "Gain",      gain_db,        (-24.0, 12.0)),
-    Pan       => ("pan",       "Pan",       pan,            (-1.0, 1.0)),
-    Tune      => ("tune",      "Tune",      tune_semitones, (-24.0, 24.0)),
-    Cutoff    => ("cutoff",    "Cutoff",    cutoff_hz,      (30.0, 20_000.0)),
-    Resonance => ("resonance", "Resonance", resonance,      (0.0, 0.92)),
-}
-
-impl RackParam {
-    pub fn id(self) -> usize {
-        self as usize
-    }
-
-    pub fn from_slot(id: usize) -> Option<Self> {
-        Self::ALL.get(id).copied()
-    }
-
-    pub fn policy(self) -> UpdatePolicy {
-        UpdatePolicy::Continuous
-    }
-
-    pub fn is_automatable(self) -> bool {
-        true
-    }
-
-    pub fn normalize(self, native: f32) -> f32 {
-        let (lo, hi) = self.range();
-        if self == Self::Cutoff {
-            log_to_norm(native, lo, hi)
-        } else {
-            ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
-        }
-    }
-
-    pub fn read_normalized(self, rack: &RackPatch) -> f32 {
-        self.normalize(self.read_native(rack))
-    }
-
-    pub fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (lo, hi) = self.range();
-        if self == Self::Cutoff {
-            norm_to_log(n, lo, hi)
-        } else {
-            (lo + n * (hi - lo)).clamp(lo, hi)
-        }
-    }
-
-    pub fn write_normalized(self, rack: &mut RackPatch, norm: f32) {
-        let _ = self.write_native(rack, self.denormalize(norm));
-    }
-}
-
-macro_rules! define_zone_params {
-    (
-        $(
-            $variant:ident => (
-                $name:literal,
-                $label:literal,
-                $policy:ident,
-                ($lo:expr, $hi:expr)
-            )
-        ),+ $(,)?
-    ) => {
-        /// Zone-level mix and voice-allocation parameters on a [`RackZone`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        #[repr(u8)]
-        pub enum ZoneParam {
-            $( $variant, )+
-        }
-
-        impl ZoneParam {
-            pub const ALL: [Self; [ $( Self::$variant ),+ ].len()] = [ $( Self::$variant, )+ ];
-
-            pub fn name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $name, )+
-                }
-            }
-
-            pub fn label(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $label, )+
-                }
-            }
-
-            pub fn policy(self) -> UpdatePolicy {
-                match self {
-                    $( Self::$variant => UpdatePolicy::$policy, )+
-                }
-            }
-
-            pub fn range(self) -> (f32, f32) {
-                match self {
-                    $( Self::$variant => ($lo, $hi), )+
-                }
-            }
-        }
-    };
-}
-
-define_zone_params! {
-    Gain          => ("gain",           "Zone Gain",   Continuous, (RackZone::MIN_GAIN_DB, RackZone::MAX_GAIN_DB)),
-    Pan           => ("pan",            "Zone Pan",    Continuous, (RackZone::MIN_PAN, RackZone::MAX_PAN)),
-    VoiceMode     => ("voice_mode",     "Voice Mode",  Structural, (0.0, (VoiceMode::ALL.len() - 1) as f32)),
-    Legato        => ("legato",         "Legato",      Structural, (0.0, 1.0)),
-    Glide         => ("glide",          "Glide",       OnTrigger,  (VoiceSettings::MIN_GLIDE_MS, VoiceSettings::MAX_GLIDE_MS)),
-    PitchTracking => ("pitch_tracking", "Pitch Track", OnTrigger,  (0.0, (PitchTracking::ALL.len() - 1) as f32)),
-    PhaseReset    => ("phase_reset",    "Phase Reset", OnTrigger,  (0.0, 1.0)),
-    RootMidi      => ("root_midi",      "Root Note",   OnTrigger,  (0.0, 127.0)),
-}
-
-impl ZoneParam {
-    pub fn is_automatable(self) -> bool {
-        self.policy() != UpdatePolicy::Structural
-    }
-
-    pub fn read_native(self, zone: &RackZone) -> f32 {
-        match self {
-            Self::Gain => zone.gain_db,
-            Self::Pan => zone.pan,
-            Self::VoiceMode => zone.voice.voice_mode.to_index() as f32,
-            Self::Legato => f32::from(u8::from(zone.voice.legato)),
-            Self::Glide => zone.voice.glide_ms,
-            Self::PitchTracking => zone.voice.pitch_tracking.to_index() as f32,
-            Self::PhaseReset => f32::from(u8::from(zone.voice.phase_reset)),
-            Self::RootMidi => f32::from(zone.root_midi),
-        }
-    }
-
-    pub fn write_native(self, zone: &mut RackZone, value: f32) -> Result<()> {
-        let (lo, hi) = self.range();
-        ensure!(
-            value.is_finite() && (lo..=hi).contains(&value),
-            "{} must be finite and within {lo}..={hi}",
-            self.label()
-        );
-        match self {
-            Self::Gain => zone.gain_db = value,
-            Self::Pan => zone.pan = value,
-            Self::VoiceMode => {
-                zone.voice.voice_mode = VoiceMode::from_index(value.round().max(0.0) as usize);
-            }
-            Self::Legato => zone.voice.legato = value >= 0.5,
-            Self::Glide => zone.voice.glide_ms = value,
-            Self::PitchTracking => {
-                zone.voice.pitch_tracking =
-                    PitchTracking::from_index(value.round().max(0.0) as usize);
-            }
-            Self::PhaseReset => zone.voice.phase_reset = value >= 0.5,
-            Self::RootMidi => zone.set_root_midi(value.round() as u8),
-        }
-        Ok(())
-    }
-
-    pub fn normalize(self, native: f32) -> f32 {
-        let (lo, hi) = self.range();
-        ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
-    }
-
-    pub fn read_normalized(self, zone: &RackZone) -> f32 {
-        self.normalize(self.read_native(zone))
-    }
-
-    pub fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (lo, hi) = self.range();
-        let raw = lo + n * (hi - lo);
-        match self {
-            Self::VoiceMode
-            | Self::Legato
-            | Self::PitchTracking
-            | Self::PhaseReset
-            | Self::RootMidi => raw.round().clamp(lo, hi),
-            Self::Gain | Self::Pan | Self::Glide => raw.clamp(lo, hi),
-        }
-    }
-
-    pub fn write_normalized(self, zone: &mut RackZone, norm: f32) {
-        let _ = self.write_native(zone, self.denormalize(norm));
     }
 }
 
@@ -368,7 +111,7 @@ impl ParamDomain {
             Self::Boolean => (0.0, 1.0),
             Self::Choice(c) => (0.0, (c.count() - 1) as f32),
             Self::Division => (0.25, 64.0),
-            Self::Frame => (0.0, f32::MAX),
+            Self::Frame => (0.0, SAMPLER_PARAM_MAX_FRAMES as f32),
         }
     }
 
@@ -386,12 +129,12 @@ impl ParamDomain {
                     .unwrap_or(0);
                 i as f32 / (LFO_DIVISIONS.len() - 1) as f32
             }
-            Self::Frame => 0.0,
+            Self::Frame => ((value - a) / (b - a)).clamp(0.0, 1.0),
             _ => ((value - a) / (b - a)).clamp(0.0, 1.0),
         }
     }
 
-    fn denormalize(self, norm: f32, sample_frames: usize) -> f32 {
+    fn denormalize(self, norm: f32, _sample_frames: usize) -> f32 {
         let n = if norm.is_finite() {
             norm.clamp(0.0, 1.0)
         } else {
@@ -406,7 +149,7 @@ impl ParamDomain {
             Self::Integer(_, _) | Self::Boolean | Self::Choice(_) => {
                 (a + (b - a) * n).round().clamp(a, b)
             }
-            Self::Frame => (n * sample_frames as f32).round(),
+            Self::Frame => (n * (SAMPLER_PARAM_MAX_FRAMES as f32)).round().clamp(a, b),
             Self::Linear(_, _) => (a + (b - a) * n).clamp(a, b),
         }
     }
@@ -526,12 +269,13 @@ define_module_params! {
     GainDb         => ("gain_db",          "Gain",          Continuous, (Linear OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB)),
     Pan            => ("pan",              "Pan",           Continuous, (Linear -1.0, 1.0)),
     Spread         => ("spread",           "Spread",        Continuous, (Linear 0.0, 1.0)),
-    // Resonator (57..62)
-    ResonatorMode  => ("resonator_mode",   "Mode",          OnTrigger,  (Choice ResonatorMode)),
-    Structure      => ("structure",        "Structure",     Continuous, (Linear 0.0, 1.0)),
-    ResonatorDecay => ("resonator_decay",  "Decay",         Continuous, (Log RESONATOR_MIN_DECAY_MS, RESONATOR_MAX_DECAY_MS)),
-    Brightness     => ("brightness",       "Brightness",    Continuous, (Linear 0.0, 1.0)),
-    Position       => ("position",         "Position",      Continuous, (Linear 0.0, 1.0)),
+    // Resonator (57..63)
+    ResonatorMode    => ("resonator_mode",     "Mode",          OnTrigger,  (Choice ResonatorMode)),
+    ResonatorFixedHz => ("resonator_fixed_hz", "Fixed Freq",    Continuous, (Log RESONATOR_MIN_HZ, RESONATOR_MAX_HZ)),
+    Structure        => ("structure",          "Structure",     Continuous, (Linear 0.0, 1.0)),
+    ResonatorDecay   => ("resonator_decay",    "Decay",         Continuous, (Log RESONATOR_MIN_DECAY_MS, RESONATOR_MAX_DECAY_MS)),
+    Brightness       => ("brightness",         "Brightness",    Continuous, (Linear 0.0, 1.0)),
+    Position         => ("position",           "Position",      Continuous, (Linear 0.0, 1.0)),
 }
 
 impl ModuleParam {

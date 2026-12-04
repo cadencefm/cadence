@@ -83,7 +83,7 @@ pub fn channel_gain_to_norm(gain: f32) -> f32 {
 
 /// Step a linear channel strip gain by `delta_db` decibels within `-inf` / `-60..=+6.0 dB`.
 ///
-/// Single point of truth composed by both Mixer deck `j`/`k` and `Detail::Channel` nudging:
+/// Single point of truth composed by channel strip gain stepping:
 /// - Preserves `-60 dB` floor stepping (`<= 0.001000001` or `< -60 dB` snaps down to `0.0`).
 /// - Stepping up from `0.0` by `delta_db > 0` enters at `-60.0 + (delta_db - 1.0).max(0.0)` dB.
 /// - Snaps `|db| < 1e-4` to exact `1.0` (`0.0 dB` unity).
@@ -299,6 +299,23 @@ pub fn stereo_ms_width_uncorrelated(stereo: [f32; 2], width: f32) -> [f32; 2] {
         f64::from(width),
     );
     [l as f32, r as f32]
+}
+
+/// Apply voice output stereo spread (`spread ∈ [0.0, 1.0]`, scaling M/S Side by `1.0 + spread`).
+///
+/// Preserves correlated mono signals (`[x, x] -> [x, x]`) identically across all `spread` values
+/// while widening stereo unison/modulation differences up to `2×` Side amplitude at `spread = 1.0`.
+#[inline]
+pub fn apply_stereo_spread(stereo: [f64; 2], spread: f64) -> [f64; 2] {
+    let s = sanitize_clamp_f64(spread, 0.0, 1.0, 0.0);
+    if s <= 0.0 {
+        return [
+            sanitize_sample_f64(stereo[0]),
+            sanitize_sample_f64(stereo[1]),
+        ];
+    }
+    let [mid, side] = stereo_ms_encode_f64(stereo);
+    stereo_ms_decode_f64(mid, side * (1.0 + s))
 }
 
 #[cfg(test)]

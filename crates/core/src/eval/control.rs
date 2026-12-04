@@ -3,7 +3,7 @@
 
 use super::bar_map::step_seconds_at_bpm;
 use super::det_hash;
-use crate::dsp::ModularEnv;
+use crate::dsp::{eval_lfo_shape_f64, ModularEnv};
 use crate::graph::{
     resolve_effective_param, CombineMode, CurveClock, CurveSpec, InPort, IncomingControlWire,
     MacroSpec, NodeBody, NodeId, ParamId, ParamTarget, ProjectGraph, SmartWire, WireCurve,
@@ -11,9 +11,8 @@ use crate::graph::{
     WIRE_PARAM_RANGE_MIN,
 };
 use crate::music::{MAX_DEGREE, MIN_DEGREE};
-use crate::rack::{LfoModule, LfoShape};
+use crate::rack::{LfoModule, LfoShape, LFO_DIVISIONS};
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::TAU;
 
 const MAX_CONTROL_DEPTH: usize = 10;
 
@@ -34,6 +33,8 @@ pub struct ControlEvalCtx<'a> {
     pub live: Option<&'a BTreeMap<ParamTarget, f32>>,
     /// Active nodes in the enclosing section (`None` when evaluating outside section gating).
     pub active_nodes: Option<&'a BTreeSet<NodeId>>,
+    /// Optional section-local `[start_step, end_step)` sub-windows restricting activated nodes.
+    pub active_windows: Option<&'a BTreeMap<NodeId, (u16, u16)>>,
     /// Nodes explicitly bound to section activation/deltas across the project.
     pub section_bound_nodes: Option<&'a BTreeSet<NodeId>>,
 }
@@ -49,6 +50,7 @@ impl<'a> ControlEvalCtx<'a> {
             pins: None,
             live: None,
             active_nodes: None,
+            active_windows: None,
             section_bound_nodes: None,
         }
     }
@@ -81,6 +83,15 @@ impl<'a> ControlEvalCtx<'a> {
         self.section_bound_nodes = section_bound_nodes;
         self
     }
+
+    #[inline]
+    pub const fn with_active_windows(
+        mut self,
+        active_windows: Option<&'a BTreeMap<NodeId, (u16, u16)>>,
+    ) -> Self {
+        self.active_windows = active_windows;
+        self
+    }
 }
 
 /// Sample a [`CurveSpec`] under `ctx` honoring its [`CurveClock`] (`Section` | `Song` | `Trigger`).
@@ -102,7 +113,7 @@ pub fn sample_lfo(
     base: &LfoModule,
     ctx: &ControlEvalCtx<'_>,
 ) -> f32 {
-    let rate_hz = resolve_node_param_denorm(graph, node_id, ParamId(1), ctx)
+    let rate_hz = resolve_node_param_denorm(graph, node_id, LfoModule::PARAM_RATE, ctx)
         .unwrap_or(base.rate_hz)
         .clamp(0.01, 40.0);
     let step_coord = if base.retrigger {
@@ -111,7 +122,12 @@ pub fn sample_lfo(
         ctx.song_step
     };
     let (cycle_idx, phase) = if base.sync {
-        let div = f64::from(base.division_steps).max(0.0625);
+        let div = resolve_node_param_denorm(graph, node_id, LfoModule::PARAM_DIVISION, ctx)
+            .map_or(f64::from(base.division_steps), |idx| {
+                let i = (idx.round().max(0.0) as usize).min(LFO_DIVISIONS.len() - 1);
+                f64::from(LFO_DIVISIONS[i])
+            })
+            .max(0.0625);
         let cycles = step_coord / div;
         (cycles.floor() as i64, cycles.rem_euclid(1.0))
     } else {
@@ -121,26 +137,8 @@ pub fn sample_lfo(
     };
 
     let bipolar = match base.shape {
-        LfoShape::Sine => (phase * TAU).sin() as f32,
-        LfoShape::Triangle => {
-            let t = phase as f32;
-            if t < 0.25 {
-                t * 4.0
-            } else if t < 0.75 {
-                2.0 - t * 4.0
-            } else {
-                t * 4.0 - 4.0
-            }
-        }
-        LfoShape::Saw => (phase as f32) * 2.0 - 1.0,
-        LfoShape::Square => {
-            if phase < 0.5 {
-                1.0
-            } else {
-                -1.0
-            }
-        }
         LfoShape::SampleHold => det_hash(0, node_id.get(), cycle_idx, 0x517C) * 2.0 - 1.0,
+        shape => eval_lfo_shape_f64(shape, phase, 0.0) as f32,
     };
 
     if base.bipolar {
@@ -180,6 +178,11 @@ fn evaluate_control_node_depth(
     }
     if let (Some(active), Some(bound)) = (ctx.active_nodes, ctx.section_bound_nodes) {
         if bound.contains(&node_id) && !active.contains(&node_id) {
+            return 0.0;
+        }
+    }
+    if let Some(&(w_start, w_end)) = ctx.active_windows.and_then(|m| m.get(&node_id)) {
+        if ctx.section_step < f64::from(w_start) || ctx.section_step >= f64::from(w_end) {
             return 0.0;
         }
     }

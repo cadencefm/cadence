@@ -658,7 +658,8 @@ pub(super) fn mute_unrelated_sources(
     }
 }
 
-pub(super) fn estimate_release_tail_ms(graph: &ProjectGraph) -> f64 {
+pub(super) fn estimate_release_tail_ms(graph: &ProjectGraph, bpm: f64) -> f64 {
+    let step_ms = crate::dsp::step_seconds_at_bpm(bpm) * 1_000.0;
     let mut max_ms = 500.0_f64;
     for node in graph.nodes().values() {
         if node.muted {
@@ -668,7 +669,9 @@ pub(super) fn estimate_release_tail_ms(graph: &ProjectGraph) -> f64 {
             NodeBody::Env(e) => f64::from(e.release_ms) + 80.0,
             NodeBody::Resonator(r) => f64::from(r.decay_ms) + 80.0,
             NodeBody::Reverb(r) => f64::from(r.decay_seconds) * 1_000.0,
-            NodeBody::Delay(d) => f64::from(d.steps) * 125.0 * (1.0 + f64::from(d.feedback) * 4.0),
+            NodeBody::Delay(d) => {
+                f64::from(d.steps) * step_ms * (1.0 + f64::from(d.feedback) * 4.0)
+            }
             _ => 0.0,
         };
         max_ms = max_ms.max(ms);

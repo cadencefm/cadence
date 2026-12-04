@@ -15,9 +15,24 @@ pub const MAX_TICKS_PER_BAR: u32 = (MAX_STEPS_PER_BAR as u32) * TICKS_PER_STEP;
 pub const MAX_CHORD_TONES: usize = 8;
 pub const MIN_GATE_STEPS: f32 = 0.05;
 pub const MAX_GATE_STEPS: f32 = 64.0;
-pub const MAX_RETRIGGER: u8 = 8;
 pub const DEFAULT_VELOCITY: f32 = 0.8;
 pub const DEFAULT_GATE: f32 = 0.75;
+/// Minimum valid musical tempo in beats per minute.
+pub const MIN_BPM: f64 = 20.0;
+/// Maximum valid musical tempo in beats per minute.
+pub const MAX_BPM: f64 = 300.0;
+/// Canonical fallback musical tempo in beats per minute.
+pub const DEFAULT_BPM: f64 = 120.0;
+/// Concert reference pitch (`A4 = 440.0 Hz`).
+pub const CONCERT_A4_HZ: f64 = 440.0;
+/// MIDI note number of concert `A4` (`69`).
+pub const CONCERT_A4_MIDI: u8 = 69;
+/// MIDI note number of middle `C4` (`60`).
+pub const MIDDLE_C_MIDI: u8 = 60;
+/// Maximum 7-bit MIDI note / velocity value (`127`).
+pub const MAX_MIDI_NOTE: u8 = 127;
+/// Chromatic semitones per octave (`12`).
+pub const SEMITONES_PER_OCTAVE: u8 = 12;
 /// Inclusive bounds on scale degree values (`-127..=128` covers full MIDI `0..=127`
 /// across any `root_midi` and any scale including 12-tone chromatic without clamping).
 pub const MIN_DEGREE: i16 = -127;
@@ -49,22 +64,38 @@ pub fn steps_to_ticks(steps: f64) -> u32 {
 /// Format an exact `960 PPQ` tick duration as a concise musical note-value badge
 /// (e.g. `"1/4"`, `"3/16"`, `"1/12T"`, `"1/20Q"`, or `"{ticks}t"`).
 pub fn format_tick_duration(ticks: u32) -> String {
+    const WHOLE: u32 = TICKS_PER_BEAT * 4;
+    const DOTTED_HALF: u32 = TICKS_PER_BEAT * 3;
+    const HALF: u32 = TICKS_PER_BEAT * 2;
+    const DOTTED_QUARTER: u32 = (TICKS_PER_BEAT * 3) / 2;
+    const QUARTER: u32 = TICKS_PER_BEAT;
+    const DOTTED_EIGHTH: u32 = TICKS_PER_STEP * 3;
+    const QUARTER_TRIPLET: u32 = (TICKS_PER_BEAT * 2) / 3;
+    const EIGHTH: u32 = TICKS_PER_STEP * 2;
+    const DOTTED_SIXTEENTH: u32 = (TICKS_PER_STEP * 3) / 2;
+    const EIGHTH_TRIPLET: u32 = TICKS_PER_BEAT / 3;
+    const SIXTEENTH: u32 = TICKS_PER_STEP;
+    const QUINTUPLET_20: u32 = TICKS_PER_BEAT / 5;
+    const SIXTEENTH_TRIPLET: u32 = TICKS_PER_BEAT / 6;
+    const THIRTY_SECOND: u32 = TICKS_PER_STEP / 2;
+    const QUINTUPLET_40: u32 = TICKS_PER_BEAT / 10;
+
     match ticks {
-        3_840 => "1/1".to_string(),
-        2_880 => "3/4".to_string(),
-        1_920 => "1/2".to_string(),
-        1_440 => "3/8".to_string(),
-        960 => "1/4".to_string(),
-        720 => "3/16".to_string(),
-        640 => "1/6T".to_string(),
-        480 => "1/8".to_string(),
-        360 => "3/32".to_string(),
-        320 => "1/12T".to_string(),
-        240 => "1/16".to_string(),
-        192 => "1/20Q".to_string(),
-        160 => "1/24T".to_string(),
-        120 => "1/32".to_string(),
-        96 => "1/40Q".to_string(),
+        WHOLE => "1/1".to_string(),
+        DOTTED_HALF => "3/4".to_string(),
+        HALF => "1/2".to_string(),
+        DOTTED_QUARTER => "3/8".to_string(),
+        QUARTER => "1/4".to_string(),
+        DOTTED_EIGHTH => "3/16".to_string(),
+        QUARTER_TRIPLET => "1/6T".to_string(),
+        EIGHTH => "1/8".to_string(),
+        DOTTED_SIXTEENTH => "3/32".to_string(),
+        EIGHTH_TRIPLET => "1/12T".to_string(),
+        SIXTEENTH => "1/16".to_string(),
+        QUINTUPLET_20 => "1/20Q".to_string(),
+        SIXTEENTH_TRIPLET => "1/24T".to_string(),
+        THIRTY_SECOND => "1/32".to_string(),
+        QUINTUPLET_40 => "1/40Q".to_string(),
         other => format!("{other}t"),
     }
 }
@@ -398,445 +429,23 @@ impl StepCondition {
         let (turn, every) = PRESETS[next];
         Self { turn, every }
     }
-}
 
-/// How a note names its pitch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Pitch {
-    /// A scale degree (one-based) with a chromatic offset. It follows the key, the harmony
-    /// and transposition.
-    Degree { degree: i16, accidental: i8 },
-    /// A fixed MIDI note, as a drum pattern uses. It is never re-pitched: the key, the
-    /// harmony, transposition and range folding leave it as written.
-    Midi(u8),
-}
-
-impl Default for Pitch {
-    fn default() -> Self {
-        Self::degree(1)
-    }
-}
-
-impl Pitch {
-    /// The natural scale degree `degree`.
-    pub const fn degree(degree: i16) -> Self {
-        Self::Degree {
-            degree,
-            accidental: 0,
-        }
-    }
-
-    /// True for a fixed MIDI note.
-    pub const fn is_absolute(self) -> bool {
-        matches!(self, Self::Midi(_))
-    }
-
-    /// The MIDI note this pitch sounds in a key.
-    pub fn midi(self, root_midi: u8, scale: &[i8]) -> u8 {
-        match self {
-            Self::Degree { degree, accidental } => {
-                pitch_midi(root_midi, scale, degree, accidental, 0)
-            }
-            Self::Midi(midi) => midi,
-        }
-    }
-
-    /// The pitch a number of scale degrees away. An absolute note is left as written.
-    pub fn shifted_degrees(self, offset: i16) -> Self {
-        match self {
-            Self::Degree { degree, accidental } => Self::Degree {
-                degree: (i32::from(degree) + i32::from(offset))
-                    .clamp(i32::from(MIN_DEGREE), i32::from(MAX_DEGREE))
-                    as i16,
-                accidental,
-            },
-            Self::Midi(_) => self,
-        }
-    }
-
-    /// The pitch a number of semitones away in a key, spelled as the nearest scale degree.
-    /// An absolute note is left as written.
-    pub fn transposed(self, semitones: i32, root_midi: u8, scale: &[i8]) -> Self {
-        match self {
-            Self::Degree { degree, accidental } => Self::from_midi_in_key(
-                pitch_midi(root_midi, scale, degree, accidental, semitones),
-                root_midi,
-                scale,
-            ),
-            Self::Midi(_) => self,
-        }
-    }
-
-    /// The scale degree and accidental that sound `midi` in a key.
-    pub fn from_midi_in_key(midi: u8, root_midi: u8, scale: &[i8]) -> Self {
-        let (degree, accidental) = midi_to_degree(root_midi, scale, midi, 0);
-        Self::Degree { degree, accidental }
-    }
-
-    /// The pitch one editing step away: a scale degree for a degree note (seven when
-    /// `coarse`), a semitone for an absolute note (an octave when `coarse`).
-    pub fn nudged(self, direction: i16, coarse: bool) -> Self {
-        match self {
-            Self::Degree { .. } => {
-                self.shifted_degrees(direction.saturating_mul(if coarse { 7 } else { 1 }))
-            }
-            Self::Midi(midi) => {
-                let span = if coarse { 12 } else { 1 };
-                Self::Midi((i32::from(midi) + i32::from(direction) * span).clamp(0, 127) as u8)
-            }
-        }
-    }
-
-    /// The pitch a chromatic step away: the accidental of a degree note, held to one flat or
-    /// sharp, or a semitone for an absolute note.
-    pub fn inflected(self, delta: i8) -> Self {
-        match self {
-            Self::Degree { degree, accidental } => Self::Degree {
-                degree,
-                accidental: (accidental + delta).clamp(-1, 1),
-            },
-            Self::Midi(_) => self.nudged(i16::from(delta), false),
-        }
-    }
-
-    fn validate(self, what: &str) -> Result<()> {
-        match self {
-            Self::Degree { degree, accidental } => {
-                ensure!(
-                    (MIN_DEGREE..=MAX_DEGREE).contains(&degree),
-                    "{what} scale degree must be between {MIN_DEGREE} and {MAX_DEGREE}"
-                );
-                ensure!(
-                    (-6..=6).contains(&accidental),
-                    "{what} accidental must be between −6 and 6 semitones"
-                );
-            }
-            Self::Midi(midi) => ensure!(midi <= 127, "{what} MIDI note must be 0 to 127"),
-        }
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            (1..=64).contains(&self.every) && (1..=self.every).contains(&self.turn),
+            "Step condition {}:{} must satisfy 1 <= turn <= every <= 64",
+            self.turn,
+            self.every
+        );
         Ok(())
     }
 }
 
-/// How a pitch is written in a project file, flat beside the note's other fields: a `degree`
-/// with an optional `accidental`, or a `midi` note.
-struct PitchFields {
-    degree: Option<i16>,
-    accidental: Option<i8>,
-    midi: Option<u8>,
-}
-
-impl From<Pitch> for PitchFields {
-    fn from(pitch: Pitch) -> Self {
-        match pitch {
-            Pitch::Degree { degree, accidental } => Self {
-                degree: Some(degree),
-                accidental: Some(accidental),
-                midi: None,
-            },
-            Pitch::Midi(midi) => Self {
-                degree: None,
-                accidental: None,
-                midi: Some(midi),
-            },
-        }
-    }
-}
-
-impl TryFrom<PitchFields> for Pitch {
-    type Error = String;
-    fn try_from(fields: PitchFields) -> std::result::Result<Self, String> {
-        match (fields.degree, fields.accidental, fields.midi) {
-            (Some(degree), accidental, None) => Ok(Self::Degree {
-                degree,
-                accidental: accidental.unwrap_or(0),
-            }),
-            (None, None, Some(midi)) => Ok(Self::Midi(midi)),
-            (None, _, None) => Err("a note needs a `degree` or a `midi` note".into()),
-            _ => Err("a note has either a `degree` or a `midi` note, not both".into()),
-        }
-    }
-}
-
-/// Additional stacked chord voice on a polyphonic [`NoteEvent`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "ChordToneFile", into = "ChordToneFile")]
-pub struct ChordTone {
-    pub pitch: Pitch,
-    pub velocity: f32,
-    pub gate: f32,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChordToneFile {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    degree: Option<i16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    accidental: Option<i8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    midi: Option<u8>,
-    velocity: f32,
-    gate: f32,
-}
-
-impl From<ChordTone> for ChordToneFile {
-    fn from(tone: ChordTone) -> Self {
-        let PitchFields {
-            degree,
-            accidental,
-            midi,
-        } = tone.pitch.into();
-        Self {
-            degree,
-            accidental,
-            midi,
-            velocity: tone.velocity,
-            gate: tone.gate,
-        }
-    }
-}
-
-impl TryFrom<ChordToneFile> for ChordTone {
-    type Error = String;
-    fn try_from(file: ChordToneFile) -> std::result::Result<Self, String> {
-        Ok(Self {
-            pitch: PitchFields {
-                degree: file.degree,
-                accidental: file.accidental,
-                midi: file.midi,
-            }
-            .try_into()?,
-            velocity: file.velocity,
-            gate: file.gate,
-        })
-    }
-}
-
-fn offset_is_default(offset: &f32) -> bool {
-    *offset == 0.0
-}
-
-fn default_velocity() -> f32 {
-    DEFAULT_VELOCITY
-}
-
-fn default_gate() -> f32 {
-    DEFAULT_GATE
-}
-
-fn default_probability() -> f32 {
-    1.0
-}
-
-fn probability_is_default(probability: &f32) -> bool {
-    *probability == 1.0
-}
-
-fn default_retrigger() -> u8 {
-    1
-}
-
-fn retrigger_is_default(retrigger: &u8) -> bool {
-    *retrigger == 1
-}
-
-/// One authored musical note event inside a `Notes` node, a `Variation` step change,
-/// or a placement exception.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "NoteEventFile", into = "NoteEventFile")]
-pub struct NoteEvent {
-    pub step: u32,
-    /// Sub-step position inside the 16th-note slot (`0.0 <= offset < 1.0`).
-    pub offset: f32,
-    pub pitch: Pitch,
-    /// Normalized note velocity (`0.0..=1.0`, default `0.8`).
-    pub velocity: f32,
-    /// Gate duration in 16th-note steps (`MIN_GATE_STEPS..=MAX_GATE_STEPS`, default `0.75`).
-    pub gate: f32,
-    /// Pass condition (`turn:every`, default `StepCondition::ALWAYS`).
-    pub condition: StepCondition,
-    /// Deterministic trigger probability (`0.0..=1.0`, default `1.0`).
-    pub probability: f32,
-    /// Evenly spaced sub-span retriggers (`1..=8`, default `1`).
-    pub retrigger: u8,
-    pub chord: Vec<ChordTone>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoteEventFile {
-    step: u32,
-    #[serde(default, skip_serializing_if = "offset_is_default")]
-    offset: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    degree: Option<i16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    accidental: Option<i8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    midi: Option<u8>,
-    #[serde(default = "default_velocity")]
-    velocity: f32,
-    #[serde(default = "default_gate")]
-    gate: f32,
-    #[serde(default, skip_serializing_if = "StepCondition::is_always")]
-    condition: StepCondition,
-    #[serde(
-        default = "default_probability",
-        skip_serializing_if = "probability_is_default"
-    )]
-    probability: f32,
-    #[serde(
-        default = "default_retrigger",
-        skip_serializing_if = "retrigger_is_default"
-    )]
-    retrigger: u8,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    chord: Vec<ChordTone>,
-}
-
-impl From<NoteEvent> for NoteEventFile {
-    fn from(event: NoteEvent) -> Self {
-        let PitchFields {
-            degree,
-            accidental,
-            midi,
-        } = event.pitch.into();
-        Self {
-            step: event.step,
-            offset: event.offset,
-            degree,
-            accidental,
-            midi,
-            velocity: event.velocity,
-            gate: event.gate,
-            condition: event.condition,
-            probability: event.probability,
-            retrigger: event.retrigger,
-            chord: event.chord,
-        }
-    }
-}
-
-impl TryFrom<NoteEventFile> for NoteEvent {
-    type Error = String;
-    fn try_from(file: NoteEventFile) -> std::result::Result<Self, String> {
-        Ok(Self {
-            step: file.step,
-            offset: file.offset,
-            pitch: PitchFields {
-                degree: file.degree,
-                accidental: file.accidental,
-                midi: file.midi,
-            }
-            .try_into()?,
-            velocity: file.velocity,
-            gate: file.gate,
-            condition: file.condition,
-            probability: file.probability,
-            retrigger: file.retrigger,
-            chord: file.chord,
-        })
-    }
-}
-
-impl Default for NoteEvent {
-    fn default() -> Self {
-        Self {
-            step: 0,
-            offset: 0.0,
-            pitch: Pitch::degree(1),
-            velocity: DEFAULT_VELOCITY,
-            gate: DEFAULT_GATE,
-            condition: StepCondition::ALWAYS,
-            probability: 1.0,
-            retrigger: 1,
-            chord: Vec::new(),
-        }
-    }
-}
-
-impl NoteEvent {
-    pub fn note(step: u32, pitch: Pitch) -> Self {
-        Self {
-            step,
-            pitch,
-            ..Self::default()
-        }
-    }
-
-    pub fn degree(step: u32, degree: i16) -> Self {
-        Self::note(step, Pitch::degree(degree))
-    }
-
-    pub fn midi(step: u32, midi: u8) -> Self {
-        Self::note(step, Pitch::Midi(midi))
-    }
-
-    pub fn with_velocity(mut self, velocity: f32) -> Self {
-        self.velocity = velocity;
-        self
-    }
-
-    pub fn with_gate(mut self, gate: f32) -> Self {
-        self.gate = gate;
-        self
-    }
-
-    pub fn with_offset(mut self, offset: f32) -> Self {
-        self.offset = offset;
-        self
-    }
-
-    pub fn with_chord(mut self, chord: Vec<ChordTone>) -> Self {
-        self.chord = chord;
-        self
-    }
-
-    pub fn with_condition(mut self, condition: StepCondition) -> Self {
-        self.condition = condition;
-        self
-    }
-
-    pub fn with_probability(mut self, probability: f32) -> Self {
-        self.probability = probability;
-        self
-    }
-
-    pub fn with_retrigger(mut self, retrigger: u8) -> Self {
-        self.retrigger = retrigger;
-        self
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        validate_note_event(self)
-    }
-}
-
-/// Explicit replacement for one step in a `Variation` node or `Placement.exceptions`.
-/// An empty `events` vector represents an explicit rest on that step.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StepChange {
-    pub step: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<NoteEvent>,
-}
-
-impl StepChange {
-    pub fn rest(step: u32) -> Self {
-        Self {
-            step,
-            events: Vec::new(),
-        }
-    }
-
-    pub fn events(step: u32, events: Vec<NoteEvent>) -> Self {
-        Self { step, events }
-    }
-
-    pub fn is_rest(&self) -> bool {
-        self.events.is_empty()
-    }
+/// Shift a 1-indexed musical scale degree (`1` = root) by signed `deg_shift` diatonic steps,
+/// clamping cleanly inside `MIN_DEGREE..=MAX_DEGREE` for [`pitch_midi`].
+#[inline]
+pub fn shift_scale_degree(base_degree: i16, deg_shift: i32) -> i16 {
+    (i32::from(base_degree) + deg_shift).clamp(i32::from(MIN_DEGREE), i32::from(MAX_DEGREE)) as i16
 }
 
 /// Bjorklund / Bresenham Euclidean rhythm predicate: true when `step` carries a pulse.
@@ -1425,7 +1034,6 @@ impl ChordAnalysis {
     }
 }
 
-const SEMITONES_PER_OCTAVE: u8 = 12;
 const PITCH_CLASS_MASK_ALL: u16 = (1_u16 << SEMITONES_PER_OCTAVE) - 1;
 const INVERSION_SCORE_PENALTY: u8 = 3;
 
@@ -1601,90 +1209,90 @@ pub fn analyze_chord(notes: &[u8]) -> Option<ChordAnalysis> {
     best.map(|(_, analysis)| analysis)
 }
 
-/// Authoritative musical scale definition shared by `scale_name`, `scale_label`,
-/// `named_scale`, `cycle_scale`, `Action::SetKey`, and the Song Properties modal (`gP`).
+/// Authoritative named musical scale descriptor shared by `scale_name`, `scale_label`,
+/// `named_scale`, and `cycle_scale`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScaleSpec {
+pub struct NamedScaleDef {
     pub id: &'static str,
     pub label: &'static str,
     pub aliases: &'static [&'static str],
     pub intervals: &'static [i8],
 }
 
-pub const NAMED_SCALES: &[ScaleSpec] = &[
-    ScaleSpec {
+pub const NAMED_SCALES: &[NamedScaleDef] = &[
+    NamedScaleDef {
         id: "major",
         label: "Major",
         aliases: &["major", "maj", "ionian"],
         intervals: &[0, 2, 4, 5, 7, 9, 11],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "minor",
         label: "Minor",
         aliases: &["minor", "min", "aeolian", "natural_minor"],
         intervals: &[0, 2, 3, 5, 7, 8, 10],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "dorian",
         label: "Dorian",
         aliases: &["dorian", "dor"],
         intervals: &[0, 2, 3, 5, 7, 9, 10],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "phrygian",
         label: "Phrygian",
         aliases: &["phrygian", "phr"],
         intervals: &[0, 1, 3, 5, 7, 8, 10],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "lydian",
         label: "Lydian",
         aliases: &["lydian", "lyd"],
         intervals: &[0, 2, 4, 6, 7, 9, 11],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "mixolydian",
         label: "Mixolydian",
         aliases: &["mixolydian", "mix"],
         intervals: &[0, 2, 4, 5, 7, 9, 10],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "harmonic_minor",
         label: "Harmonic Minor",
         aliases: &["harmonic_minor", "harm", "harmonic"],
         intervals: &[0, 2, 3, 5, 7, 8, 11],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "melodic_minor",
         label: "Melodic Minor",
         aliases: &["melodic_minor", "melodic", "mel"],
         intervals: &[0, 2, 3, 5, 7, 9, 11],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "major_pentatonic",
         label: "Pentatonic Major",
         aliases: &["major_pentatonic", "pentatonic_major", "majpent"],
         intervals: &[0, 2, 4, 7, 9],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "pentatonic",
         label: "Pentatonic Minor",
         aliases: &["pentatonic", "minor_pentatonic", "pentatonic_minor", "pent"],
         intervals: &[0, 3, 5, 7, 10],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "blues",
         label: "Blues",
         aliases: &["blues"],
         intervals: &[0, 3, 5, 6, 7, 10],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "whole_tone",
         label: "Whole Tone",
         aliases: &["whole_tone", "wholetone", "whole"],
         intervals: &[0, 2, 4, 6, 8, 10],
     },
-    ScaleSpec {
+    NamedScaleDef {
         id: "chromatic",
         label: "Chromatic",
         aliases: &["chromatic", "chrom"],
@@ -1692,7 +1300,7 @@ pub const NAMED_SCALES: &[ScaleSpec] = &[
     },
 ];
 
-pub fn scale_spec(scale: &[i8]) -> Option<&'static ScaleSpec> {
+pub fn scale_spec(scale: &[i8]) -> Option<&'static NamedScaleDef> {
     NAMED_SCALES.iter().find(|s| s.intervals == scale)
 }
 
@@ -1712,7 +1320,7 @@ pub fn named_scale(name: &str) -> Option<Vec<i8>> {
         .map(|spec| spec.intervals.to_vec())
 }
 
-pub fn cycle_scale(scale: &[i8], direction: i8) -> &'static ScaleSpec {
+pub fn cycle_scale(scale: &[i8], direction: i8) -> &'static NamedScaleDef {
     let len = NAMED_SCALES.len() as isize;
     let cur = NAMED_SCALES
         .iter()
@@ -1734,7 +1342,12 @@ pub fn cycle_scale(scale: &[i8], direction: i8) -> &'static ScaleSpec {
     &NAMED_SCALES[next]
 }
 
-pub fn parse_root_midi(input: &str) -> Option<u8> {
+/// Parse a scientific pitch note token (`"C4"`, `"F#3"`, `"Db5"`, `"C-1"`, or bare `"C#"` when
+/// `default_octave` is `Some`) into a 7-bit MIDI note (`0..=127`).
+///
+/// Only accepts strict scientific octaves `-1` or `0..=9` so tokens like `"A440"` or `"C12"`
+/// never produce false-positive MIDI matches.
+pub fn parse_scientific_midi(input: &str, default_octave: Option<i32>) -> Option<u8> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
@@ -1762,61 +1375,20 @@ pub fn parse_root_midi(input: &str) -> Option<u8> {
         }
         _ => 0,
     };
-    let rest: String = chars.collect();
-    let octave: i32 = if rest.is_empty() {
-        4
+    let oct_str: String = chars.collect();
+    let octave: i32 = if oct_str.is_empty() {
+        default_octave?
+    } else if oct_str == "-1" {
+        -1
+    } else if oct_str.len() == 1 && oct_str.as_bytes()[0].is_ascii_digit() {
+        i32::from(oct_str.as_bytes()[0] - b'0')
     } else {
-        rest.parse().ok()?
+        return None;
     };
-    let midi = (octave + 1) * 12 + base + accidental;
-    (0..=127).contains(&midi).then_some(midi as u8)
-}
-
-pub fn validate_note_event(event: &NoteEvent) -> Result<()> {
-    ensure!(
-        event.offset.is_finite() && (0.0..1.0).contains(&event.offset),
-        "Note sub-step offset must be finite and within [0.0, 1.0)"
-    );
-    event.pitch.validate("Note")?;
-    ensure!(
-        event.velocity.is_finite() && (0.0..=1.0).contains(&event.velocity),
-        "Velocity must be between 0 and 1"
-    );
-    ensure!(
-        event.gate.is_finite() && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&event.gate),
-        "Gate length must be between {MIN_GATE_STEPS} and {MAX_GATE_STEPS} steps"
-    );
-    ensure!(
-        (1..=16).contains(&event.condition.every)
-            && (1..=event.condition.every).contains(&event.condition.turn),
-        "Step condition {}:{} must satisfy 1 <= turn <= every <= 16",
-        event.condition.turn,
-        event.condition.every
-    );
-    ensure!(
-        event.probability.is_finite() && (0.0..=1.0).contains(&event.probability),
-        "Note probability must be between 0 and 1"
-    );
-    ensure!(
-        (1..=MAX_RETRIGGER).contains(&event.retrigger),
-        "Note retrigger must be between 1 and {MAX_RETRIGGER}"
-    );
-    ensure!(
-        event.chord.len() <= MAX_CHORD_TONES,
-        "A note event can stack at most {MAX_CHORD_TONES} extra chord voices"
-    );
-    for tone in &event.chord {
-        tone.pitch.validate("Chord tone")?;
-        ensure!(
-            tone.velocity.is_finite() && (0.0..=1.0).contains(&tone.velocity),
-            "Chord tone velocity must be between 0 and 1"
-        );
-        ensure!(
-            tone.gate.is_finite() && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&tone.gate),
-            "Chord tone gate must be between {MIN_GATE_STEPS} and {MAX_GATE_STEPS} steps"
-        );
-    }
-    Ok(())
+    let midi = (octave + 1) * i32::from(SEMITONES_PER_OCTAVE) + base + accidental;
+    (0..=i32::from(MAX_MIDI_NOTE))
+        .contains(&midi)
+        .then_some(midi as u8)
 }
 
 #[cfg(test)]
@@ -1842,102 +1414,6 @@ mod tests {
         assert_eq!(cycle_scale(first, -1).intervals, last);
         assert_eq!(cycle_scale(last, 1).intervals, first);
         assert_eq!(cycle_scale(&[0, 1, 5], 1).intervals, first);
-    }
-
-    #[test]
-    fn note_event_serialization_skips_defaults_and_roundtrips() {
-        let plain = NoteEvent::degree(4, 3);
-        let json = serde_json::to_string(&plain).unwrap();
-        assert!(!json.contains("offset"));
-        assert!(!json.contains("condition"));
-        assert!(!json.contains("probability"));
-        assert!(!json.contains("retrigger"));
-        assert!(!json.contains("chord"));
-        assert_eq!(serde_json::from_str::<NoteEvent>(&json).unwrap(), plain);
-
-        let minimal_midi = r#"{"step":2,"midi":36}"#;
-        let parsed: NoteEvent = serde_json::from_str(minimal_midi).unwrap();
-        assert_eq!(parsed, NoteEvent::midi(2, 36));
-        assert!(parsed.validate().is_ok());
-
-        let rich = NoteEvent::note(
-            7,
-            Pitch::Degree {
-                degree: 5,
-                accidental: -1,
-            },
-        )
-        .with_offset(0.5)
-        .with_velocity(0.95)
-        .with_gate(2.0)
-        .with_condition(StepCondition { turn: 2, every: 4 })
-        .with_probability(0.6)
-        .with_retrigger(3)
-        .with_chord(vec![ChordTone {
-            pitch: Pitch::degree(7),
-            velocity: 0.7,
-            gate: 1.5,
-        }]);
-        let rich_json = serde_json::to_string(&rich).unwrap();
-        assert_eq!(serde_json::from_str::<NoteEvent>(&rich_json).unwrap(), rich);
-        assert!(rich.validate().is_ok());
-
-        // Rejects unknown fields and conflicting pitch specs.
-        assert!(
-            serde_json::from_str::<NoteEvent>(r#"{"step":0,"degree":1,"extra":true}"#).is_err()
-        );
-        assert!(serde_json::from_str::<NoteEvent>(r#"{"step":0,"degree":1,"midi":60}"#).is_err());
-        assert!(serde_json::from_str::<NoteEvent>(r#"{"step":0}"#).is_err());
-    }
-
-    #[test]
-    fn note_event_validation_checks_bounds_and_step_change_roundtrips() {
-        assert!(NoteEvent::degree(0, 1)
-            .with_offset(-0.01)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1).with_offset(1.0).validate().is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_offset(f32::NAN)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_probability(1.2)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_retrigger(0)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_retrigger(9)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1).with_gate(0.01).validate().is_err());
-        assert!(NoteEvent::midi(0, 128).validate().is_err());
-
-        let rest = StepChange::rest(3);
-        assert!(rest.is_rest());
-        let rest_json = serde_json::to_string(&rest).unwrap();
-        assert_eq!(rest_json, r#"{"step":3}"#);
-        assert_eq!(
-            serde_json::from_str::<StepChange>(&rest_json).unwrap(),
-            rest
-        );
-
-        let change = StepChange::events(
-            5,
-            vec![
-                NoteEvent::degree(5, 1),
-                NoteEvent::degree(5, 3).with_offset(0.5),
-            ],
-        );
-        assert!(!change.is_rest());
-        let change_json = serde_json::to_string(&change).unwrap();
-        assert_eq!(
-            serde_json::from_str::<StepChange>(&change_json).unwrap(),
-            change
-        );
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! and constant-PSD White/Pink noise generator (`NoiseGen`).
 
 use crate::dsp::filter::{Svf, SvfCoeffs};
-use crate::dsp::math::{flush_denormal_f64, sanitize_sample_f64, sanitize_sample_rate};
+use crate::dsp::math::{
+    flush_denormal_f64, sanitize_sample_f64, sanitize_sample_rate, DSP_REF_SAMPLE_RATE_HZ,
+};
 use crate::rack::{FilterMode, NoiseColor};
 use std::f64::consts::TAU;
 
@@ -15,7 +17,7 @@ pub const GOLDEN_RATIO_32: u32 = 0x9e37_79b9;
 pub const SECONDARY_WEYL_SALT_32: u32 = 0x517c_c1b7;
 
 /// Reference sample rate (Hz) at which constant-PSD noise equals unscaled `[-1, 1]` PRNG output.
-pub const NOISE_REF_SAMPLE_RATE: f64 = 44_100.0;
+pub const NOISE_REF_SAMPLE_RATE: f64 = DSP_REF_SAMPLE_RATE_HZ;
 
 /// Highpass cutoff (Hz) at or below which wideband noise HPF shaping is bypassed
 /// (`ModuleParam::HighpassHz` floor `20.0 Hz` + `0.5 Hz` endpoint guard).

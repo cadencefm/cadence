@@ -10,8 +10,7 @@ use cadence_core::dsp::{
     db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
 };
 use cadence_core::rack::{
-    module_sample_key, InstrumentParam, ModuleKind, ModuleParam, PitchTracking, RackParam,
-    RackPatch, RackZone, VoiceMode, VoiceSettings, ZoneParam,
+    module_sample_key, InstrumentParam, ModuleKind, RackPatch, RackZone, VoiceMode, VoiceSettings,
 };
 use cadence_core::runtime::{lookup_sample_in_bank, LiveParamPatch, RackActivityTelemetry};
 use cadence_core::score::{ParamLock, PortMask, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS};
@@ -164,18 +163,6 @@ impl RackBusState {
             resonance: rack.resonance,
         }
     }
-
-    #[inline]
-    fn apply_norm(&mut self, param: RackParam, norm: f32) {
-        let val = param.denormalize(norm);
-        match param {
-            RackParam::Gain => self.gain_db = val,
-            RackParam::Pan => self.pan = val,
-            RackParam::Tune => self.tune = val,
-            RackParam::Cutoff => self.cutoff = val,
-            RackParam::Resonance => self.resonance = val,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -194,26 +181,6 @@ impl ZoneTriggerState {
             pan: zone.pan,
             root_midi: zone.root_midi,
             voice: zone.voice,
-        }
-    }
-
-    #[inline]
-    fn apply_norm(&mut self, param: ZoneParam, norm: f32) {
-        let val = param.denormalize(norm);
-        match param {
-            ZoneParam::Gain => self.gain_db = val,
-            ZoneParam::Pan => self.pan = val,
-            ZoneParam::VoiceMode => {
-                self.voice.voice_mode = VoiceMode::from_index(val.round().max(0.0) as usize);
-            }
-            ZoneParam::Legato => self.voice.legato = val >= 0.5,
-            ZoneParam::Glide => self.voice.glide_ms = val,
-            ZoneParam::PitchTracking => {
-                self.voice.pitch_tracking =
-                    PitchTracking::from_index(val.round().max(0.0) as usize);
-            }
-            ZoneParam::PhaseReset => self.voice.phase_reset = val >= 0.5,
-            ZoneParam::RootMidi => self.root_midi = val.round().clamp(0.0, 127.0) as u8,
         }
     }
 }
@@ -673,8 +640,6 @@ impl VoicePool {
         voice.track = PREVIEW_TRACK;
         voice.track_id = 0;
         voice.zone_id = zone_id;
-        voice.rack_locks = 0;
-        voice.zone_locks = 0;
         voice.live_key = None;
         voice.choke_group = 0;
         voice.choke_scope_id = 0;
@@ -1112,11 +1077,8 @@ impl VoicePool {
         let raw_vel = sanitize_sample(req.velocity).clamp(0.0, 1.0);
         let auto_pos = req.mod_pos.map(|p| automation_position(ctx.project, p));
 
-        let (rack_bus, rack_locks) =
-            resolve_trigger_rack_bus(ctx.project, req.inst_index, auto_pos, req.locks);
-        let base_zone_root = zone.root_midi;
-        let (mut zone_state, zone_locks) =
-            resolve_trigger_zone_state(ctx.project, req.inst_index, zone, auto_pos, req.locks);
+        let rack_bus = RackBusState::from_rack(&inst.rack);
+        let mut zone_state = ZoneTriggerState::from_zone(zone);
         if req.slide {
             zone_state.voice.legato = true;
             if zone_state.voice.glide_ms <= 0.0 {
@@ -1151,36 +1113,12 @@ impl VoicePool {
                         rack_bus.tune,
                         bpm,
                     );
-                    if zone_state.root_midi != base_zone_root {
-                        let root_norm =
-                            ModuleParam::RootMidi.normalize(f32::from(zone_state.root_midi));
-                        for m in &zone.modules {
-                            if matches!(m.kind, ModuleKind::Sampler(_)) {
-                                voice.modular.apply_trigger_module_param(
-                                    m.id,
-                                    ModuleParam::RootMidi,
-                                    root_norm,
-                                    0,
-                                    false,
-                                );
-                            }
-                        }
-                    }
                     apply_voice_trigger_targets(
                         voice, ctx, track_id, zone_id, idx_u8, auto_pos, req.locks,
                     );
                     voice
                         .modular
                         .trigger_gate_only(raw_vel, gate_frames, req.seed);
-                    voice.rack_locks = rack_locks;
-                    voice.zone_locks = zone_locks;
-                    voice.rack_gain_db = rack_bus.gain_db;
-                    voice.rack_pan = rack_bus.pan;
-                    voice.rack_tune = rack_bus.tune;
-                    voice.rack_cutoff_hz = rack_bus.cutoff;
-                    voice.rack_resonance = rack_bus.resonance;
-                    voice.zone_gain_db = zone_state.gain_db;
-                    voice.zone_pan = zone_state.pan;
                     voice.set_rack_bus_targets(
                         db_to_lin(rack_bus.gain_db + zone_state.gain_db),
                         rack_bus.pan,
@@ -1238,22 +1176,6 @@ impl VoicePool {
             rack_bus.tune,
         );
 
-        // Propagate modulated/locked ZoneParam::RootMidi onto zone Samplers unless overridden.
-        if zone_state.root_midi != base_zone_root {
-            let root_norm = ModuleParam::RootMidi.normalize(f32::from(zone_state.root_midi));
-            for m in &zone.modules {
-                if matches!(m.kind, ModuleKind::Sampler(_)) {
-                    voice.modular.apply_trigger_module_param(
-                        m.id,
-                        ModuleParam::RootMidi,
-                        root_norm,
-                        0,
-                        false,
-                    );
-                }
-            }
-        }
-
         apply_voice_trigger_targets(voice, ctx, track_id, zone_id, idx_u8, auto_pos, req.locks);
 
         voice
@@ -1265,15 +1187,6 @@ impl VoicePool {
         voice.track = idx_u8;
         voice.track_id = track_id;
         voice.zone_id = zone_id;
-        voice.rack_locks = rack_locks;
-        voice.zone_locks = zone_locks;
-        voice.rack_gain_db = rack_bus.gain_db;
-        voice.rack_pan = rack_bus.pan;
-        voice.rack_tune = rack_bus.tune;
-        voice.rack_cutoff_hz = rack_bus.cutoff;
-        voice.rack_resonance = rack_bus.resonance;
-        voice.zone_gain_db = zone_state.gain_db;
-        voice.zone_pan = zone_state.pan;
         voice.live_key = req.live_key;
         voice.choke_group = zone_choke;
         voice.choke_scope_id = zone_choke_scope;
@@ -1351,14 +1264,6 @@ impl VoicePool {
             return;
         }
 
-        let rack_gain_bit = 1u8 << RackParam::Gain.id();
-        let rack_pan_bit = 1u8 << RackParam::Pan.id();
-        let rack_tune_bit = 1u8 << RackParam::Tune.id();
-        let rack_cut_bit = 1u8 << RackParam::Cutoff.id();
-        let rack_res_bit = 1u8 << RackParam::Resonance.id();
-        let zone_gain_bit = 1u8 << (ZoneParam::Gain as u8);
-        let zone_pan_bit = 1u8 << (ZoneParam::Pan as u8);
-
         update_mask.for_each_set(|inst_idx| {
             let Some(inst) = project.instruments.get(inst_idx) else {
                 return;
@@ -1366,26 +1271,7 @@ impl VoicePool {
             let idx_u8 = inst_idx as u8;
             let has_mod = mod_tracks_mask.contains(inst_idx);
             let rack = &inst.rack;
-            let mut rack_bus = RackBusState::from_rack(rack);
-            let mut has_rack_or_zone_mod = false;
-
-            if has_mod {
-                for lane in &project.mod_lanes {
-                    if lane.inst_idx != idx_u8 {
-                        continue;
-                    }
-                    match lane.target {
-                        InstrumentParam::Rack { param } => {
-                            rack_bus.apply_norm(param, lane.evaluate(auto_pos));
-                            has_rack_or_zone_mod = true;
-                        }
-                        InstrumentParam::Zone { .. } => {
-                            has_rack_or_zone_mod = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            let rack_bus = RackBusState::from_rack(rack);
 
             for &slot_u16 in &self.active_voices[..self.active_voice_count] {
                 let voice = &mut self.voices[slot_u16 as usize];
@@ -1393,87 +1279,20 @@ impl VoicePool {
                     continue;
                 }
 
-                if dirty || has_rack_or_zone_mod {
-                    let eff_rack_gain = if voice.rack_locks & rack_gain_bit != 0 {
-                        voice.rack_gain_db
-                    } else {
-                        rack_bus.gain_db
-                    };
-                    let eff_rack_pan = if voice.rack_locks & rack_pan_bit != 0 {
-                        voice.rack_pan
-                    } else {
-                        rack_bus.pan
-                    };
-                    let eff_rack_tune = if voice.rack_locks & rack_tune_bit != 0 {
-                        voice.rack_tune
-                    } else {
-                        rack_bus.tune
-                    };
-                    let eff_rack_cutoff = if voice.rack_locks & rack_cut_bit != 0 {
-                        voice.rack_cutoff_hz
-                    } else {
-                        rack_bus.cutoff
-                    };
-                    let eff_rack_res = if voice.rack_locks & rack_res_bit != 0 {
-                        voice.rack_resonance
-                    } else {
-                        rack_bus.resonance
-                    };
-
+                if dirty {
                     let base_zone = rack.zone(voice.zone_id);
-                    let mut z_gain_db = if voice.zone_locks & zone_gain_bit != 0 {
-                        voice.zone_gain_db
-                    } else {
-                        base_zone.map_or(voice.zone_gain_db, |z| z.gain_db)
-                    };
-                    let mut z_pan = if voice.zone_locks & zone_pan_bit != 0 {
-                        voice.zone_pan
-                    } else {
-                        base_zone.map_or(voice.zone_pan, |z| z.pan)
-                    };
-
-                    if has_mod {
-                        for lane in &project.mod_lanes {
-                            if lane.inst_idx != idx_u8 {
-                                continue;
-                            }
-                            if let InstrumentParam::Zone { zone, param } = lane.target {
-                                if zone != voice.zone_id {
-                                    continue;
-                                }
-                                match param {
-                                    ZoneParam::Gain if voice.zone_locks & zone_gain_bit == 0 => {
-                                        z_gain_db = param.denormalize(lane.evaluate(auto_pos));
-                                    }
-                                    ZoneParam::Pan if voice.zone_locks & zone_pan_bit == 0 => {
-                                        z_pan = param.denormalize(lane.evaluate(auto_pos));
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-
+                    let z_gain_db = base_zone.map_or(0.0, |z| z.gain_db);
+                    let z_pan = base_zone.map_or(0.0, |z| z.pan);
                     voice.set_rack_bus_targets(
-                        db_to_lin(eff_rack_gain + z_gain_db),
-                        eff_rack_pan,
-                        eff_rack_cutoff,
-                        eff_rack_res,
+                        db_to_lin(rack_bus.gain_db + z_gain_db),
+                        rack_bus.pan,
+                        rack_bus.cutoff,
+                        rack_bus.resonance,
                     );
-
-                    if dirty {
-                        if let Some(zone) = base_zone {
-                            voice.modular.update_continuous_from_zone(
-                                zone,
-                                z_pan,
-                                eff_rack_tune,
-                                bpm,
-                            );
-                        }
-                    } else {
+                    if let Some(zone) = base_zone {
                         voice
                             .modular
-                            .set_continuous_zone_pan_and_tune(z_pan, eff_rack_tune);
+                            .update_continuous_from_zone(zone, z_pan, rack_bus.tune, bpm);
                     }
                 }
 
@@ -1715,71 +1534,4 @@ impl VoicePool {
             }
         }
     }
-}
-
-/// Resolve trigger-time Rack-bus values and P-lock bitmask (zero heap allocations).
-fn resolve_trigger_rack_bus(
-    project: &ScoreWindow,
-    inst_index: usize,
-    auto_pos: Option<f64>,
-    locks: &[ParamLock],
-) -> (RackBusState, u8) {
-    let mut state = RackBusState::from_rack(&project.instruments[inst_index].rack);
-    let mut rack_locks: u8 = 0;
-
-    if let Some(ap) = auto_pos {
-        let idx_u8 = inst_index as u8;
-        for lane in &project.mod_lanes {
-            if lane.inst_idx == idx_u8 {
-                if let InstrumentParam::Rack { param } = lane.target {
-                    state.apply_norm(param, lane.evaluate(ap));
-                }
-            }
-        }
-    }
-
-    for lock in locks {
-        if let InstrumentParam::Rack { param } = lock.target {
-            rack_locks |= 1u8 << param.id();
-            state.apply_norm(param, lock.value);
-        }
-    }
-
-    (state, rack_locks)
-}
-
-/// Resolve trigger-time Zone parameters and P-lock bitmask (zero heap allocations).
-fn resolve_trigger_zone_state(
-    project: &ScoreWindow,
-    inst_index: usize,
-    zone: &RackZone,
-    auto_pos: Option<f64>,
-    locks: &[ParamLock],
-) -> (ZoneTriggerState, u8) {
-    let mut state = ZoneTriggerState::from_zone(zone);
-    let mut zone_locks: u8 = 0;
-
-    if let Some(ap) = auto_pos {
-        let idx_u8 = inst_index as u8;
-        for lane in &project.mod_lanes {
-            if lane.inst_idx == idx_u8 {
-                if let InstrumentParam::Zone { zone: z, param } = lane.target {
-                    if z == zone.id {
-                        state.apply_norm(param, lane.evaluate(ap));
-                    }
-                }
-            }
-        }
-    }
-
-    for lock in locks {
-        if let InstrumentParam::Zone { zone: z, param } = lock.target {
-            if z == zone.id {
-                zone_locks |= 1u8 << (param as u8);
-                state.apply_norm(param, lock.value);
-            }
-        }
-    }
-
-    (state, zone_locks)
 }

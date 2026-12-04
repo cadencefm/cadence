@@ -3,7 +3,8 @@
 
 use super::{db, hz, impl_dsp_node_spec, lin, param_table, BIP_PCT, PCT};
 use crate::dsp::gain::{CHANNEL_GAIN_UNITY_NORM, MAX_CHANNEL_GAIN};
-use crate::graph::params::ValueScale;
+use crate::graph::ids::ParamId;
+use crate::graph::params::{ChoiceEnum, ValueScale};
 use crate::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, EqPatch, LimiterPatch, ReverbPatch,
 };
@@ -15,6 +16,9 @@ fn default_one() -> f32 {
 }
 fn default_duck_release_ms() -> f32 {
     180.0
+}
+fn default_bus_duck_depth() -> f32 {
+    0.75
 }
 
 const fn log_scale(min: f32, max: f32, unit: &'static str) -> ValueScale {
@@ -44,6 +48,8 @@ pub struct BusSpec {
     pub width: f32,
     #[serde(default = "default_duck_release_ms")]
     pub duck_release_ms: f32,
+    #[serde(default = "default_bus_duck_depth")]
+    pub duck_depth: f32,
 }
 
 impl Default for BusSpec {
@@ -53,6 +59,12 @@ impl Default for BusSpec {
 }
 
 impl BusSpec {
+    pub const PARAM_GAIN: ParamId = ParamId(0);
+    pub const PARAM_PAN: ParamId = ParamId(1);
+    pub const PARAM_WIDTH: ParamId = ParamId(2);
+    pub const PARAM_DUCK_RELEASE: ParamId = ParamId(3);
+    pub const PARAM_DUCK_DEPTH: ParamId = ParamId(4);
+
     pub const fn group() -> Self {
         Self {
             role: BusRole::Group,
@@ -60,6 +72,7 @@ impl BusSpec {
             pan: 0.0,
             width: 1.0,
             duck_release_ms: 180.0,
+            duck_depth: 0.75,
         }
     }
 
@@ -76,6 +89,54 @@ impl BusSpec {
             ..Self::group()
         }
     }
+}
+
+impl EqPatch {
+    pub const PARAM_HPF: ParamId = ParamId(0);
+    pub const PARAM_LOW: ParamId = ParamId(1);
+    pub const PARAM_MID: ParamId = ParamId(2);
+    pub const PARAM_MID_FREQ: ParamId = ParamId(3);
+    pub const PARAM_MID_Q: ParamId = ParamId(4);
+    pub const PARAM_HIGH: ParamId = ParamId(5);
+}
+
+impl CompressorPatch {
+    pub const PARAM_THRESHOLD: ParamId = ParamId(0);
+    pub const PARAM_RATIO: ParamId = ParamId(1);
+    pub const PARAM_ATTACK: ParamId = ParamId(2);
+    pub const PARAM_RELEASE: ParamId = ParamId(3);
+    pub const PARAM_MAKEUP: ParamId = ParamId(4);
+    pub const PARAM_MIX: ParamId = ParamId(5);
+}
+
+impl LimiterPatch {
+    pub const PARAM_CEILING: ParamId = ParamId(0);
+    pub const PARAM_INPUT_DRIVE: ParamId = ParamId(1);
+    pub const PARAM_RELEASE: ParamId = ParamId(2);
+    pub const PARAM_MIX: ParamId = ParamId(3);
+}
+
+impl ChorusPatch {
+    pub const PARAM_RATE: ParamId = ParamId(0);
+    pub const PARAM_DEPTH: ParamId = ParamId(1);
+    pub const PARAM_WIDTH: ParamId = ParamId(2);
+    pub const PARAM_MIX: ParamId = ParamId(3);
+}
+
+impl DelayPatch {
+    pub const PARAM_MODE: ParamId = ParamId(0);
+    pub const PARAM_TIME: ParamId = ParamId(1);
+    pub const PARAM_FEEDBACK: ParamId = ParamId(2);
+    pub const PARAM_MIX: ParamId = ParamId(3);
+}
+
+impl ReverbPatch {
+    pub const PARAM_SIZE: ParamId = ParamId(0);
+    pub const PARAM_DECAY: ParamId = ParamId(1);
+    pub const PARAM_DAMPING: ParamId = ParamId(2);
+    pub const PARAM_PREDELAY: ParamId = ParamId(3);
+    pub const PARAM_WIDTH: ParamId = ParamId(4);
+    pub const PARAM_MIX: ParamId = ParamId(5);
 }
 
 param_table!(
@@ -176,7 +237,7 @@ param_table!(
             0,
             M,
             "Mode",
-            ValueScale::Choice(&["Ping-Pong", "Stereo"]),
+            ValueScale::Choice(<DelayMode as ChoiceEnum>::LABELS),
             0.0,
             Continuous
         ),
@@ -250,6 +311,7 @@ param_table!(
             170.0 / 1_990.0,
             Continuous
         ),
+        (4, D, "SC Depth", PCT, 0.75, Continuous),
     ]
 );
 
@@ -280,14 +342,16 @@ impl_dsp_node_spec!(BusSpec, |b: &Self| match b.role {
         b.gain.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&b.gain)
             && b.pan.is_finite() && (-1.0..=1.0).contains(&b.pan)
             && b.width.is_finite() && (0.0..=2.0).contains(&b.width)
-            && b.duck_release_ms.is_finite() && (10.0..=2_000.0).contains(&b.duck_release_ms),
-        "Bus parameters out of bounds: gain={}, pan={}, width={}, duck_release_ms={}",
+            && b.duck_release_ms.is_finite() && (10.0..=2_000.0).contains(&b.duck_release_ms)
+            && b.duck_depth.is_finite() && (0.0..=1.0).contains(&b.duck_depth),
+        "Bus parameters out of bounds: gain={}, pan={}, width={}, duck_release_ms={}, duck_depth={}",
         b.gain,
         b.pan,
         b.width,
-        b.duck_release_ms
+        b.duck_release_ms,
+        b.duck_depth
     );
     Ok(())
 }, {
-    0 => f32 gain, 1 => f32 pan, 2 => f32 width, 3 => f32 duck_release_ms,
+    0 => f32 gain, 1 => f32 pan, 2 => f32 width, 3 => f32 duck_release_ms, 4 => f32 duck_depth,
 });

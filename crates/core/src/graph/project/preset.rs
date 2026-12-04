@@ -4,7 +4,7 @@
 use super::mutate::retain_refs;
 use super::{ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
 use crate::graph::ids::{GroupId, NodeId, ParamTarget, WireId};
-use crate::graph::nodes::{validate_printable_name, BusRole, NodeBody, SectionDelta};
+use crate::graph::nodes::{validate_printable_name, BusRole, NodeBody};
 use crate::graph::ports::{accepts_in_port, out_port_signal, InPort, OutPort};
 use crate::graph::wires::SmartWire;
 use anyhow::{ensure, Context, Result};
@@ -110,6 +110,7 @@ impl SubgraphPreset {
             |n| selection.contains(&n),
             |w| inc_wires.contains(&w),
         );
+        super::mutate::prune_invalid_wires(&mut sub.nodes, &mut sub.wires);
 
         let preset = Self {
             version: SUBGRAPH_PRESET_VERSION,
@@ -231,52 +232,23 @@ impl ProjectGraph {
             ParamTarget::Wire { wire, param } => ParamTarget::wire(wire_map[&wire], param),
         };
 
+        let mut inserted_nodes = BTreeMap::new();
         for (&old_nid, node) in &preset.graph.nodes {
             let new_nid = node_map[&old_nid];
             let mut c = node.clone();
             c.id = new_nid;
             c.group = c.group.map(|g| group_map[&g]);
-            match &mut c.body {
-                NodeBody::Section(sec) => {
-                    sec.base_section = sec.base_section.map(|b| node_map[&b]);
-                    for d in &mut sec.deltas {
-                        *d = match *d {
-                            SectionDelta::Activate { node: n } => {
-                                SectionDelta::activate(node_map[&n])
-                            }
-                            SectionDelta::Suppress { node: n } => {
-                                SectionDelta::suppress(node_map[&n])
-                            }
-                            SectionDelta::Swap {
-                                inherited,
-                                replacement,
-                            } => SectionDelta::swap(node_map[&inherited], node_map[&replacement]),
-                            SectionDelta::Pin { target, norm } => {
-                                SectionDelta::pin(remap_target(target), norm)
-                            }
-                            SectionDelta::MuteOverride { node: n, muted } => {
-                                SectionDelta::mute_override(node_map[&n], muted)
-                            }
-                            SectionDelta::PhaseOffset { node: n, steps } => {
-                                SectionDelta::phase_offset(node_map[&n], steps)
-                            }
-                            SectionDelta::Transpose { node: n, semitones } => {
-                                SectionDelta::transpose(node_map[&n], semitones)
-                            }
-                        };
-                    }
-                }
-                NodeBody::Notes(notes) => {
-                    for span in &mut notes.events {
-                        for (t, _) in &mut span.locks {
-                            *t = remap_target(*t);
-                        }
-                    }
-                }
-                _ => {}
+            if let NodeBody::Section(sec) = &mut c.body {
+                sec.base_section = sec.base_section.map(|b| node_map[&b]);
             }
-            self.nodes.insert(new_nid, c);
+            inserted_nodes.insert(new_nid, c);
         }
+        super::mutate::remap_or_retain_node_refs(
+            &mut inserted_nodes,
+            |n| node_map.get(&n).copied(),
+            |t| Some(remap_target(t)),
+        );
+        self.nodes.extend(inserted_nodes);
 
         let remap_in_port = |p: InPort| match p {
             InPort::WireParam { wire, param } => InPort::WireParam {

@@ -4,7 +4,7 @@
 use super::control::resolve_node_param_denorm;
 use super::det_hash;
 use super::events::{evaluate_port_input_raw, EvalEvent, EvalPitch, EventEvalEnv};
-use crate::graph::{ArpMode, InPort, NodeId, ParamId, ProjectGraph, ScaleSpec, TransposeMode};
+use crate::graph::{ArpMode, InPort, NodeId, ProjectGraph, ScaleSpec, TransformOp, TransposeMode};
 use crate::music::{midi_to_degree, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use anyhow::Result;
 
@@ -37,7 +37,7 @@ pub(super) fn eval_arp(
 
     let c0 = env.control_ctx(win_start);
     let rate_div = if direct_node_op {
-        resolve_node_param_denorm(graph, node_id, ParamId(1), &c0)
+        resolve_node_param_denorm(graph, node_id, TransformOp::PARAM_ARP_RATE, &c0)
             .map_or(base_rate_div, |v| v.round().clamp(1.0, 16.0) as u8)
     } else {
         base_rate_div.clamp(1, 16)
@@ -62,25 +62,22 @@ pub(super) fn eval_arp(
 
         let cctx = env.control_ctx(pos);
         let mode = if direct_node_op {
-            resolve_node_param_denorm(graph, node_id, ParamId(0), &cctx).map_or(base_mode, |v| {
-                match v.round() as usize {
-                    1 => ArpMode::Down,
-                    2 => ArpMode::UpDown,
-                    3 => ArpMode::Random,
-                    _ => ArpMode::Up,
-                }
-            })
+            resolve_node_param_denorm(graph, node_id, TransformOp::PARAM_ARP_MODE, &cctx)
+                .map_or(base_mode, |v| {
+                    ArpMode::from_index(v.round().max(0.0) as usize)
+                })
         } else {
             base_mode
         };
         let octaves = if direct_node_op {
-            resolve_node_param_denorm(graph, node_id, ParamId(2), &cctx)
+            resolve_node_param_denorm(graph, node_id, TransformOp::PARAM_ARP_OCTAVES, &cctx)
                 .map_or(base_octaves, |v| v.round().clamp(1.0, 4.0) as u8)
         } else {
             base_octaves.clamp(1, 4)
         };
         let gate = if direct_node_op {
-            resolve_node_param_denorm(graph, node_id, ParamId(3), &cctx).unwrap_or(base_gate)
+            resolve_node_param_denorm(graph, node_id, TransformOp::PARAM_ARP_GATE, &cctx)
+                .unwrap_or(base_gate)
         } else {
             base_gate
         }

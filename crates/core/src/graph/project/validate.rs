@@ -192,6 +192,7 @@ impl ProjectGraph {
                         }
                     }
                 }
+                NodeBody::Transform(op) => self.validate_transform_targets(op)?,
                 _ => {}
             }
         }
@@ -282,7 +283,7 @@ impl ProjectGraph {
         }
         for delta in &sec.deltas {
             match *delta {
-                SectionDelta::Activate { node }
+                SectionDelta::Activate { node, .. }
                 | SectionDelta::Suppress { node }
                 | SectionDelta::MuteOverride { node, .. }
                 | SectionDelta::PhaseOffset { node, .. }
@@ -305,7 +306,29 @@ impl ProjectGraph {
         Ok(())
     }
 
-    fn validate_param_target(&self, target: ParamTarget, require_modulatable: bool) -> Result<()> {
+    fn validate_transform_targets(&self, op: &crate::graph::TransformOp) -> Result<()> {
+        match op {
+            crate::graph::TransformOp::Lock { target } => self.validate_param_target(*target, true),
+            crate::graph::TransformOp::Every { op: inner, .. } => {
+                self.validate_transform_targets(inner)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// True if `target` references an existing parameter on this graph (and is modulatable when
+    /// `require_modulatable` is `true`).
+    #[inline]
+    pub fn is_valid_param_target(&self, target: ParamTarget, require_modulatable: bool) -> bool {
+        self.validate_param_target(target, require_modulatable)
+            .is_ok()
+    }
+
+    pub(crate) fn validate_param_target(
+        &self,
+        target: ParamTarget,
+        require_modulatable: bool,
+    ) -> Result<()> {
         let spec = match target {
             ParamTarget::Node { node, param } => self
                 .nodes

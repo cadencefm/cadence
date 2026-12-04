@@ -112,6 +112,7 @@ fn build_full_voice_rig_app() -> (App, FullVoiceRig) {
                     NoteSpan::at_step(4, PitchSpec::Midi(64)),
                     NoteSpan::at_step(8, PitchSpec::Midi(67)),
                 ],
+                ..NotesSpec::default()
             }),
             group: None,
         })

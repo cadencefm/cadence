@@ -373,21 +373,9 @@ impl crate::dsp::StereoEffect for Chorus {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Chorus::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]

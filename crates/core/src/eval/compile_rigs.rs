@@ -82,47 +82,50 @@ pub(crate) fn is_stream_filter_or_drive(
     nid: NodeId,
     grouped_voice_nodes: &BTreeSet<NodeId>,
 ) -> bool {
+    let mut visited = BTreeSet::new();
+    is_stream_filter_or_drive_inner(graph, nid, grouped_voice_nodes, &mut visited)
+}
+
+fn is_stream_filter_or_drive_inner(
+    graph: &ProjectGraph,
+    nid: NodeId,
+    grouped_voice_nodes: &BTreeSet<NodeId>,
+    visited: &mut BTreeSet<NodeId>,
+) -> bool {
+    if !visited.insert(nid) {
+        return false;
+    }
     let mut has_stream_audio_in = false;
     for w in graph.wires().values() {
         if w.muted {
             continue;
         }
-        if w.to.0 == nid {
-            if matches!(
-                w.to.1,
-                InPort::Cv | InPort::PitchCv | InPort::TrigIn | InPort::FmIn | InPort::PwCv
-            ) && graph.node(w.from.0).is_some_and(|sn| {
-                !grouped_voice_nodes.contains(&w.from.0) && is_modular_body(&sn.body)
-            }) {
-                return false;
-            }
-            if w.to.1 == InPort::AudioIn {
-                let Some(src) = graph.node(w.from.0) else {
-                    continue;
-                };
-                if grouped_voice_nodes.contains(&w.from.0)
-                    || matches!(
-                        src.body,
-                        NodeBody::AudioIn(_)
-                            | NodeBody::Bus(_)
-                            | NodeBody::Eq(_)
-                            | NodeBody::Compressor(_)
-                            | NodeBody::Limiter(_)
-                            | NodeBody::Chorus(_)
-                            | NodeBody::Delay(_)
-                            | NodeBody::Reverb(_)
-                    )
-                {
+        if w.to.0 == nid && w.to.1 == InPort::AudioIn {
+            let Some(src) = graph.node(w.from.0) else {
+                continue;
+            };
+            if grouped_voice_nodes.contains(&w.from.0)
+                || matches!(
+                    src.body,
+                    NodeBody::AudioIn(_)
+                        | NodeBody::Bus(_)
+                        | NodeBody::Eq(_)
+                        | NodeBody::Compressor(_)
+                        | NodeBody::Limiter(_)
+                        | NodeBody::Chorus(_)
+                        | NodeBody::Delay(_)
+                        | NodeBody::Reverb(_)
+                )
+            {
+                has_stream_audio_in = true;
+            } else if matches!(src.body, NodeBody::Filter(_) | NodeBody::Drive(_)) {
+                if is_stream_filter_or_drive_inner(graph, w.from.0, grouped_voice_nodes, visited) {
                     has_stream_audio_in = true;
-                } else if is_modular_body(&src.body)
-                    && !matches!(src.body, NodeBody::Filter(_) | NodeBody::Drive(_))
-                {
+                } else {
                     return false;
-                } else if matches!(src.body, NodeBody::Filter(_) | NodeBody::Drive(_))
-                    && is_stream_filter_or_drive(graph, w.from.0, grouped_voice_nodes)
-                {
-                    has_stream_audio_in = true;
                 }
+            } else if is_modular_body(&src.body) {
+                return false;
             }
         }
         if w.from.0 == nid
@@ -131,9 +134,16 @@ pub(crate) fn is_stream_filter_or_drive(
                 InPort::FmIn | InPort::PwCv | InPort::PitchCv | InPort::Cv
             )
             && !grouped_voice_nodes.contains(&w.to.0)
-            && graph
-                .node(w.to.0)
-                .is_some_and(|dn| is_modular_body(&dn.body))
+            && graph.node(w.to.0).is_some_and(|dn| {
+                is_modular_body(&dn.body)
+                    && !(matches!(dn.body, NodeBody::Filter(_) | NodeBody::Drive(_))
+                        && is_stream_filter_or_drive_inner(
+                            graph,
+                            w.to.0,
+                            grouped_voice_nodes,
+                            visited,
+                        ))
+            })
         {
             return false;
         }

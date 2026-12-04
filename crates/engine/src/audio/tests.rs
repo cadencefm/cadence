@@ -6,13 +6,12 @@ use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, ChannelSend, EffectDevice, Mixer, MixerAutomation,
     MixerBreakpoint, MixerParamTarget,
 };
-use cadence_core::music::{ChordTone, EndRule, NoteEvent, TimeSignature, MAX_CHORD_TONES};
+use cadence_core::music::{pitch_midi, EndRule, TimeSignature, MAX_CHORD_TONES};
 use cadence_core::rack::{
     drum_midi, module_sample_key, normalize_cable_amount, EnvModule, FilterMode, FilterModule,
     InPort, InstrumentParam, ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, NoiseModule,
-    OutModule, PatchCable, PitchTracking, RackModule, RackParam, RackPatch, RackZone,
-    SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
-    ZoneParam,
+    OutModule, PatchCable, PitchTracking, RackModule, RackPatch, RackZone, SamplerModule,
+    TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
 };
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
 use cadence_core::score::{
@@ -22,6 +21,87 @@ use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+enum TestPitch {
+    Midi(u8),
+    Degree { degree: i16, accidental: i8 },
+}
+
+impl TestPitch {
+    fn midi(self, root_midi: u8, scale: &[i8]) -> u8 {
+        match self {
+            Self::Midi(m) => m.min(127),
+            Self::Degree { degree, accidental } => {
+                pitch_midi(root_midi, scale, degree, accidental, 0)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ChordTone {
+    pitch: TestPitch,
+    velocity: f32,
+    gate: f32,
+}
+
+#[derive(Clone)]
+struct NoteEvent {
+    step: u32,
+    offset: f32,
+    pitch: TestPitch,
+    velocity: f32,
+    gate: f32,
+    chord: Vec<ChordTone>,
+}
+
+impl NoteEvent {
+    fn degree(step: u32, degree: i16) -> Self {
+        Self {
+            step,
+            offset: 0.0,
+            pitch: TestPitch::Degree {
+                degree,
+                accidental: 0,
+            },
+            velocity: 0.85,
+            gate: 1.0,
+            chord: Vec::new(),
+        }
+    }
+
+    fn midi(step: u32, midi: u8) -> Self {
+        Self {
+            step,
+            offset: 0.0,
+            pitch: TestPitch::Midi(midi),
+            velocity: 0.85,
+            gate: 1.0,
+            chord: Vec::new(),
+        }
+    }
+
+    fn with_velocity(mut self, velocity: f32) -> Self {
+        self.velocity = velocity;
+        self
+    }
+
+    fn with_gate(mut self, gate: f32) -> Self {
+        self.gate = gate;
+        self
+    }
+
+    fn with_offset(mut self, offset: f32) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    fn with_chord(mut self, chord: Vec<ChordTone>) -> Self {
+        self.chord = chord;
+        self
+    }
+}
 
 #[derive(Clone)]
 struct TestInstrument {
@@ -404,7 +484,7 @@ fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() 
 fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
     let chord_step = note(0, 1).with_chord(vec![
         ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
+            pitch: TestPitch::Degree {
                 degree: 3,
                 accidental: 0,
             },
@@ -412,7 +492,7 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
             gate: 0.5,
         },
         ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
+            pitch: TestPitch::Degree {
                 degree: 5,
                 accidental: 0,
             },
@@ -670,6 +750,7 @@ fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32
                     key_tracking: 0.0,
                     vel_amount: 0.0,
                     mix: 1.0,
+                    ..FilterModule::default()
                 }),
             ),
             RackModule::new(
@@ -1592,7 +1673,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     });
 
     let mut score = p.compile().unwrap();
-    // Attach per-hit P-locks on Filter.Cutoff (~500 Hz), Zone.Pan (-0.5), and Cable 1!
+    // Attach per-hit P-locks on Filter.Cutoff (~500 Hz) and Cable 1!
     let locks = [
         ParamLock {
             target: InstrumentParam::Module {
@@ -1601,13 +1682,6 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
                 param: ModuleParam::Cutoff,
             },
             value: ModuleParam::Cutoff.normalize(500.0),
-        },
-        ParamLock {
-            target: InstrumentParam::Zone {
-                zone: 1,
-                param: ZoneParam::Pan,
-            },
-            value: ZoneParam::Pan.normalize(-0.5),
         },
         ParamLock {
             target: InstrumentParam::Cable { zone: 1, cable: 1 },
@@ -1621,9 +1695,8 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         ev.lock_len = locks.len() as u16;
     }
 
-    // Continuous ModLanes trying to push Cutoff -> 12 kHz (must lose to P-lock!),
-    // Resonance -> 0.6 (unlocked -> must win!), Zone.Pan -> +0.8 (must lose to P-lock!),
-    // and Rack.Gain -> +3 dB (unlocked -> must win!).
+    // Continuous ModLanes trying to push Cutoff -> 12 kHz (must lose to P-lock!)
+    // and Resonance -> 0.6 (unlocked -> must win!).
     let steps = score.step_ranges.len();
     score.mod_lanes = vec![
         ModLane {
@@ -1645,23 +1718,6 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
             },
             mode: ValueMode::Hold,
             values: vec![ModuleParam::Resonance.normalize(0.6); steps],
-        },
-        ModLane {
-            inst_idx: 0,
-            target: InstrumentParam::Zone {
-                zone: 1,
-                param: ZoneParam::Pan,
-            },
-            mode: ValueMode::Hold,
-            values: vec![ZoneParam::Pan.normalize(0.8); steps],
-        },
-        ModLane {
-            inst_idx: 0,
-            target: InstrumentParam::Rack {
-                param: RackParam::Gain,
-            },
-            mode: ValueMode::Hold,
-            values: vec![RackParam::Gain.normalize(3.0); steps],
         },
     ];
     score.validate().unwrap();
@@ -1714,19 +1770,6 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         }
         other => panic!("expected Filter params, got {other:?}"),
     }
-    // Locked Zone.Pan (-0.5) beats continuous Zone.Pan ModLane (+0.8)!
-    assert!(
-        (active_voice.zone_pan + 0.5).abs() < 1e-3,
-        "locked zone pan must stay -0.5, got {}",
-        active_voice.zone_pan
-    );
-    // Unlocked Rack.Gain tracks continuous Rack.Gain ModLane (+3 dB -> ~1.4125 lin)!
-    let expected_gain = cadence_core::dsp::db_to_lin(3.0);
-    assert!(
-        (active_voice.gain_scale.target() as f32 - expected_gain).abs() < 0.02,
-        "unlocked Rack.Gain must track +3 dB ({expected_gain}), got {}",
-        active_voice.gain_scale.target()
-    );
     // Base Out.Pan (-0.25) untouched!
     match active_voice
         .modular
@@ -5387,6 +5430,7 @@ fn transport_stop_decays_reverb_tails_honestly_to_silence_and_latches_clips_unti
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
                     .with_gate_steps(16.0)
                     .with_velocity(1.0)],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();

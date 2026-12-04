@@ -317,20 +317,13 @@ impl TakeState {
 }
 
 fn param_target_valid(project: &Project, target: ParamTarget, require_modulatable: bool) -> bool {
-    let spec = match target {
-        ParamTarget::Node { node, param } => project
-            .graph
-            .node(node)
-            .and_then(|n| n.body.param_spec(param)),
-        ParamTarget::Wire { wire, param } => {
-            project.graph.wire(wire).and_then(|w| w.param_spec(param))
-        }
-    };
-    spec.is_some_and(|s| !require_modulatable || s.is_modulatable())
+    project
+        .graph
+        .is_valid_param_target(target, require_modulatable)
 }
 
 fn param_target_exists(project: &Project, target: ParamTarget) -> bool {
-    param_target_valid(project, target, false)
+    project.graph.is_valid_param_target(target, false)
 }
 
 #[derive(Clone, Debug, PartialEq)]

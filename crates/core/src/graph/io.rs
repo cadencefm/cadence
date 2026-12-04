@@ -65,11 +65,9 @@ pub fn load_preset(path: &Path) -> Result<SubgraphPreset> {
 
 /// Validate and atomically write a [`SubgraphPreset`] to `path` within [`MAX_SUBGRAPH_PRESET_BYTES`].
 pub fn save_preset(path: &Path, preset: &SubgraphPreset) -> Result<()> {
-    preset.validate()?;
+    let bytes = serialize_preset_json(preset)?;
     write_atomic(path, MAX_SUBGRAPH_PRESET_BYTES, |buf| {
-        serde_json::to_writer_pretty(&mut *buf, preset)
-            .context("Serializing SubgraphPreset JSON")?;
-        buf.push(b'\n');
+        buf.extend_from_slice(&bytes);
         Ok(())
     })
 }

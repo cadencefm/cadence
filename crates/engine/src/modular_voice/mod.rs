@@ -17,8 +17,8 @@ use cadence_core::rack::{
     cable_signal_level, denormalize_cable_amount, module_sample_key, CompiledCable, CompiledOp,
     CompiledZoneGraph, DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule,
     LoFiModule, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule, OutModule, OutPort,
-    PitchTracking, RackParam, RackZone, ResonatorModule, SampleLoopMode, TriggerMode, UpdatePolicy,
-    VcaModule, VcoModule, VoiceMode, VoiceSettings, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    PitchTracking, RackZone, ResonatorModule, SampleLoopMode, TriggerMode, UpdatePolicy, VcaModule,
+    VcoModule, VoiceMode, VoiceSettings, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
     MAX_RESONATORS_PER_ZONE,
 };
 #[cfg(test)]
@@ -47,8 +47,7 @@ fn sanitize_zone_pan(zone_pan: f32) -> f32 {
 
 #[inline]
 fn sanitize_rack_tune(rack_tune: f32) -> f64 {
-    let (lo, hi) = RackParam::Tune.range();
-    f64::from(sanitize_sample(rack_tune).clamp(lo, hi))
+    f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0))
 }
 
 /// Pre-allocated heap scratch for acyclic 64-frame sub-block DAG execution (zero RT allocs,
@@ -221,7 +220,6 @@ const EMPTY_OP: CompiledOp = CompiledOp {
     module_id: 0,
     module_index: 0,
     kind: ModuleKindTag::Out,
-    column: 3,
     in_cable_start: 0,
     in_cable_len: 0,
 };

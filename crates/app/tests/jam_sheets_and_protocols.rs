@@ -1227,6 +1227,7 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
             body: NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::at_step(0, PitchSpec::degree(1))],
+                ..NotesSpec::default()
             }),
             group: None,
         })

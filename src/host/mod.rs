@@ -427,6 +427,7 @@ mod tests {
                 NodeBody::Notes(NotesSpec {
                     length_bars: 1,
                     events,
+                    ..NotesSpec::default()
                 }),
             )
             .unwrap();

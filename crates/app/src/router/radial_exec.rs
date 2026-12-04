@@ -1055,6 +1055,7 @@ fn spawn_starter_rig(app: &mut App, hub: NodeId, rig: StarterRigKind) -> AppOutc
                             NoteSpan::at_step(8, PitchSpec::Midi(51)),
                             NoteSpan::at_step(12, PitchSpec::Midi(53)),
                         ],
+                        ..NotesSpec::default()
                     }),
                 )?;
                 let vco = p
@@ -1116,6 +1117,7 @@ fn spawn_starter_rig(app: &mut App, hub: NodeId, rig: StarterRigKind) -> AppOutc
                             NoteSpan::at_step(0, PitchSpec::Midi(60)),
                             NoteSpan::at_step(8, PitchSpec::Midi(60)),
                         ],
+                        ..NotesSpec::default()
                     }),
                 )?;
                 let sampler = p
@@ -1161,6 +1163,7 @@ fn spawn_starter_rig(app: &mut App, hub: NodeId, rig: StarterRigKind) -> AppOutc
                             NoteSpan::at_step(10, PitchSpec::Midi(STARTER_DRUM_HAT_MIDI)),
                             NoteSpan::at_step(14, PitchSpec::Midi(STARTER_DRUM_HAT_MIDI)),
                         ],
+                        ..NotesSpec::default()
                     }),
                 )?;
                 let split = p

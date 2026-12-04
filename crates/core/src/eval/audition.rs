@@ -21,7 +21,7 @@ use super::compile::{compile_graph_project_in, CompileContext};
 use super::events::event_node_period_steps_in;
 use crate::graph::{
     CombineMode, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort,
-    ParamId, PitchSpec, Project, WireCurve, WireId, WirePayload, MAX_BARS_PER_PATTERN,
+    PitchSpec, Project, WireCurve, WireId, WirePayload, MAX_BARS_PER_PATTERN,
 };
 use crate::music::EndRule;
 use crate::score::ScoreWindow;
@@ -195,7 +195,7 @@ fn compile_split_audition(
 
     let hit_stride = 2_u16;
     let pattern_end = (demo_hits.len() as u16) * hit_stride;
-    let tail_ms = estimate_release_tail_ms(&aud.graph);
+    let tail_ms = estimate_release_tail_ms(&aud.graph, bpm);
     let step_ms = (step_seconds_at_bpm(bpm) * 1_000.0).max(10.0);
     let release_tail_steps = ((tail_ms / step_ms).ceil() as u32).clamp(8, 64);
     let needed_steps = u32::from(pattern_end) + release_tail_steps;
@@ -220,6 +220,7 @@ fn compile_split_audition(
         NodeBody::Notes(NotesSpec {
             length_bars: bars.clamp(1, MAX_BARS_PER_PATTERN),
             events,
+            ..NotesSpec::default()
         }),
     )?;
     aud.graph.connect_wire(
@@ -401,6 +402,7 @@ fn compile_control_audition(
                             .with_velocity(0.85)
                     })
                     .collect(),
+                ..NotesSpec::default()
             }),
         )?;
         let start_sec = aud.start_section;
@@ -416,7 +418,10 @@ fn compile_control_audition(
         )?;
         let _ = aud.graph.connect_wire(
             (target, OutPort::Out),
-            (flt_id, InPort::Param(ParamId(1))),
+            (
+                flt_id,
+                InPort::Param(crate::rack::FilterModule::PARAM_CUTOFF),
+            ),
             WirePayload::Signal {
                 mode: CombineMode::Add,
                 amount: 0.45,
@@ -479,7 +484,7 @@ fn compile_audio_node_audition(
     // Mute any other unrelated ungated continuous oscillators so only the auditioned path sounds.
     mute_unrelated_sources(&mut aud.graph, target, &trig_targets);
 
-    let tail_ms = estimate_release_tail_ms(&aud.graph);
+    let tail_ms = estimate_release_tail_ms(&aud.graph, bpm);
     let step_ms = (step_seconds_at_bpm(bpm) * 1_000.0).max(10.0);
     let release_tail_steps = ((tail_ms / step_ms).ceil() as u32).clamp(8, 64);
     let needed_steps = (AUDITION_GATE_STEPS.ceil() as u32) + release_tail_steps;
@@ -498,6 +503,7 @@ fn compile_audio_node_audition(
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(ref_midi))
                     .with_gate_steps(AUDITION_GATE_STEPS)
                     .with_velocity(0.85)],
+                ..NotesSpec::default()
             }),
         )?;
         aud.graph.connect_wire(

@@ -195,6 +195,7 @@ fn project_span(
         is_coda: sp.is_coda,
         is_fine: sp.is_fine,
         active_nodes: sp.active_nodes,
+        active_windows: sp.active_windows,
         harmony_source: sp.harmony_source,
         pins: sp.pins,
         mute_overrides: sp.mute_overrides,

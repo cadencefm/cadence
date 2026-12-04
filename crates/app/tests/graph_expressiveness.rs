@@ -187,6 +187,7 @@ fn section_five_dimension_delta_inheritance_and_backspace_clear_to_inherit() {
             body: NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))],
+                ..NotesSpec::default()
             }),
             group: None,
         })
@@ -423,6 +424,7 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
             body: NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))],
+                ..NotesSpec::default()
             }),
             group: None,
         })

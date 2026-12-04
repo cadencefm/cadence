@@ -14,6 +14,10 @@
 //! ([`CompiledFilterPattern::neutral`]) without aliasing onto another groove.
 
 use crate::config::UserConfig;
+use crate::graph::{
+    NoteSpan, NotesSpec, PitchSpec, MAX_BARS_PER_PATTERN, MAX_DUR_TICKS, MIN_DUR_TICKS,
+    TICKS_PER_STEP,
+};
 use crate::store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -25,9 +29,12 @@ use std::sync::Arc;
 pub const FILTER_ENV_PATTERN_COUNT: usize = 128;
 pub const MAX_FILTER_ENV_STEPS: usize = 64;
 pub const MAX_FILTER_GROOVES_BYTES: u64 = 512 * 1024;
+/// 7-bit MIDI velocity threshold (`108` ≈ `0.85 * 127`) distinguishing accented filter steps.
+pub const ACCENT_MIDI_THRESHOLD: u8 = 108;
 
 /// Whether a JSON path follows a recognizable Filter Groove Bank naming convention
-/// (`filter_grooves.json`, `*.grooves.json`, or `*filter_groove*.json`).
+/// (`filter_grooves.json`, `*.grooves.json`, `*-grooves.json`, `*_grooves.json`,
+/// or `*filter_groove*.json`).
 pub fn is_filter_groove_bank_path(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return false;
@@ -35,6 +42,8 @@ pub fn is_filter_groove_bank_path(path: &Path) -> bool {
     let lower = name.to_ascii_lowercase();
     lower == "filter_grooves.json"
         || lower.ends_with(".grooves.json")
+        || lower.ends_with("-grooves.json")
+        || lower.ends_with("_grooves.json")
         || (lower.ends_with(".json") && lower.contains("filter_groove"))
 }
 
@@ -239,6 +248,45 @@ impl FilterEnvPreset {
             steps,
         }
     }
+
+    /// Materialize this rhythmic filter groove into an editable rational `960 PPQ` [`NotesSpec`]
+    /// on the [`TICKS_PER_STEP`] grid, preserving normal vs. accented step velocities
+    /// ([`ACCENT_MIDI_THRESHOLD`]).
+    pub fn to_notes_spec(&self) -> NotesSpec {
+        let len = usize::from(self.length)
+            .min(self.steps.len())
+            .clamp(1, MAX_FILTER_ENV_STEPS);
+        let slot_ticks = match self.resolution {
+            8 => TICKS_PER_STEP * 2,
+            32 => TICKS_PER_STEP / 2,
+            _ => TICKS_PER_STEP,
+        };
+        let ticks_per_bar = 16 * TICKS_PER_STEP;
+        let total_ticks = (len as u32).saturating_mul(slot_ticks).max(slot_ticks);
+        let length_bars = total_ticks
+            .div_ceil(ticks_per_bar)
+            .clamp(1, u32::from(MAX_BARS_PER_PATTERN)) as u16;
+        let dur_tick = ((slot_ticks * 3) / 4).clamp(MIN_DUR_TICKS, MAX_DUR_TICKS);
+
+        let mut events = Vec::new();
+        for (idx, &raw_vel) in self.steps[..len].iter().enumerate() {
+            if raw_vel == 0 {
+                continue;
+            }
+            let vel_u8 = raw_vel.min(127);
+            let velocity = (f32::from(vel_u8) / 127.0).clamp(0.0, 1.0);
+            let start_tick = (idx as u32).saturating_mul(slot_ticks);
+            events.push(
+                NoteSpan::new(start_tick, dur_tick, PitchSpec::Trigger).with_velocity(velocity),
+            );
+        }
+
+        NotesSpec {
+            length_bars,
+            events,
+            ..NotesSpec::default()
+        }
+    }
 }
 
 /// On-disk schema for `presets/filter_grooves.json`.
@@ -361,12 +409,31 @@ impl FilterGrooveCatalog {
         Ok(catalog.with_source_path(path.to_path_buf()))
     }
 
-    /// Search `roots` in priority order for `filter_grooves.json`.
-    /// Never fails if the file is missing or unreadable; returns [`Self::empty`].
+    /// Search `roots` in priority order for `filter_grooves.json` or any matching
+    /// groove bank file ([`is_filter_groove_bank_path`]).
+    /// Never fails if no valid bank is present; returns [`Self::empty`].
     pub fn load_from_roots(roots: &[PathBuf]) -> Self {
         for root in roots {
-            let candidate = root.join("filter_grooves.json");
-            if candidate.is_file() {
+            let canonical = root.join("filter_grooves.json");
+            if canonical.is_file() {
+                if let Ok(catalog) = Self::load_file(&canonical) {
+                    return catalog;
+                }
+            }
+            let Ok(entries) = std::fs::read_dir(root) else {
+                continue;
+            };
+            let mut candidates: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|de| de.path()))
+                .filter(|p| {
+                    p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
+                        !n.eq_ignore_ascii_case("filter_grooves.json")
+                            && is_filter_groove_bank_path(p)
+                    }) && p.is_file()
+                })
+                .collect();
+            candidates.sort();
+            for candidate in candidates {
                 if let Ok(catalog) = Self::load_file(&candidate) {
                     return catalog;
                 }
@@ -513,6 +580,17 @@ impl CompiledFilterPattern {
             length: 1,
             smooth_attack: false,
             steps,
+        }
+    }
+
+    /// Silent pattern (`steps = [0; 64]`) used when a filter envelope is driven exclusively
+    /// by sample-accurate event triggers.
+    pub const fn silent() -> Self {
+        Self {
+            resolution: 16,
+            length: 1,
+            smooth_attack: false,
+            steps: [0u8; MAX_FILTER_ENV_STEPS],
         }
     }
 
@@ -789,5 +867,80 @@ mod tests {
         assert_eq!(resolved.active_steps(), &[10, 50, 90, 127]);
         assert!(resolved.smooth_attack);
         assert_eq!(resolved.resolution, 16);
+    }
+
+    #[test]
+    fn groove_bank_filename_patterns_discovery_and_notes_spec_conversion() {
+        use crate::config::UserConfig;
+        use crate::graph::{PitchSpec, TICKS_PER_STEP};
+        use std::path::Path;
+
+        for matching in [
+            "filter_grooves.json",
+            "presets/filter_grooves.json",
+            "synth.grooves.json",
+            "acid-pcf-grooves.json",
+            "custom_grooves.json",
+            "pack_filter_groove_v1.json",
+        ] {
+            assert!(
+                is_filter_groove_bank_path(Path::new(matching)),
+                "expected {matching} to match groove bank naming"
+            );
+        }
+        for non_matching in ["lead_preset.json", "grooves.txt", "project.json"] {
+            assert!(
+                !is_filter_groove_bank_path(Path::new(non_matching)),
+                "expected {non_matching} not to match groove bank naming"
+            );
+        }
+
+        let roots = UserConfig::builtin_preset_roots();
+        assert!(
+            roots.iter().any(|p| p == Path::new("presets")),
+            "builtin_preset_roots must include relative ./presets: {roots:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let bank = FilterGrooveFile {
+            version: 1,
+            grooves: vec![FilterEnvPreset {
+                id: 5,
+                name: "Syncopated Accent".into(),
+                category: "Acid".into(),
+                resolution: 16,
+                length: 4,
+                smooth_attack: false,
+                steps: vec![80, 0, ACCENT_MIDI_THRESHOLD, 127],
+            }],
+        };
+        let bank_path = dir.path().join("acid-pcf-grooves.json");
+        std::fs::write(&bank_path, serde_json::to_vec_pretty(&bank).unwrap()).unwrap();
+
+        let catalog = FilterGrooveCatalog::load_from_roots(&[dir.path().to_path_buf()]);
+        let loaded = catalog
+            .get(5)
+            .expect("discovered groove 5 from *-grooves.json");
+        assert_eq!(loaded.name, "Syncopated Accent");
+
+        let spec = loaded.to_notes_spec();
+        assert_eq!(spec.length_bars, 1);
+        assert_eq!(spec.events.len(), 3);
+        assert_eq!(spec.events[0].start_tick, 0);
+        assert_eq!(spec.events[0].dur_tick, (TICKS_PER_STEP * 3) / 4);
+        assert_eq!(spec.events[0].notes, vec![PitchSpec::Trigger]);
+        assert!(
+            spec.events[0].velocity < 0.85,
+            "unaccented hit below threshold must stay below accent velocity: {}",
+            spec.events[0].velocity
+        );
+        assert_eq!(spec.events[1].start_tick, 2 * TICKS_PER_STEP);
+        assert!(
+            spec.events[1].velocity > spec.events[0].velocity && spec.events[1].velocity >= 0.85,
+            "hit at ACCENT_MIDI_THRESHOLD must map to accented velocity: {}",
+            spec.events[1].velocity
+        );
+        assert_eq!(spec.events[2].start_tick, 3 * TICKS_PER_STEP);
+        assert!((spec.events[2].velocity - 1.0).abs() < 1e-5);
     }
 }

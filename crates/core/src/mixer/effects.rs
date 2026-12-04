@@ -311,8 +311,8 @@ pub struct ReverbPatch {
     pub decay_seconds: f32,
     pub damping_hz: f32,
     pub predelay_ms: f32,
-    pub mix: f32,
     pub width: f32,
+    pub mix: f32,
 }
 
 impl Default for ReverbPatch {
@@ -322,8 +322,8 @@ impl Default for ReverbPatch {
             decay_seconds: 2.4,
             damping_hz: 6000.0,
             predelay_ms: 12.0,
-            mix: 0.25,
             width: 0.8,
+            mix: 0.25,
         }
     }
 }
@@ -333,8 +333,8 @@ impl_effect_patch!(ReverbPatch, "Reverb", {
     f32 Decay    => decay_seconds,
     f32 Damping  => damping_hz,
     f32 Predelay => predelay_ms,
-    f32 Mix      => mix,
     f32 Width    => width,
+    f32 Mix      => mix,
 });
 
 /// Stereo resonant multi-mode insert filter (LP / BP / HP / Acid LP) with an

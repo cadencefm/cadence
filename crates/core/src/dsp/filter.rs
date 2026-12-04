@@ -3,7 +3,7 @@
 //! exact complex frequency responses (including parallel dry/wet mix), and
 //! Cadence's rhythmic stereo `RhythmicFilter` insert processor.
 
-use crate::dsp::biquad::{DcBlocker, TptOnePoleLpf};
+use crate::dsp::biquad::{prewarped_freq_ratio, DcBlocker, TptOnePoleLpf};
 use crate::dsp::env::RhythmicEnv;
 use crate::dsp::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f64,
@@ -22,7 +22,7 @@ pub const ACID_LADDER_K_SCALE: f64 = 3.85;
 /// Unified Acid Ladder bass compensation slope (`1.0 + 0.55 * k`).
 pub const ACID_BASS_COMP_SCALE: f64 = 0.55;
 /// Velocity threshold above which Acid Ladder accent engages.
-/// Sits cleanly above Cadence's default `Step.velocity = 0.80` so normal notes keep
+/// Sits cleanly above Cadence's default `NoteSpan.velocity = 0.80` so normal notes keep
 /// their authored `filter_decay_ms`, while accented (`>= 0.90` / `1.0`) hits kick in crisply.
 pub const ACID_ACCENT_THRESHOLD: f64 = 0.85;
 /// Maximum native `ModuleParam::VelAmount` (`4.0` octaves), used to normalize
@@ -183,18 +183,32 @@ impl Svf {
         self.ic2 = [0.0; 2];
     }
 
+    /// Advance channel `ch` (`0` = Left, `1` = Right) by one sample, returning simultaneous
+    /// `(low_pass, band_pass, high_pass)` outputs without exposing internal integrator state.
     #[inline]
-    fn step_channel(&mut self, ch: usize, input: f64, coeff: SvfCoeffs, mode: FilterMode) -> f64 {
+    pub fn step_channel_multimode(
+        &mut self,
+        ch: usize,
+        input: f64,
+        coeff: SvfCoeffs,
+    ) -> (f64, f64, f64) {
         let x = sanitize_sample_f64(input);
         let v3 = x - self.ic2[ch];
         let band = coeff.a1 * self.ic1[ch] + coeff.a2 * v3;
         let low = self.ic2[ch] + coeff.a2 * self.ic1[ch] + coeff.a3 * v3;
         self.ic1[ch] = flush_denormal_f64(2.0 * band - self.ic1[ch]);
         self.ic2[ch] = flush_denormal_f64(2.0 * low - self.ic2[ch]);
+        let high = x - coeff.k * band - low;
+        (low, band, high)
+    }
+
+    #[inline]
+    fn step_channel(&mut self, ch: usize, input: f64, coeff: SvfCoeffs, mode: FilterMode) -> f64 {
+        let (low, band, high) = self.step_channel_multimode(ch, input, coeff);
         match mode {
             FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => low,
             FilterMode::BandPass => band,
-            FilterMode::HighPass => x - coeff.k * band - low,
+            FilterMode::HighPass => high,
         }
     }
 
@@ -319,10 +333,7 @@ pub fn svf_transfer(
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
-    let sr = sanitize_sample_rate(sample_rate);
-    let fc = clamp_freq_hz(f64::from(cutoff_hz), 20.0, sr, 1_000.0);
-    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499, 0.0);
-    let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
+    let u = prewarped_freq_ratio(freq_hz, f64::from(cutoff_hz), 10.0, 1_000.0, sample_rate);
     let res = sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = 2.0 - 1.98 * res;
     let d_re = 1.0 - u * u;
@@ -341,12 +352,7 @@ pub fn svf_transfer(
 /// `6 dB/oct` low-pass filter (`H(s) = 1 / (1 + s/ωc)`).
 #[inline]
 pub fn one_pole_lpf_transfer(cutoff_hz: f32, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
-    let sr = sanitize_sample_rate(sample_rate);
-    let fc = clamp_freq_hz(f64::from(cutoff_hz), 20.0, sr, 1_000.0);
-    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499, 0.0);
-    let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
-    let denom = (1.0 + u * u).max(1e-24);
-    (1.0 / denom, -u / denom)
+    TptOnePoleLpf::transfer(f64::from(cutoff_hz), freq_hz, sample_rate)
 }
 
 /// Exact small-signal complex transfer function `H(jω) = (re, im)` of the 4-pole
@@ -358,10 +364,7 @@ pub fn acid_ladder_transfer(
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
-    let sr = sanitize_sample_rate(sample_rate);
-    let fc = clamp_freq_hz(f64::from(cutoff_hz), 20.0, sr, 1_000.0);
-    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499, 0.0);
-    let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
+    let u = prewarped_freq_ratio(freq_hz, f64::from(cutoff_hz), 10.0, 1_000.0, sample_rate);
     let res = sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = ACID_LADDER_K_SCALE * res;
     let u2 = u * u;
@@ -671,6 +674,12 @@ impl RhythmicFilter {
             .sync_song_pos(compiled, patch.env_decay_ms, song_pos, bpm);
     }
 
+    /// Fire a sample-accurate envelope trigger (`vel_0_to_1 ∈ [0.0, 1.0]`).
+    #[inline]
+    pub fn trigger_hit(&mut self, vel_0_to_1: f32) {
+        self.env.trigger_hit(vel_0_to_1);
+    }
+
     #[inline]
     fn recompute_coefficients_inner(&mut self, env_level: f64, force: bool) {
         let raw_env_mod = if self.env_amount_ln2 == 0.0 {
@@ -830,15 +839,9 @@ impl RhythmicFilter {
                 let mut prev = [0.0; 2];
                 let mut next = [0.0; 2];
                 for ch in 0..2 {
-                    let x = driven[ch];
-                    let v3 = x - self.svf.ic2[ch];
-                    let band = self.svf_coeffs.a1 * self.svf.ic1[ch] + self.svf_coeffs.a2 * v3;
-                    let low = self.svf.ic2[ch]
-                        + self.svf_coeffs.a2 * self.svf.ic1[ch]
-                        + self.svf_coeffs.a3 * v3;
-                    self.svf.ic1[ch] = flush_denormal_f64(2.0 * band - self.svf.ic1[ch]);
-                    self.svf.ic2[ch] = flush_denormal_f64(2.0 * low - self.svf.ic2[ch]);
-                    let high = x - self.svf_coeffs.k * band - low;
+                    let (low, band, high) =
+                        self.svf
+                            .step_channel_multimode(ch, driven[ch], self.svf_coeffs);
                     let pick = |m: FilterMode| match m {
                         FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => low,
                         FilterMode::BandPass => band,
@@ -884,21 +887,9 @@ impl crate::dsp::StereoEffect for RhythmicFilter {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = RhythmicFilter::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]
@@ -1081,7 +1072,7 @@ mod tests {
 
     #[test]
     fn acid_accent_math_spares_default_velocity_and_normalizes_by_full_range() {
-        // Default Cadence Step.velocity (0.80) and ReBirth non-accent (0.64) must NOT trigger accent.
+        // Default note velocity (0.80) and sub-threshold velocities must NOT trigger accent.
         for vel in [0.0, 0.5, 0.64, 0.80, ACID_ACCENT_THRESHOLD] {
             assert_eq!(acid_accent_amount(vel), 0.0);
             assert_eq!(
@@ -1104,7 +1095,7 @@ mod tests {
             25.0
         );
         // Resonance boost scales continuously across the full FilterVelAmount range (0..=4.0),
-        // NOT saturating early at RBS 3.2!
+        // without saturating early below the 4.0 ceiling.
         let at_32 = filter_velocity_mod(FilterMode::AcidLowPass, 1.0, 1.0, 3.2, 0.5);
         let at_40 = filter_velocity_mod(FilterMode::AcidLowPass, 1.0, 1.0, 4.0, 0.5);
         assert!(at_32.resonance > 0.5);

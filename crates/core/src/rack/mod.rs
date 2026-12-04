@@ -16,9 +16,7 @@ pub use crate::dsp::osc::ideal_waveform;
 pub use crate::mixer::DriveMode;
 pub use crate::sampler::SampleLoopMode;
 
-pub use compile::{
-    compile_zone_graph, CompiledCable, CompiledOp, CompiledZoneGraph, PATCHBAY_COLUMNS,
-};
+pub use compile::{compile_zone_graph, CompiledCable, CompiledOp, CompiledZoneGraph};
 pub use modules::{
     cable_amount_range, cable_default_amount, cable_signal_level, denormalize_cable_amount,
     normalize_cable_amount, scale_wire_to_cable_amount, DriveModule, EnvModule, FilterModule,
@@ -26,7 +24,7 @@ pub use modules::{
     SamplerModule, SamplerParams, VcaModule, VcoModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
 };
 pub use params::{
-    InstrumentParam, ModuleParam, RackParam, ZoneParam, LFO_DIVISIONS, LFO_DIVISION_LABELS,
+    InstrumentParam, ModuleParam, LFO_DIVISIONS, LFO_DIVISION_LABELS, SAMPLER_PARAM_MAX_FRAMES,
 };
 pub use types::{
     drum_midi, module_sample_key, FilterMode, InPort, LfoShape, NoiseColor, OutPort, PatchCable,

@@ -124,8 +124,8 @@ fn loads_pcm_wav_with_smpl_loop_and_extracts_peaks() {
 fn indexes_supported_formats_in_a_temporary_library() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap();
-    let formats = ["wav", "wv", "flac", "ogg", "mp3", "aif", "aiff"];
-    for extension in formats {
+    let formats = SUPPORTED_SAMPLE_EXTENSIONS;
+    for &extension in formats {
         fs::write(root.join(format!("test.{extension}")), []).unwrap();
     }
     fs::write(root.join("notes.txt"), b"not an audio asset").unwrap();
@@ -139,7 +139,7 @@ fn indexes_supported_formats_in_a_temporary_library() {
     for extension in formats {
         assert!(entries
             .iter()
-            .any(|entry| entry.path.extension().is_some_and(|ext| ext == extension)));
+            .any(|entry| entry.path.extension().is_some_and(|ext| ext == *extension)));
     }
 }
 

@@ -11,19 +11,22 @@ use crate::dsp::resonator::{
 use crate::dsp::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
-use crate::graph::params::{ParamSpec, ValueScale};
+use crate::filter_patterns::FILTER_ENV_PATTERN_COUNT;
+use crate::graph::ids::ParamId;
+use crate::graph::params::{ChoiceEnum, ParamSpec, ValueScale};
 use crate::mixer::DriveMode;
 use crate::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, LfoModule, LfoShape, LoFiModule, ModuleKind,
     NoiseColor, NoiseModule, PitchTracking, ResonatorMode, ResonatorModule, SamplerModule,
     TriggerMode, VcaModule, VcoModule, Waveform, LFO_DIVISIONS, LFO_DIVISION_LABELS,
+    SAMPLER_PARAM_MAX_FRAMES,
 };
 use crate::runtime::AudioInputMode;
 use crate::sampler::SampleLoopMode;
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 
-const SAMPLER_FRAME_HORIZON: f32 = 1_000_000.0;
+const SAMPLER_FRAME_HORIZON: f32 = SAMPLER_PARAM_MAX_FRAMES as f32;
 
 const fn log_scale(min: f32, max: f32, unit: &'static str) -> ValueScale {
     ValueScale::Log { min, max, unit }
@@ -55,13 +58,122 @@ impl Default for AudioInSpec {
     }
 }
 
+impl AudioInSpec {
+    pub const PARAM_MODE: ParamId = ParamId(0);
+    pub const PARAM_GAIN: ParamId = ParamId(1);
+    pub const PARAM_PAN: ParamId = ParamId(2);
+}
+
+impl VcoModule {
+    pub const PARAM_WAVEFORM: ParamId = ParamId(0);
+    pub const PARAM_TUNE: ParamId = ParamId(1);
+    pub const PARAM_FINE: ParamId = ParamId(2);
+    pub const PARAM_PULSE_WIDTH: ParamId = ParamId(3);
+    pub const PARAM_PHASE: ParamId = ParamId(4);
+    pub const PARAM_LEVEL: ParamId = ParamId(5);
+    pub const PARAM_PITCH_TRACKING: ParamId = ParamId(6);
+    pub const PARAM_FIXED_HZ: ParamId = ParamId(7);
+    pub const PARAM_UNISON: ParamId = ParamId(8);
+    pub const PARAM_DETUNE: ParamId = ParamId(9);
+    pub const PARAM_WIDTH: ParamId = ParamId(10);
+}
+
+impl SamplerModule {
+    pub const PARAM_ROOT_MIDI: ParamId = ParamId(0);
+    pub const PARAM_COARSE: ParamId = ParamId(1);
+    pub const PARAM_FINE: ParamId = ParamId(2);
+    pub const PARAM_START: ParamId = ParamId(3);
+    pub const PARAM_END: ParamId = ParamId(4);
+    pub const PARAM_LOOP_MODE: ParamId = ParamId(5);
+    pub const PARAM_LOOP_START: ParamId = ParamId(6);
+    pub const PARAM_LOOP_END: ParamId = ParamId(7);
+    pub const PARAM_LOOP_XFADE: ParamId = ParamId(8);
+    pub const PARAM_ONE_SHOT: ParamId = ParamId(9);
+    pub const PARAM_LEVEL: ParamId = ParamId(10);
+}
+
+impl NoiseModule {
+    pub const PARAM_COLOR: ParamId = ParamId(0);
+    pub const PARAM_HIGHPASS: ParamId = ParamId(1);
+    pub const PARAM_LOWPASS: ParamId = ParamId(2);
+    pub const PARAM_LEVEL: ParamId = ParamId(3);
+}
+
+impl EnvModule {
+    pub const PARAM_MODE: ParamId = ParamId(0);
+    pub const PARAM_ATTACK: ParamId = ParamId(1);
+    pub const PARAM_HOLD: ParamId = ParamId(2);
+    pub const PARAM_DECAY: ParamId = ParamId(3);
+    pub const PARAM_SUSTAIN: ParamId = ParamId(4);
+    pub const PARAM_RELEASE: ParamId = ParamId(5);
+    pub const PARAM_TRIGGER: ParamId = ParamId(6);
+    pub const PARAM_PRE_DELAY: ParamId = ParamId(7);
+    pub const PARAM_BURSTS: ParamId = ParamId(8);
+    pub const PARAM_BURST_SPACE: ParamId = ParamId(9);
+}
+
+impl LfoModule {
+    pub const PARAM_SHAPE: ParamId = ParamId(0);
+    pub const PARAM_RATE: ParamId = ParamId(1);
+    pub const PARAM_SYNC: ParamId = ParamId(2);
+    pub const PARAM_DIVISION: ParamId = ParamId(3);
+    pub const PARAM_RETRIGGER: ParamId = ParamId(4);
+    pub const PARAM_BIPOLAR: ParamId = ParamId(5);
+}
+
+impl FilterModule {
+    pub const PARAM_MODE: ParamId = ParamId(0);
+    pub const PARAM_CUTOFF: ParamId = ParamId(1);
+    pub const PARAM_RESONANCE: ParamId = ParamId(2);
+    pub const PARAM_DRIVE: ParamId = ParamId(3);
+    pub const PARAM_KEY_TRACK: ParamId = ParamId(4);
+    pub const PARAM_VEL_AMOUNT: ParamId = ParamId(5);
+    pub const PARAM_MIX: ParamId = ParamId(6);
+    pub const PARAM_ENV_PATTERN: ParamId = ParamId(7);
+    pub const PARAM_ENV_AMOUNT: ParamId = ParamId(8);
+    pub const PARAM_ENV_DECAY: ParamId = ParamId(9);
+}
+
+impl DriveModule {
+    pub const PARAM_MODE: ParamId = ParamId(0);
+    pub const PARAM_DRIVE: ParamId = ParamId(1);
+    pub const PARAM_ASYMMETRY: ParamId = ParamId(2);
+    pub const PARAM_TONE: ParamId = ParamId(3);
+    pub const PARAM_OUTPUT: ParamId = ParamId(4);
+    pub const PARAM_MIX: ParamId = ParamId(5);
+}
+
+impl LoFiModule {
+    pub const PARAM_BITS: ParamId = ParamId(0);
+    pub const PARAM_CLOCK: ParamId = ParamId(1);
+    pub const PARAM_MIX: ParamId = ParamId(2);
+}
+
+impl ResonatorModule {
+    pub const PARAM_MODE: ParamId = ParamId(0);
+    pub const PARAM_PITCH_TRACKING: ParamId = ParamId(1);
+    pub const PARAM_TUNE: ParamId = ParamId(2);
+    pub const PARAM_FINE: ParamId = ParamId(3);
+    pub const PARAM_FIXED_HZ: ParamId = ParamId(4);
+    pub const PARAM_STRUCTURE: ParamId = ParamId(5);
+    pub const PARAM_DECAY: ParamId = ParamId(6);
+    pub const PARAM_BRIGHTNESS: ParamId = ParamId(7);
+    pub const PARAM_POSITION: ParamId = ParamId(8);
+    pub const PARAM_MIX: ParamId = ParamId(9);
+}
+
+impl VcaModule {
+    pub const PARAM_GAIN: ParamId = ParamId(0);
+    pub const PARAM_BIAS: ParamId = ParamId(1);
+}
+
 param_table!(
     VCO_SPECS = [
         (
             0,
             W,
             "Waveform",
-            ValueScale::Choice(&["Sine", "Triangle", "Saw", "Pulse"]),
+            ValueScale::Choice(<Waveform as ChoiceEnum>::LABELS),
             2.0 / 3.0,
             OnTrigger
         ),
@@ -81,7 +193,7 @@ param_table!(
             6,
             M,
             "Pitch Track",
-            ValueScale::Choice(&["Chromatic", "Fixed"]),
+            ValueScale::Choice(<PitchTracking as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -137,7 +249,7 @@ param_table!(
             5,
             M,
             "Loop Mode",
-            ValueScale::Choice(&["One-Shot / Off", "Forward Loop", "Ping-Pong"]),
+            ValueScale::Choice(<SampleLoopMode as ChoiceEnum>::LABELS),
             0.0,
             Structural
         ),
@@ -175,7 +287,7 @@ param_table!(
             0,
             C,
             "Color",
-            ValueScale::Choice(&["White", "Pink"]),
+            ValueScale::Choice(<NoiseColor as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -190,7 +302,7 @@ param_table!(
             0,
             M,
             "Input Mode",
-            ValueScale::Choice(&["Stereo", "Mono Left", "Mono Right"]),
+            ValueScale::Choice(<AudioInputMode as ChoiceEnum>::LABELS),
             0.0,
             Structural
         ),
@@ -211,7 +323,7 @@ param_table!(
             0,
             M,
             "Mode",
-            ValueScale::Choice(&["ADSR", "Hold-Decay"]),
+            ValueScale::Choice(<EnvMode as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -245,7 +357,7 @@ param_table!(
             6,
             T,
             "Trigger",
-            ValueScale::Choice(&["Gate", "One-shot"]),
+            ValueScale::Choice(<TriggerMode as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -274,7 +386,7 @@ param_table!(
             0,
             S,
             "Shape",
-            ValueScale::Choice(&["Sine", "Triangle", "Saw", "Square", "Sample/Hold"]),
+            ValueScale::Choice(<LfoShape as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -298,7 +410,7 @@ param_table!(
             0,
             M,
             "Mode",
-            ValueScale::Choice(&["Low-pass", "Band-pass", "High-pass", "Acid LP", "LP 6dB"]),
+            ValueScale::Choice(<FilterMode as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -315,6 +427,30 @@ param_table!(
         (4, T, "Key Track", PCT, 0.0, Continuous),
         (5, V, "Vel Mod", lin(0.0, 4.0, 0.05, "oct"), 0.0, Continuous),
         (6, X, "Mix", PCT, 1.0, Continuous),
+        (
+            7,
+            G,
+            "Groove",
+            lin(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32, 1.0, ""),
+            0.0,
+            OnTrigger
+        ),
+        (
+            8,
+            E,
+            "Env Depth",
+            lin(-4.0, 4.0, 0.05, "oct"),
+            0.5,
+            Continuous
+        ),
+        (
+            9,
+            Y,
+            "Env Decay",
+            log_scale(15.0, 1_500.0, "ms"),
+            0.602_06,
+            Continuous
+        ),
     ]
 );
 param_table!(
@@ -323,7 +459,7 @@ param_table!(
             0,
             M,
             "Mode",
-            ValueScale::Choice(&["Tape", "Hard Clip", "Fold"]),
+            ValueScale::Choice(<DriveMode as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -375,7 +511,7 @@ param_table!(
             0,
             M,
             "Mode",
-            ValueScale::Choice(&["String", "Bar", "Membrane", "Plate"]),
+            ValueScale::Choice(<ResonatorMode as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -383,7 +519,7 @@ param_table!(
             1,
             P,
             "Pitch Track",
-            ValueScale::Choice(&["Chromatic", "Fixed"]),
+            ValueScale::Choice(<PitchTracking as ChoiceEnum>::LABELS),
             0.0,
             OnTrigger
         ),
@@ -444,9 +580,10 @@ impl_dsp_node_spec!(EnvModule, |_: &Self| "Env", ENV_SPECS, |m: &Self| ModuleKin
     4 => f32 sustain, 5 => f32 release_ms, 6 => choice trigger_mode(TriggerMode),
     7 => f32 delay_ms, 8 => u8 bursts, 9 => f32 burst_spacing_ms,
 });
-impl_dsp_node_spec!(FilterModule, |_: &Self| "Filter", FILTER_SPECS, |m: &Self| ModuleKind::Filter(*m).validate(), {
+impl_dsp_node_spec!(FilterModule, |_: &Self| "Filter", FILTER_SPECS, |m: &Self| m.validate(), {
     0 => choice mode(FilterMode), 1 => f32 cutoff_hz, 2 => f32 resonance, 3 => f32 drive,
     4 => f32 key_tracking, 5 => f32 vel_amount, 6 => f32 mix,
+    7 => u8 env_pattern, 8 => f32 env_amount, 9 => f32 env_decay_ms,
 });
 impl_dsp_node_spec!(DriveModule, |_: &Self| "Drive", DRIVE_SPECS, |m: &Self| ModuleKind::Drive(*m).validate(), {
     0 => choice mode(DriveMode), 1 => f32 drive, 2 => f32 asymmetry,

@@ -23,9 +23,12 @@ crate::define_choice_enum! {
     }
 }
 
-/// Sentinel `ScoreEvent::inst_idx` for pure sidechain-ducking trigger events (`Events -> SidechainTrig`)
-/// that pulse `MixerEngine` duck envelopes via `lane_id` without spawning an audio voice.
+/// Sentinel `ScoreEvent::inst_idx` for pure sidechain-ducking or stream-filter trigger events
+/// that pulse `MixerEngine` envelopes via `lane_id` without spawning an audio voice.
 pub const SIDECHAIN_ONLY_INST: u8 = u8::MAX;
+/// High-bit tag on `ScoreEvent::lane_id` routing an event trigger to a stream `Filter` device
+/// (`FILTER_TRIG_LANE_BIT | device_id`) rather than a sidechain `Duck`.
+pub const FILTER_TRIG_LANE_BIT: u64 = 1_u64 << 49;
 
 const LOCK_COUNT_MASK: u16 = 0x003F;
 const PORT_MASK_SHIFT: u16 = 6;

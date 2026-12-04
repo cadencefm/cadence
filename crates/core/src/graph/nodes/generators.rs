@@ -3,9 +3,9 @@
 
 use super::{lin, param_table, NodeSpec, PCT};
 use crate::graph::ids::{ParamId, ParamTarget};
-use crate::graph::params::{ParamSpec, ValueScale};
+use crate::graph::params::{ChoiceEnum, ParamSpec, ValueScale};
 use crate::music::{
-    euclidean_hit, steps_to_ticks, ticks_to_steps_f32, TimeSignature, DEFAULT_GATE,
+    euclidean_hit, steps_to_ticks, ticks_to_steps_f32, StepCondition, TimeSignature, DEFAULT_GATE,
     DEFAULT_VELOCITY, MAX_GATE_STEPS, MAX_TICKS_PER_BAR, MIN_GATE_STEPS,
 };
 pub use crate::music::{MAX_CHORD_TONES, TICKS_PER_BEAT, TICKS_PER_STEP};
@@ -44,6 +44,16 @@ fn default_gate() -> f32 {
 }
 fn default_one_u8() -> u8 {
     1
+}
+
+crate::define_choice_enum! {
+    /// Phase clock domain driving a [`NotesSpec`] or [`EuclidSpec`] generator.
+    #[derive(Default)]
+    pub enum PhraseClock [array] {
+        #[default]
+        Section => ("section", "Section", ["0", "sec"]),
+        Song => ("song", "Song", ["1"]),
+    }
 }
 
 /// Diatonic chord stacking voicing for [`PitchSpec::Degree`].
@@ -247,6 +257,8 @@ pub struct NoteSpan {
     pub tie_next: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuplet_group: Option<TupletGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<StepCondition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<(ParamTarget, f32)>,
 }
@@ -264,6 +276,7 @@ impl NoteSpan {
             slide: false,
             tie_next: false,
             tuplet_group: None,
+            condition: None,
             locks: Vec::new(),
         }
     }
@@ -280,6 +293,7 @@ impl NoteSpan {
             slide: false,
             tie_next: false,
             tuplet_group: None,
+            condition: None,
             locks: Vec::new(),
         }
     }
@@ -305,6 +319,12 @@ impl NoteSpan {
     #[inline]
     pub fn with_tuplet(mut self, group: TupletGroup) -> Self {
         self.tuplet_group = Some(group);
+        self
+    }
+
+    #[inline]
+    pub fn with_condition(mut self, condition: StepCondition) -> Self {
+        self.condition = Some(condition);
         self
     }
 
@@ -397,6 +417,9 @@ impl NoteSpan {
         if let Some(tg) = self.tuplet_group {
             tg.validate()?;
         }
+        if let Some(cond) = self.condition {
+            cond.validate()?;
+        }
         ensure!(
             self.start_tick < max_start_tick
                 && (MIN_DUR_TICKS..=MAX_DUR_TICKS).contains(&self.dur_tick)
@@ -423,6 +446,8 @@ impl NoteSpan {
 pub struct NotesSpec {
     #[serde(default = "default_length_bars")]
     pub length_bars: u16,
+    #[serde(default)]
+    pub clock: PhraseClock,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<NoteSpan>,
 }
@@ -431,6 +456,7 @@ impl Default for NotesSpec {
     fn default() -> Self {
         Self {
             length_bars: 1,
+            clock: PhraseClock::Section,
             events: Vec::new(),
         }
     }
@@ -438,6 +464,7 @@ impl Default for NotesSpec {
 
 impl NotesSpec {
     pub const PARAM_LENGTH_BARS: ParamId = ParamId(0);
+    pub const PARAM_CLOCK: ParamId = ParamId(1);
 
     /// Dynamic rational tick span of this phrase under `time_signature`:
     /// `length_bars * time_signature.ticks_per_bar()`.
@@ -464,14 +491,24 @@ impl NotesSpec {
 }
 
 param_table!(
-    NOTES_SPECS = [(
-        0,
-        N,
-        "Bars",
-        lin(1.0, MAX_BARS_PER_PATTERN as f32, 1.0, "bars"),
-        0.0,
-        Structural
-    ),]
+    NOTES_SPECS = [
+        (
+            0,
+            N,
+            "Bars",
+            lin(1.0, MAX_BARS_PER_PATTERN as f32, 1.0, "bars"),
+            0.0,
+            Structural
+        ),
+        (
+            1,
+            C,
+            "Clock",
+            ValueScale::Choice(<PhraseClock as ChoiceEnum>::LABELS),
+            0.0,
+            Structural
+        ),
+    ]
 );
 
 impl NodeSpec for NotesSpec {
@@ -486,6 +523,7 @@ impl NodeSpec for NotesSpec {
     fn read_native_param(&self, id: u16) -> Option<f32> {
         match id {
             0 => Some(f32::from(self.length_bars)),
+            1 => Some(self.clock.to_index() as f32),
             _ => None,
         }
     }
@@ -497,6 +535,7 @@ impl NodeSpec for NotesSpec {
                 let max_ticks = u32::from(self.length_bars).saturating_mul(MAX_TICKS_PER_BAR);
                 self.events.retain(|ev| ev.start_tick < max_ticks);
             }
+            1 => self.clock = PhraseClock::from_index(v.round().max(0.0) as usize),
             _ => return false,
         }
         true
@@ -534,6 +573,8 @@ pub struct EuclidSpec {
     pub accent: f32,
     #[serde(default = "default_gate")]
     pub gate: f32,
+    #[serde(default)]
+    pub clock: PhraseClock,
 }
 
 impl Default for EuclidSpec {
@@ -546,13 +587,21 @@ impl Default for EuclidSpec {
             velocity: DEFAULT_VELOCITY,
             accent: 0.0,
             gate: 0.5,
+            clock: PhraseClock::Section,
         }
     }
 }
 
 impl EuclidSpec {
+    pub const PARAM_PULSES: ParamId = ParamId(0);
+    pub const PARAM_STEPS: ParamId = ParamId(1);
+    pub const PARAM_ROTATE: ParamId = ParamId(2);
+    pub const PARAM_VELOCITY: ParamId = ParamId(3);
+    pub const PARAM_ACCENT: ParamId = ParamId(4);
+    pub const PARAM_GATE: ParamId = ParamId(5);
     pub const PARAM_PITCH_MODE: ParamId = ParamId(6);
     pub const PARAM_PITCH_VALUE: ParamId = ParamId(7);
+    pub const PARAM_CLOCK: ParamId = ParamId(8);
 
     #[inline]
     pub fn hit(&self, step: i64) -> bool {
@@ -617,6 +666,14 @@ param_table!(
             60.0 / 127.0,
             OnTrigger
         ),
+        (
+            8,
+            C,
+            "Clock",
+            ValueScale::Choice(<PhraseClock as ChoiceEnum>::LABELS),
+            0.0,
+            Structural
+        ),
     ]
 );
 
@@ -649,6 +706,7 @@ impl NodeSpec for EuclidSpec {
                     f32::from((60 + i16::from(degree)).clamp(0, 127) as u8)
                 }
             }),
+            8 => Some(self.clock.to_index() as f32),
             _ => None,
         }
     }
@@ -699,6 +757,7 @@ impl NodeSpec for EuclidSpec {
                     PitchSpec::Midi(_) | PitchSpec::Trigger => PitchSpec::Midi(n),
                 };
             }
+            8 => self.clock = PhraseClock::from_index(v.round().max(0.0) as usize),
             _ => return false,
         }
         true

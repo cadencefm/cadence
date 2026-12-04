@@ -2,7 +2,7 @@
 //! sample-bank key derivation, and unified parameter access.
 
 use crate::rack::modules::{cable_amount_range, ModuleKind, ModuleKindTag, SamplerModule};
-use crate::rack::params::{InstrumentParam, ModuleParam, RackParam};
+use crate::rack::params::{InstrumentParam, ModuleParam};
 use crate::sampler::{parse_filename_midi, SampleData, SampleMetadata};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -1052,8 +1052,6 @@ impl RackPatch {
     /// (ignoring whether it is automatable).
     pub fn contains_param(&self, target: InstrumentParam) -> bool {
         match target {
-            InstrumentParam::Rack { .. } => true,
-            InstrumentParam::Zone { zone, .. } => self.zone(zone).is_some(),
             InstrumentParam::Module {
                 zone,
                 module,
@@ -1076,24 +1074,6 @@ impl RackPatch {
     /// Validate that `target` exists on this Rack and is automatable.
     pub fn validate_automatable_param(&self, target: InstrumentParam) -> Result<()> {
         match target {
-            InstrumentParam::Rack { param } => {
-                ensure!(
-                    param.is_automatable(),
-                    "Rack parameter {} cannot be linked or bound",
-                    param.label()
-                );
-            }
-            InstrumentParam::Zone { zone, param } => {
-                let z = self
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                ensure!(
-                    param.is_automatable(),
-                    "Zone '{}' parameter {} cannot be linked or bound",
-                    z.name,
-                    param.label()
-                );
-            }
             InstrumentParam::Module {
                 zone,
                 module,
@@ -1133,11 +1113,9 @@ impl RackPatch {
         Ok(())
     }
 
-    /// Read any Rack/Zone/Module/Cable parameter in its native physical unit.
+    /// Read any Module/Cable parameter in its native physical unit.
     pub fn read_param_native(&self, target: InstrumentParam) -> Option<f32> {
         match target {
-            InstrumentParam::Rack { param } => Some(param.read_native(self)),
-            InstrumentParam::Zone { zone, param } => Some(param.read_native(self.zone(zone)?)),
             InstrumentParam::Module {
                 zone,
                 module,
@@ -1147,16 +1125,9 @@ impl RackPatch {
         }
     }
 
-    /// Write a validated native-unit value onto any Rack/Zone/Module/Cable parameter.
+    /// Write a validated native-unit value onto any Module/Cable parameter.
     pub fn write_param_native(&mut self, target: InstrumentParam, value: f32) -> Result<()> {
         match target {
-            InstrumentParam::Rack { param } => param.write_native(self, value),
-            InstrumentParam::Zone { zone, param } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                param.write_native(z, value)
-            }
             InstrumentParam::Module {
                 zone,
                 module,
@@ -1202,15 +1173,13 @@ impl RackPatch {
         }
     }
 
-    /// Read any Rack/Zone/Module/Cable parameter normalized onto `[0.0, 1.0]`.
+    /// Read any Module/Cable parameter normalized onto `[0.0, 1.0]`.
     pub fn read_param_normalized(
         &self,
         target: InstrumentParam,
         total_frames: usize,
     ) -> Option<f32> {
         match target {
-            InstrumentParam::Rack { param } => Some(param.read_normalized(self)),
-            InstrumentParam::Zone { zone, param } => Some(param.read_normalized(self.zone(zone)?)),
             InstrumentParam::Module {
                 zone,
                 module,
@@ -1231,7 +1200,7 @@ impl RackPatch {
         }
     }
 
-    /// Write a normalized `[0.0, 1.0]` value onto any Rack/Zone/Module/Cable parameter.
+    /// Write a normalized `[0.0, 1.0]` value onto any Module/Cable parameter.
     pub fn write_param_normalized(
         &mut self,
         target: InstrumentParam,
@@ -1244,17 +1213,6 @@ impl RackPatch {
             0.0
         };
         match target {
-            InstrumentParam::Rack { param } => {
-                param.write_normalized(self, n);
-                true
-            }
-            InstrumentParam::Zone { zone, param } => {
-                let Some(z) = self.zone_mut(zone) else {
-                    return false;
-                };
-                param.write_normalized(z, n);
-                true
-            }
             InstrumentParam::Module {
                 zone,
                 module,
@@ -1563,6 +1521,9 @@ impl RackPatch {
         Ok(patch)
     }
 
+    pub const MIN_TUNE_SEMITONES: f32 = -24.0;
+    pub const MAX_TUNE_SEMITONES: f32 = 24.0;
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.kit_name.chars().count() <= 64 && !self.kit_name.chars().any(char::is_control),
@@ -1572,15 +1533,28 @@ impl RackPatch {
             !self.zones.is_empty() && self.zones.len() <= MAX_ZONES,
             "Rack must have 1..={MAX_ZONES} zones"
         );
-        for param in RackParam::ALL {
-            let v = param.read_native(self);
-            let (lo, hi) = param.range();
-            ensure!(
-                v.is_finite() && (lo..=hi).contains(&v),
-                "Rack {} must be finite and within {lo}..={hi}",
-                param.label()
-            );
-        }
+        ensure!(
+            self.gain_db.is_finite() && (-24.0..=12.0).contains(&self.gain_db),
+            "Rack Gain must be finite and within -24..=12"
+        );
+        ensure!(
+            self.pan.is_finite() && (-1.0..=1.0).contains(&self.pan),
+            "Rack Pan must be finite and within -1..=1"
+        );
+        ensure!(
+            self.tune_semitones.is_finite()
+                && (Self::MIN_TUNE_SEMITONES..=Self::MAX_TUNE_SEMITONES)
+                    .contains(&self.tune_semitones),
+            "Rack Tune must be finite and within -24..=24"
+        );
+        ensure!(
+            self.cutoff_hz.is_finite() && (30.0..=20_000.0).contains(&self.cutoff_hz),
+            "Rack Cutoff must be finite and within 30..=20000"
+        );
+        ensure!(
+            self.resonance.is_finite() && (0.0..=0.92).contains(&self.resonance),
+            "Rack Resonance must be finite and within 0..=0.92"
+        );
         let mut zone_ids = HashSet::with_capacity(self.zones.len());
         for zone in &self.zones {
             zone.validate()?;

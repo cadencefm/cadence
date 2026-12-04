@@ -133,6 +133,7 @@ fn host_recorder_captures_24bit_wav_attaches_sampler_slices_and_exports_audio() 
                     NoteSpan::at_step(0, PitchSpec::Midi(60)),
                     NoteSpan::at_step(8, PitchSpec::Midi(60)),
                 ],
+                ..NotesSpec::default()
             }),
             group: None,
         })

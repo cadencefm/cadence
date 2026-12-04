@@ -1,15 +1,25 @@
-//! Deterministic Kahn topological DAG compiler for [`RackZone`] patchbays.
+//! Deterministic Kahn topological DAG compiler for [`RackZone`] graphs.
 //!
 //! Produces a flat, zero-allocation [`CompiledZoneGraph`] with `z⁻¹` 1-sample
 //! feedback edge flags (`feedback: true`), per-module contiguous incoming cable
-//! slices, voice-lifetime envelope detection, and SPOT Patchbay column layout.
+//! slices, and voice-lifetime envelope detection.
 
 use crate::rack::modules::ModuleKindTag;
 use crate::rack::types::{InPort, OutPort, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use anyhow::{ensure, Context, Result};
 
-/// Human-readable column header names matching `ModuleKindTag::column()` (`0..=3`).
-pub const PATCHBAY_COLUMNS: [&str; 4] = ["SOURCES", "MODULATORS", "PROCESSORS", "VCA / OUT"];
+/// Internal deterministic stage rank used for Kahn topological tie-breaking.
+const fn kahn_stage_rank(kind: ModuleKindTag) -> u8 {
+    match kind {
+        ModuleKindTag::Vco | ModuleKindTag::Sampler | ModuleKindTag::Noise => 0,
+        ModuleKindTag::Env | ModuleKindTag::Lfo => 1,
+        ModuleKindTag::Filter
+        | ModuleKindTag::Drive
+        | ModuleKindTag::LoFi
+        | ModuleKindTag::Resonator => 2,
+        ModuleKindTag::Vca | ModuleKindTag::Out => 3,
+    }
+}
 
 /// Compiled execution slot for one [`crate::rack::RackModule`] inside a [`RackZone`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,8 +30,6 @@ pub struct CompiledOp {
     pub module_index: u8,
     /// Module kind tag for fast branch dispatch.
     pub kind: ModuleKindTag,
-    /// Semantic Patchbay column (`0=SOURCES`, `1=MODULATORS`, `2=PROCESSORS`, `3=VCA/OUT`).
-    pub column: u8,
     /// Start index inside [`CompiledZoneGraph::cables`] for cables targeting this slot.
     pub in_cable_start: u16,
     /// Count of incoming cables targeting this slot.
@@ -50,7 +58,7 @@ pub struct CompiledCable {
     pub feedback: bool,
 }
 
-/// Flat, zero-allocation compiled DSP program and Patchbay layout for one [`RackZone`].
+/// Flat, zero-allocation compiled DSP program for one [`RackZone`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledZoneGraph {
     /// Stable authored [`RackZone::id`].
@@ -79,8 +87,6 @@ pub struct CompiledZoneGraph {
     pub post_gate_tail_slots: Box<[u8]>,
     /// Execution slots of `Sampler` modules in this zone (for voice lifetime when no Env gates audio).
     pub sampler_slots: Box<[u8]>,
-    /// SPOT Patchbay column index (`0..=3`) per execution slot (`column_layout.len() == ops.len()`).
-    pub column_layout: Box<[u8]>,
 }
 
 impl CompiledZoneGraph {
@@ -165,7 +171,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
 
     let node_key = |idx: usize| -> (u8, u16) {
         let m = &zone.modules[idx];
-        (m.kind.column(), m.id)
+        (kahn_stage_rank(m.kind.tag()), m.id)
     };
 
     let mut placed = vec![false; n];
@@ -255,7 +261,6 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
             module_id: m.id,
             module_index: orig_idx as u8,
             kind,
-            column: kind.column(),
             in_cable_start: start as u16,
             in_cable_len: (cable_cursor - start) as u16,
         });
@@ -377,8 +382,6 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         .collect();
     cable_index_by_id.sort_unstable_by_key(|&(id, _)| id);
 
-    let column_layout: Box<[u8]> = ops.iter().map(|op| op.column).collect();
-
     Ok(CompiledZoneGraph {
         zone_id: zone.id,
         ops: ops.into_boxed_slice(),
@@ -390,6 +393,5 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         env_gated_vcas: env_gated_vcas.into_boxed_slice(),
         post_gate_tail_slots: post_gate_tail_slots.into_boxed_slice(),
         sampler_slots: sampler_slots.into_boxed_slice(),
-        column_layout,
     })
 }

@@ -87,10 +87,8 @@ fn all_templates_validate_compile_and_roundtrip_json() {
                     "{name}: forward cable must satisfy from_slot < to_slot"
                 );
             }
-            assert_eq!(graph.column_layout.len(), graph.ops.len());
             for (slot, op) in graph.ops.iter().enumerate() {
                 assert_eq!(graph.slot_for_module(op.module_id), Some(slot));
-                assert_eq!(graph.column_layout[slot], op.kind.column());
             }
         }
     }
@@ -286,7 +284,8 @@ fn all_module_params_roundtrip_normalize_and_validate() {
     }
 
     let mut smp = ModuleKind::Sampler(SamplerModule::default());
-    assert!(smp.write_normalized(ModuleParam::LoopEnd, 0.5, 10_000));
+    let loop_end_norm = ModuleParam::LoopEnd.normalize(5_000.0);
+    assert!(smp.write_normalized(ModuleParam::LoopEnd, loop_end_norm, 10_000));
     if let ModuleKind::Sampler(ref s) = smp {
         assert_eq!(s.loop_mode, SampleLoopMode::Off);
         assert_eq!(s.loop_end, 5_000);

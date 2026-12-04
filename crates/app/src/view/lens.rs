@@ -1311,6 +1311,14 @@ fn format_transform_label(op: &TransformOp) -> String {
         TransformOp::Ratchet { count, .. } => format!("Ratchet ×{count}"),
         TransformOp::Degrade { prob, .. } => format!("Degrade {:.0}%", prob * 100.0),
         TransformOp::Every { period, .. } => format!("Every {period}"),
+        TransformOp::SamplePitch { offset_degrees } => {
+            if *offset_degrees == 0 {
+                "SamplePitch".into()
+            } else {
+                format!("SamplePitch {offset_degrees:+}deg")
+            }
+        }
+        TransformOp::Lock { .. } => "Lock".into(),
         TransformOp::Mask => "Mask".into(),
         TransformOp::Shape => "Shape".into(),
         TransformOp::Concat => "Concat".into(),

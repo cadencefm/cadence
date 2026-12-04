@@ -3,7 +3,7 @@
 
 use crate::graph::groups::MAX_CHOKE_GROUPS;
 use crate::graph::ids::{NodeId, ParamId, SafeTag, WireId};
-use crate::graph::params::{ParamSpec, UpdatePolicy, ValueScale};
+use crate::graph::params::{ChoiceEnum, ParamSpec, UpdatePolicy, ValueScale};
 use crate::graph::ports::{InPort, OutPort};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -35,62 +35,30 @@ pub const WIRE_AMOUNT_MIN: f32 = -4.0;
 pub const WIRE_AMOUNT_MAX: f32 = 4.0;
 pub const WIRE_AMOUNT_DEFAULT_NORM: f32 = 0.625;
 
-/// Modulation combination operator on a [`WirePayload::Signal`] edge.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CombineMode {
-    Set,
-    #[default]
-    Add,
-    Mul,
-}
-
-impl CombineMode {
-    pub const fn to_index(self) -> usize {
-        match self {
-            Self::Set => 0,
-            Self::Add => 1,
-            Self::Mul => 2,
-        }
-    }
-
-    pub const fn from_index(idx: usize) -> Self {
-        match idx {
-            0 => Self::Set,
-            2 => Self::Mul,
-            _ => Self::Add,
-        }
+crate::define_choice_enum! {
+    /// Modulation combination operator on a [`WirePayload::Signal`] edge.
+    #[derive(Default)]
+    pub enum CombineMode [array] {
+        Set => ("set", "Set", ["0", "="]),
+        #[default]
+        Add => ("add", "Add", ["1", "+"]),
+        Mul => ("mul", "Mul", ["2", "*", "scale"]),
     }
 }
 
-/// Transfer response curve applied to incoming modulation signals before `amount` scaling.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WireCurve {
-    #[default]
-    Linear,
-    Exp,
-    #[serde(rename = "s_curve")]
-    SCurve,
+crate::define_choice_enum! {
+    /// Transfer response curve applied to incoming modulation signals before `amount` scaling.
+    #[derive(Default)]
+    pub enum WireCurve [array] {
+        #[default]
+        Linear => ("linear", "Linear", ["0", "lin"]),
+        Exp => ("exp", "Exp", ["1", "exponential"]),
+        #[serde(rename = "s_curve")]
+        SCurve => ("s_curve", "SCurve", ["2", "scurve", "smooth"]),
+    }
 }
 
 impl WireCurve {
-    pub const fn to_index(self) -> usize {
-        match self {
-            Self::Linear => 0,
-            Self::Exp => 1,
-            Self::SCurve => 2,
-        }
-    }
-
-    pub const fn from_index(idx: usize) -> Self {
-        match idx {
-            1 => Self::Exp,
-            2 => Self::SCurve,
-            _ => Self::Linear,
-        }
-    }
-
     /// Shape a normalized unipolar `[0, 1]` or bipolar `[-1, 1]` signal symmetrically.
     #[inline]
     pub fn eval(self, signal: f32) -> f32 {
@@ -513,7 +481,7 @@ const WIRE_SIGNAL_SPECS: &[ParamSpec] = &[
         1,
         SafeTag::M,
         "Mode",
-        ValueScale::Choice(&["Set", "Add", "Mul"]),
+        ValueScale::Choice(<CombineMode as ChoiceEnum>::LABELS),
         0.5,
         UpdatePolicy::OnTrigger,
     ),
@@ -521,7 +489,7 @@ const WIRE_SIGNAL_SPECS: &[ParamSpec] = &[
         2,
         SafeTag::C,
         "Curve",
-        ValueScale::Choice(&["Linear", "Exp", "SCurve"]),
+        ValueScale::Choice(<WireCurve as ChoiceEnum>::LABELS),
         0.0,
         UpdatePolicy::Continuous,
     ),

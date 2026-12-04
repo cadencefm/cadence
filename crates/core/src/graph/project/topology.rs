@@ -171,8 +171,8 @@ impl ProjectGraph {
             }
         };
 
-        // Repoint any WireParam edges, section pins, or note locks targeting `orig.id` onto `w2`
-        // (which preserves `orig.to` and `orig.payload` at the destination boundary).
+        // Repoint any WireParam edges, section pins, note locks, or Lock transforms targeting
+        // `orig.id` onto `w2` (which preserves `orig.to` and `orig.payload` at the destination boundary).
         for w in self.wires.values_mut() {
             if let InPort::WireParam { wire, .. } = &mut w.to.1 {
                 if *wire == wire_id {
@@ -180,35 +180,12 @@ impl ProjectGraph {
                 }
             }
         }
-        for node in self.nodes.values_mut() {
-            match &mut node.body {
-                NodeBody::Section(sec) => {
-                    for delta in &mut sec.deltas {
-                        if let SectionDelta::Pin {
-                            target: ParamTarget::Wire { wire, .. },
-                            ..
-                        } = delta
-                        {
-                            if *wire == wire_id {
-                                *wire = w2;
-                            }
-                        }
-                    }
-                }
-                NodeBody::Notes(notes) => {
-                    for span in &mut notes.events {
-                        for (t, _) in &mut span.locks {
-                            if let ParamTarget::Wire { wire, .. } = t {
-                                if *wire == wire_id {
-                                    *wire = w2;
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
+        self.remap_or_retain_targets(|t| match t {
+            ParamTarget::Wire { wire, param } if wire == wire_id => {
+                Some(ParamTarget::wire(w2, param))
             }
-        }
+            other => Some(other),
+        });
 
         if let Some(gid) = shared_group {
             if self.groups.get(&gid).is_some_and(|g| {
@@ -324,6 +301,7 @@ impl ProjectGraph {
             is_coda: local.is_coda,
             is_fine: local.is_fine,
             active_nodes: BTreeSet::new(),
+            active_windows: BTreeMap::new(),
             harmony_source: None,
             pins: BTreeMap::new(),
             mute_overrides: BTreeMap::new(),
@@ -355,11 +333,20 @@ impl ProjectGraph {
             }
             for delta in &spec.deltas {
                 match *delta {
-                    SectionDelta::Activate { node } => {
+                    SectionDelta::Activate { node, window } => {
                         res.active_nodes.insert(node);
+                        match window {
+                            Some(win) => {
+                                res.active_windows.insert(node, win);
+                            }
+                            None => {
+                                res.active_windows.remove(&node);
+                            }
+                        }
                     }
                     SectionDelta::Suppress { node } => {
                         res.active_nodes.remove(&node);
+                        res.active_windows.remove(&node);
                     }
                     SectionDelta::Swap {
                         inherited,
@@ -367,6 +354,9 @@ impl ProjectGraph {
                     } => {
                         if res.active_nodes.remove(&inherited) {
                             res.active_nodes.insert(replacement);
+                            if let Some(win) = res.active_windows.remove(&inherited) {
+                                res.active_windows.insert(replacement, win);
+                            }
                         }
                         if res.harmony_source == Some(inherited) {
                             res.harmony_source = Some(replacement);

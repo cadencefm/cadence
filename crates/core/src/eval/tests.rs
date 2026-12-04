@@ -260,6 +260,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
                         }],
                         velocity: 0.8,
                         probability: 1.0,
+                        condition: None,
                         ratchet: 1,
                         slide: false,
                         tie_next: false,
@@ -277,6 +278,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
                         }],
                         velocity: 0.6,
                         probability: 1.0,
+                        condition: None,
                         ratchet: 2,
                         slide: true,
                         tie_next: false,
@@ -284,6 +286,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
                         locks: Vec::new(),
                     },
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -300,6 +303,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
                 velocity: 1.0,
                 accent: 0.0,
                 gate: 2.0,
+                ..EuclidSpec::default()
             }),
         )
         .unwrap();
@@ -324,6 +328,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
                         shape: SegmentShape::Hold,
                     },
                 ],
+                seed: None,
             }),
         )
         .unwrap();
@@ -341,6 +346,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
                     value: 0.5,
                     shape: SegmentShape::Hold,
                 }],
+                seed: None,
             }),
         )
         .unwrap();
@@ -357,6 +363,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
         live: None,
         active_nodes: None,
         section_bound_nodes: None,
+        active_windows: None,
         mute_overrides: None,
         node_phase_offsets: None,
         node_transposes: None,
@@ -433,6 +440,7 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
                     NoteSpan::at_step(1, PitchSpec::Midi(60)),
                     NoteSpan::at_step(6, PitchSpec::Midi(67)),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -562,6 +570,7 @@ fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_p
                     NoteSpan::at_step(0, PitchSpec::Midi(60)),
                     NoteSpan::at_step(8, PitchSpec::Midi(67)),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -577,6 +586,7 @@ fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_p
                 velocity: 0.9,
                 accent: 0.0,
                 gate: 1.0,
+                ..EuclidSpec::default()
             }),
         )
         .unwrap();
@@ -859,6 +869,7 @@ fn compile_audition_score_covers_sections_unconnected_events_synths_samplers_and
             NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(64))],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -973,6 +984,7 @@ fn split_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
                     NoteSpan::at_step(4, PitchSpec::Midi(42)),
                     NoteSpan::at_step(8, PitchSpec::Midi(36)), // unwired Kick pitch!
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1015,6 +1027,7 @@ fn events_audition_follows_transitive_transform_chains_and_mutes_unrelated_drone
             NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(48))],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1482,6 +1495,7 @@ fn split_event_route_validation_param_sculpting_and_audition() {
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(52))
                     .with_gate_steps(1.0)
                     .with_velocity(0.7)],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1651,6 +1665,7 @@ fn section_orchestration_spot_resolves_and_compiles_capo_phase_offset_and_transp
             NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::at_step(0, PitchSpec::degree(1))],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1661,6 +1676,7 @@ fn section_orchestration_spot_resolves_and_compiles_capo_phase_offset_and_transp
             NodeBody::Notes(NotesSpec {
                 length_bars: 1,
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(36))],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1792,6 +1808,7 @@ fn rational_960_ppq_polyphonic_chords_tuplets_ties_and_dynamic_meters() {
                         ],
                     ),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1821,6 +1838,7 @@ fn rational_960_ppq_polyphonic_chords_tuplets_ties_and_dynamic_meters() {
                     NoteSpan::new(1728, 192, PitchSpec::Midi(72))
                         .with_tuplet(TupletGroup::quintuplet(4)),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1837,6 +1855,7 @@ fn rational_960_ppq_polyphonic_chords_tuplets_ties_and_dynamic_meters() {
         live: None,
         active_nodes: None,
         section_bound_nodes: None,
+        active_windows: None,
         mute_overrides: None,
         node_phase_offsets: None,
         node_transposes: None,
@@ -1886,4 +1905,810 @@ fn rational_960_ppq_polyphonic_chords_tuplets_ties_and_dynamic_meters() {
     assert_eq!(evs_7_8.len(), 2);
     assert!((evs_7_8[0].step_pos - 0.0).abs() < 1e-6);
     assert!((evs_7_8[1].step_pos - 14.0).abs() < 1e-6);
+}
+
+#[test]
+fn rhythmic_stream_filter_lowering_bus_duck_depth_and_sampler_frame_scaling() {
+    use crate::mixer::{EffectKind, EffectParam, MixerParamTarget};
+    use crate::rack::{FilterModule, ModuleParam, SamplerParams};
+    use crate::score::{FILTER_TRIG_LANE_BIT, SIDECHAIN_ONLY_INST};
+
+    let mut proj = Project::new("Stream Filter & Sampler Scaling");
+    let sec = proj.start_section;
+    let master = proj.graph.master_bus_id().unwrap();
+    if let Some(NodeBody::Section(s)) = proj.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 1;
+    }
+
+    // 1. Stream Filter fed by a Group Bus with BOTH ungrouped LFO -> Cv AND Events -> TrigIn
+    //    must remain a stream mixer insert (never absorbed into a voice) and lower rhythmic groove params + triggers.
+    let vco = proj
+        .graph
+        .insert_node("Drone", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let bus = proj
+        .graph
+        .insert_node(
+            "Synth Bus",
+            NodeBody::Bus(BusSpec {
+                duck_depth: 0.42,
+                ..BusSpec::group()
+            }),
+        )
+        .unwrap();
+    let flt = proj
+        .graph
+        .insert_node(
+            "Groove Filter",
+            NodeBody::Filter(FilterModule {
+                cutoff_hz: 320.0,
+                resonance: 0.4,
+                env_pattern: 5,
+                env_amount: 2.5,
+                env_decay_ms: 180.0,
+                ..FilterModule::default()
+            }),
+        )
+        .unwrap();
+    let lfo = proj
+        .graph
+        .insert_node("Cutoff LFO", NodeBody::Lfo(LfoModule::default()))
+        .unwrap();
+    let trig_notes = proj
+        .graph
+        .insert_node(
+            "Filter Trigs",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::at_step(0, PitchSpec::Trigger).with_velocity(0.75),
+                    NoteSpan::at_step(6, PitchSpec::Trigger).with_velocity(1.0),
+                ],
+                ..NotesSpec::default()
+            }),
+        )
+        .unwrap();
+    let mod_curve = proj
+        .graph
+        .insert_node(
+            "Env Sweep",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 16,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Unipolar,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: 0.5,
+                        shape: SegmentShape::Linear,
+                    },
+                    CurvePoint {
+                        step_pos: 16.0,
+                        value: 1.0,
+                        shape: SegmentShape::Linear,
+                    },
+                ],
+                seed: None,
+            }),
+        )
+        .unwrap();
+
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (trig_notes, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (lfo, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (mod_curve, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (bus, OutPort::Out),
+            (flt, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (flt, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lfo, OutPort::Out),
+            (flt, InPort::Cv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (trig_notes, OutPort::Out),
+            (flt, InPort::TrigIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (trig_notes, OutPort::Out),
+            (bus, InPort::SidechainTrig),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (mod_curve, OutPort::Out),
+            (flt, InPort::Param(FilterModule::PARAM_ENV_AMOUNT)),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.25,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (mod_curve, OutPort::Out),
+            (flt, InPort::Param(FilterModule::PARAM_ENV_DECAY)),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.20,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+
+    // 2. Sampler exact frame modulation + per-note lock scaling (`SAMPLER_PARAM_MAX_FRAMES = 1 << 24`)
+    //    for a short 4_800-frame asset: frame 1_200 -> 2_400 ramp and per-note lock at frame 3_600 roundtrip bit-exactly!
+    let smp = proj
+        .graph
+        .insert_node("Chop", NodeBody::Sampler(SamplerModule::default()))
+        .unwrap();
+    let start_spec = NodeBody::Sampler(SamplerModule::default())
+        .param_spec(SamplerModule::PARAM_START)
+        .unwrap();
+    let loop_end_spec = NodeBody::Sampler(SamplerModule::default())
+        .param_spec(SamplerModule::PARAM_LOOP_END)
+        .unwrap();
+    let norm_1200 = start_spec.normalize(1_200.0);
+    let norm_2400 = start_spec.normalize(2_400.0);
+    let norm_3600 = loop_end_spec.normalize(3_600.0);
+
+    let smp_curve = proj
+        .graph
+        .insert_node(
+            "Frame Sweep",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 16,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Unipolar,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: norm_1200,
+                        shape: SegmentShape::Hold,
+                    },
+                    CurvePoint {
+                        step_pos: 8.0,
+                        value: norm_2400,
+                        shape: SegmentShape::Hold,
+                    },
+                ],
+                seed: None,
+            }),
+        )
+        .unwrap();
+    let mut smp_hit = NoteSpan::at_step(0, PitchSpec::Midi(60));
+    smp_hit.locks.push((
+        ParamTarget::node(smp, SamplerModule::PARAM_LOOP_END),
+        norm_3600,
+    ));
+    let smp_notes = proj
+        .graph
+        .insert_node(
+            "Chop Notes",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![smp_hit],
+                ..NotesSpec::default()
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (smp_curve, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (smp_notes, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (smp_notes, OutPort::Out),
+            (smp, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (smp_curve, OutPort::Out),
+            (smp, InPort::Param(SamplerModule::PARAM_START)),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 1.0,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (smp, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let plan = compile_execution_plan(&proj, 48_000).expect("compile rhythmic stream filter plan");
+
+    // Verify stream Filter insert carries lowered rhythmic groove fields + TriggerTrack + EnvAmount/EnvDecay automation.
+    let flt_dev = plan
+        .score
+        .mixer
+        .channels
+        .iter()
+        .flat_map(|ch| ch.inserts.iter())
+        .chain(plan.score.mixer.master.inserts.iter())
+        .find(|fx| matches!(fx.kind, EffectKind::Filter(_)))
+        .expect("stream Filter lowered to mixer insert");
+    match &flt_dev.kind {
+        EffectKind::Filter(fp) => {
+            assert_eq!(fp.env_pattern, 5);
+            assert!(
+                fp.env_decay_ms > 250.0 && fp.env_decay_ms < 320.0,
+                "Macro (0.5 * 0.20 = +0.10 norm) must elevate lowered env_decay_ms above 180 ms, got {}",
+                fp.env_decay_ms
+            );
+            assert_eq!(fp.env_node_id, Some(trig_notes.get()));
+        }
+        other => panic!("expected Filter insert, got {other:?}"),
+    }
+    assert!(
+        plan.score
+            .mixer
+            .filter_env_triggers
+            .iter()
+            .any(|(id, _)| *id == flt_dev.id),
+        "stream Filter.TrigIn must populate mixer.filter_env_triggers"
+    );
+    let trig_lane = FILTER_TRIG_LANE_BIT | flt_dev.id;
+    assert!(
+        plan.score
+            .step_events(0)
+            .iter()
+            .any(|e| e.inst_idx == SIDECHAIN_ONLY_INST && e.lane_id == Some(trig_lane)),
+        "stream Filter.TrigIn must emit sample-accurate ScoreEvent at step 0"
+    );
+    assert!(
+        plan.score
+            .step_events(6)
+            .iter()
+            .any(|e| e.inst_idx == SIDECHAIN_ONLY_INST && e.lane_id == Some(trig_lane)),
+        "stream Filter.TrigIn must emit sample-accurate ScoreEvent at step 6"
+    );
+    assert!(plan.score.mixer.automations.iter().any(|a| matches!(
+        a.target,
+        MixerParamTarget::Device {
+            param: EffectParam::EnvAmount,
+            ..
+        }
+    )));
+    assert!(plan.score.mixer.automations.iter().any(|a| matches!(
+        a.target,
+        MixerParamTarget::Device {
+            param: EffectParam::EnvDecay,
+            ..
+        }
+    )));
+
+    // Verify configurable BusSpec.duck_depth (0.42) lowered onto mixer.ducks!
+    assert!(
+        plan.score
+            .mixer
+            .ducks
+            .iter()
+            .any(|d| (d.depth - 0.42).abs() < 1e-4),
+        "Events -> Bus.SidechainTrig must use BusSpec.duck_depth (0.42), got {:?}",
+        plan.score.mixer.ducks
+    );
+
+    // Verify Sampler ModLane (1_200 -> 2_400 frames) and ParamLock (3_600 frames) roundtrip bit-exactly on a 4_800-frame sample!
+    let smp_lane = plan
+        .score
+        .mod_lanes
+        .iter()
+        .find(|l| {
+            matches!(
+                l.target,
+                crate::rack::InstrumentParam::Module {
+                    param: ModuleParam::SampleStart,
+                    ..
+                }
+            )
+        })
+        .expect("Sampler SampleStart ModLane");
+    let mut rt_smp = SamplerParams::from_module(&SamplerModule::default());
+    rt_smp.write_normalized(ModuleParam::SampleStart, smp_lane.values[0], 4_800);
+    assert_eq!(rt_smp.sample_start, 1_200);
+    rt_smp.write_normalized(ModuleParam::SampleStart, smp_lane.values[8], 4_800);
+    assert_eq!(rt_smp.sample_start, 2_400);
+
+    let smp_lock = plan
+        .score
+        .locks
+        .iter()
+        .find(|l| {
+            matches!(
+                l.target,
+                crate::rack::InstrumentParam::Module {
+                    param: ModuleParam::LoopEnd,
+                    ..
+                }
+            )
+        })
+        .expect("Sampler LoopEnd ParamLock");
+    rt_smp.write_normalized(ModuleParam::LoopEnd, smp_lock.value, 4_800);
+    assert_eq!(rt_smp.loop_end, 3_600);
+}
+
+#[test]
+fn phrase_clock_song_step_conditions_subsection_windows_and_multi_side_lcm() {
+    use crate::graph::PhraseClock;
+    use crate::music::StepCondition;
+
+    let mut proj = Project::new("Polymetric & Sub-Section Windows");
+    let sec_a = proj.start_section;
+    let master = proj.graph.master_bus_id().unwrap();
+    if let Some(NodeBody::Section(s)) = proj.graph.node_mut(sec_a).map(|n| &mut n.body) {
+        s.bars = 1; // 16 steps
+    }
+    let sec_b = proj
+        .graph
+        .insert_node(
+            "Section B",
+            NodeBody::Section(SectionSpec {
+                bars: 1, // steps 16..32
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (sec_b, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+
+    // 1. 5-step Euclidean with PhraseClock::Song continues across step 16 (`0, 5, 10, 15, 20, 25, 30` — NO reset hit at 16!).
+    let song_euclid = proj
+        .graph
+        .insert_node(
+            "Canon 5",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 1,
+                steps: 5,
+                rotate: 0,
+                pitch: PitchSpec::Midi(60),
+                velocity: 0.9,
+                accent: 0.0,
+                gate: 1.0,
+                clock: PhraseClock::Song,
+            }),
+        )
+        .unwrap();
+
+    // 2. 1-bar NotesSpec with StepCondition 2:2 on step 2 (fires only on even passes -> pass 2 in Section B under Song clock!).
+    let mut cond_note = NoteSpan::at_step(2, PitchSpec::Midi(72));
+    cond_note.condition = Some(StepCondition { turn: 2, every: 2 });
+    let song_notes = proj
+        .graph
+        .insert_node(
+            "Conditional Riff",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![cond_note],
+                clock: PhraseClock::Song,
+            }),
+        )
+        .unwrap();
+
+    // 3. Sub-section active window `[0, 12)` in Section B restricts `windowed_pulses` (every 4 steps) to steps 16, 20, 24 (dropping 28!).
+    let windowed_pulses = proj
+        .graph
+        .insert_node(
+            "Pre-Drop Hats",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 4,
+                steps: 16,
+                rotate: 0,
+                pitch: PitchSpec::Midi(84),
+                velocity: 0.8,
+                accent: 0.0,
+                gate: 0.5,
+                clock: PhraseClock::Section,
+            }),
+        )
+        .unwrap();
+    if let Some(NodeBody::Section(sb)) = proj.graph.node_mut(sec_b).map(|n| &mut n.body) {
+        sb.deltas
+            .push(SectionDelta::activate_window(windowed_pulses, 0, 12));
+    }
+
+    let vco = proj
+        .graph
+        .insert_node("Lead", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    for s in [sec_a, sec_b] {
+        for gen in [song_euclid, song_notes] {
+            proj.graph
+                .connect_wire(
+                    (s, OutPort::Activate),
+                    (gen, InPort::ScoreActivate),
+                    WirePayload::Activate,
+                )
+                .unwrap();
+        }
+    }
+    // Also wire Section B -> windowed_pulses via Activate wire to prove SectionDelta window restricts it!
+    proj.graph
+        .connect_wire(
+            (sec_b, OutPort::Activate),
+            (windowed_pulses, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    for gen in [song_euclid, song_notes, windowed_pulses] {
+        proj.graph
+            .connect_wire(
+                (gen, OutPort::Out),
+                (vco, InPort::Events),
+                WirePayload::events_default(),
+            )
+            .unwrap();
+    }
+
+    let score = compile_graph_project(&proj).expect("compile Song clock + window score");
+    let steps_for_midi = |m: u8| -> Vec<u64> {
+        (0..32)
+            .filter(|&st| score.step_events(st).iter().any(|e| e.midi == m))
+            .collect()
+    };
+    assert_eq!(
+        steps_for_midi(60),
+        vec![0, 5, 10, 15, 20, 25, 30],
+        "PhraseClock::Song 5-step Euclidean must continue phase across section boundary without resetting at step 16"
+    );
+    assert_eq!(
+        steps_for_midi(72),
+        vec![18],
+        "StepCondition 2:2 under PhraseClock::Song must skip pass 1 (step 2) and fire on pass 2 (step 18)"
+    );
+    assert_eq!(
+        steps_for_midi(84),
+        vec![16, 20, 24],
+        "SectionDelta::Activate window (0, 12) in Section B must silence step 28 (section step 12)"
+    );
+
+    // 4. Multi-SideIn `Stack` and `Mask` fold `lcm_period` across all unmuted `SideIn` wires (3, 4, 5 -> 60).
+    let p3 = proj
+        .graph
+        .insert_node(
+            "P3",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 1,
+                steps: 3,
+                ..EuclidSpec::default()
+            }),
+        )
+        .unwrap();
+    let p4 = proj
+        .graph
+        .insert_node(
+            "P4",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 1,
+                steps: 4,
+                ..EuclidSpec::default()
+            }),
+        )
+        .unwrap();
+    let p5 = proj
+        .graph
+        .insert_node(
+            "P5",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 1,
+                steps: 5,
+                ..EuclidSpec::default()
+            }),
+        )
+        .unwrap();
+    for (name, op) in [
+        ("MultiStack", TransformOp::Stack),
+        ("MultiMask", TransformOp::Mask),
+    ] {
+        let tx = proj
+            .graph
+            .insert_node(name, NodeBody::Transform(op))
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (p3, OutPort::Out),
+                (tx, InPort::MainIn),
+                WirePayload::events_default(),
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (p4, OutPort::Out),
+                (tx, InPort::SideIn),
+                WirePayload::events_default(),
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (p5, OutPort::Out),
+                (tx, InPort::SideIn),
+                WirePayload::events_default(),
+            )
+            .unwrap();
+        let lcm = event_node_period_steps_in(&proj.graph, tx, TimeSignature::COMMON).unwrap();
+        assert!(
+            (lcm - 60.0).abs() < 1e-6,
+            "{name} period must fold LCM across MainIn(3) + SideIn(4) + SideIn(5) = 60, got {lcm}"
+        );
+    }
+}
+
+#[test]
+fn sample_pitch_lock_every_turnarounds_and_bake_events_to_notes_spec() {
+    use super::bake_events_node_to_notes_spec;
+    use crate::graph::PhraseClock;
+    use crate::rack::FilterModule;
+
+    let mut proj = Project::new("SamplePitch Lock Turnaround Bake");
+    let sec = proj.start_section;
+    if let Some(NodeBody::Section(s)) = proj.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 4;
+        s.scale = Some(ScaleSpec::minor(60)); // C minor: [60, 62, 63, 65, 67, 68, 70]
+    }
+    let flt = proj
+        .graph
+        .insert_node("Filter", NodeBody::Filter(FilterModule::default()))
+        .unwrap();
+    let cutoff_target = ParamTarget::node(flt, FilterModule::PARAM_CUTOFF);
+
+    // 1-bar pulse at steps 0 and 8 (`Trigger` -> pitched by `SamplePitch`).
+    let pulses = proj
+        .graph
+        .insert_node(
+            "Pulses",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 2,
+                steps: 16,
+                rotate: 0,
+                pitch: PitchSpec::Trigger,
+                velocity: 0.85,
+                accent: 0.0,
+                gate: 2.0,
+                clock: PhraseClock::Section,
+            }),
+        )
+        .unwrap();
+    // Degrees curve: 0 deg at step 0 (-> degree 1 = C4 = 60), +4 deg at step 8 (-> degree 5 = G4 = 67), +1 offset -> D4 (62), Ab4 (68).
+    let pitch_curve = proj
+        .graph
+        .insert_node(
+            "Melody Contour",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 16,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Degrees,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: 0.0,
+                        shape: SegmentShape::Hold,
+                    },
+                    CurvePoint {
+                        step_pos: 8.0,
+                        value: 4.0,
+                        shape: SegmentShape::Hold,
+                    },
+                ],
+                seed: None,
+            }),
+        )
+        .unwrap();
+    let sample_pitch = proj
+        .graph
+        .insert_node(
+            "Sample Pitch",
+            NodeBody::Transform(TransformOp::SamplePitch { offset_degrees: 1 }),
+        )
+        .unwrap();
+
+    // Unipolar lock curve: 0.25 at step 0, 0.90 at step 8 -> stamped onto `cutoff_target`.
+    let lock_curve = proj
+        .graph
+        .insert_node(
+            "Cutoff Contour",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 16,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Unipolar,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: 0.25,
+                        shape: SegmentShape::Hold,
+                    },
+                    CurvePoint {
+                        step_pos: 8.0,
+                        value: 0.90,
+                        shape: SegmentShape::Hold,
+                    },
+                ],
+                seed: None,
+            }),
+        )
+        .unwrap();
+    let lock_tx = proj
+        .graph
+        .insert_node(
+            "Stamp Cutoff",
+            NodeBody::Transform(TransformOp::Lock {
+                target: cutoff_target,
+            }),
+        )
+        .unwrap();
+
+    // Turnaround phrase for bar 4 (`Every { period: 4, cycle_hit: 4 }` via `Events -> SideIn`): single high C5 (72) at step 12!
+    let turnaround = proj
+        .graph
+        .insert_node(
+            "Bar 4 Fill",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(12, PitchSpec::Midi(72)).with_velocity(1.0)],
+                ..NotesSpec::default()
+            }),
+        )
+        .unwrap();
+    let every_fill = proj
+        .graph
+        .insert_node(
+            "Every 4 Turnaround",
+            NodeBody::Transform(TransformOp::Every {
+                period: 4,
+                cycle_hit: 4,
+                op: Box::new(TransformOp::Reverse),
+            }),
+        )
+        .unwrap();
+
+    for n in [pulses, pitch_curve, lock_curve, turnaround] {
+        proj.graph
+            .connect_wire(
+                (sec, OutPort::Activate),
+                (n, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+    }
+    proj.graph
+        .connect_wire(
+            (pulses, OutPort::Out),
+            (sample_pitch, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (pitch_curve, OutPort::Out),
+            (sample_pitch, InPort::SideIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sample_pitch, OutPort::Out),
+            (lock_tx, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lock_curve, OutPort::Out),
+            (lock_tx, InPort::SideIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lock_tx, OutPort::Out),
+            (every_fill, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (turnaround, OutPort::Out),
+            (every_fill, InPort::SideIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    proj.validate()
+        .expect("SamplePitch + Lock + Every turnaround graph validates");
+
+    // Bake the full 4-bar (`64`-step) procedural chain into a standalone `NotesSpec`!
+    let baked = bake_events_node_to_notes_spec(&proj, Some(sec), every_fill)
+        .expect("bake procedural chain to NotesSpec");
+    assert!(NodeBody::Notes(baked.clone()).validate().is_ok());
+    assert_eq!(
+        baked.length_bars, 4,
+        "Every(4) over 1-bar main + 1-bar fill bakes to 4 bars"
+    );
+    // Bars 1..=3 each have 2 hits (6 hits total) + Bar 4 replaces MainIn with 1 turnaround hit at bar 4 step 12 (`60` steps)!
+    assert_eq!(baked.events.len(), 7);
+    // Step 0: C minor degree 2 (`0 + offset 1 = +1` from degree 1) = D4 (MIDI 62) with lock 0.25
+    assert_eq!(baked.events[0].start_tick, 0);
+    assert_eq!(baked.events[0].notes, vec![PitchSpec::Midi(62)]);
+    assert_eq!(baked.events[0].locks, vec![(cutoff_target, 0.25)]);
+    // Step 8: C minor degree 6 (`4 + offset 1 = +5` from degree 1) = Ab4 (MIDI 68) with lock 0.90
+    assert_eq!(baked.events[1].start_tick, 8 * crate::graph::TICKS_PER_STEP);
+    assert_eq!(baked.events[1].notes, vec![PitchSpec::Midi(68)]);
+    assert_eq!(baked.events[1].locks, vec![(cutoff_target, 0.90)]);
+    // Bar 4 turnaround hit at step `3 * 16 + 12 = 60` -> MIDI 72!
+    let last = baked.events.last().unwrap();
+    assert_eq!(last.start_tick, 60 * crate::graph::TICKS_PER_STEP);
+    assert_eq!(last.notes, vec![PitchSpec::Midi(72)]);
 }

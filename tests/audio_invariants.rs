@@ -178,6 +178,7 @@ fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, S
                 mk_note(8, 3.0, 65, 0.85),
                 mk_note(12, 2.0, 63, 0.78),
             ],
+            ..NotesSpec::default()
         }),
     );
     let kicks = add_node(
@@ -189,6 +190,7 @@ fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, S
                 .into_iter()
                 .map(|s| mk_note(s, 1.0, drum_midi::BD, 0.88))
                 .collect(),
+            ..NotesSpec::default()
         }),
     );
 
@@ -198,6 +200,7 @@ fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, S
         NodeBody::Notes(NotesSpec {
             length_bars: 2,
             events: vec![mk_note(0, 1.0, drum_midi::BD, 0.72)],
+            ..NotesSpec::default()
         }),
     );
 
@@ -620,6 +623,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
                         .with_gate_steps(2.0)
                         .with_velocity(0.88),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -635,6 +639,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
                 velocity: 0.9,
                 accent: 0.0,
                 gate: 1.0,
+                ..EuclidSpec::default()
             }),
         )
         .unwrap();
@@ -658,6 +663,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
                         shape: SegmentShape::Linear,
                     },
                 ],
+                seed: None,
             }),
         )
         .unwrap();
@@ -930,6 +936,7 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
                             .with_velocity(0.9)
                     },
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -949,6 +956,7 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
                         .with_gate_steps(0.5)
                         .with_velocity(0.9),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -963,6 +971,7 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
                 events: vec![NoteSpan::at_step(0, PitchSpec::Trigger)
                     .with_gate_steps(0.5)
                     .with_velocity(0.9)],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1158,6 +1167,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
                     events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
                         .with_gate_steps(16.0)
                         .with_velocity(1.0)],
+                    ..NotesSpec::default()
                 }),
             )
             .unwrap();
@@ -1275,6 +1285,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
                     events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
                         .with_gate_steps(8.0)
                         .with_velocity(0.9)],
+                    ..NotesSpec::default()
                 }),
             )
             .unwrap();
@@ -1652,6 +1663,7 @@ fn split_velocity_gain_and_choke_invariants() {
                         .with_gate_steps(0.25)
                         .with_velocity(0.85),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -1731,6 +1743,7 @@ fn cross_port_pitch_and_trig_and_audition_release_tail_invariants() {
                         .with_gate_steps(16.0)
                         .with_velocity(0.9),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .unwrap();
@@ -2018,6 +2031,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         NodeBody::Notes(NotesSpec {
             length_bars: 1,
             events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))],
+            ..NotesSpec::default()
         }),
     );
     wire_activate(&mut non_portable, np_sec, trig);
@@ -2199,6 +2213,7 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
                         .with_velocity(0.9)
                 })
                 .collect(),
+            ..NotesSpec::default()
         }),
     );
     wire_activate(&mut project, sec, all_pads_pat);
@@ -2370,6 +2385,7 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
             events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
                 .with_gate_steps(12.0)
                 .with_velocity(0.9)],
+            ..NotesSpec::default()
         }),
     );
     let choke_pat = add_node(
@@ -2380,6 +2396,7 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
             events: vec![NoteSpan::at_step(4, PitchSpec::Trigger)
                 .with_gate_steps(0.25)
                 .with_velocity(1.0)],
+            ..NotesSpec::default()
         }),
     );
     wire_activate(&mut choke_proj, c_sec, trig_pat);
@@ -2466,6 +2483,7 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
                     .with_gate_steps(2.0)
                     .with_velocity(0.9),
             ],
+            ..NotesSpec::default()
         }),
     );
     wire_activate(&mut p_one, sec, pat);
@@ -2506,6 +2524,7 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
                     .with_gate_steps(3.0)
                     .with_velocity(0.9),
             ],
+            ..NotesSpec::default()
         }),
     );
     let pitch_pat = add_node(
@@ -2518,6 +2537,7 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
                     .with_gate_steps(3.0)
                     .with_velocity(0.9),
             ],
+            ..NotesSpec::default()
         }),
     );
     wire_activate(&mut p_pitch, sec_p, ev_pat);
@@ -2555,6 +2575,7 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
                     .with_gate_steps(2.0)
                     .with_velocity(0.9),
             ],
+            ..NotesSpec::default()
         }),
     );
     let trig_override = add_node(
@@ -2567,6 +2588,7 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
                     .with_gate_steps(2.0)
                     .with_velocity(0.9),
             ],
+            ..NotesSpec::default()
         }),
     );
     wire_activate(&mut p_trig, sec_t, ev_pitch);

@@ -2,8 +2,9 @@
 //! rhythmic step envelopes.
 
 use crate::dsp::math::{
-    decay_coeff_60db_ms, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_sample_f64,
-    sanitize_sample_rate, CHOKE_MS, DECAY_LN_60DB, TAIL_SILENCE_FLOOR_F64,
+    decay_coeff_60db_ms, one_pole_coeff_ms, one_pole_decay_ms, sanitize_clamp_f32,
+    sanitize_sample_f64, sanitize_sample_rate, step_seconds_at_bpm, CHOKE_MS, DECAY_LN_60DB,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use crate::filter_patterns::CompiledFilterPattern;
 use crate::rack::TriggerMode;
@@ -264,6 +265,12 @@ impl HoldDecayEnv {
     }
 }
 
+#[inline]
+fn adsr_seg_width(ms: f32) -> f32 {
+    let clamped = if ms.is_finite() { ms.max(0.5) } else { 0.5 };
+    (clamped + 1.0).ln() / 9.0
+}
+
 /// Evaluate a visual ADSR curve with true exponential decay & release (`-60 dB`)
 /// and full `TriggerMode::OneShot` support.
 ///
@@ -277,12 +284,8 @@ pub fn eval_adsr_curve(
     samples: usize,
 ) -> Vec<(f32, f32)> {
     let n = samples.max(6);
-    let seg = |ms: f32| {
-        let clamped = if ms.is_finite() { ms.max(0.5) } else { 0.5 };
-        (clamped + 1.0).ln() / 9.0
-    };
-    let a = seg(attack_ms).clamp(0.03, 0.30);
-    let d = seg(decay_ms).clamp(0.05, 0.30);
+    let a = adsr_seg_width(attack_ms).clamp(0.03, 0.30);
+    let d = adsr_seg_width(decay_ms).clamp(0.05, 0.30);
     let s = if one_shot || !sustain.is_finite() {
         0.0
     } else {
@@ -313,7 +316,7 @@ pub fn eval_adsr_curve(
         return out;
     }
 
-    let r = seg(release_ms).clamp(0.05, 0.30);
+    let r = adsr_seg_width(release_ms).clamp(0.05, 0.30);
     let hold = (1.0 - a - d - r).max(0.14);
     let total = a + d + hold + r;
     let t_a = a / total;
@@ -406,24 +409,17 @@ impl Default for ModularEnvParams {
 impl ModularEnvParams {
     #[inline]
     fn sanitized(self) -> Self {
-        let finite_clamp = |v: f32, lo: f32, hi: f32, fallback: f32| {
-            if v.is_finite() {
-                v.clamp(lo, hi)
-            } else {
-                fallback
-            }
-        };
         Self {
             mode: self.mode,
-            attack_ms: finite_clamp(self.attack_ms, 0.1, 10_000.0, 4.0),
-            hold_ms: finite_clamp(self.hold_ms, 0.0, 500.0, 0.0),
-            decay_ms: finite_clamp(self.decay_ms, 1.0, 20_000.0, 250.0),
-            sustain: finite_clamp(self.sustain, 0.0, 1.0, 0.7),
-            release_ms: finite_clamp(self.release_ms, 1.0, 20_000.0, 180.0),
+            attack_ms: sanitize_clamp_f32(self.attack_ms, 0.1, 10_000.0, 4.0),
+            hold_ms: sanitize_clamp_f32(self.hold_ms, 0.0, 500.0, 0.0),
+            decay_ms: sanitize_clamp_f32(self.decay_ms, 1.0, 20_000.0, 250.0),
+            sustain: sanitize_clamp_f32(self.sustain, 0.0, 1.0, 0.7),
+            release_ms: sanitize_clamp_f32(self.release_ms, 1.0, 20_000.0, 180.0),
             trigger_mode: self.trigger_mode,
-            delay_ms: finite_clamp(self.delay_ms, 0.0, 500.0, 0.0),
+            delay_ms: sanitize_clamp_f32(self.delay_ms, 0.0, 500.0, 0.0),
             bursts: self.bursts.clamp(1, 8),
-            burst_spacing_ms: finite_clamp(self.burst_spacing_ms, 2.0, 50.0, 10.0),
+            burst_spacing_ms: sanitize_clamp_f32(self.burst_spacing_ms, 2.0, 50.0, 10.0),
         }
     }
 }
@@ -832,7 +828,7 @@ pub fn eval_modular_env_curve(params: ModularEnvParams, samples: usize) -> Vec<(
     // Build exact piecewise breakpoints on an internal [0.0, 1.0] timeline, then
     // sample cleanly at exact peaks and uniform interior coordinates so every
     // pre-delay, burst peak, hold plateau, and exponential tail stays sharp.
-    let seg = |ms: f32| (ms.max(0.5) + 1.0).ln() / 9.0;
+    let seg = adsr_seg_width;
     let w_delay = if p.delay_ms > 0.01 {
         seg(p.delay_ms).clamp(0.05, 0.22)
     } else {
@@ -1026,29 +1022,29 @@ impl RhythmicEnv {
     const DEFAULT_DECAY_MS: f64 = 240.0;
 
     #[inline]
-    fn sanitize_decay_sec(env_decay_ms: f32) -> f64 {
-        sanitize_clamp_f64(
-            f64::from(env_decay_ms),
-            Self::MIN_DECAY_MS,
-            Self::MAX_DECAY_MS,
-            Self::DEFAULT_DECAY_MS,
-        ) * 0.001
+    fn sanitize_decay_ms(env_decay_ms: f32) -> f32 {
+        sanitize_clamp_f32(
+            env_decay_ms,
+            Self::MIN_DECAY_MS as f32,
+            Self::MAX_DECAY_MS as f32,
+            Self::DEFAULT_DECAY_MS as f32,
+        )
     }
 
     pub fn new(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let default_tau = Self::DEFAULT_DECAY_MS * 0.001;
+        let default_ms = Self::DEFAULT_DECAY_MS as f32;
         Self {
             sample_rate: sr,
             pattern: CompiledFilterPattern::default(),
-            decay_coef: (-1.0 / (default_tau * sr)).exp(),
-            cached_decay_tau_bits: default_tau.to_bits(),
+            decay_coef: one_pole_decay_ms(default_ms, sr),
+            cached_decay_tau_bits: u64::from(default_ms.to_bits()),
             fast_attack: one_pole_coeff_ms(Self::FAST_ATTACK_MS, sr),
             smooth_attack: one_pole_coeff_ms(Self::SMOOTH_ATTACK_MS, sr),
             env_raw: 0.0,
             env_smooth: 0.0,
             song_pos: 0.0,
-            steps_per_sample: 120.0 / (15.0 * sr),
+            steps_per_sample: 1.0 / (step_seconds_at_bpm(120.0) * sr),
             last_pat_step: u64::MAX,
             last_ctrl_pos: f64::NAN,
             transport_running: false,
@@ -1065,14 +1061,27 @@ impl RhythmicEnv {
         self.clock_synced = false;
     }
 
+    /// Fire a sample-accurate envelope trigger (`vel_0_to_1 ∈ [0.0, 1.0]`).
+    #[inline]
+    pub fn trigger_hit(&mut self, vel_0_to_1: f32) {
+        let v = if vel_0_to_1.is_finite() {
+            f64::from(vel_0_to_1).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if v > 0.0 {
+            self.env_raw = self.env_raw.max(v);
+        }
+    }
+
     /// Update pattern and decay time without disturbing clock synchronization.
     pub fn set_pattern(&mut self, compiled: CompiledFilterPattern, env_decay_ms: f32) {
         self.pattern = compiled;
-        let tau = Self::sanitize_decay_sec(env_decay_ms);
-        let tau_bits = tau.to_bits();
-        if tau_bits != self.cached_decay_tau_bits {
-            self.cached_decay_tau_bits = tau_bits;
-            self.decay_coef = (-1.0 / (tau * self.sample_rate)).exp();
+        let decay_ms = Self::sanitize_decay_ms(env_decay_ms);
+        let ms_bits = u64::from(decay_ms.to_bits());
+        if ms_bits != self.cached_decay_tau_bits {
+            self.cached_decay_tau_bits = ms_bits;
+            self.decay_coef = one_pole_decay_ms(decay_ms, self.sample_rate);
         }
     }
 
@@ -1089,12 +1098,7 @@ impl RhythmicEnv {
         bpm: f64,
     ) {
         self.set_pattern(compiled, env_decay_ms);
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        self.steps_per_sample = safe_bpm / (15.0 * self.sample_rate);
+        self.steps_per_sample = 1.0 / (step_seconds_at_bpm(bpm) * self.sample_rate);
         let pos = sanitize_sample_f64(song_pos).max(0.0);
 
         if !self.clock_synced {
@@ -1121,13 +1125,7 @@ impl RhythmicEnv {
             let backward_or_big_jump = delta < -Self::SEEK_THRESHOLD_STEPS || delta > 0.5;
             self.song_pos = pos;
             if backward_or_big_jump && !was_stopped {
-                let (new_pat_step, _, _) = self.pattern.step_at(pos);
-                if new_pat_step != self.last_pat_step {
-                    self.last_pat_step = u64::MAX;
-                } else {
-                    // Loop wrap landed on the same step index (e.g. seek back to bar 0): re-arm.
-                    self.last_pat_step = u64::MAX;
-                }
+                self.last_pat_step = u64::MAX;
             } else if was_stopped {
                 let (new_pat_step, _, _) = self.pattern.step_at(pos);
                 if new_pat_step != self.last_pat_step {
@@ -1240,13 +1238,8 @@ impl RhythmicEnv {
         let frac = (pat_pos_f - pat_pos_f.floor()).clamp(0.0, 1.0);
         let cur_slot = (abs_step % len as u64) as usize;
 
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        let step_sec = 60.0 / (safe_bpm * 4.0 * compiled.steps_per_sixteenth());
-        let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
+        let step_sec = step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
+        let tau_decay = (f64::from(Self::sanitize_decay_ms(env_decay_ms)) * 0.001).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
         } else {
@@ -1284,14 +1277,9 @@ impl RhythmicEnv {
         let len =
             usize::from(compiled.length).clamp(1, crate::filter_patterns::MAX_FILTER_ENV_STEPS);
         let pps = points_per_step.max(1);
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        let step_sec = 60.0 / (safe_bpm * 4.0 * compiled.steps_per_sixteenth());
+        let step_sec = step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
         let sub_dt = step_sec / pps as f64;
-        let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
+        let tau_decay = (f64::from(Self::sanitize_decay_ms(env_decay_ms)) * 0.001).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
         } else {

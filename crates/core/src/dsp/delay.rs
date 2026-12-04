@@ -10,10 +10,97 @@ use crate::dsp::biquad::TptOnePoleLpf;
 use crate::dsp::gain::stereo_mid_f64;
 use crate::dsp::math::{
     flush_denormal_f32, hann_fade_in, hermite4_f32, mix_stereo_f32, sanitize_clamp_f64,
-    sanitize_frame, sanitize_sample_rate, BypassFader, BypassStep, Smoother,
-    TAIL_SILENCE_FLOOR_F32,
+    sanitize_frame, sanitize_sample, sanitize_sample_rate, step_seconds_at_bpm, BypassFader,
+    BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32,
 };
 use crate::mixer::{DelayMode, DelayPatch, EffectParam, MAX_DELAY_SECONDS};
+
+/// Heap-allocated mono circular delay buffer with O(1) validity reset, integer / linear
+/// reads, and integer-delay Schroeder allpass processing. Zero RT allocations.
+pub struct MonoDelayLine {
+    data: Box<[f32]>,
+    write: usize,
+    valid: usize,
+}
+
+impl MonoDelayLine {
+    /// Allocate a mono delay buffer supporting up to `capacity_frames` of delay.
+    pub fn new(capacity_frames: usize) -> Self {
+        Self {
+            data: vec![0.0; capacity_frames.max(8).saturating_add(2)].into_boxed_slice(),
+            write: 0,
+            valid: 0,
+        }
+    }
+
+    /// Maximum usable delay length in frames.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.data.len().saturating_sub(2)
+    }
+
+    /// O(1) reset: marks historical frames unreadable without zeroing memory on the RT thread.
+    #[inline]
+    pub fn reset(&mut self) {
+        self.write = 0;
+        self.valid = 0;
+    }
+
+    /// Exact integer delay read (`distance >= 1` frames behind the write cursor).
+    #[inline]
+    pub fn read_integer(&self, distance: usize) -> f32 {
+        let len = self.data.len();
+        if distance == 0 || self.valid < distance || distance >= len {
+            return 0.0;
+        }
+        let idx = if self.write >= distance {
+            self.write - distance
+        } else {
+            self.write + len - distance
+        };
+        self.data[idx]
+    }
+
+    /// Linearly interpolated fractional delay read.
+    #[inline]
+    pub fn read_linear(&self, delay_samples: f64) -> f32 {
+        let d = sanitize_clamp_f64(delay_samples, 1.0, self.capacity().max(1) as f64, 1.0);
+        let whole = d.floor() as usize;
+        let frac = (d - whole as f64) as f32;
+        let a = self.read_integer(whole);
+        let b = self.read_integer(whole + 1);
+        a + (b - a) * frac
+    }
+
+    /// Write one mono sample, sanitizing NaNs and flushing subnormals.
+    #[inline]
+    pub fn write(&mut self, value: f32) {
+        let len = self.data.len();
+        if len == 0 {
+            return;
+        }
+        self.data[self.write] = flush_denormal_f32(value);
+        self.write += 1;
+        if self.write >= len {
+            self.write = 0;
+        }
+        if self.valid < len - 1 {
+            self.valid += 1;
+        }
+    }
+
+    /// Exact integer-delay Schroeder allpass: `H(z) = (z^{-d} - g) / (1 - g z^{-d})`,
+    /// guaranteeing exact unity magnitude `|H(e^{jω})| == 1.0` at every frequency.
+    #[inline]
+    pub fn allpass_integer(&mut self, input: f32, distance: usize, gain: f32) -> f32 {
+        let x = sanitize_sample(input);
+        let g = sanitize_sample(gain);
+        let delayed = self.read_integer(distance);
+        let output = delayed - x * g;
+        self.write(x + output * g);
+        output
+    }
+}
 
 /// Heap-allocated stereo circular delay buffer with O(1) validity reset and
 /// integer / linear / cubic Hermite interpolation reads. Zero RT allocations.
@@ -99,26 +186,9 @@ impl DelayLine {
     /// (preserves high-frequency clarity during modulated chorus/delay reads).
     #[inline]
     pub fn read_cubic(&self, delay_samples: f64) -> [f32; 2] {
-        let max_d = self.capacity();
-        if max_d == 0 {
-            return [0.0; 2];
-        }
-        let d = sanitize_clamp_f64(delay_samples, 1.0, max_d as f64, 1.0);
-        let whole = d.floor() as usize;
-        let t = (d - whole as f64) as f32;
-        if t.abs() < 1e-6 {
-            return self.read_integer(whole);
-        }
-        if whole < 2 || whole + 2 >= self.data.len() {
-            return self.read_linear(d);
-        }
-        let y0 = self.read_integer(whole - 1);
-        let y1 = self.read_integer(whole);
-        let y2 = self.read_integer(whole + 1);
-        let y3 = self.read_integer(whole + 2);
         [
-            hermite4_f32(y0[0], y1[0], y2[0], y3[0], t),
-            hermite4_f32(y0[1], y1[1], y2[1], y3[1], t),
+            self.read_cubic_channel(delay_samples, 0),
+            self.read_cubic_channel(delay_samples, 1),
         ]
     }
 
@@ -236,11 +306,7 @@ impl Delay {
         let (time_lo, time_hi) = EffectParam::Time.range();
         let (fb_lo, fb_hi) = EffectParam::Feedback.range();
         let (mix_lo, mix_hi) = EffectParam::Mix.range();
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
+        let step_sec = step_seconds_at_bpm(bpm);
         let max_d = self.line.capacity().max(1) as f64;
         let steps = sanitize_clamp_f64(
             f64::from(patch.steps),
@@ -248,7 +314,7 @@ impl Delay {
             f64::from(time_hi),
             f64::from(def.steps),
         );
-        let target_time = (self.sample_rate * 15.0 / safe_bpm * steps).clamp(1.0, max_d);
+        let target_time = (self.sample_rate * step_sec * steps).clamp(1.0, max_d);
         let fb = sanitize_clamp_f64(
             f64::from(patch.feedback),
             f64::from(fb_lo),
@@ -267,10 +333,10 @@ impl Delay {
             feedback: fb as f32,
             mix: mix as f32,
         };
-        if self.has_processed && self.last_params == Some((sanitized, safe_bpm)) {
+        if self.has_processed && self.last_params == Some((sanitized, step_sec)) {
             return;
         }
-        self.last_params = Some((sanitized, safe_bpm));
+        self.last_params = Some((sanitized, step_sec));
         let pp = match patch.mode {
             DelayMode::PingPong => 1.0,
             DelayMode::Stereo => 0.0,
@@ -426,21 +492,9 @@ impl crate::dsp::StereoEffect for Delay {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Delay::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]

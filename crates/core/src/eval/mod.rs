@@ -39,8 +39,9 @@ pub use control::{
     resolve_target_norm, sample_curve, sample_harmony_degrees, sample_lfo, ControlEvalCtx,
 };
 pub use events::{
-    evaluate_event_wire_window, evaluate_events_window, event_node_period_steps,
-    event_node_period_steps_in, filter_events_by_route, EvalEvent, EvalPitch, EventEvalEnv,
+    bake_events_node_to_notes_spec, evaluate_event_wire_window, evaluate_events_window,
+    event_node_period_steps, event_node_period_steps_in, filter_events_by_route, EvalEvent,
+    EvalPitch, EventEvalEnv,
 };
 pub use patch::{patch_execution_plan_param, PlanPatchOutcome};
 pub use walk::{

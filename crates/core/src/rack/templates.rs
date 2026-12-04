@@ -40,6 +40,7 @@ impl RackPatch {
                         key_tracking: 0.0,
                         vel_amount: 0.0,
                         mix: 1.0,
+                        ..FilterModule::default()
                     }),
                 ),
                 RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
@@ -125,6 +126,7 @@ impl RackPatch {
                         key_tracking: 0.0,
                         vel_amount: 0.0,
                         mix: 1.0,
+                        ..FilterModule::default()
                     }),
                 ),
                 RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
@@ -253,6 +255,7 @@ impl RackPatch {
                         key_tracking: 0.15,
                         vel_amount: 2.2,
                         mix: 1.0,
+                        ..FilterModule::default()
                     }),
                 ),
                 RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),

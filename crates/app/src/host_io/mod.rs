@@ -300,7 +300,9 @@ pub(crate) fn preset_search_roots(
         if let Some(cfg_dir) = UserConfig::default_config_dir() {
             roots.push((AssetRootKind::User, cfg_dir.join("presets")));
         }
-        roots.push((AssetRootKind::Factory, PathBuf::from("presets")));
+        for dir in UserConfig::builtin_preset_roots() {
+            roots.push((AssetRootKind::Factory, dir));
+        }
     }
     roots
 }
@@ -312,11 +314,24 @@ pub(crate) fn discover_filter_grooves_via_io<H: HostIo + ?Sized>(
     config: &UserConfig,
 ) -> FilterGrooveCatalog {
     for (_, root) in preset_search_roots(extra_dirs, project_path, config, false) {
-        let candidate = root.join("filter_grooves.json");
-        if io.is_file(&candidate) {
-            if let Ok(bytes) = io.read_bounded(&candidate, MAX_FILTER_GROOVES_BYTES) {
+        let canonical = root.join("filter_grooves.json");
+        if io.is_file(&canonical) {
+            if let Ok(bytes) = io.read_bounded(&canonical, MAX_FILTER_GROOVES_BYTES) {
                 if let Ok(cat) = FilterGrooveCatalog::parse_bytes(&bytes) {
-                    return cat.with_source_path(candidate);
+                    return cat.with_source_path(canonical);
+                }
+            }
+        }
+        if let Ok(mut entries) = io.read_dir(&root) {
+            entries.sort_by(|a, b| a.path.cmp(&b.path));
+            for entry in entries {
+                if entry.is_dir || !is_filter_groove_bank_path(&entry.path) {
+                    continue;
+                }
+                if let Ok(bytes) = io.read_bounded(&entry.path, MAX_FILTER_GROOVES_BYTES) {
+                    if let Ok(cat) = FilterGrooveCatalog::parse_bytes(&bytes) {
+                        return cat.with_source_path(entry.path);
+                    }
                 }
             }
         }

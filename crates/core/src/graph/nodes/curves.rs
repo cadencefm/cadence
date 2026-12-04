@@ -3,43 +3,45 @@
 
 use super::{lin, param_table, NodeSpec, PCT};
 use crate::graph::ids::ParamId;
-use crate::graph::params::{ParamSpec, ValueScale};
+use crate::graph::params::{ChoiceEnum, ParamSpec, ValueScale};
 use crate::music::{MAX_DEGREE, MIN_DEGREE};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
-pub const MAX_CURVE_LENGTH_STEPS: u16 = 512;
+pub const MAX_CURVE_LENGTH_STEPS: u16 = 4_096;
 const MAX_CURVE_POINTS: usize = 1_024;
 
 fn default_length_steps() -> u16 {
     16
 }
 
-/// Phase clock domain driving a [`CurveSpec`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CurveClock {
-    #[default]
-    Section,
-    Song,
-    Trigger,
+crate::define_choice_enum! {
+    /// Phase clock domain driving a [`CurveSpec`].
+    #[derive(Default)]
+    pub enum CurveClock [array] {
+        #[default]
+        Section => ("section", "Section", ["0", "sec"]),
+        Song => ("song", "Song", ["1"]),
+        Trigger => ("trigger", "Trigger", ["2", "trig"]),
+    }
 }
 
-/// Value range domain emitted by a [`CurveSpec`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CurveDomain {
-    /// Unipolar normalized modulation `[0.0, 1.0]`.
-    #[default]
-    Unipolar,
-    /// Bipolar normalized modulation `[-1.0, 1.0]`.
-    Bipolar,
-    /// 0-indexed relative scale-degree shift (`MIN_DEGREE..=MAX_DEGREE`), where `0.0` is unison /
-    /// tonic no-op (`+0` degrees) and `±1.0` steps one diatonic scale degree up or down.
-    ///
-    /// Contrasts intentionally with [`super::generators::PitchSpec::Degree`], which uses
-    /// 1-indexed musical scale degrees (`1` = root, `3` = third, `5` = fifth, with `0` rejected).
-    Degrees,
+crate::define_choice_enum! {
+    /// Value range domain emitted by a [`CurveSpec`].
+    #[derive(Default)]
+    pub enum CurveDomain [array] {
+        /// Unipolar normalized modulation `[0.0, 1.0]`.
+        #[default]
+        Unipolar => ("unipolar", "Unipolar", ["0", "uni"]),
+        /// Bipolar normalized modulation `[-1.0, 1.0]`.
+        Bipolar => ("bipolar", "Bipolar", ["1", "bip"]),
+        /// 0-indexed relative scale-degree shift (`MIN_DEGREE..=MAX_DEGREE`), where `0.0` is unison /
+        /// tonic no-op (`+0` degrees) and `±1.0` steps one diatonic scale degree up or down.
+        ///
+        /// Contrasts intentionally with [`super::generators::PitchSpec::Degree`], which uses
+        /// 1-indexed musical scale degrees (`1` = root, `3` = third, `5` = fifth, with `0` rejected).
+        Degrees => ("degrees", "Degrees", ["2", "deg"]),
+    }
 }
 
 impl CurveDomain {
@@ -74,6 +76,24 @@ pub struct CurvePoint {
     pub shape: SegmentShape,
 }
 
+/// Deterministic SplitMix64 step-quantized generator configuration for [`CurveSpec`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurveSeed {
+    pub seed: u32,
+    pub min: f32,
+    pub max: f32,
+}
+
+#[inline]
+fn splitmix64_unit_f32(seed: u32, step: u32) -> f32 {
+    let mut z = ((u64::from(seed) << 32) | u64::from(step)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 40) as f32) * (1.0 / ((1_u32 << 24) - 1) as f32)
+}
+
 /// Unified step/breakpoint modulation curve and harmonic degree progression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +106,8 @@ pub struct CurveSpec {
     pub domain: CurveDomain,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<CurvePoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<CurveSeed>,
 }
 
 impl Default for CurveSpec {
@@ -95,25 +117,36 @@ impl Default for CurveSpec {
             clock: CurveClock::Section,
             domain: CurveDomain::Unipolar,
             points: Vec::new(),
+            seed: None,
         }
     }
 }
 
 impl CurveSpec {
-    /// Sample the looping breakpoint curve at `step_pos`.
+    pub const PARAM_LENGTH: ParamId = ParamId(0);
+    pub const PARAM_CLOCK: ParamId = ParamId(1);
+    pub const PARAM_DOMAIN: ParamId = ParamId(2);
+
+    /// Sample the looping breakpoint or seeded step curve at `step_pos`.
     pub fn sample(&self, step_pos: f32) -> f32 {
-        let Some(first) = self.points.first() else {
-            return 0.0;
-        };
-        if self.points.len() == 1 {
-            return first.value;
-        }
-        let len = f32::from(self.length_steps.max(1));
+        let len_u16 = self.length_steps.max(1);
+        let len = f32::from(len_u16);
         let pos = if step_pos.is_finite() {
             step_pos.rem_euclid(len)
         } else {
             0.0
         };
+        let Some(first) = self.points.first() else {
+            if let Some(cs) = self.seed {
+                let step_idx = (pos.floor().max(0.0) as u32) % u32::from(len_u16);
+                let u = splitmix64_unit_f32(cs.seed, step_idx);
+                return cs.min + (cs.max - cs.min) * u;
+            }
+            return 0.0;
+        };
+        if self.points.len() == 1 {
+            return first.value;
+        }
         let next = self.points.partition_point(|p| p.step_pos <= pos);
         let next = if next == self.points.len() { 0 } else { next };
         let prev = if next == 0 {
@@ -165,14 +198,14 @@ param_table!(
             N,
             "Length",
             lin(1.0, MAX_CURVE_LENGTH_STEPS as f32, 1.0, "steps"),
-            15.0 / 511.0,
+            15.0 / ((MAX_CURVE_LENGTH_STEPS - 1) as f32),
             Structural
         ),
         (
             1,
             C,
             "Clock",
-            ValueScale::Choice(&["Section", "Song", "Trigger"]),
+            ValueScale::Choice(<CurveClock as ChoiceEnum>::LABELS),
             0.0,
             Structural
         ),
@@ -180,7 +213,7 @@ param_table!(
             2,
             D,
             "Domain",
-            ValueScale::Choice(&["Unipolar", "Bipolar", "Degrees"]),
+            ValueScale::Choice(<CurveDomain as ChoiceEnum>::LABELS),
             0.0,
             Structural
         ),
@@ -199,8 +232,8 @@ impl NodeSpec for CurveSpec {
     fn read_native_param(&self, id: u16) -> Option<f32> {
         match id {
             0 => Some(f32::from(self.length_steps)),
-            1 => Some(self.clock as u8 as f32),
-            2 => Some(self.domain as u8 as f32),
+            1 => Some(self.clock.to_index() as f32),
+            2 => Some(self.domain.to_index() as f32),
             _ => None,
         }
     }
@@ -212,22 +245,16 @@ impl NodeSpec for CurveSpec {
                 let max_pos = f32::from(self.length_steps);
                 self.points.retain(|pt| pt.step_pos <= max_pos);
             }
-            1 => {
-                self.clock = match v.round() as usize {
-                    1 => CurveClock::Song,
-                    2 => CurveClock::Trigger,
-                    _ => CurveClock::Section,
-                }
-            }
+            1 => self.clock = CurveClock::from_index(v.round().max(0.0) as usize),
             2 => {
-                self.domain = match v.round() as usize {
-                    1 => CurveDomain::Bipolar,
-                    2 => CurveDomain::Degrees,
-                    _ => CurveDomain::Unipolar,
-                };
+                self.domain = CurveDomain::from_index(v.round().max(0.0) as usize);
                 let (vmin, vmax) = self.domain.value_bounds();
                 for pt in &mut self.points {
                     pt.value = pt.value.clamp(vmin, vmax);
+                }
+                if let Some(cs) = &mut self.seed {
+                    cs.min = cs.min.clamp(vmin, vmax);
+                    cs.max = cs.max.clamp(cs.min, vmax);
                 }
             }
             _ => return false,
@@ -245,6 +272,18 @@ impl NodeSpec for CurveSpec {
         );
         let max_pos = f32::from(self.length_steps);
         let (vmin, vmax) = self.domain.value_bounds();
+        if let Some(cs) = self.seed {
+            ensure!(
+                cs.min.is_finite()
+                    && cs.max.is_finite()
+                    && cs.min <= cs.max
+                    && (vmin..=vmax).contains(&cs.min)
+                    && (vmin..=vmax).contains(&cs.max),
+                "Curve seed bounds ({}, {}) must satisfy {vmin} <= min <= max <= {vmax}",
+                cs.min,
+                cs.max
+            );
+        }
         let mut prev = -1.0_f32;
         for pt in &self.points {
             ensure!(

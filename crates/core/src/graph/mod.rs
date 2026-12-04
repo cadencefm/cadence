@@ -28,11 +28,12 @@ pub use io::{
 };
 pub use nodes::{
     ArpMode, AudioInSpec, BusRole, BusSpec, ChordVoicing, CurveClock, CurveDomain, CurvePoint,
-    CurveSpec, EuclidSpec, MacroSpec, Node, NodeBody, NoteSpan, NotesSpec, PitchSpec,
-    ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, SegmentShape, SplitSpec, TransformOp,
-    TransposeMode, TupletGroup, DEFAULT_DUR_TICKS, MAX_BARS, MAX_BARS_PER_PATTERN, MAX_CHORD_TONES,
-    MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE, MAX_PATTERN_TICKS, MAX_RATCHET,
-    MAX_SECTION_INHERITANCE_DEPTH, MIN_DUR_TICKS, SECTION_CAPO_MAX, SECTION_CAPO_MIN,
+    CurveSeed, CurveSpec, EuclidSpec, MacroSpec, Node, NodeBody, NoteSpan, NotesSpec, PhraseClock,
+    PitchSpec, ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, SegmentShape, SplitSpec,
+    TransformOp, TransposeMode, TupletGroup, DEFAULT_DUR_TICKS, MAX_BARS, MAX_BARS_PER_PATTERN,
+    MAX_CHORD_TONES, MAX_CURVE_LENGTH_STEPS, MAX_DEGRADE_SEED, MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE,
+    MAX_PATTERN_TICKS, MAX_RATCHET, MAX_SECTION_INHERITANCE_DEPTH, MIN_DUR_TICKS,
+    SAMPLE_PITCH_OFFSET_MAX, SAMPLE_PITCH_OFFSET_MIN, SECTION_CAPO_MAX, SECTION_CAPO_MIN,
     SECTION_PHASE_MAX, SECTION_PHASE_MIN, SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN,
     TICKS_PER_BEAT, TICKS_PER_STEP,
 };

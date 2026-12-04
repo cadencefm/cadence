@@ -94,7 +94,7 @@ pub fn is_file(path: &Path) -> bool {
 }
 
 /// True when `path` identifies a native Cadence project file or bundle directory
-/// (`.json`, `.cadence`, `.cadenceproj`, or a directory).
+/// (`.json`, `.cadence`, `.cadpkg`, or a directory).
 pub fn is_native_project_path(path: &Path) -> bool {
     path.is_dir()
         || path
@@ -537,21 +537,17 @@ fn platform_state_dir() -> Result<PathBuf> {
             return Ok(PathBuf::from(xdg).join("cadence"));
         }
     }
-    #[cfg(target_os = "macos")]
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return Ok(PathBuf::from(home)
+    if let Some(home) = home_dir() {
+        #[cfg(target_os = "macos")]
+        {
+            return Ok(home
                 .join("Library")
                 .join("Application Support")
                 .join("cadence"));
         }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return Ok(PathBuf::from(home)
-                .join(".local")
-                .join("state")
-                .join("cadence"));
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Ok(home.join(".local").join("state").join("cadence"));
         }
     }
     Ok(std::env::temp_dir().join("cadence"))

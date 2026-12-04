@@ -262,6 +262,7 @@ fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
                     c_over_e,
                     coda_tone,
                 ],
+                ..NotesSpec::default()
             });
         }
     }

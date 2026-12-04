@@ -74,7 +74,8 @@ pub(super) fn build_rack_zone(
 
         if to_tag == ModuleKindTag::Resonator
             && wire.to.1 == InPort::TrigIn
-            && next_mid.saturating_add(1) as usize <= crate::rack::MAX_MODULES_PER_ZONE
+            && modules.len().saturating_add(3) <= crate::rack::MAX_MODULES_PER_ZONE
+            && cables.len().saturating_add(3) <= crate::rack::MAX_CABLES_PER_ZONE
         {
             let (noise_id, vca_id) = (next_mid, next_mid + 1);
             next_mid += 2;

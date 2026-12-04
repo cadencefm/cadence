@@ -1278,6 +1278,7 @@ mod tests {
                     events: vec![NoteSpan::at_step(0, PitchSpec::Midi(69))
                         .with_gate_steps(8.0)
                         .with_velocity(0.9)],
+                    ..NotesSpec::default()
                 }),
             )
             .unwrap();

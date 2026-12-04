@@ -8,8 +8,8 @@
 
 use crate::dsp::math::{
     clamp_freq_hz, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms,
-    sanitize_clamp_f32, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate, BypassFader,
-    BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
+    sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
+    sanitize_sample_rate, BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
 };
 use crate::mixer::{EffectParam, EqPatch};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
@@ -344,6 +344,21 @@ impl StereoBiquad {
     }
 }
 
+/// Pre-warped bilinear normalized frequency ratio `tan(π f / sr) / tan(π fc / sr)`.
+#[inline]
+pub(crate) fn prewarped_freq_ratio(
+    freq_hz: f64,
+    cutoff_hz: f64,
+    min_fc_hz: f64,
+    fallback_fc_hz: f64,
+    sample_rate: f64,
+) -> f64 {
+    let sr = sanitize_sample_rate(sample_rate);
+    let fc = clamp_freq_hz(cutoff_hz, min_fc_hz, sr, fallback_fc_hz);
+    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499_999, 0.0);
+    (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12)
+}
+
 /// Bilinear / Topology-Preserving Transform (TPT) 1-pole low-pass filter (`-3.01 dB` at `fc`,
 /// unity DC gain, zero Nyquist passband distortion across all sample rates).
 #[derive(Clone, Copy, Debug)]
@@ -354,7 +369,7 @@ pub struct TptOnePoleLpf {
 
 impl Default for TptOnePoleLpf {
     fn default() -> Self {
-        Self::new(48_000.0, 8_000.0)
+        Self::new(f64::from(crate::dsp::DEFAULT_SAMPLE_RATE_HZ), 8_000.0)
     }
 }
 
@@ -409,14 +424,19 @@ impl TptOnePoleLpf {
         out
     }
 
+    /// Exact complex transfer function `H_LP(jw) = (re, im)` at `freq_hz`.
+    #[inline]
+    pub fn transfer(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
+        let u = prewarped_freq_ratio(freq_hz, cutoff_hz, 5.0, 5.0, sample_rate);
+        let denom = (1.0 + u * u).max(1e-24);
+        (1.0 / denom, -u / denom)
+    }
+
     /// Exact linear magnitude `|H_LP(jw)|` at `freq_hz` for `cutoff_hz` and `sample_rate`.
     #[inline]
     pub fn magnitude(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> f64 {
-        let sr = sanitize_sample_rate(sample_rate);
-        let fc = clamp_freq_hz(cutoff_hz, 5.0, sr, 5.0);
-        let f = sanitize_sample_f64(freq_hz).clamp(0.0, sr * 0.499_999);
-        let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
-        1.0 / (1.0 + u * u).sqrt()
+        let (re, im) = Self::transfer(cutoff_hz, freq_hz, sample_rate);
+        re.hypot(im)
     }
 
     /// Exact magnitude response in decibels (`-3.01 dB` at `fc`, `0.0 dB` at DC).
@@ -435,7 +455,7 @@ pub struct TptOnePoleHpf {
 
 impl Default for TptOnePoleHpf {
     fn default() -> Self {
-        Self::new(48_000.0, 100.0)
+        Self::new(f64::from(crate::dsp::DEFAULT_SAMPLE_RATE_HZ), 100.0)
     }
 }
 
@@ -469,14 +489,18 @@ impl TptOnePoleHpf {
         [x[0] - lp[0], x[1] - lp[1]]
     }
 
+    /// Exact complex transfer function `H_HP(jw) = 1 - H_LP(jw)` at `freq_hz`.
+    #[inline]
+    pub fn transfer(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
+        let (lp_re, lp_im) = TptOnePoleLpf::transfer(cutoff_hz, freq_hz, sample_rate);
+        (1.0 - lp_re, -lp_im)
+    }
+
     /// Exact linear magnitude `|H_HP(jw)|` at `freq_hz` for `cutoff_hz` and `sample_rate`.
     #[inline]
     pub fn magnitude(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> f64 {
-        let sr = sanitize_sample_rate(sample_rate);
-        let fc = clamp_freq_hz(cutoff_hz, 5.0, sr, 5.0);
-        let f = sanitize_sample_f64(freq_hz).clamp(0.0, sr * 0.499_999);
-        let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
-        u / (1.0 + u * u).sqrt()
+        let (re, im) = Self::transfer(cutoff_hz, freq_hz, sample_rate);
+        re.hypot(im)
     }
 
     /// Exact magnitude response in decibels (`-3.01 dB` at `fc`, `0.0 dB` at Nyquist).
@@ -497,7 +521,7 @@ pub struct DcBlocker {
 
 impl Default for DcBlocker {
     fn default() -> Self {
-        Self::new(48_000.0)
+        Self::new(f64::from(crate::dsp::DEFAULT_SAMPLE_RATE_HZ))
     }
 }
 
@@ -727,21 +751,9 @@ impl crate::dsp::StereoEffect for Eq {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Eq::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]

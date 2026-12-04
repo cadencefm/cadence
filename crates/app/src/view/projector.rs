@@ -462,6 +462,14 @@ fn format_transform_op(op: &TransformOp) -> String {
         TransformOp::Every { period, op, .. } => {
             format!("every {period}: {}", format_transform_op(op))
         }
+        TransformOp::SamplePitch { offset_degrees } => {
+            if *offset_degrees == 0 {
+                "sample_pitch".into()
+            } else {
+                format!("sample_pitch({offset_degrees:+}deg)")
+            }
+        }
+        TransformOp::Lock { .. } => "lock".into(),
         TransformOp::Mask => "mask".into(),
         TransformOp::Shape => "shape".into(),
         TransformOp::Concat => "concat".into(),

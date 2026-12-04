@@ -11,15 +11,19 @@ use super::compile_rigs::CompiledVoiceGroup;
 use super::control::{resolve_node_param_denorm, resolve_signal_wire_payload, ControlEvalCtx};
 use super::events::{evaluate_events_window, filter_events_by_route, EvalEvent, EventEvalEnv};
 use super::walk::{walk_score_with_live, ScoreTimeline, SectionSpan};
-use crate::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
+use crate::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog, MAX_FILTER_ENV_STEPS};
 use crate::graph::{
-    out_port_signal, EventRoute, InPort, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project,
-    ProjectGraph, SectionDelta, SignalKind, WireId, WirePayload, MAX_LOCKS_PER_NOTE,
+    out_port_signal, BusSpec, EventRoute, InPort, NodeBody, NodeId, OutPort, ParamTarget, Project,
+    ProjectGraph, SectionDelta, SignalKind, SmartWire, WireId, WirePayload, MAX_LOCKS_PER_NOTE,
 };
-use crate::mixer::{ChannelRef, Duck, DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS, MAX_DUCKS};
+use crate::mixer::{
+    ChannelRef, CompressorPatch, Duck, EffectKind, EffectKindTag, DUCK_RECOVERY_MAX_MS,
+    DUCK_RECOVERY_MIN_MS, MAX_DUCKS,
+};
 use crate::music::{MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use crate::score::{
-    ParamLock, PortMask, ResolvedChordTone, ScoreEvent, ScoreWindow, SIDECHAIN_ONLY_INST,
+    ParamLock, PortMask, ResolvedChordTone, ScoreEvent, ScoreWindow, FILTER_TRIG_LANE_BIT,
+    SIDECHAIN_ONLY_INST,
 };
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,6 +138,7 @@ pub fn compile_execution_plan_with_context(
         pins: first_span.map(|s| &s.pins),
         live: live_values,
         active_nodes: first_span.map(|s| &s.active_nodes),
+        active_windows: first_span.map(|s| &s.active_windows),
         section_bound_nodes: Some(&bound_nodes),
     };
 
@@ -173,8 +178,24 @@ pub fn compile_execution_plan_with_context(
         }
     }
 
-    let event_routes = collect_event_routes(&project.graph, &lowered, &init_ctx);
+    let (event_routes, filter_trigs) = collect_event_routes(&project.graph, &lowered, &init_ctx);
     register_sidechain_ducks(&project.graph, &event_routes, &mut lowered);
+
+    let mut filter_trig_grids: BTreeMap<u64, [u8; MAX_FILTER_ENV_STEPS]> = BTreeMap::new();
+    for ft in &filter_trigs {
+        filter_trig_grids
+            .entry(ft.device_id)
+            .or_insert([0; MAX_FILTER_ENV_STEPS]);
+        for dev in lowered.mixer.all_inserts_mut() {
+            if dev.id == ft.device_id {
+                if let EffectKind::Filter(ref mut f) = dev.kind {
+                    if f.env_node_id.is_none() {
+                        f.env_node_id = Some(ft.ev_source.get());
+                    }
+                }
+            }
+        }
+    }
 
     for span in &timeline.spans {
         let win_start = (span.active_start_step as f64) - (span.start_step as f64);
@@ -193,6 +214,7 @@ pub fn compile_execution_plan_with_context(
             pins: Some(&span.pins),
             live: live_values,
             active_nodes: Some(&span.active_nodes),
+            active_windows: Some(&span.active_windows),
             section_bound_nodes: Some(&bound_nodes),
             solo_nodes: solo_events.as_ref(),
             mute_overrides: Some(&span.mute_overrides),
@@ -243,6 +265,82 @@ pub fn compile_execution_plan_with_context(
                 &mut required_ids,
             );
         }
+
+        for ft in &filter_trigs {
+            let flt_muted = span
+                .mute_overrides
+                .get(&ft.filter_nid)
+                .copied()
+                .unwrap_or_else(|| project.graph.node(ft.filter_nid).is_none_or(|n| n.muted));
+            if flt_muted {
+                continue;
+            }
+            let base_evs = match source_cache.get(&ft.ev_source) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let evs = evaluate_events_window(
+                        &project.graph,
+                        ft.ev_source,
+                        &env,
+                        win_start,
+                        win_end,
+                    )?;
+                    source_cache.insert(ft.ev_source, evs.clone());
+                    evs
+                }
+            };
+            let eval_evs = if let Some(ev_route) = ft.route_filter {
+                filter_events_by_route(&project.graph, base_evs, ev_route, &no_harmony_env)
+            } else {
+                base_evs
+            };
+            let lane_id = Some(FILTER_TRIG_LANE_BIT | ft.device_id);
+            for ev in &eval_evs {
+                let abs_pos = (span.start_step as f64) + ev.step_pos;
+                if !abs_pos.is_finite() || abs_pos < 0.0 {
+                    continue;
+                }
+                let step_slot = abs_pos.floor() as usize;
+                if step_slot >= total_steps {
+                    continue;
+                }
+                let offset = ((abs_pos - (step_slot as f64)) as f32).clamp(0.0, 0.9999);
+                let vel = ev.velocity.clamp(0.0, 1.0);
+                if step_slot < MAX_FILTER_ENV_STEPS && vel > 0.0 {
+                    if let Some(grid) = filter_trig_grids.get_mut(&ft.device_id) {
+                        let vel_u8 = (vel * 127.0).round().clamp(1.0, 127.0) as u8;
+                        grid[step_slot] = grid[step_slot].max(vel_u8);
+                    }
+                }
+                let score_ev = ScoreEvent {
+                    inst_idx: SIDECHAIN_ONLY_INST,
+                    lane_id,
+                    offset,
+                    midi: 60,
+                    velocity: vel,
+                    gate: ev.gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS),
+                    chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
+                    chord_len: 0,
+                    lock_start: 0,
+                    lock_len: 0,
+                }
+                .with_port_mask(PortMask::TrigOnly);
+                step_buckets[step_slot].push((PortMask::TrigOnly.order_rank(), score_ev));
+            }
+        }
+    }
+
+    let pat_len = total_steps.clamp(1, MAX_FILTER_ENV_STEPS) as u8;
+    for (dev_id, steps) in filter_trig_grids {
+        lowered.mixer.filter_env_triggers.push((
+            dev_id,
+            CompiledFilterPattern {
+                resolution: 16,
+                length: pat_len,
+                smooth_attack: false,
+                steps,
+            },
+        ));
     }
 
     let mut flat_events = Vec::new();
@@ -367,11 +465,19 @@ struct CompiledEventRoute {
     sidechain_targets: Vec<SidechainTarget>,
 }
 
+#[derive(Clone, Debug)]
+struct FilterTrigRoute {
+    ev_source: NodeId,
+    route_filter: Option<EventRoute>,
+    filter_nid: NodeId,
+    device_id: u64,
+}
+
 fn collect_event_routes(
     graph: &ProjectGraph,
     lowered: &LoweredAudioGraph,
     init_ctx: &ControlEvalCtx<'_>,
-) -> Vec<CompiledEventRoute> {
+) -> (Vec<CompiledEventRoute>, Vec<FilterTrigRoute>) {
     let mut member_loc: BTreeMap<NodeId, (usize, u16)> = BTreeMap::new();
     for (vg_idx, vg) in lowered.voice_groups.iter().enumerate() {
         for (zid, members) in &vg.zone_members {
@@ -391,6 +497,7 @@ fn collect_event_routes(
     let mut zone_events_sources: BTreeMap<(usize, u16), BTreeSet<NodeId>> = BTreeMap::new();
     let mut zone_has_control_pitch: BTreeSet<(usize, u16)> = BTreeSet::new();
     let mut choke_entries: Vec<(NodeId, Option<EventRoute>, usize, u16)> = Vec::new();
+    let mut filter_trigs: Vec<FilterTrigRoute> = Vec::new();
     let mut sidechain_by_src: BTreeMap<NodeId, Vec<SidechainTarget>> = BTreeMap::new();
     let mut filtered_sidechains: Vec<(NodeId, EventRoute, SidechainTarget)> = Vec::new();
 
@@ -454,6 +561,17 @@ fn collect_event_routes(
                         }
                         _ => {}
                     }
+                } else if wire.to.1 == InPort::TrigIn {
+                    if let Some(&(_ch, dev_id, EffectKindTag::Filter)) =
+                        lowered.effect_devices.get(&wire.to.0)
+                    {
+                        filter_trigs.push(FilterTrigRoute {
+                            ev_source: wire.from.0,
+                            route_filter: route_opt,
+                            filter_nid: wire.to.0,
+                            device_id: dev_id,
+                        });
+                    }
                 }
             }
             InPort::Choke => {
@@ -462,10 +580,8 @@ fn collect_event_routes(
                 }
             }
             InPort::SidechainTrig => {
-                let depth = resolve_signal_wire_payload(graph, wire, init_ctx)
-                    .map_or(0.75, |(_, amt, _, _)| amt.abs().clamp(0.0, 1.0));
-                if let Some((target_ch, rec_ms)) =
-                    resolve_sidechain_target(graph, wire.to.0, lowered, init_ctx)
+                if let Some((target_ch, depth, rec_ms)) =
+                    resolve_sidechain_target(graph, wire, lowered, init_ctx)
                 {
                     if let Some(ev_route) = route_opt {
                         let lane = SIDECHAIN_WIRE_LANE_BIT | wire.id.get();
@@ -601,30 +717,51 @@ fn collect_event_routes(
         }
     }
 
-    routes
+    (routes, filter_trigs)
 }
 
 fn resolve_sidechain_target(
     graph: &ProjectGraph,
-    dst_nid: NodeId,
+    wire: &SmartWire,
     lowered: &LoweredAudioGraph,
     ctx: &ControlEvalCtx<'_>,
-) -> Option<(ChannelRef, f32)> {
+) -> Option<(ChannelRef, f32, f32)> {
+    let dst_nid = wire.to.0;
     let node = graph.node(dst_nid)?;
     match &node.body {
         NodeBody::Bus(bus) => {
             let ch = *lowered.bus_channels.get(&dst_nid)?;
-            let rec = resolve_node_param_denorm(graph, dst_nid, ParamId(3), ctx)
+            let base_depth =
+                resolve_node_param_denorm(graph, dst_nid, BusSpec::PARAM_DUCK_DEPTH, ctx)
+                    .unwrap_or(bus.duck_depth)
+                    .clamp(0.0, 1.0);
+            let depth = match resolve_signal_wire_payload(graph, wire, ctx) {
+                None => base_depth,
+                Some((_, amt, _, _)) => {
+                    let wire_amt = amt.abs().clamp(0.0, 1.0);
+                    if (wire_amt - 1.0).abs() < 1e-6 {
+                        base_depth
+                    } else if (base_depth - 0.75).abs() < 1e-6 {
+                        wire_amt
+                    } else {
+                        (base_depth * wire_amt).clamp(0.0, 1.0)
+                    }
+                }
+            };
+            let rec = resolve_node_param_denorm(graph, dst_nid, BusSpec::PARAM_DUCK_RELEASE, ctx)
                 .unwrap_or(bus.duck_release_ms)
                 .clamp(DUCK_RECOVERY_MIN_MS, DUCK_RECOVERY_MAX_MS);
-            Some((ch, rec))
+            Some((ch, depth, rec))
         }
         NodeBody::Compressor(comp) => {
             let &(ch, _, _) = lowered.effect_devices.get(&dst_nid)?;
-            let rec = resolve_node_param_denorm(graph, dst_nid, ParamId(3), ctx)
-                .unwrap_or(comp.release_ms)
-                .clamp(DUCK_RECOVERY_MIN_MS, DUCK_RECOVERY_MAX_MS);
-            Some((ch, rec))
+            let depth = resolve_signal_wire_payload(graph, wire, ctx)
+                .map_or(0.75, |(_, amt, _, _)| amt.abs().clamp(0.0, 1.0));
+            let rec =
+                resolve_node_param_denorm(graph, dst_nid, CompressorPatch::PARAM_RELEASE, ctx)
+                    .unwrap_or(comp.release_ms)
+                    .clamp(DUCK_RECOVERY_MIN_MS, DUCK_RECOVERY_MAX_MS);
+            Some((ch, depth, rec))
         }
         _ => None,
     }
@@ -964,7 +1101,8 @@ pub fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<NodeId> {
         if let NodeBody::Section(sec) = &node.body {
             for d in &sec.deltas {
                 match *d {
-                    SectionDelta::Activate { node: id } | SectionDelta::Suppress { node: id } => {
+                    SectionDelta::Activate { node: id, .. }
+                    | SectionDelta::Suppress { node: id } => {
                         bound.insert(id);
                     }
                     SectionDelta::Swap {

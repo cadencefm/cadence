@@ -10,7 +10,7 @@ use super::compile_modulation::node_param_to_module_param;
 use super::compile_zone::scale_wire_to_cable_amount;
 use super::control::{resolve_signal_wire_payload, resolve_target_norm, ControlEvalCtx};
 use crate::graph::{
-    InPort, NodeBody, NodeId, ParamId, ParamTarget, Project, UpdatePolicy, WIRE_PARAM_AMOUNT,
+    InPort, NodeBody, NodeId, ParamTarget, Project, UpdatePolicy, WIRE_PARAM_AMOUNT,
 };
 use crate::mixer::{ChannelParam, ChannelRef, MixerParamTarget};
 use crate::rack::{normalize_cable_amount, InstrumentParam};
@@ -47,6 +47,7 @@ fn build_init_ctx<'a>(
         pins: first_span.map(|s| &s.pins),
         live: live_values,
         active_nodes: first_span.map(|s| &s.active_nodes),
+        active_windows: first_span.map(|s| &s.active_windows),
         section_bound_nodes: None,
     }
 }
@@ -155,10 +156,12 @@ fn patch_single_target(
             // 1. Console `Bus` (`gain`, `pan`) or `AudioIn` (`gain`, `pan`).
             if let Some(ch_ref) = find_bus_or_audio_in_channel(plan, node) {
                 let strip_field = match (&n.body, param) {
-                    (NodeBody::Bus(_), ParamId(0)) | (NodeBody::AudioIn(_), ParamId(1)) => {
+                    (NodeBody::Bus(_), crate::graph::BusSpec::PARAM_GAIN)
+                    | (NodeBody::AudioIn(_), crate::graph::AudioInSpec::PARAM_GAIN) => {
                         Some(ChannelParam::Gain)
                     }
-                    (NodeBody::Bus(_), ParamId(1)) | (NodeBody::AudioIn(_), ParamId(2)) => {
+                    (NodeBody::Bus(_), crate::graph::BusSpec::PARAM_PAN)
+                    | (NodeBody::AudioIn(_), crate::graph::AudioInSpec::PARAM_PAN) => {
                         Some(ChannelParam::Pan)
                     }
                     _ => None,

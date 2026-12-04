@@ -10,13 +10,16 @@ pub mod section;
 pub mod split;
 pub mod transforms;
 
-pub use curves::{CurveClock, CurveDomain, CurvePoint, CurveSpec, MacroSpec, SegmentShape};
+pub use curves::{
+    CurveClock, CurveDomain, CurvePoint, CurveSeed, CurveSpec, MacroSpec, SegmentShape,
+    MAX_CURVE_LENGTH_STEPS,
+};
 pub use dsp::AudioInSpec;
 pub use effects::{BusRole, BusSpec};
 pub use generators::{
-    ChordVoicing, EuclidSpec, NoteSpan, NotesSpec, PitchSpec, TupletGroup, DEFAULT_DUR_TICKS,
-    MAX_BARS_PER_PATTERN, MAX_CHORD_TONES, MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE, MAX_PATTERN_TICKS,
-    MAX_RATCHET, MIN_DUR_TICKS, TICKS_PER_BEAT, TICKS_PER_STEP,
+    ChordVoicing, EuclidSpec, NoteSpan, NotesSpec, PhraseClock, PitchSpec, TupletGroup,
+    DEFAULT_DUR_TICKS, MAX_BARS_PER_PATTERN, MAX_CHORD_TONES, MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE,
+    MAX_PATTERN_TICKS, MAX_RATCHET, MIN_DUR_TICKS, TICKS_PER_BEAT, TICKS_PER_STEP,
 };
 pub use section::{
     ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, MAX_BARS, MAX_SECTION_INHERITANCE_DEPTH,
@@ -24,7 +27,10 @@ pub use section::{
     SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN,
 };
 pub use split::SplitSpec;
-pub use transforms::{ArpMode, TransformOp, TransposeMode};
+pub use transforms::{
+    ArpMode, TransformOp, TransposeMode, MAX_DEGRADE_SEED, SAMPLE_PITCH_OFFSET_MAX,
+    SAMPLE_PITCH_OFFSET_MIN,
+};
 
 use crate::graph::ids::{GroupId, NodeId, ParamId};
 use crate::graph::params::{ParamSpec, ValueScale};

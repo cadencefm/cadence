@@ -302,6 +302,7 @@ fn populate_control_telemetry(
         live: Some(&tctx.live_values),
         active_nodes: span.map(|s| &s.active_nodes),
         section_bound_nodes: None,
+        active_windows: span.map(|s| &s.active_windows),
     };
 
     for (&nid, node) in project.graph.nodes() {

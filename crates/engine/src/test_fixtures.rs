@@ -227,6 +227,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             pan: 0.0,
             width: 1.0,
             duck_release_ms: 180.0,
+            ..BusSpec::group()
         }),
     );
     let drums_comp = add_node(
@@ -261,6 +262,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             pan: 0.0,
             width: 1.0,
             duck_release_ms: 140.0,
+            ..BusSpec::group()
         }),
     );
     let music_eq = add_node(
@@ -295,6 +297,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             pan: 0.0,
             width: 1.0,
             duck_release_ms: 180.0,
+            ..BusSpec::aux_return()
         }),
     );
     let ret_delay_fx = add_node(
@@ -327,6 +330,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             pan: 0.0,
             width: 1.0,
             duck_release_ms: 180.0,
+            ..BusSpec::aux_return()
         }),
     );
     let ret_verb_fx = add_node(
@@ -900,6 +904,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         NodeBody::Notes(NotesSpec {
             length_bars: 1,
             events: kit_spans,
+            ..NotesSpec::default()
         }),
     );
     p.graph
@@ -937,6 +942,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
                 deg_span(10, 1.8, 1, 0, 0.92),
                 deg_span(12, 2.0, 6, 0, 0.82),
             ],
+            ..NotesSpec::default()
         }),
     );
     let bass_substep = add_node(
@@ -974,6 +980,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
                     .with_gate_steps(3.5)
                     .with_velocity(0.85),
             ],
+            ..NotesSpec::default()
         }),
     );
     wire(&mut p, (air_pat, OutPort::Out), (air_vco, InPort::PitchCv));
@@ -984,6 +991,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         NodeBody::Notes(NotesSpec {
             length_bars: 1,
             events: vec![deg_span(0, 3.0, 1, 1, 0.85), deg_span(8, 2.5, 3, 1, 0.8)],
+            ..NotesSpec::default()
         }),
     );
     wire(&mut p, (smp_pat, OutPort::Out), (smp_node, InPort::PitchCv));
@@ -999,6 +1007,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
                 deg_span(8, 1.0, 5, 1, 0.9),
                 deg_span(12, 1.0, 1, 1, 0.8),
             ],
+            ..NotesSpec::default()
         }),
     );
     wire(
@@ -1071,6 +1080,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
                         shape: SegmentShape::Linear,
                     },
                 ],
+                seed: None,
             }),
         )
     };

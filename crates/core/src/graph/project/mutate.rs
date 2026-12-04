@@ -4,7 +4,9 @@ use super::validate::{validate_wire_endpoints, validate_wire_param_target};
 use super::{ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
 use crate::graph::groups::{Group, GroupScope, MAX_MACRO_PINS};
 use crate::graph::ids::{GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId};
-use crate::graph::nodes::{validate_printable_name, BusRole, Node, NodeBody, SectionDelta};
+use crate::graph::nodes::{
+    validate_printable_name, BusRole, Node, NodeBody, SectionDelta, TransformOp,
+};
 use crate::graph::ports::{InPort, OutPort};
 use crate::graph::wires::{SmartWire, WirePayload};
 use anyhow::{bail, ensure, Context, Result};
@@ -92,40 +94,132 @@ pub(super) fn expand_dependent_wires(
     }
 }
 
-pub(super) fn retain_refs(
-    nodes: &mut BTreeMap<NodeId, Node>,
-    keep_node: impl Fn(NodeId) -> bool,
-    keep_wire: impl Fn(WireId) -> bool,
+fn remap_or_degrade_transform_targets(
+    op: &mut TransformOp,
+    map_target: &impl Fn(ParamTarget) -> Option<ParamTarget>,
 ) {
-    let keep_target = |t: ParamTarget| match t {
-        ParamTarget::Node { node, .. } => keep_node(node),
-        ParamTarget::Wire { wire, .. } => keep_wire(wire),
-    };
+    match op {
+        TransformOp::Lock { target } => match map_target(*target) {
+            Some(next) => *target = next,
+            None => *op = TransformOp::Velocity { scale: 1.0 },
+        },
+        TransformOp::Every { op: inner, .. } => {
+            remap_or_degrade_transform_targets(inner, map_target)
+        }
+        _ => {}
+    }
+}
+
+/// Authoritative visitor remapping or pruning `NodeId` and `ParamTarget` references across
+/// `SectionDelta`s, `NoteSpan.locks`, and `TransformOp::Lock` operators.
+pub(super) fn remap_or_retain_node_refs(
+    nodes: &mut BTreeMap<NodeId, Node>,
+    map_node: impl Fn(NodeId) -> Option<NodeId>,
+    map_target: impl Fn(ParamTarget) -> Option<ParamTarget>,
+) {
     for node in nodes.values_mut() {
         match &mut node.body {
-            NodeBody::Section(sec) => sec.deltas.retain(|d| match *d {
-                SectionDelta::Activate { node: n }
-                | SectionDelta::Suppress { node: n }
-                | SectionDelta::MuteOverride { node: n, .. }
-                | SectionDelta::PhaseOffset { node: n, .. }
-                | SectionDelta::Transpose { node: n, .. } => keep_node(n),
-                SectionDelta::Swap {
-                    inherited,
-                    replacement,
-                } => keep_node(inherited) && keep_node(replacement),
-                SectionDelta::Pin { target, .. } => keep_target(target),
-            }),
+            NodeBody::Section(sec) => {
+                sec.deltas = std::mem::take(&mut sec.deltas)
+                    .into_iter()
+                    .filter_map(|d| match d {
+                        SectionDelta::Activate { node: n, window } => {
+                            Some(SectionDelta::Activate {
+                                node: map_node(n)?,
+                                window,
+                            })
+                        }
+                        SectionDelta::Suppress { node: n } => {
+                            Some(SectionDelta::suppress(map_node(n)?))
+                        }
+                        SectionDelta::Swap {
+                            inherited,
+                            replacement,
+                        } => Some(SectionDelta::swap(
+                            map_node(inherited)?,
+                            map_node(replacement)?,
+                        )),
+                        SectionDelta::Pin { target, norm } => {
+                            Some(SectionDelta::pin(map_target(target)?, norm))
+                        }
+                        SectionDelta::MuteOverride { node: n, muted } => {
+                            Some(SectionDelta::mute_override(map_node(n)?, muted))
+                        }
+                        SectionDelta::PhaseOffset { node: n, steps } => {
+                            Some(SectionDelta::phase_offset(map_node(n)?, steps))
+                        }
+                        SectionDelta::Transpose { node: n, semitones } => {
+                            Some(SectionDelta::transpose(map_node(n)?, semitones))
+                        }
+                    })
+                    .collect();
+            }
             NodeBody::Notes(notes) => {
                 for span in &mut notes.events {
-                    span.locks.retain(|&(t, _)| keep_target(t));
+                    span.locks = std::mem::take(&mut span.locks)
+                        .into_iter()
+                        .filter_map(|(t, v)| Some((map_target(t)?, v)))
+                        .collect();
                 }
             }
+            NodeBody::Transform(op) => remap_or_degrade_transform_targets(op, &map_target),
             _ => {}
         }
     }
 }
 
+pub(super) fn retain_refs(
+    nodes: &mut BTreeMap<NodeId, Node>,
+    keep_node: impl Fn(NodeId) -> bool,
+    keep_wire: impl Fn(WireId) -> bool,
+) {
+    remap_or_retain_node_refs(
+        nodes,
+        |n| keep_node(n).then_some(n),
+        |t| match t {
+            ParamTarget::Node { node, .. } => keep_node(node).then_some(t),
+            ParamTarget::Wire { wire, .. } => keep_wire(wire).then_some(t),
+        },
+    );
+}
+
+pub(super) fn prune_invalid_wires(
+    nodes: &mut BTreeMap<NodeId, Node>,
+    wires: &mut BTreeMap<WireId, SmartWire>,
+) {
+    loop {
+        let invalid: BTreeSet<WireId> = wires
+            .iter()
+            .filter_map(|(&wid, w)| {
+                let (Some(src), Some(dst)) = (nodes.get(&w.from.0), nodes.get(&w.to.0)) else {
+                    return Some(wid);
+                };
+                validate_wire_endpoints(&src.body, w.from, &dst.body, w.to, &w.payload)
+                    .is_err()
+                    .then_some(wid)
+            })
+            .collect();
+        if invalid.is_empty() {
+            break;
+        }
+        let dead = expand_dependent_wires(wires, invalid);
+        for &wid in &dead {
+            wires.remove(&wid);
+        }
+        retain_refs(nodes, |_| true, |w| !dead.contains(&w));
+    }
+}
+
 impl ProjectGraph {
+    /// Remap or prune [`ParamTarget`] references across all sections, note locks, and `Lock`
+    /// transforms (`None` removes pins/note-locks and degrades `TransformOp::Lock` to unity pass-through).
+    pub fn remap_or_retain_targets(
+        &mut self,
+        map_target: impl Fn(ParamTarget) -> Option<ParamTarget>,
+    ) {
+        remap_or_retain_node_refs(&mut self.nodes, Some, map_target);
+        prune_invalid_wires(&mut self.nodes, &mut self.wires);
+    }
     /// Insert a validated node with a fresh monotonic [`NodeId`].
     pub fn insert_node(&mut self, name: impl Into<String>, body: NodeBody) -> Result<NodeId> {
         ensure!(
@@ -209,6 +303,7 @@ impl ProjectGraph {
             self.wires.remove(&wid);
         }
         retain_refs(&mut self.nodes, |_| true, |w| !dead_wires.contains(&w));
+        prune_invalid_wires(&mut self.nodes, &mut self.wires);
         Some(removed)
     }
 
@@ -256,6 +351,7 @@ impl ProjectGraph {
             |n| n != node_id,
             |w| !dead_wires.contains(&w),
         );
+        prune_invalid_wires(&mut self.nodes, &mut self.wires);
         Ok(removed)
     }
 

@@ -1,7 +1,7 @@
 //! Sample-accurate step clock and zero-allocation sub-step event scheduler.
 use super::*;
 use cadence_core::dsp::mix_seed;
-use cadence_core::rack::{InstrumentParam, RackParam};
+use cadence_core::rack::{InstrumentParam, ModuleParam};
 use cadence_core::score::{
     ParamLock, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS, SIDECHAIN_ONLY_INST,
 };
@@ -11,8 +11,10 @@ pub(super) const SUB_EVENT_QUEUE: usize = 256;
 pub(super) const MAX_INLINE_LOCKS: usize = 16;
 
 const EMPTY_LOCK: ParamLock = ParamLock {
-    target: InstrumentParam::Rack {
-        param: RackParam::Gain,
+    target: InstrumentParam::Module {
+        zone: 0,
+        module: 0,
+        param: ModuleParam::Level,
     },
     value: 0.0,
 };

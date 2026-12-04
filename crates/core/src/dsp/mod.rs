@@ -30,10 +30,10 @@ pub use biquad::{
     eq_response_db, BiquadCoeffs, DcBlocker, Eq, StereoBiquad, TptOnePoleHpf, TptOnePoleLpf,
 };
 pub use chorus::{Chorus, QuadratureLfo};
-pub use delay::{Delay, DelayLine};
+pub use delay::{Delay, DelayLine, MonoDelayLine};
 pub use dynamics::{
-    limiter_lookahead_frames, soft_knee_gr_db, soft_knee_gr_db_f64, Compressor, Limiter,
-    COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB, LIMITER_LOOKAHEAD_SEC,
+    eval_duck_recovery_gain, limiter_lookahead_frames, soft_knee_gr_db, soft_knee_gr_db_f64,
+    Compressor, Limiter, COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB, LIMITER_LOOKAHEAD_SEC,
 };
 pub use env::{
     eval_adsr_curve, eval_modular_env_curve, AdsrStage, AdsrState, EnvMode, HoldDecayEnv,
@@ -46,12 +46,12 @@ pub use filter::{
     Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
 };
 pub use gain::{
-    apply_fader_gain, apply_pan_balance, apply_strip_gain, channel_gain_to_norm, format_db_fixed,
-    format_db_value, format_gain_db, norm_to_channel_gain, nudge_channel_gain_db,
-    pan_mono_equal_power, pan_mono_equal_power_f64, pan_stereo_balance, pan_stereo_balance_f64,
-    stereo_mid_f32, stereo_mid_f64, stereo_ms_decode_f64, stereo_ms_encode_f64,
-    stereo_ms_width_uncorrelated, stereo_ms_width_uncorrelated_f64, CHANNEL_GAIN_UNITY_NORM,
-    MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB, MAX_CHANNEL_GAIN_DB,
+    apply_fader_gain, apply_pan_balance, apply_stereo_spread, apply_strip_gain,
+    channel_gain_to_norm, format_db_fixed, format_db_value, format_gain_db, norm_to_channel_gain,
+    nudge_channel_gain_db, pan_mono_equal_power, pan_mono_equal_power_f64, pan_stereo_balance,
+    pan_stereo_balance_f64, stereo_mid_f32, stereo_mid_f64, stereo_ms_decode_f64,
+    stereo_ms_encode_f64, stereo_ms_width_uncorrelated, stereo_ms_width_uncorrelated_f64,
+    CHANNEL_GAIN_UNITY_NORM, MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB, MAX_CHANNEL_GAIN_DB,
 };
 pub use lofi::{
     lofi_quantize, lofi_quantize_f64, lofi_transfer_sample, LoFiProcessor, LOFI_BYPASS_BITS,
@@ -64,9 +64,11 @@ pub use math::{
     mix_stereo_f32, mix_stereo_f64, norm_to_log, octaves_to_ratio_f32, octaves_to_ratio_f64,
     one_pole_coeff_ms, one_pole_decay_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame,
     sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f32,
-    semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, BypassFader, BypassStep, LogSmoother,
-    PeakHold, Smoother, AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS, CHOKE_MS,
-    DECAY_LN_60DB, FAST_RELEASE_MS, LN_100, NYQUIST_SAFE_RATIO, SMOOTH_SETTLE_EPS_F32,
+    semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, smoothstep_f32, step_seconds_at_bpm,
+    BypassFader, BypassStep, LogSmoother, PeakHold, Smoother, AUDIBLE_MAX_HZ, AUDIBLE_MIN_HZ,
+    AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS, CHOKE_MS, DECAY_LN_60DB,
+    DEFAULT_SAMPLE_RATE_HZ, DSP_REF_SAMPLE_RATE_HZ, FAST_RELEASE_MS, LN_100,
+    MAX_AUDIO_SAMPLE_RATE_HZ, MIN_AUDIO_SAMPLE_RATE_HZ, NYQUIST_SAFE_RATIO, SMOOTH_SETTLE_EPS_F32,
     SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
 pub use noise::{
@@ -74,9 +76,10 @@ pub use noise::{
     NOISE_LPF_BYPASS_HZ, NOISE_REF_SAMPLE_RATE, SECONDARY_WEYL_SALT_32,
 };
 pub use osc::{
-    fm_depth_from_amount, ideal_waveform, ideal_waveform_f64, oscillator_sample, phase_wrap,
-    poly_blamp, poly_blep, step_vco_bank, step_vco_bank_fm_2x, unison_detune_ratio,
-    unison_gain_comp, unison_offsets, UnisonVoiceOffset, VcoStepParams, MAX_UNISON,
+    eval_lfo_shape_f64, fm_depth_from_amount, ideal_waveform, ideal_waveform_f64,
+    oscillator_sample, phase_wrap, poly_blamp, poly_blep, step_vco_bank, step_vco_bank_fm_2x,
+    unison_detune_ratio, unison_gain_comp, unison_offsets, UnisonVoiceOffset, VcoStepParams,
+    MAX_UNISON,
 };
 pub use resample::resample_stereo;
 pub use resonator::{
@@ -86,7 +89,9 @@ pub use resonator::{
     RESONATOR_REF_SAMPLE_RATE, RESONATOR_REL_UPDATE_EPS,
 };
 pub use reverb::{reverb_hf_rt60_envelope, reverb_rt60_envelope, Reverb};
-pub use sampler_voice::{sample_hermite_stereo_f64, SamplerCursor, SamplerRegion};
+pub use sampler_voice::{
+    eval_sampler_frame_at_elapsed, sample_hermite_stereo_f64, SamplerCursor, SamplerRegion,
+};
 pub use saturate::{
     asymmetric_drive_shape, asymmetric_drive_shape_f64, drive_shape_mode, drive_shape_mode_asym,
     drive_shape_mode_asym_f64, drive_shape_mode_f64, drive_transfer_sample,
@@ -111,10 +116,28 @@ pub trait StereoEffect {
     /// with click-free crossfade and consistent delay/tail handling.
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2];
 
+    /// Fast block-level check for idle-bypassed state (returning `true` when `bypassed`
+    /// and internal state is already idle, allowing [`StereoEffect::process_block`] to
+    /// advance silent smoothers and sanitize `buf` in a tight pass).
+    #[inline]
+    fn check_idle_bypass(&mut self, _bypassed: bool) -> bool {
+        false
+    }
+
     /// Process a contiguous stereo sub-block in place with bit-exact parity to
     /// frame-by-frame [`StereoEffect::process`].
     #[inline]
     fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
+        if buf.is_empty() {
+            return;
+        }
+        if self.check_idle_bypass(bypassed) {
+            self.advance_silent_frames(buf.len(), true);
+            for frame in buf.iter_mut() {
+                *frame = sanitize_frame(*frame);
+            }
+            return;
+        }
         for frame in buf.iter_mut() {
             *frame = self.process(*frame, bypassed);
         }

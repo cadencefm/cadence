@@ -1125,6 +1125,7 @@ mod tests {
                     NoteSpan::at_step(8, PitchSpec::Midi(60 + (idx as u8 % 12))),
                     NoteSpan::at_step(12, PitchSpec::Midi(63 + (idx as u8 % 12))),
                 ],
+                ..NotesSpec::default()
             };
             let notes = proj
                 .graph

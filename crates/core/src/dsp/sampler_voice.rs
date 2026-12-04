@@ -251,6 +251,60 @@ impl SamplerCursor {
     }
 }
 
+/// Evaluate the playback frame index of a [`SamplerRegion`] after `elapsed_source_frames`
+/// source-rate frames have elapsed since note onset, or `None` if the voice has finished.
+///
+/// Single source of truth shared by UI playhead telemetry and visualizers.
+pub fn eval_sampler_frame_at_elapsed(
+    region: SamplerRegion,
+    total_frames: usize,
+    elapsed_source_frames: usize,
+    gate_open: bool,
+    one_shot: bool,
+) -> Option<usize> {
+    if total_frames == 0 {
+        return None;
+    }
+    let start = region.sample_start.min(total_frames.saturating_sub(1));
+    let end = if region.sample_end > start {
+        region.sample_end.min(total_frames)
+    } else {
+        total_frames
+    };
+    if region.loop_mode == SampleLoopMode::Off {
+        if !one_shot && !gate_open {
+            return None;
+        }
+        let pos = start.saturating_add(elapsed_source_frames);
+        (pos < end).then_some(pos)
+    } else {
+        if !gate_open {
+            return None;
+        }
+        let (l_start, l_end) = resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
+        let span = l_end.saturating_sub(l_start).max(1);
+        let pos = start.saturating_add(elapsed_source_frames);
+        if pos < l_end {
+            Some(pos)
+        } else {
+            let rel = pos - l_start;
+            match region.loop_mode {
+                SampleLoopMode::Forward => Some(l_start + (rel % span)),
+                SampleLoopMode::PingPong => {
+                    let cycle = span * 2;
+                    let ph = rel % cycle;
+                    Some(if ph < span {
+                        l_start + ph
+                    } else {
+                        l_end.saturating_sub(1).saturating_sub(ph - span)
+                    })
+                }
+                SampleLoopMode::Off => None,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -144,7 +144,7 @@ pub struct UserConfig {
     /// User-learned MIDI controller mappings persisted globally across sessions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub midi_mappings: Vec<MidiMapping>,
-    /// Most-recently-used project & `.rbs` paths for the Project Open Sheet (`go`).
+    /// Most-recently-used project paths for the Project Open Sheet (`go`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_projects: Vec<PathBuf>,
     /// Additional user-configured sample search directories (scanned alongside defaults).
@@ -381,8 +381,7 @@ impl UserConfig {
                 return PathBuf::from(xdg).join("cadence/config.json");
             }
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let home = PathBuf::from(home);
+        if let Some(home) = crate::store::home_dir() {
             #[cfg(target_os = "macos")]
             {
                 return home.join("Library/Application Support/cadence/config.json");
@@ -404,14 +403,44 @@ impl UserConfig {
             .map(Path::to_path_buf)
     }
 
+    /// Built-in factory/workspace `presets/` candidate directories (`./presets`,
+    /// `$CADENCE_WORKSPACE_DIR/presets`, and `<exe_dir>/presets`), deduplicated.
+    pub fn builtin_preset_roots() -> Vec<PathBuf> {
+        let mut roots = Vec::with_capacity(3);
+        let mut push_unique = |dir: PathBuf| {
+            if !roots.contains(&dir) {
+                roots.push(dir);
+            }
+        };
+        push_unique(PathBuf::from("presets"));
+        if let Some(ws) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
+            push_unique(Path::new(ws).join("presets"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                push_unique(dir.join("presets"));
+            }
+        }
+        roots
+    }
+
     /// Standard preset search root order (highest priority first):
-    /// `extra_dirs` -> project-adjacent `presets/` -> `self.preset_dirs` -> user config `presets/` -> `./presets/`.
+    /// `extra_dirs` -> project-adjacent `presets/` -> `self.preset_dirs` -> user config `presets/` ->
+    /// [`Self::builtin_preset_roots()`] (`./presets`, `$CADENCE_WORKSPACE_DIR/presets`, `<exe_dir>/presets`).
     pub fn default_preset_roots(
         &self,
         extra_dirs: &[PathBuf],
         project_path: Option<&Path>,
     ) -> Vec<PathBuf> {
-        let mut roots: Vec<PathBuf> = extra_dirs.to_vec();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut push_unique = |dir: PathBuf| {
+            if !roots.contains(&dir) {
+                roots.push(dir);
+            }
+        };
+        for dir in extra_dirs {
+            push_unique(dir.clone());
+        }
         if let Some(proj) = project_path {
             let base = if proj.is_dir() {
                 Some(proj)
@@ -419,19 +448,21 @@ impl UserConfig {
                 proj.parent()
             };
             if let Some(dir) = base {
-                roots.push(dir.join("presets"));
+                push_unique(dir.join("presets"));
             }
         }
         for dir in &self.preset_dirs {
             let trimmed = dir.trim();
             if !trimmed.is_empty() {
-                roots.push(crate::store::expand_tilde(trimmed));
+                push_unique(crate::store::expand_tilde(trimmed));
             }
         }
         if let Some(cfg_dir) = Self::default_config_dir() {
-            roots.push(cfg_dir.join("presets"));
+            push_unique(cfg_dir.join("presets"));
         }
-        roots.push(PathBuf::from("presets"));
+        for builtin in Self::builtin_preset_roots() {
+            push_unique(builtin);
+        }
         roots
     }
 

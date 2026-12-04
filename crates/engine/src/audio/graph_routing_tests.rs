@@ -282,6 +282,7 @@ fn split_choke_silences_open_hat_when_closed_hat_fires() {
                         .with_gate_steps(1.0)
                         .with_velocity(0.9),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("pat");
@@ -422,6 +423,7 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
                 events: vec![NoteSpan::at_step(0, PitchSpec::Midi(48))
                     .with_gate_steps(16.0)
                     .with_velocity(0.9)],
+                ..NotesSpec::default()
             }),
         )
         .expect("prog");
@@ -484,6 +486,7 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
                         .with_gate_steps(2.0)
                         .with_velocity(0.95),
                 ],
+                ..NotesSpec::default()
             }),
         )
         .expect("trig");

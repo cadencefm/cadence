@@ -36,11 +36,7 @@ pub(crate) fn resolve_voice_param_lock(
                 return None;
             }
             let denorm = spec.denormalize(norm);
-            let value = if mp.is_frame_based() {
-                norm.clamp(0.0, 1.0)
-            } else {
-                mp.normalize(denorm)
-            };
+            let value = mp.normalize(denorm);
             Some(ParamLock {
                 target: InstrumentParam::Module {
                     zone,
@@ -148,11 +144,7 @@ pub(crate) fn build_dynamic_mod_lanes(
                         );
                     }
 
-                    let v_norm = if mp.is_frame_based() {
-                        base_norm.clamp(0.0, 1.0)
-                    } else {
-                        mp.normalize(denorm)
-                    };
+                    let v_norm = mp.normalize(denorm);
                     values.push(v_norm);
                 }
 
@@ -229,24 +221,63 @@ pub(crate) fn build_dynamic_mixer_automations(
         let Some(node) = graph.node(nid) else {
             continue;
         };
+        let cv_wires: Vec<_> = graph
+            .wires()
+            .values()
+            .filter(|w| {
+                !w.muted
+                    && w.to == (nid, InPort::Cv)
+                    && graph
+                        .node(w.from.0)
+                        .and_then(|sn| out_port_signal(&sn.body, w.from.1))
+                        == Some(SignalKind::Control)
+            })
+            .collect();
+
         for spec in node.body.param_specs() {
             let Some(ep) = node_param_to_effect_param(tag, spec.id) else {
                 continue;
             };
             let target = ParamTarget::node(nid, spec.id);
+            let cv_mp = cv_port_targets_module_param(&node.body, InPort::Cv)
+                .filter(|mp| node_param_to_module_param(&node.body, spec.id) == Some(*mp));
+            let has_cv = cv_mp.is_some() && !cv_wires.is_empty();
             if !pinned_targets.contains(&target)
                 && !has_incoming_control_wire(graph, nid, InPort::Param(spec.id))
+                && !has_cv
             {
                 continue;
             }
             let (ep_lo, ep_hi) = ep.range();
             let mut vals = Vec::with_capacity(total_steps);
             for step in 0..total_steps {
-                let (ctx, _) = step_control_ctx(project, timeline, bound_nodes, live_values, step);
+                let (ctx, span_opt) =
+                    step_control_ctx(project, timeline, bound_nodes, live_values, step);
                 let norm = resolve_target_norm(graph, target, &ctx).unwrap_or(spec.default_norm);
-                vals.push(ep.normalize(spec.denormalize(norm).clamp(ep_lo, ep_hi)));
+                let mut denorm = spec.denormalize(norm);
+                if let Some(mp) = cv_mp {
+                    for w in &cv_wires {
+                        if let Some((_, amt, _, curve)) =
+                            resolve_signal_wire_payload(graph, w, &ctx)
+                        {
+                            denorm = apply_external_cv_offset(
+                                graph,
+                                w.from.0,
+                                InPort::Cv,
+                                mp,
+                                denorm,
+                                amt,
+                                curve,
+                                60,
+                                span_opt,
+                                &ctx,
+                            );
+                        }
+                    }
+                }
+                vals.push(ep.normalize(denorm.clamp(ep_lo, ep_hi)));
             }
-            if is_varying(&vals) && automations.len() < MAX_MIXER_AUTOMATIONS {
+            if (is_varying(&vals) || has_cv) && automations.len() < MAX_MIXER_AUTOMATIONS {
                 automations.push(values_to_mixer_automation(
                     MixerParamTarget::Device {
                         device_id: dev_id,
@@ -268,12 +299,12 @@ pub(crate) fn build_dynamic_mixer_automations(
         };
         let mapping: &[(ParamId, ChannelParam)] = match &node.body {
             NodeBody::Bus(_) => &[
-                (ParamId(0), ChannelParam::Gain),
-                (ParamId(1), ChannelParam::Pan),
+                (crate::graph::BusSpec::PARAM_GAIN, ChannelParam::Gain),
+                (crate::graph::BusSpec::PARAM_PAN, ChannelParam::Pan),
             ],
             NodeBody::AudioIn(_) => &[
-                (ParamId(1), ChannelParam::Gain),
-                (ParamId(2), ChannelParam::Pan),
+                (crate::graph::AudioInSpec::PARAM_GAIN, ChannelParam::Gain),
+                (crate::graph::AudioInSpec::PARAM_PAN, ChannelParam::Pan),
             ],
             _ => &[],
         };
@@ -397,6 +428,7 @@ fn step_control_ctx<'a>(
         pins: span.map(|sp| &sp.pins),
         live: live_values,
         active_nodes: span.map(|sp| &sp.active_nodes),
+        active_windows: span.map(|sp| &sp.active_windows),
         section_bound_nodes: Some(bound_nodes),
     };
     (ctx, span)

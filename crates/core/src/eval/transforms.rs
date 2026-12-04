@@ -1,18 +1,19 @@
-//! Execution semantics for all 16 atomic [`TransformOp`] operators (`Transpose`, `Fold`, `Arp`,
+//! Execution semantics for all 18 atomic [`TransformOp`] operators (`Transpose`, `Fold`, `Arp`,
 //! `Follow`, `Velocity`, `TimeScale`, `Swing`, `Rotate`, `Reverse`, `Ratchet`, `Degrade`,
-//! `Every`, `Mask`, `Shape`, `Concat`, `Stack`).
+//! `Every`, `SamplePitch`, `Lock`, `Mask`, `Shape`, `Concat`, `Stack`).
 
 use super::control::{evaluate_control_node, resolve_node_param_denorm, sample_harmony_degrees};
 use super::det_hash;
 use super::events::{
     evaluate_port_input_raw, event_node_period_depth, sort_eval_events, upstream_control_source,
-    upstream_event_source, EvalEvent, EventEvalEnv, MAX_EVENT_DAG_DEPTH,
+    upstream_event_source, EvalEvent, EvalPitch, EventEvalEnv, MAX_EVENT_DAG_DEPTH,
 };
 use super::transforms_pitch::{apply_follow_to_pitch, eval_arp, fold_pitch, transpose_pitch};
 use crate::graph::{
-    CurveDomain, InPort, NodeBody, NodeId, ParamId, ProjectGraph, TransformOp, MAX_RATCHET,
+    ChordVoicing, CurveDomain, InPort, NodeBody, NodeId, ProjectGraph, TransformOp,
+    MAX_LOCKS_PER_NOTE, MAX_RATCHET, SAMPLE_PITCH_OFFSET_MAX, SAMPLE_PITCH_OFFSET_MIN,
 };
-use crate::music::{MAX_GATE_STEPS, MIN_GATE_STEPS};
+use crate::music::{shift_scale_degree, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use anyhow::{ensure, Result};
 
 #[inline]
@@ -96,7 +97,7 @@ pub(crate) fn apply_transform_op(
                     resolve_node_param_denorm(
                         graph,
                         node_id,
-                        ParamId(0),
+                        TransformOp::PARAM_TRANSPOSE_AMOUNT,
                         &env.control_ctx(ev.step_pos),
                     )
                     .map_or(*amount, |v| v.round() as i16)
@@ -116,10 +117,20 @@ pub(crate) fn apply_transform_op(
             for ev in &mut events {
                 let cctx = env.control_ctx(ev.step_pos);
                 let (lo, hi) = if direct_node_op {
-                    let l = resolve_node_param_denorm(graph, node_id, ParamId(0), &cctx)
-                        .map_or(*low_midi, |v| v.round().clamp(0.0, 127.0) as u8);
-                    let h = resolve_node_param_denorm(graph, node_id, ParamId(1), &cctx)
-                        .map_or(*high_midi, |v| v.round().clamp(0.0, 127.0) as u8);
+                    let l = resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_FOLD_LOW,
+                        &cctx,
+                    )
+                    .map_or(*low_midi, |v| v.round().clamp(0.0, 127.0) as u8);
+                    let h = resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_FOLD_HIGH,
+                        &cctx,
+                    )
+                    .map_or(*high_midi, |v| v.round().clamp(0.0, 127.0) as u8);
                     (l.min(h), l.max(h))
                 } else {
                     ((*low_midi).min(*high_midi), (*low_midi).max(*high_midi))
@@ -159,8 +170,13 @@ pub(crate) fn apply_transform_op(
             for ev in &mut events {
                 let cctx = env.control_ctx(ev.step_pos);
                 let lead = if direct_node_op {
-                    resolve_node_param_denorm(graph, node_id, ParamId(0), &cctx)
-                        .map_or(*voice_lead, |v| v >= 0.5)
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_FOLLOW_VOICE_LEAD,
+                        &cctx,
+                    )
+                    .map_or(*voice_lead, |v| v >= 0.5)
                 } else {
                     *voice_lead
                 };
@@ -177,7 +193,7 @@ pub(crate) fn apply_transform_op(
                     resolve_node_param_denorm(
                         graph,
                         node_id,
-                        ParamId(0),
+                        TransformOp::PARAM_VELOCITY_SCALE,
                         &env.control_ctx(ev.step_pos),
                     )
                     .unwrap_or(*scale)
@@ -214,7 +230,7 @@ pub(crate) fn apply_transform_op(
                         resolve_node_param_denorm(
                             graph,
                             node_id,
-                            ParamId(0),
+                            TransformOp::PARAM_SWING_AMOUNT,
                             &env.control_ctx(ev.step_pos),
                         )
                         .unwrap_or(*amount)
@@ -235,7 +251,7 @@ pub(crate) fn apply_transform_op(
         TransformOp::Rotate { steps } => {
             let mid_ctx = env.control_ctx(win_start);
             let shift = if direct_node_op {
-                resolve_node_param_denorm(graph, node_id, ParamId(0), &mid_ctx)
+                resolve_node_param_denorm(graph, node_id, TransformOp::PARAM_ROTATE_STEPS, &mid_ctx)
                     .map_or(f64::from(*steps), |v| {
                         f64::from(v.round().clamp(-64.0, 64.0))
                     })
@@ -279,15 +295,25 @@ pub(crate) fn apply_transform_op(
             for ev in raw {
                 let cctx = env.control_ctx(ev.step_pos);
                 let n = if direct_node_op {
-                    resolve_node_param_denorm(graph, node_id, ParamId(0), &cctx)
-                        .map_or(*count, |v| v.round().clamp(1.0, MAX_RATCHET as f32) as u8)
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_RATCHET_COUNT,
+                        &cctx,
+                    )
+                    .map_or(*count, |v| v.round().clamp(1.0, MAX_RATCHET as f32) as u8)
                 } else {
                     (*count).clamp(1, MAX_RATCHET)
                 };
                 let dec = if direct_node_op {
-                    resolve_node_param_denorm(graph, node_id, ParamId(1), &cctx)
-                        .unwrap_or(*decay)
-                        .clamp(-1.0, 1.0)
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_RATCHET_DECAY,
+                        &cctx,
+                    )
+                    .unwrap_or(*decay)
+                    .clamp(-1.0, 1.0)
                 } else {
                     (*decay).clamp(-1.0, 1.0)
                 };
@@ -332,14 +358,25 @@ pub(crate) fn apply_transform_op(
             for (ord, ev) in raw.into_iter().enumerate() {
                 let cctx = env.control_ctx(ev.step_pos);
                 let eff_prob = if direct_node_op {
-                    resolve_node_param_denorm(graph, node_id, ParamId(0), &cctx).unwrap_or(*prob)
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_DEGRADE_PROB,
+                        &cctx,
+                    )
+                    .unwrap_or(*prob)
                 } else {
                     *prob
                 }
                 .clamp(0.0, 1.0);
                 let eff_seed = if direct_node_op {
-                    resolve_node_param_denorm(graph, node_id, ParamId(1), &cctx)
-                        .map_or(*seed, |v| v.round().max(0.0) as u32)
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_DEGRADE_SEED,
+                        &cctx,
+                    )
+                    .map_or(*seed, |v| v.round().max(0.0) as u32)
                 } else {
                     *seed
                 };
@@ -365,29 +402,40 @@ pub(crate) fn apply_transform_op(
         } => {
             let main_p =
                 event_node_period_depth(graph, main_id, env.time_signature, depth)?.max(1.0);
+            let has_side_events = upstream_event_source(graph, node_id, InPort::SideIn).is_some();
             let per = i64::from((*period).max(1));
             let hit = (*cycle_hit).clamp(1, (*period).max(1));
             let first_cycle = (win_start / main_p).floor() as i64;
             let last_cycle = ((win_end - 1e-9) / main_p).floor() as i64;
             let mut out = Vec::new();
             for c in first_cycle..=last_cycle {
-                let c_start = ((c as f64) * main_p).max(win_start);
+                let cycle_origin = (c as f64) * main_p;
+                let c_start = cycle_origin.max(win_start);
                 let c_end = (((c + 1) as f64) * main_p).min(win_end);
                 if c_end <= c_start {
                     continue;
                 }
                 let pass_one_based = (c.rem_euclid(per) as u8) + 1;
                 let mut slice = if pass_one_based == hit {
-                    apply_transform_op(
-                        graph,
-                        node_id,
-                        inner,
-                        main_id,
-                        env,
-                        c_start,
-                        c_end,
-                        depth + 1,
-                    )?
+                    if has_side_events {
+                        let mut turnaround =
+                            eval_side(c_start - cycle_origin, c_end - cycle_origin)?;
+                        for ev in &mut turnaround {
+                            ev.step_pos += cycle_origin;
+                        }
+                        turnaround
+                    } else {
+                        apply_transform_op(
+                            graph,
+                            node_id,
+                            inner,
+                            main_id,
+                            env,
+                            c_start,
+                            c_end,
+                            depth + 1,
+                        )?
+                    }
                 } else {
                     eval_main(c_start, c_end)?
                 };
@@ -395,6 +443,90 @@ pub(crate) fn apply_transform_op(
             }
             sort_eval_events(&mut out);
             Ok(out)
+        }
+
+        TransformOp::SamplePitch { offset_degrees } => {
+            let mut events = eval_main(win_start, win_end)?;
+            let Some(side_id) = upstream_control_source(graph, node_id, InPort::SideIn) else {
+                return Ok(events);
+            };
+            let is_degrees_curve = matches!(
+                graph.node(side_id).map(|n| &n.body),
+                Some(NodeBody::Curve(curve)) if curve.domain == CurveDomain::Degrees
+            );
+            for ev in &mut events {
+                let cctx = env.control_ctx(ev.step_pos);
+                let eff_offset = if direct_node_op {
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_SAMPLE_PITCH_OFFSET,
+                        &cctx,
+                    )
+                    .map_or(*offset_degrees, |v| {
+                        v.round().clamp(
+                            SAMPLE_PITCH_OFFSET_MIN as f32,
+                            SAMPLE_PITCH_OFFSET_MAX as f32,
+                        ) as i8
+                    })
+                } else {
+                    *offset_degrees
+                };
+                let val = evaluate_control_node(graph, side_id, &cctx);
+                let raw = if !val.is_finite() {
+                    0
+                } else if is_degrees_curve {
+                    val.round() as i32
+                } else {
+                    (val * 7.0).round() as i32
+                };
+                let deg_shift = raw.saturating_add(i32::from(eff_offset));
+                let degree = shift_scale_degree(1, deg_shift);
+                ev.pitch = match ev.pitch {
+                    EvalPitch::Degree {
+                        accidental,
+                        octave,
+                        chord,
+                        semitone_offset,
+                        ..
+                    } => EvalPitch::Degree {
+                        degree,
+                        accidental,
+                        octave,
+                        chord,
+                        semitone_offset,
+                    },
+                    _ => EvalPitch::Degree {
+                        degree,
+                        accidental: 0,
+                        octave: 0,
+                        chord: ChordVoicing::Single,
+                        semitone_offset: i16::from(env.capo),
+                    },
+                };
+            }
+            Ok(events)
+        }
+
+        TransformOp::Lock { target } => {
+            let mut events = eval_main(win_start, win_end)?;
+            let Some(side_id) = upstream_control_source(graph, node_id, InPort::SideIn) else {
+                return Ok(events);
+            };
+            for ev in &mut events {
+                let val = evaluate_control_node(graph, side_id, &env.control_ctx(ev.step_pos));
+                let norm = if val.is_finite() {
+                    val.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if let Some(existing) = ev.locks.iter_mut().find(|(t, _)| *t == *target) {
+                    existing.1 = norm;
+                } else if ev.locks.len() < MAX_LOCKS_PER_NOTE {
+                    ev.locks.push((*target, norm));
+                }
+            }
+            Ok(events)
         }
 
         TransformOp::Mask => {

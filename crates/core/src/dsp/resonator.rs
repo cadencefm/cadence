@@ -14,9 +14,11 @@
 
 use crate::dsp::math::{
     flush_denormal_f64, mix_stereo_f64, sanitize_clamp_f64, sanitize_sample_f64,
-    sanitize_sample_rate, DECAY_LN_60DB, LIN_FLOOR_F64, SMOOTH_SETTLE_EPS_F64,
+    sanitize_sample_rate, DECAY_LN_60DB, DSP_REF_SAMPLE_RATE_HZ, LIN_FLOOR_F64,
+    SMOOTH_SETTLE_EPS_F64,
 };
 use crate::dsp::saturate::VOICE_GUARD_CEILING;
+use crate::music::CONCERT_A4_HZ;
 use crate::rack::ResonatorMode;
 use std::f64::consts::{PI, TAU};
 
@@ -40,7 +42,7 @@ pub const RESONATOR_MIN_DECAY_MS: f32 = 15.0;
 /// Maximum base `-60 dB` modal decay time (ms).
 pub const RESONATOR_MAX_DECAY_MS: f32 = 8_000.0;
 /// Reference sample rate (Hz) anchoring continuous-time excitation coupling.
-pub const RESONATOR_REF_SAMPLE_RATE: f64 = 44_100.0;
+pub const RESONATOR_REF_SAMPLE_RATE: f64 = DSP_REF_SAMPLE_RATE_HZ;
 /// Audible upper mode frequency ceiling (Hz), matching `0.455 * 44_100 Hz` so high sample
 /// rates (`48/96/192 kHz`) activate the exact same audible mode set without ultrasonic bloat.
 pub const RESONATOR_AUDIBLE_MAX_HZ: f64 = 20_065.5;
@@ -53,7 +55,7 @@ pub const RESONATOR_ABS_UPDATE_FLOOR: f64 = 0.01;
 /// resonator timbre updates skip redundant bank coefficient recomputation.
 pub const RESONATOR_PARAM_UPDATE_EPS: f32 = 1e-4;
 const RESONATOR_NYQUIST_RATIO: f64 = 0.455;
-const RESONATOR_DEFAULT_HZ: f64 = 440.0;
+const RESONATOR_DEFAULT_HZ: f64 = CONCERT_A4_HZ;
 const RESONATOR_DEFAULT_STRUCTURE: f64 = 0.5;
 const RESONATOR_DEFAULT_DECAY_MS: f64 = 900.0;
 const RESONATOR_DEFAULT_BRIGHTNESS: f64 = 0.65;
@@ -178,6 +180,21 @@ fn sanitize_resonator_params(
     (max_hz, f0, struc, dec_ms, bright, pos)
 }
 
+#[inline]
+fn compute_mode_decay_and_weight(
+    ratio: f64,
+    pos_weight: f64,
+    base_decay_s: f64,
+    damp_slope: f64,
+    amp_exp: f64,
+) -> (f64, f64) {
+    let freq_ratio = ratio.max(1.0);
+    let norm_f = (freq_ratio.log2() / 4.5).clamp(0.0, 1.5);
+    let decay_s = (base_decay_s * (damp_slope * norm_f).exp()).clamp(0.008, 12.0);
+    let unnorm_gain = pos_weight * freq_ratio.powf(amp_exp);
+    (decay_s, unnorm_gain)
+}
+
 /// Pure SPOT computation of all 32 physical mode frequencies, RT60 decay times, and
 /// RMS-normalized excitation weights for any [`ResonatorMode`].
 #[inline]
@@ -203,18 +220,18 @@ pub fn resonator_mode_descriptors(
     let mut sum_sq = 0.0_f64;
     for (i, slot) in out.iter_mut().enumerate() {
         let ratio = ratios[i];
-        let pos_w = pos_weights[i];
         let raw_freq = f0 * ratio;
         let active = raw_freq < max_hz && raw_freq >= 20.0;
         let freq = raw_freq.clamp(20.0, max_hz);
-        let freq_ratio = (freq / f0.max(20.0)).max(1.0);
-        let norm_f = (freq_ratio.log2() / 4.5).clamp(0.0, 1.5);
-        let decay_s = (base_decay_s * (damp_slope * norm_f).exp()).clamp(0.008, 12.0);
-        let gain = if active {
-            pos_w * freq_ratio.powf(amp_exp)
-        } else {
-            0.0
-        };
+        let freq_ratio = freq / f0.max(20.0);
+        let (decay_s, ug) = compute_mode_decay_and_weight(
+            freq_ratio,
+            pos_weights[i],
+            base_decay_s,
+            damp_slope,
+            amp_exp,
+        );
+        let gain = if active { ug } else { 0.0 };
         sum_sq += gain * gain;
         *slot = ResonatorModeDescriptor {
             freq_hz: freq,
@@ -380,9 +397,13 @@ impl ModalResonator {
             let sr_scale = RESONATOR_REF_SAMPLE_RATE / sr;
             for k in 0..RESONATOR_MODES {
                 let ratio = ratios[k];
-                let freq_ratio = ratio.max(1.0);
-                let norm_f = (freq_ratio.log2() / 4.5).clamp(0.0, 1.5);
-                let decay_s = (base_decay_s * (damp_slope * norm_f).exp()).clamp(0.008, 12.0);
+                let (decay_s, unnorm_gain) = compute_mode_decay_and_weight(
+                    ratio,
+                    pos_weights[k],
+                    base_decay_s,
+                    damp_slope,
+                    amp_exp,
+                );
                 // Exact -60 dB pole radius: 10^(-3 / (decay_s * sr)) = exp(-ln(1000) / (decay_s * sr)).
                 let r = (-DECAY_LN_60DB / (decay_s * sr))
                     .exp()
@@ -395,7 +416,7 @@ impl ModalResonator {
                 // (`|H(f_k)| = b / (1 - r)`) invariant across `24..192 kHz` and `15..8000 ms`.
                 self.timbre.input_b[k] =
                     ((1.0 - r * r).max(MIN_POLE_ENERGY_FLOOR) * sr_scale).sqrt() * 2.4;
-                self.timbre.unnorm_gain[k] = pos_weights[k] * freq_ratio.powf(amp_exp);
+                self.timbre.unnorm_gain[k] = unnorm_gain;
             }
             self.timbre.mode = mode;
             self.timbre.struc_bits = struc_bits;

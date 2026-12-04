@@ -2,14 +2,8 @@
 //! 16th-note song steps, seconds, and audio sample frames across an unrolled [`super::ScoreTimeline`].
 
 use crate::dsp::sanitize_sample_rate;
+pub use crate::dsp::step_seconds_at_bpm;
 use crate::music::TimeSignature;
-
-/// Duration in seconds of one 16th-note step at `bpm` quarter-note beats per minute.
-#[inline]
-pub fn step_seconds_at_bpm(bpm: f64) -> f64 {
-    let safe_bpm = if bpm.is_finite() { bpm.max(1.0) } else { 120.0 };
-    60.0 / (safe_bpm * 4.0)
-}
 
 /// One contiguous musical bar on the unrolled score timeline with its active meter, tempo,
 /// step bounds, and cumulative elapsed time in seconds.

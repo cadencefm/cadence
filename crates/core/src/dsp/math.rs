@@ -54,6 +54,23 @@ pub const TAIL_SILENCE_FLOOR_F32: f32 = 1e-7;
 /// Double-precision tail silence floor (`-140 dB`, `1e-7`).
 pub const TAIL_SILENCE_FLOOR_F64: f64 = 1e-7;
 
+use crate::music::{
+    CONCERT_A4_HZ, CONCERT_A4_MIDI, DEFAULT_BPM, MAX_BPM, MIN_BPM, SEMITONES_PER_OCTAVE,
+};
+
+/// Canonical reference audio sample rate (`48_000 Hz`).
+pub const DEFAULT_SAMPLE_RATE_HZ: u32 = 48_000;
+/// Minimum supported audio device / export sample rate (`8_000 Hz`).
+pub const MIN_AUDIO_SAMPLE_RATE_HZ: u32 = 8_000;
+/// Maximum supported audio device / export sample rate (`384_000 Hz`).
+pub const MAX_AUDIO_SAMPLE_RATE_HZ: u32 = 384_000;
+/// Reference DSP calibration sample rate (`44_100.0 Hz`) for PSD-normalized noise and modal coupling.
+pub const DSP_REF_SAMPLE_RATE_HZ: f64 = 44_100.0;
+/// Lower bound of standard audible filter/oscillator parameter domain (`20.0 Hz`).
+pub const AUDIBLE_MIN_HZ: f32 = 20.0;
+/// Upper bound of standard audible filter/oscillator parameter domain (`20_000.0 Hz`).
+pub const AUDIBLE_MAX_HZ: f32 = 20_000.0;
+
 /// Bypass crossfade settle cutoff (`-80 dB`, `1e-4`), snapping `bypass_wet` cleanly to `0.0`.
 pub const BYPASS_SETTLE_EPS: f64 = 1e-4;
 
@@ -61,10 +78,32 @@ pub const BYPASS_SETTLE_EPS: f64 = 1e-4;
 #[inline]
 pub fn sanitize_sample_rate(sample_rate: f64) -> f64 {
     if sample_rate.is_finite() {
-        sample_rate.clamp(1_000.0, 384_000.0)
+        sample_rate.clamp(1_000.0, f64::from(MAX_AUDIO_SAMPLE_RATE_HZ))
     } else {
-        48_000.0
+        f64::from(DEFAULT_SAMPLE_RATE_HZ)
     }
+}
+
+/// Duration in seconds of one 16th-note step at `bpm` (`60.0 / (bpm * 4.0)`),
+/// clamping `bpm` into `MIN_BPM..=MAX_BPM` (`20..=300`, defaulting non-finite inputs to `120.0`).
+#[inline]
+pub fn step_seconds_at_bpm(bpm: f64) -> f64 {
+    let safe_bpm = if bpm.is_finite() {
+        bpm.clamp(MIN_BPM, MAX_BPM)
+    } else {
+        DEFAULT_BPM
+    };
+    60.0 / (safe_bpm * 4.0)
+}
+
+/// Cubic Hermite smoothstep `3t² - 2t³` for `t` clamped to `[0.0, 1.0]` (`0.0` on non-finite).
+#[inline]
+pub fn smoothstep_f32(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    let u = t.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
 }
 
 /// Convert decibels to linear amplitude (`10^(db / 20)`), capped at `+300.0 dB` (`1e15`).
@@ -310,7 +349,7 @@ pub fn semitones_to_ratio_f64(semitones: f64) -> f64 {
     if !semitones.is_finite() {
         return 1.0;
     }
-    octaves_to_ratio_f64(semitones / 12.0)
+    octaves_to_ratio_f64(semitones / f64::from(SEMITONES_PER_OCTAVE))
 }
 
 /// Convert a pitch interval in semitones to a frequency multiplier (`2^(semitones / 12)`), `f32`.
@@ -321,13 +360,13 @@ pub fn semitones_to_ratio_f32(semitones: f32) -> f32 {
     if !semitones.is_finite() {
         return 1.0;
     }
-    octaves_to_ratio_f32(semitones / 12.0)
+    octaves_to_ratio_f32(semitones / f32::from(SEMITONES_PER_OCTAVE))
 }
 
 /// Convert MIDI note number (fractional allowed) to frequency in Hz (`A4 = 69 = 440 Hz`).
 #[inline]
 pub fn midi_to_hz(midi: f64) -> f64 {
-    440.0 * semitones_to_ratio_f64(midi - 69.0)
+    CONCERT_A4_HZ * semitones_to_ratio_f64(midi - f64::from(CONCERT_A4_MIDI))
 }
 
 /// 4-point Catmull-Rom cubic Hermite interpolation (`f32`) between `x0` (at `frac = 0.0`)
@@ -536,20 +575,7 @@ impl Smoother {
     #[allow(clippy::should_implement_trait)]
     #[inline]
     pub fn next(&mut self) -> f64 {
-        if self.current == self.target {
-            return self.current;
-        }
-        let diff = self.target - self.current;
-        if diff.abs() <= self.settle_tol() {
-            self.current = self.target;
-        } else {
-            let next = self.current + diff * self.coeff;
-            self.current = if self.coeff > 0.0 && next == self.current {
-                self.target
-            } else {
-                next
-            };
-        }
+        smooth_step_f64(&mut self.current, self.target, self.coeff);
         self.current
     }
 
@@ -776,23 +802,7 @@ impl LogSmoother {
         if self.current_log == self.target_log {
             return self.current_val;
         }
-        let diff = self.target_log - self.current_log;
-        let tol = Self::SETTLE_EPS * self.target_log.abs().max(1.0);
-        if diff.abs() <= tol {
-            self.current_log = self.target_log;
-        } else {
-            let c = if coeff.is_finite() {
-                coeff.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let next = self.current_log + diff * c;
-            self.current_log = if c > 0.0 && next == self.current_log {
-                self.target_log
-            } else {
-                next
-            };
-        }
+        smooth_step_f64(&mut self.current_log, self.target_log, coeff);
         self.current_val = self.current_log.exp();
         self.current_val
     }

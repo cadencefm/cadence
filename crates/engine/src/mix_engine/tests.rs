@@ -1035,6 +1035,7 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
                 pan: 0.0,
                 width: 1.0,
                 duck_release_ms: 180.0,
+                ..BusSpec::group()
             }),
         )
         .unwrap();
@@ -1072,6 +1073,7 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
                         shape: SegmentShape::Hold,
                     },
                 ],
+                seed: None,
             }),
         )
         .unwrap();
