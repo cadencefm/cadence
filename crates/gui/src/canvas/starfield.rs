@@ -467,7 +467,7 @@ pub fn draw_starfield_float_layer(
             }
         }
 
-        // 4. Broadcast wire collapse indicator badge on large graphs (`> 50` nodes).
+        // 4. Broadcast wire collapse indicator badge on large graphs (`> 64` nodes).
         if starfield.broadcast_collapsed_count > 0 {
             let label = format!(
                 "{} distant wires collapsed (hover/focus to reveal)",

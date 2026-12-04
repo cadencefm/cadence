@@ -6,10 +6,9 @@ use super::sheet_preview::{draw_sheet_preview, estimate_wrapped_lines, pluralize
 use crate::display::{
     centered_window_start, trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign,
 };
-use crate::font::global_slug_atlas;
 use crate::hit::{HitShape, HitTarget};
 use crate::icon::IconId;
-use crate::metrics::{UiMetrics, UI_SCALE_DEFAULT};
+use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_norm_gauge, draw_pill, draw_safe_tag, NormGaugeSpec, PillStyle,
@@ -127,15 +126,6 @@ const CONFIRM_ICON_SIZE: f32 = 16.0;
 const TEXT_SLACK_PX: f32 = 2.0;
 
 #[inline]
-fn sheet_metrics(dl: &DisplayList) -> UiMetrics {
-    UiMetrics::for_viewport(
-        dl.viewport,
-        UI_SCALE_DEFAULT,
-        global_slug_atlas().metrics(false),
-    )
-}
-
-#[inline]
 fn measure_pill_w(text: &str, font_size: f32, pad_x: f32, metrics: &UiMetrics) -> f32 {
     (metrics.text_width(text, font_size) + pad_x * 2.0 + TEXT_SLACK_PX).ceil()
 }
@@ -239,11 +229,16 @@ fn draw_glass_row_bg(dl: &mut DisplayList, rect: Rect, active: bool, accent: Col
 }
 
 /// Render the centered Earned-Split Floating Stage Glass `SheetView` modal over a dimmed scrim.
-pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView, theme: &Theme) {
+pub fn draw_sheet_modal(
+    dl: &mut DisplayList,
+    viewport: Rect,
+    sheet: &SheetView,
+    metrics: &UiMetrics,
+    theme: &Theme,
+) {
     if viewport.is_empty() {
         return;
     }
-    let metrics = sheet_metrics(dl);
     let has_tabs = !sheet.tabs.is_empty();
     let header_h = HEADER_TITLE_ROW_H + if has_tabs { HEADER_TAB_ROW_H } else { 0.0 };
 
@@ -261,13 +256,13 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
                 let h = match &sheet.body {
                     SheetBodyView::TaggedForm { rows, .. } => {
                         let inner_w = (w - STAGE_PAD_X * 2.0).max(200.0);
-                        let label_w = compute_form_label_w(rows, inner_w, &metrics);
+                        let label_w = compute_form_label_w(rows, inner_w, metrics);
                         let natural_rows_h: f32 = rows
                             .iter()
                             .enumerate()
                             .map(|(idx, row)| {
                                 let gap = if idx > 0 { FORM_ROW_GAP } else { 0.0 };
-                                gap + form_row_height(row, inner_w, label_w, &metrics)
+                                gap + form_row_height(row, inner_w, label_w, metrics)
                             })
                             .sum();
                         let desired = header_h + STAGE_PAD_Y * 2.0 + natural_rows_h + 12.0;
@@ -316,7 +311,7 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
         );
 
         let (header_rect, content_rect) = modal.split_top(header_h);
-        draw_sheet_header(dl, header_rect, sheet, &metrics, theme);
+        draw_sheet_header(dl, header_rect, sheet, metrics, theme);
         dl.fill(
             Rect::new(
                 modal.x + 1.0,
@@ -331,7 +326,7 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
             SheetLayout::SinglePane => {
                 let inner = content_rect.inset(STAGE_PAD_X, STAGE_PAD_Y);
                 dl.with_clip(inner, |dl| {
-                    draw_sheet_body(dl, inner, &sheet.body, true, &metrics, theme);
+                    draw_sheet_body(dl, inner, &sheet.body, true, metrics, theme);
                 });
             }
             SheetLayout::SplitPane => {
@@ -349,12 +344,12 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
 
                 let left_inner = left_pane.inset(STAGE_PAD_X, STAGE_PAD_Y);
                 dl.with_clip(left_inner, |dl| {
-                    draw_sheet_body(dl, left_inner, &sheet.body, false, &metrics, theme);
+                    draw_sheet_body(dl, left_inner, &sheet.body, false, metrics, theme);
                 });
 
                 let preview_inner = right_pane.inset(STAGE_PAD_X, STAGE_PAD_Y);
                 dl.with_clip(preview_inner, |dl| {
-                    draw_sheet_preview(dl, preview_inner, &sheet.preview, theme);
+                    draw_sheet_preview(dl, preview_inner, &sheet.preview, metrics, theme);
                 });
             }
         }
@@ -697,15 +692,18 @@ fn pack_segmented_choices(options: &[String], avail_w: f32, metrics: &UiMetrics)
 }
 
 fn form_row_height(row: &FormRowView, row_w: f32, label_w: f32, metrics: &UiMetrics) -> f32 {
+    let base_h = (FORM_ROW_BASE_H * metrics.ui_scale.clamp(0.92, 1.35))
+        .round()
+        .max(FORM_ROW_BASE_H);
     match &row.control {
         FormControlView::SegmentedChoice { options, .. } if options.len() > 3 => {
             let ctrl_w = form_ctrl_width(row_w, label_w);
             let packed = pack_segmented_choices(options, ctrl_w, metrics);
             let ctrl_h = packed.lines as f32 * packed.pill_h
                 + (packed.lines.saturating_sub(1) as f32) * FORM_CHOICE_GAP;
-            (ctrl_h + 14.0).max(FORM_ROW_BASE_H)
+            (ctrl_h + 14.0).max(base_h)
         }
-        _ => FORM_ROW_BASE_H,
+        _ => base_h,
     }
 }
 
@@ -1699,12 +1697,12 @@ pub fn draw_confirm_modal(
     dl: &mut DisplayList,
     viewport: Rect,
     confirm: &ConfirmView,
+    metrics: &UiMetrics,
     theme: &Theme,
 ) {
     if viewport.is_empty() {
         return;
     }
-    let metrics = sheet_metrics(dl);
     let btn_font = metrics.font.small;
 
     dl.with_clip(viewport, |dl| {
@@ -1715,15 +1713,11 @@ pub fn draw_confirm_modal(
             .save_and_continue_label
             .as_deref()
             .map_or(0.0, |lbl| {
-                measure_pill_w(lbl, btn_font, CONFIRM_BTN_PAD_X, &metrics)
+                measure_pill_w(lbl, btn_font, CONFIRM_BTN_PAD_X, metrics)
             });
-        let confirm_w = measure_pill_w(
-            &confirm.confirm_label,
-            btn_font,
-            CONFIRM_BTN_PAD_X,
-            &metrics,
-        );
-        let cancel_w = measure_pill_w(&confirm.cancel_label, btn_font, CONFIRM_BTN_PAD_X, &metrics);
+        let confirm_w =
+            measure_pill_w(&confirm.confirm_label, btn_font, CONFIRM_BTN_PAD_X, metrics);
+        let cancel_w = measure_pill_w(&confirm.cancel_label, btn_font, CONFIRM_BTN_PAD_X, metrics);
 
         let btn_count = if save_w > 0.0 { 3.0 } else { 2.0 };
         let buttons_row_w = save_w + confirm_w + cancel_w + CONFIRM_BTN_GAP * (btn_count - 1.0);
@@ -1778,7 +1772,7 @@ pub fn draw_confirm_modal(
             true,
             theme.text.primary,
             TextAlign::Left,
-            &metrics,
+            metrics,
         );
 
         // Top-aligned multi-line wrapped confirmation body copy.
@@ -1864,8 +1858,11 @@ mod tests {
     #[test]
     fn sample_rate_and_buffer_size_pack_on_single_row_at_1440p() {
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        let metrics =
-            UiMetrics::for_viewport(vp, UI_SCALE_DEFAULT, global_slug_atlas().metrics(false));
+        let metrics = UiMetrics::for_family(
+            vp,
+            crate::metrics::UI_SCALE_DEFAULT,
+            cadence_app::view::prelude::FontFamily::default(),
+        );
         let split_w = (vp.w * SPLIT_PANE_W_RATIO).clamp(SPLIT_PANE_MIN_W, SPLIT_PANE_MAX_W);
         let left_inner_w = (split_w * SPLIT_LEFT_RATIO).round() - STAGE_PAD_X * 2.0;
         let ctrl_w = form_ctrl_width(left_inner_w, FORM_LABEL_MIN_W);
@@ -1898,6 +1895,11 @@ mod tests {
         let tel = AudioTelemetry::default();
         let theme = Theme::cadence_dark();
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let ui = UiMetrics::for_family(
+            vp,
+            crate::metrics::UI_SCALE_DEFAULT,
+            cadence_app::view::prelude::FontFamily::default(),
+        );
 
         // 1. Settings SinglePane with tabs + form rows
         press(&mut app, &["g", ","]);
@@ -1905,7 +1907,7 @@ mod tests {
         let sheet = vw.sheet.as_ref().expect("Settings sheet");
         let mut dl = DisplayList::new(vp.w, vp.h, 1.0);
         dl.begin_overlay();
-        draw_sheet_modal(&mut dl, vp, sheet, &theme);
+        draw_sheet_modal(&mut dl, vp, sheet, &ui, &theme);
 
         assert_eq!(dl.hit_test(8.0, 8.0), Some(HitTarget::ModalBackdrop));
         assert!(dl.hits.regions().iter().any(|r| {
@@ -1934,7 +1936,7 @@ mod tests {
 
         let mut dl2 = DisplayList::new(vp.w, vp.h, 1.0);
         dl2.begin_overlay();
-        draw_confirm_modal(&mut dl2, vp, confirm, &theme);
+        draw_confirm_modal(&mut dl2, vp, confirm, &ui, &theme);
 
         assert_eq!(dl2.hit_test(8.0, 8.0), Some(HitTarget::ModalBackdrop));
         for target in [

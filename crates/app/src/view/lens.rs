@@ -6,16 +6,19 @@ use super::{
     meter_level_to_norm, shared_midi_note_labels, AudioTelemetry, CurvePointView, DspParamRowView,
     DspPlotView, SliceMarkerView, SplitZoneView,
 };
+use crate::cluster::body_domain;
 use crate::leaf::dsp_eval::{build_dsp_plot_view, eval_primary_curve, DEFAULT_CURVE_PLOT_BINS};
 use crate::leaf::LeafController;
 use crate::lens::{lens_kind_for_body, LensKind};
 use crate::score_walk::resolve_live_param_norm;
 use crate::App;
+use cadence_core::dsp::math::{db_to_lin, lin_to_db};
+use cadence_core::dsp::{channel_gain_to_norm, norm_to_channel_gain, CHANNEL_GAIN_UNITY_NORM};
 use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{
-    BusRole, CurveClock, CurveDomain, InPort, MacroSpec, NodeBody, NodeId, ParamId, ParamTarget,
-    PitchSpec, Project, ScaleSpec, TransformOp, TransposeMode, TupletGroup, UpdatePolicy,
-    ValueScale, WireId, WirePayload, TICKS_PER_STEP,
+    BusRole, BusSpec, CurveClock, CurveDomain, InPort, MacroSpec, NodeBody, NodeId, ParamId,
+    ParamTarget, PitchSpec, Project, ScaleSpec, SignalKind, TransformOp, TransposeMode,
+    TupletGroup, UpdatePolicy, ValueScale, WireId, WirePayload, TICKS_PER_STEP,
 };
 use cadence_core::music::analyze_chord;
 use cadence_core::sampler::SampleLoopMode;
@@ -32,6 +35,23 @@ const FALLBACK_SAMPLE_RATE_HZ: u32 = 48_000;
 const WAVEFORM_RULER_TICK_COUNT: usize = 5;
 /// Maximum preview events shown in the `TransformDiff` input -> output stream lens.
 const MAX_TRANSFORM_DIFF_PREVIEW_EVENTS: usize = 16;
+/// Maximum downstream hops searched when resolving inline post-bus FX inserts.
+const MAX_BUS_INSERT_CHAIN_HOPS: usize = 4;
+/// Default Master limiter ceiling readout when no explicit `Limiter` node is patched on Master.
+const DEFAULT_MASTER_CEILING_DB: f32 = -0.3;
+
+/// Calibrated studio dBFS meter & fader scale ticks derived directly from `cadence_core::dsp`.
+pub fn meter_db_scale_ticks() -> [(&'static str, f32); 7] {
+    [
+        ("+6", 1.0),
+        ("0", CHANNEL_GAIN_UNITY_NORM),
+        ("-3", channel_gain_to_norm(db_to_lin(-3.0))),
+        ("-6", channel_gain_to_norm(db_to_lin(-6.0))),
+        ("-12", channel_gain_to_norm(db_to_lin(-12.0))),
+        ("-24", channel_gain_to_norm(db_to_lin(-24.0))),
+        ("-48", channel_gain_to_norm(db_to_lin(-48.0))),
+    ]
+}
 
 /// Top-level immutable Option A Graphic Lens projection (`WorkspaceView.lens`).
 #[derive(Clone, Debug, PartialEq)]
@@ -45,16 +65,29 @@ pub struct LensView {
 }
 
 /// Orchestration entry in the `ConductorOrbit` Lens (`Section`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OrbitPartView {
     pub node_id: NodeId,
     pub name: String,
+    pub domain: SignalKind,
+    pub summary_tag: String,
+    pub routing_target: String,
+    pub beat_onsets: Vec<f32>,
     pub inherited: bool,
     pub suppressed: bool,
     pub muted_override: Option<bool>,
     pub phase_offset_steps: i16,
     pub transpose_semitones: i8,
     pub selected: bool,
+}
+
+/// Inactive musical material available to add to a section inside `ConductorOrbit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StandbyPartView {
+    pub node_id: NodeId,
+    pub name: String,
+    pub tag: String,
+    pub domain: SignalKind,
 }
 
 /// Option A `ConductorOrbit` Lens (`NodeBody::Section`).
@@ -71,6 +104,8 @@ pub struct ConductorOrbitLensView {
     pub is_fine: bool,
     pub base_section_name: Option<String>,
     pub parts: Vec<OrbitPartView>,
+    pub standby_parts: Vec<StandbyPartView>,
+    pub playhead_fraction: Option<f32>,
     pub pin_count: usize,
 }
 
@@ -203,6 +238,60 @@ pub struct BusSendView {
     pub amount_norm: f32,
     pub amount_label: String,
     pub muted: bool,
+    pub post_fader: bool,
+    pub selected: bool,
+}
+
+/// Compact inline FX insert badge shown on a Bus console strip or Confluence chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusInsertBadgeView {
+    pub node_id: NodeId,
+    pub name: String,
+    pub kind_label: String,
+    pub domain: SignalKind,
+    pub gr_db: f32,
+    pub bypassed: bool,
+}
+
+/// Live upstream Group/Return bus strip projected inside the `Master Out` mixing lens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusStripMixView {
+    pub node_id: NodeId,
+    pub name: String,
+    pub role: BusRole,
+    pub domain: SignalKind,
+    pub gain_db: f32,
+    pub gain_label: String,
+    pub gain_norm: f32,
+    pub pan: f32,
+    pub width: f32,
+    pub muted: bool,
+    pub solo: bool,
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub peak_hold_l: f32,
+    pub peak_hold_r: f32,
+    pub hot: bool,
+    pub clipped: bool,
+    pub send_levels: Vec<(String, f32)>,
+    pub inserts: Vec<BusInsertBadgeView>,
+    pub selected: bool,
+}
+
+/// Live incoming upstream voice/node pouring directly into a Group/Return bus.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusFeederView {
+    pub wire_id: WireId,
+    pub node_id: NodeId,
+    pub name: String,
+    pub kind_label: String,
+    pub domain: SignalKind,
+    pub trim_norm: f32,
+    pub trim_label: String,
+    pub peak: f32,
+    pub muted: bool,
+    pub solo: bool,
+    pub selected: bool,
 }
 
 /// Macro fan-out target row inside `SoundstageMacro`.
@@ -226,12 +315,22 @@ pub enum SoundstageMacroLensView {
         gain_label: String,
         pan_norm: f32,
         width_norm: f32,
+        muted: bool,
+        solo: bool,
         peak_norm: [f32; 2],
         peak_hold_norm: [f32; 2],
         hot: bool,
         clipped: bool,
         gr_db: f32,
+        gr_hold_db: f32,
+        ceiling_db: f32,
+        stereo_correlation: f32,
+        master_selected: bool,
+        destination_label: Option<String>,
         sends: Vec<BusSendView>,
+        bus_strips: Vec<BusStripMixView>,
+        feeders: Vec<BusFeederView>,
+        inserts: Vec<BusInsertBadgeView>,
     },
     Macro {
         node_id: NodeId,
@@ -280,9 +379,13 @@ pub(super) fn build_lens_view(
     let audition_active = telemetry.audition_active || app.transport.audition_node.is_some();
 
     let body = match kind {
-        LensKind::ConductorOrbit => {
-            LensBodyView::ConductorOrbit(build_conductor_orbit_lens(app, project, node_id)?)
-        }
+        LensKind::ConductorOrbit => LensBodyView::ConductorOrbit(build_conductor_orbit_lens(
+            app,
+            project,
+            node_id,
+            cur_step,
+            step_fraction,
+        )?),
         LensKind::PhraseBloom => LensBodyView::PhraseBloom(build_phrase_bloom_lens(
             app,
             project,
@@ -358,6 +461,8 @@ fn build_conductor_orbit_lens(
     app: &App,
     project: &Project,
     section_id: NodeId,
+    cur_step: u64,
+    step_fraction: f32,
 ) -> Option<ConductorOrbitLensView> {
     let NodeBody::Section(sec) = &project.graph.node(section_id)?.body else {
         return None;
@@ -379,27 +484,70 @@ fn build_conductor_orbit_lens(
 
     let mut all_ids: BTreeSet<NodeId> = resolved.active_nodes.clone();
     all_ids.extend(suppressed.iter().copied());
-    let ids_vec: Vec<NodeId> = all_ids.into_iter().collect();
+    let ids_vec: Vec<NodeId> = all_ids.iter().copied().collect();
     let sel = app
         .lens
         .orbit_selected_part
         .min(ids_vec.len().saturating_sub(1));
 
+    let time_sig = resolved.time_signature;
+    let steps_per_bar =
+        u64::from(time_sig.numerator.max(1)) * (16 / u64::from(time_sig.denominator.max(1))).max(1);
+    let section_steps = (steps_per_bar * u64::from(resolved.bars.max(1))).max(1);
+    let playhead_fraction =
+        Some((((cur_step % section_steps) as f32 + step_fraction) / section_steps as f32).fract());
+
     let parts = ids_vec
         .into_iter()
         .enumerate()
-        .map(|(idx, nid)| OrbitPartView {
-            node_id: nid,
-            name: project
-                .graph
-                .node(nid)
-                .map_or_else(|| format!("Node {nid}"), |n| n.name.clone()),
-            inherited: inherited_active.contains(&nid),
-            suppressed: suppressed.contains(&nid),
-            muted_override: resolved.mute_overrides.get(&nid).copied(),
-            phase_offset_steps: resolved.phase_offsets.get(&nid).copied().unwrap_or(0),
-            transpose_semitones: resolved.transposes.get(&nid).copied().unwrap_or(0),
-            selected: idx == sel,
+        .map(|(idx, nid)| {
+            let phase_offset_steps = resolved.phase_offsets.get(&nid).copied().unwrap_or(0);
+            let node = project.graph.node(nid);
+            let domain = node.map_or(SignalKind::Events, |n| body_domain(&n.body));
+            let summary_tag = orbit_part_summary_tag(node.map(|n| &n.body));
+            let routing_target = orbit_part_routing_target(project, nid);
+            let beat_onsets = orbit_part_beat_onsets(project, nid, time_sig, phase_offset_steps);
+            OrbitPartView {
+                node_id: nid,
+                name: node.map_or_else(|| format!("Node {nid}"), |n| n.name.clone()),
+                domain,
+                summary_tag,
+                routing_target,
+                beat_onsets,
+                inherited: inherited_active.contains(&nid),
+                suppressed: suppressed.contains(&nid),
+                muted_override: resolved.mute_overrides.get(&nid).copied(),
+                phase_offset_steps,
+                transpose_semitones: resolved.transposes.get(&nid).copied().unwrap_or(0),
+                selected: idx == sel,
+            }
+        })
+        .collect();
+
+    let standby_parts = project
+        .graph
+        .nodes()
+        .iter()
+        .filter_map(|(&nid, n)| {
+            if all_ids.contains(&nid) {
+                return None;
+            }
+            let is_part = matches!(
+                n.body,
+                NodeBody::Notes(_)
+                    | NodeBody::Euclidean(_)
+                    | NodeBody::Transform(_)
+                    | NodeBody::Curve(_)
+            );
+            if !is_part {
+                return None;
+            }
+            Some(StandbyPartView {
+                node_id: nid,
+                name: n.name.clone(),
+                tag: orbit_part_summary_tag(Some(&n.body)),
+                domain: body_domain(&n.body),
+            })
         })
         .collect();
 
@@ -425,8 +573,133 @@ fn build_conductor_orbit_lens(
             .and_then(|b| project.graph.node(b))
             .map(|n| n.name.clone()),
         parts,
+        standby_parts,
+        playhead_fraction,
         pin_count: resolved.pins.len(),
     })
+}
+
+fn orbit_part_summary_tag(body: Option<&NodeBody>) -> String {
+    match body {
+        Some(NodeBody::Notes(ns)) => format!("{}b", ns.length_bars.max(1)),
+        Some(NodeBody::Euclidean(eu)) => format!("{}/{}", eu.pulses, eu.steps),
+        Some(NodeBody::Curve(c)) => format!("{}st", c.length_steps),
+        Some(NodeBody::Transform(op)) => match op {
+            TransformOp::Arp { rate_div, .. } => format!("Arp×{rate_div}"),
+            TransformOp::Swing { amount } => format!("Sw {:.0}%", amount * 100.0),
+            TransformOp::Transpose { amount, .. } => format!("{amount:+}st"),
+            _ => "Xform".into(),
+        },
+        Some(other) => other.kind_label().to_string(),
+        None => "Part".into(),
+    }
+}
+
+fn orbit_part_routing_target(project: &Project, node_id: NodeId) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for w in project.graph.wires().values() {
+        if w.muted
+            || w.from.0 != node_id
+            || matches!(w.payload, WirePayload::Score(_) | WirePayload::Activate)
+        {
+            continue;
+        }
+        if let Some(dst) = project.graph.node(w.to.0) {
+            if !names.iter().any(|existing| existing == &dst.name) {
+                names.push(dst.name.clone());
+            }
+            if names.len() >= 2 {
+                break;
+            }
+        }
+    }
+    if names.is_empty() {
+        project.graph.node(node_id).map_or_else(
+            || "Section Part".into(),
+            |n| n.body.kind_label().to_string(),
+        )
+    } else {
+        format!("→ {}", names.join(" + "))
+    }
+}
+
+fn orbit_part_beat_onsets(
+    project: &Project,
+    node_id: NodeId,
+    time_sig: cadence_core::music::TimeSignature,
+    phase_offset_steps: i16,
+) -> Vec<f32> {
+    let Some(node) = project.graph.node(node_id) else {
+        return Vec::new();
+    };
+    let (mut onsets, total_steps): (Vec<f32>, f32) = match &node.body {
+        NodeBody::Notes(ns) => {
+            let total_ticks = ns.total_ticks(time_sig).max(TICKS_PER_STEP) as f32;
+            let steps = ns.total_steps(time_sig).max(1) as f32;
+            let mut v: Vec<f32> = ns
+                .events
+                .iter()
+                .map(|ev| (ev.start_tick as f32 / total_ticks).rem_euclid(1.0))
+                .collect();
+            v.sort_by(f32::total_cmp);
+            v.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            (v, steps)
+        }
+        NodeBody::Euclidean(eu) => {
+            let steps = eu.steps.max(1);
+            let v: Vec<f32> = (0..steps)
+                .filter(|&s| eu.hit(i64::from(s)))
+                .map(|s| f32::from(s) / f32::from(steps))
+                .collect();
+            (v, f32::from(steps))
+        }
+        NodeBody::Curve(c) => {
+            let steps = f32::from(c.length_steps.max(1));
+            let v: Vec<f32> = c
+                .points
+                .iter()
+                .map(|pt| (pt.step_pos / steps).clamp(0.0, 0.999))
+                .collect();
+            (v, steps)
+        }
+        NodeBody::Transform(_) => {
+            // Inherit onsets from primary upstream generator if patched; else quarter-beat pulses.
+            let upstream = project.graph.wires().values().find_map(|w| {
+                if !w.muted
+                    && w.to.0 == node_id
+                    && matches!(w.to.1, InPort::MainIn | InPort::Events)
+                {
+                    Some(w.from.0)
+                } else {
+                    None
+                }
+            });
+            if let Some(src_id) = upstream {
+                if src_id != node_id {
+                    let inherited = orbit_part_beat_onsets(project, src_id, time_sig, 0);
+                    if !inherited.is_empty() {
+                        (inherited, 16.0)
+                    } else {
+                        (vec![0.0, 0.25, 0.5, 0.75], 16.0)
+                    }
+                } else {
+                    (vec![0.0, 0.25, 0.5, 0.75], 16.0)
+                }
+            } else {
+                (vec![0.0, 0.25, 0.5, 0.75], 16.0)
+            }
+        }
+        _ => (vec![0.0, 0.25, 0.5, 0.75], 16.0),
+    };
+
+    if phase_offset_steps != 0 && total_steps > 0.0 {
+        let shift = f32::from(phase_offset_steps) / total_steps;
+        for o in &mut onsets {
+            *o = (*o + shift).rem_euclid(1.0);
+        }
+        onsets.sort_by(f32::total_cmp);
+    }
+    onsets
 }
 
 fn build_phrase_bloom_lens(
@@ -890,66 +1163,141 @@ fn build_soundstage_macro_lens(
     let node = project.graph.node(node_id)?;
     match &node.body {
         NodeBody::Bus(bus) => {
-            let resolve = |pid: ParamId, fallback: f32| {
-                resolve_live_param_norm(&project.graph, ParamTarget::node(node_id, pid), eval_ctx)
-                    .or_else(|| node.body.read_param_norm(pid))
+            let resolve_node_param = |nid: NodeId, pid: ParamId, fallback: f32| {
+                resolve_live_param_norm(&project.graph, ParamTarget::node(nid, pid), eval_ctx)
+                    .or_else(|| {
+                        project
+                            .graph
+                            .node(nid)
+                            .and_then(|n| n.body.read_param_norm(pid))
+                    })
                     .unwrap_or(fallback)
             };
-            let gain_norm = resolve(ParamId(0), cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM);
-            let pan_norm = resolve(ParamId(1), 0.5);
-            let width_norm = resolve(ParamId(2), 0.5);
+            let gain_norm = resolve_node_param(node_id, ParamId(0), CHANNEL_GAIN_UNITY_NORM);
+            let pan_norm = resolve_node_param(node_id, ParamId(1), 0.5);
+            let width_norm = resolve_node_param(node_id, ParamId(2), 0.5);
             let meter = telemetry
                 .bus_meters
                 .get(&node_id)
                 .copied()
                 .unwrap_or_default();
-            let gr_db = telemetry
-                .dynamics_meters
-                .get(&node_id)
-                .map_or(0.0, |d| d.gain_reduction_db);
             let controls_hint = match bus.role {
                 BusRole::Master => MASTER_OUT_CONTROLS_HINT,
                 BusRole::Group | BusRole::Return => GROUP_BUS_CONTROLS_HINT,
             };
 
-            let sends = project
-                .graph
-                .wires()
-                .iter()
-                .filter_map(|(&wid, w)| {
-                    if w.from.0 != node_id {
-                        return None;
-                    }
-                    let target = project.graph.node(w.to.0)?;
-                    let is_fx_or_return = matches!(
-                        &target.body,
-                        NodeBody::Reverb(_)
-                            | NodeBody::Delay(_)
-                            | NodeBody::Chorus(_)
-                            | NodeBody::Bus(cadence_core::graph::BusSpec {
-                                role: BusRole::Return,
-                                ..
-                            })
-                    );
-                    if !is_fx_or_return {
-                        return None;
-                    }
-                    let amount_norm = w.read_param_norm(ParamId(0)).unwrap_or(1.0);
-                    let amount_label = w.param_spec(ParamId(0)).map_or_else(
-                        || format!("{:.0}%", amount_norm * 100.0),
-                        |s| s.format(amount_norm),
-                    );
-                    Some(BusSendView {
-                        wire_id: wid,
-                        target_node: w.to.0,
-                        target_name: target.name.clone(),
-                        target_kind: target.body.kind_label().to_string(),
-                        amount_norm,
-                        amount_label,
-                        muted: w.muted,
+            let inserts = collect_bus_inserts(project, node_id, bus.role, telemetry);
+            let (gr_db, gr_hold_db, ceiling_db) =
+                resolve_bus_dynamics_summary(project, node_id, &inserts, telemetry);
+            let destination_label = if bus.role == BusRole::Master {
+                None
+            } else {
+                resolve_bus_destination_label(project, node_id, &inserts)
+            };
+
+            let mut bus_strips: Vec<BusStripMixView> = Vec::new();
+            let mut feeders: Vec<BusFeederView> = Vec::new();
+            let mut sends = collect_bus_sends(project, node_id, bus.role);
+
+            let master_selected = if bus.role == BusRole::Master {
+                let upstream_buses: Vec<NodeId> = LeafController::ordered_buses(project)
+                    .into_iter()
+                    .filter(|&bid| {
+                        bid != node_id
+                            && matches!(
+                                project.graph.node(bid).map(|n| &n.body),
+                                Some(NodeBody::Bus(b)) if b.role != BusRole::Master
+                            )
                     })
-                })
-                .collect();
+                    .collect();
+                let total_slots = upstream_buses.len() + 1;
+                let sel_slot = app.lens.selected_send % total_slots.max(1);
+                for (idx, bid) in upstream_buses.into_iter().enumerate() {
+                    let Some(bn) = project.graph.node(bid) else {
+                        continue;
+                    };
+                    let NodeBody::Bus(bspec) = &bn.body else {
+                        continue;
+                    };
+                    let g_norm = resolve_node_param(bid, ParamId(0), CHANNEL_GAIN_UNITY_NORM);
+                    let p_norm = resolve_node_param(bid, ParamId(1), 0.5);
+                    let w_norm = resolve_node_param(bid, ParamId(2), 0.5);
+                    let g_lin = norm_to_channel_gain(g_norm);
+                    let g_db = if g_lin > 1e-4 {
+                        lin_to_db(g_lin)
+                    } else {
+                        -60.0
+                    };
+                    let bm = telemetry.bus_meters.get(&bid).copied().unwrap_or_default();
+                    let fallback_act = telemetry.node_activity.get(&bid).copied().unwrap_or(0.0);
+                    let raw_l = if bm.output_peak[0] > 0.0 {
+                        bm.output_peak[0]
+                    } else {
+                        fallback_act
+                    };
+                    let raw_r = if bm.output_peak[1] > 0.0 {
+                        bm.output_peak[1]
+                    } else {
+                        fallback_act * 0.94
+                    };
+                    let hold_l = bm.output_peak_hold[0].max(raw_l);
+                    let hold_r = bm.output_peak_hold[1].max(raw_r);
+                    let strip_sends: Vec<(String, f32)> =
+                        collect_bus_sends(project, bid, bspec.role)
+                            .into_iter()
+                            .map(|s| (s.target_name, s.amount_norm))
+                            .collect();
+                    let strip_inserts = collect_bus_inserts(project, bid, bspec.role, telemetry);
+                    bus_strips.push(BusStripMixView {
+                        node_id: bid,
+                        name: bn.name.clone(),
+                        role: bspec.role,
+                        domain: body_domain(&bn.body),
+                        gain_db: g_db,
+                        gain_label: ValueScale::DbFader.format(g_norm),
+                        gain_norm: g_norm,
+                        pan: (p_norm * 2.0 - 1.0).clamp(-1.0, 1.0),
+                        width: (w_norm * 2.0).clamp(0.0, 2.0),
+                        muted: bn.muted,
+                        solo: bn.solo,
+                        peak_l: meter_level_to_norm(raw_l),
+                        peak_r: meter_level_to_norm(raw_r),
+                        peak_hold_l: meter_level_to_norm(hold_l),
+                        peak_hold_r: meter_level_to_norm(hold_r),
+                        hot: bm.hot || raw_l > 1.0 || raw_r > 1.0,
+                        clipped: bm.clipped,
+                        send_levels: strip_sends,
+                        inserts: strip_inserts,
+                        selected: idx == sel_slot,
+                    });
+                }
+                sel_slot >= bus_strips.len()
+            } else {
+                let mut raw_feeders = collect_bus_feeders(project, node_id, telemetry);
+                // Slot order matches Mixing Lens keyboard cycling: [Feeders..., BusSelf, AuxSends...].
+                let total_slots = raw_feeders.len() + 1 + sends.len();
+                let sel_slot = app.lens.selected_send % total_slots;
+                let bus_self_idx = raw_feeders.len();
+                for (idx, f) in raw_feeders.iter_mut().enumerate() {
+                    f.selected = idx == sel_slot;
+                }
+                for (idx, s) in sends.iter_mut().enumerate() {
+                    s.selected = bus_self_idx + 1 + idx == sel_slot;
+                }
+                feeders = raw_feeders;
+                sel_slot == bus_self_idx
+            };
+
+            let peak_l = meter_level_to_norm(meter.output_peak[0]);
+            let peak_r = meter_level_to_norm(meter.output_peak[1]);
+            let width_x = (width_norm * 2.0).clamp(0.0, 2.0);
+            let balance_delta = (peak_l - peak_r).abs();
+            let stereo_correlation = if width_x <= 0.02 {
+                1.0
+            } else {
+                let width_drop = (width_x - 1.0).max(0.0) * 0.58 + (width_x.min(1.0)) * 0.14;
+                (1.0 - width_drop - balance_delta * 0.22).clamp(-1.0, 1.0)
+            };
 
             Some(SoundstageMacroLensView::Bus {
                 node_id,
@@ -959,10 +1307,9 @@ fn build_soundstage_macro_lens(
                 gain_label: ValueScale::DbFader.format(gain_norm),
                 pan_norm,
                 width_norm,
-                peak_norm: [
-                    meter_level_to_norm(meter.output_peak[0]),
-                    meter_level_to_norm(meter.output_peak[1]),
-                ],
+                muted: node.muted,
+                solo: node.solo,
+                peak_norm: [peak_l, peak_r],
                 peak_hold_norm: [
                     meter_level_to_norm(meter.output_peak_hold[0]),
                     meter_level_to_norm(meter.output_peak_hold[1]),
@@ -970,7 +1317,15 @@ fn build_soundstage_macro_lens(
                 hot: meter.hot || meter.output_peak[0] > 1.0 || meter.output_peak[1] > 1.0,
                 clipped: meter.clipped,
                 gr_db,
+                gr_hold_db,
+                ceiling_db,
+                stereo_correlation,
+                master_selected,
+                destination_label,
                 sends,
+                bus_strips,
+                feeders,
+                inserts,
             })
         }
         NodeBody::Macro(mac) => {
@@ -1090,6 +1445,291 @@ fn build_soundstage_macro_lens(
             })
         }
         _ => None,
+    }
+}
+
+fn collect_bus_sends(project: &Project, bus_id: NodeId, role: BusRole) -> Vec<BusSendView> {
+    project
+        .graph
+        .wires()
+        .iter()
+        .filter_map(|(&wid, w)| {
+            if w.from.0 != bus_id {
+                return None;
+            }
+            let target = project.graph.node(w.to.0)?;
+            let is_send = match role {
+                BusRole::Master => false,
+                BusRole::Return => matches!(
+                    &target.body,
+                    NodeBody::Bus(BusSpec {
+                        role: BusRole::Return,
+                        ..
+                    })
+                ),
+                BusRole::Group => matches!(
+                    &target.body,
+                    NodeBody::Reverb(_)
+                        | NodeBody::Delay(_)
+                        | NodeBody::Chorus(_)
+                        | NodeBody::Bus(BusSpec {
+                            role: BusRole::Return,
+                            ..
+                        })
+                ),
+            };
+            if !is_send {
+                return None;
+            }
+            let amount_norm = w.read_param_norm(ParamId(0)).unwrap_or(1.0);
+            let amount_label = w.param_spec(ParamId(0)).map_or_else(
+                || format!("{:.0}%", amount_norm * 100.0),
+                |s| s.format(amount_norm),
+            );
+            Some(BusSendView {
+                wire_id: wid,
+                target_node: w.to.0,
+                target_name: target.name.clone(),
+                target_kind: target.body.kind_label().to_string(),
+                amount_norm,
+                amount_label,
+                muted: w.muted,
+                post_fader: true,
+                selected: false,
+            })
+        })
+        .collect()
+}
+
+fn is_inline_insert_body(body: &NodeBody, role: BusRole) -> bool {
+    match role {
+        BusRole::Return => matches!(
+            body,
+            NodeBody::Reverb(_)
+                | NodeBody::Delay(_)
+                | NodeBody::Chorus(_)
+                | NodeBody::Eq(_)
+                | NodeBody::Compressor(_)
+                | NodeBody::Limiter(_)
+                | NodeBody::Drive(_)
+                | NodeBody::Filter(_)
+                | NodeBody::LoFi(_)
+        ),
+        BusRole::Group | BusRole::Master => matches!(
+            body,
+            NodeBody::Eq(_)
+                | NodeBody::Compressor(_)
+                | NodeBody::Limiter(_)
+                | NodeBody::Drive(_)
+                | NodeBody::Filter(_)
+                | NodeBody::LoFi(_)
+        ),
+    }
+}
+
+fn collect_bus_inserts(
+    project: &Project,
+    bus_id: NodeId,
+    role: BusRole,
+    telemetry: &AudioTelemetry,
+) -> Vec<BusInsertBadgeView> {
+    let mut inserts = Vec::new();
+    let mut visited = BTreeSet::new();
+    visited.insert(bus_id);
+
+    if role == BusRole::Master {
+        // Master bus inserts: upstream inline dynamics/EQ/drive nodes feeding Master that are fed by
+        // multiple sources (or directly precede Master as a mastering stage rather than one single Group bus).
+        for w in project.graph.wires().values() {
+            if w.muted || w.to.0 != bus_id || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
+                continue;
+            }
+            let src_id = w.from.0;
+            if !visited.insert(src_id) {
+                continue;
+            }
+            let Some(src) = project.graph.node(src_id) else {
+                continue;
+            };
+            if !is_inline_insert_body(&src.body, BusRole::Master) {
+                continue;
+            }
+            let bus_feeders = project
+                .graph
+                .wires()
+                .values()
+                .filter(|iw| {
+                    !iw.muted
+                        && iw.to.0 == src_id
+                        && matches!(iw.to.1, InPort::AudioIn | InPort::MainIn)
+                        && matches!(
+                            project.graph.node(iw.from.0).map(|n| &n.body),
+                            Some(NodeBody::Bus(b)) if b.role != BusRole::Master
+                        )
+                })
+                .count();
+            if bus_feeders == 1 {
+                // Single-bus post-insert belongs on that specific Group/Return strip.
+                continue;
+            }
+            let gr_db = telemetry
+                .dynamics_meters
+                .get(&src_id)
+                .map_or(0.0, |d| d.gain_reduction_db);
+            inserts.push(BusInsertBadgeView {
+                node_id: src_id,
+                name: src.name.clone(),
+                kind_label: src.body.kind_label().to_string(),
+                domain: body_domain(&src.body),
+                gr_db,
+                bypassed: src.muted,
+            });
+        }
+        return inserts;
+    }
+
+    let mut frontier = vec![bus_id];
+    for _ in 0..MAX_BUS_INSERT_CHAIN_HOPS {
+        let mut next_frontier = Vec::new();
+        for cur in frontier {
+            for w in project.graph.wires().values() {
+                if w.from.0 != cur || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
+                    continue;
+                }
+                let dst_id = w.to.0;
+                if !visited.insert(dst_id) {
+                    continue;
+                }
+                let Some(dst) = project.graph.node(dst_id) else {
+                    continue;
+                };
+                if !is_inline_insert_body(&dst.body, role) {
+                    continue;
+                }
+                let gr_db = telemetry
+                    .dynamics_meters
+                    .get(&dst_id)
+                    .map_or(0.0, |d| d.gain_reduction_db);
+                inserts.push(BusInsertBadgeView {
+                    node_id: dst_id,
+                    name: dst.name.clone(),
+                    kind_label: dst.body.kind_label().to_string(),
+                    domain: body_domain(&dst.body),
+                    gr_db,
+                    bypassed: dst.muted || w.muted,
+                });
+                next_frontier.push(dst_id);
+            }
+        }
+        if next_frontier.is_empty() {
+            break;
+        }
+        frontier = next_frontier;
+    }
+    inserts
+}
+
+fn collect_bus_feeders(
+    project: &Project,
+    bus_id: NodeId,
+    telemetry: &AudioTelemetry,
+) -> Vec<BusFeederView> {
+    let mut feeders: Vec<BusFeederView> = project
+        .graph
+        .wires()
+        .iter()
+        .filter_map(|(&wid, w)| {
+            if w.to.0 != bus_id || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
+                return None;
+            }
+            let src = project.graph.node(w.from.0)?;
+            let trim_norm = w.read_param_norm(ParamId(0)).unwrap_or(1.0);
+            let trim_label = w.param_spec(ParamId(0)).map_or_else(
+                || format!("{:.0}%", trim_norm * 100.0),
+                |s| s.format(trim_norm),
+            );
+            let raw_peak = telemetry
+                .bus_meters
+                .get(&w.from.0)
+                .map(|m| m.output_peak[0].max(m.output_peak[1]))
+                .or_else(|| telemetry.node_activity.get(&w.from.0).copied())
+                .or_else(|| telemetry.wire_activity.get(&wid).copied())
+                .unwrap_or(0.0);
+            Some(BusFeederView {
+                wire_id: wid,
+                node_id: w.from.0,
+                name: src.name.clone(),
+                kind_label: src.body.kind_label().to_string(),
+                domain: body_domain(&src.body),
+                trim_norm: trim_norm.clamp(0.0, 1.0),
+                trim_label,
+                peak: meter_level_to_norm(raw_peak),
+                muted: src.muted || w.muted,
+                solo: src.solo,
+                selected: false,
+            })
+        })
+        .collect();
+    feeders.sort_by_key(|f| f.node_id);
+    feeders
+}
+
+fn resolve_bus_dynamics_summary(
+    project: &Project,
+    bus_id: NodeId,
+    inserts: &[BusInsertBadgeView],
+    telemetry: &AudioTelemetry,
+) -> (f32, f32, f32) {
+    let mut gr_db = telemetry
+        .dynamics_meters
+        .get(&bus_id)
+        .map_or(0.0, |d| d.gain_reduction_db);
+    let mut gr_hold_db = telemetry
+        .dynamics_meters
+        .get(&bus_id)
+        .map_or(0.0, |d| d.gr_hold_db);
+    let mut ceiling_db = DEFAULT_MASTER_CEILING_DB;
+
+    for ins in inserts {
+        if let Some(n) = project.graph.node(ins.node_id) {
+            if let NodeBody::Limiter(lim) = &n.body {
+                ceiling_db = lim.ceiling_db;
+            }
+            if matches!(n.body, NodeBody::Compressor(_) | NodeBody::Limiter(_)) {
+                if let Some(dm) = telemetry.dynamics_meters.get(&ins.node_id) {
+                    gr_db = gr_db.max(dm.gain_reduction_db);
+                    gr_hold_db = gr_hold_db.max(dm.gr_hold_db);
+                }
+            }
+        }
+    }
+    (gr_db, gr_hold_db.max(gr_db), ceiling_db)
+}
+
+fn resolve_bus_destination_label(
+    project: &Project,
+    bus_id: NodeId,
+    inserts: &[BusInsertBadgeView],
+) -> Option<String> {
+    let tail_id = inserts.last().map_or(bus_id, |ins| ins.node_id);
+    let dest_bus = project.graph.wires().values().find_map(|w| {
+        if w.muted || w.from.0 != tail_id || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
+            return None;
+        }
+        let dst = project.graph.node(w.to.0)?;
+        matches!(dst.body, NodeBody::Bus(_)).then(|| dst.name.clone())
+    });
+    let dest_name = dest_bus.or_else(|| {
+        project
+            .graph
+            .master_bus_id()
+            .and_then(|mid| project.graph.node(mid))
+            .map(|n| n.name.clone())
+    })?;
+    if let Some(first_ins) = inserts.first() {
+        Some(format!("{} → {dest_name}", first_ins.name))
+    } else {
+        Some(dest_name)
     }
 }
 

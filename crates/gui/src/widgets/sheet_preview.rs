@@ -4,9 +4,8 @@
 
 use crate::canvas::waveform::{draw_oscilloscope_box, draw_waveform_peaks_box};
 use crate::display::{trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign};
-use crate::font::global_slug_atlas;
 use crate::icon::IconId;
-use crate::metrics::{UiMetrics, UI_SCALE_DEFAULT};
+use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_meter_bar, draw_pill, draw_safe_tag, MeterBarSpec, PillStyle,
@@ -59,15 +58,6 @@ pub(super) fn pluralize(count: usize, singular: &str, plural: &str) -> String {
     } else {
         format!("{count} {plural}")
     }
-}
-
-#[inline]
-fn preview_metrics(dl: &DisplayList) -> UiMetrics {
-    UiMetrics::for_viewport(
-        dl.viewport,
-        UI_SCALE_DEFAULT,
-        global_slug_atlas().metrics(false),
-    )
 }
 
 #[inline]
@@ -207,27 +197,27 @@ pub fn draw_sheet_preview(
     dl: &mut DisplayList,
     rect: Rect,
     preview: &SheetPreviewView,
+    metrics: &UiMetrics,
     theme: &Theme,
 ) {
     if rect.is_empty() {
         return;
     }
-    let metrics = preview_metrics(dl);
     match preview {
-        SheetPreviewView::Waveform(card) => draw_sample_preview(dl, rect, card, &metrics, theme),
+        SheetPreviewView::Waveform(card) => draw_sample_preview(dl, rect, card, metrics, theme),
         SheetPreviewView::SubgraphCard(card) => {
-            draw_subgraph_preview(dl, rect, card, &metrics, theme)
+            draw_subgraph_preview(dl, rect, card, metrics, theme)
         }
         SheetPreviewView::AudioDiag(card) => {
-            draw_audio_diag_preview(dl, rect, card, &metrics, theme)
+            draw_audio_diag_preview(dl, rect, card, metrics, theme)
         }
         SheetPreviewView::MidiMonitor(card) => {
-            draw_midi_monitor_preview(dl, rect, card, &metrics, theme)
+            draw_midi_monitor_preview(dl, rect, card, metrics, theme)
         }
-        SheetPreviewView::ThemePreview(card) => draw_theme_preview(dl, rect, card, &metrics, theme),
-        SheetPreviewView::HelpDoc(card) => draw_help_doc_preview(dl, rect, card, &metrics, theme),
+        SheetPreviewView::ThemePreview(card) => draw_theme_preview(dl, rect, card, metrics, theme),
+        SheetPreviewView::HelpDoc(card) => draw_help_doc_preview(dl, rect, card, metrics, theme),
         SheetPreviewView::TakeJournal(card) => {
-            draw_take_journal_preview(dl, rect, card, &metrics, theme)
+            draw_take_journal_preview(dl, rect, card, metrics, theme)
         }
     }
 }

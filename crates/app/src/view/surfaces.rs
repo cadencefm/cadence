@@ -595,9 +595,9 @@ pub(super) fn build_jam_hud(
     let target = app
         .jam
         .resolve_target(project, app.nav.focus, app.nav.center_id);
-    let target_name = target
-        .and_then(|nid| project.graph.node(nid))
-        .map_or_else(|| "No Synth Target".into(), |n| n.name.clone());
+    let target_node = target.and_then(|nid| project.graph.node(nid));
+    let target_name = target_node.map_or_else(|| "No Synth Target".into(), |n| n.name.clone());
+    let target_is_split = target_node.is_some_and(|n| matches!(n.body, NodeBody::Split(_)));
     let scale = resolved.map_or(&project.meta.scale, |r| &r.scale);
     let mut held_midi_notes: Vec<u8> = app
         .jam
@@ -617,6 +617,7 @@ pub(super) fn build_jam_hud(
     Some(JamHudView {
         target_node: target,
         target_name,
+        target_is_split,
         octave: app.jam.octave,
         base_velocity: app.jam.base_velocity,
         accent_latch: app.jam.accent_latch,

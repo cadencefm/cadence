@@ -172,6 +172,36 @@ fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
         .map(|(&id, _)| id)
         .expect("Synth Duck present");
 
+    // Give the canonical upstream buses realistic studio stereo spread so Soundstage Orbs separate cleanly.
+    let mut bass_bus = None;
+    let mut modal_bus = None;
+    let mut hall_return = None;
+    for (&nid, node) in proj.graph.nodes().iter() {
+        match node.name.as_str() {
+            "Bass Bus" => bass_bus = Some(nid),
+            "Modal Bus" => modal_bus = Some(nid),
+            "Hall Return" => hall_return = Some(nid),
+            _ => {}
+        }
+    }
+    let bus_placements: [(Option<NodeId>, f32, f32); 5] = [
+        (Some(drums_bus), -0.06, 1.05),
+        (Some(synth_bus), -0.36, 1.28),
+        (bass_bus, 0.04, 0.62),
+        (modal_bus, 0.42, 1.42),
+        (hall_return, 0.22, 1.68),
+    ];
+    for (maybe_id, pan, width) in bus_placements {
+        if let Some(nid) = maybe_id {
+            if let Some(node) = proj.graph.node_mut(nid) {
+                if let NodeBody::Bus(bus) = &mut node.body {
+                    bus.pan = pan;
+                    bus.width = width;
+                }
+            }
+        }
+    }
+
     // Wire a direct Reverb send from Synth Bus -> Hall Reverb so Group Bus Lens showcases Reverb Send Bars.
     let hall_reverb = proj
         .graph
@@ -232,6 +262,17 @@ fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
         },
     );
     telemetry.bus_meters.insert(
+        drums_bus,
+        BusMeterTelemetry {
+            input_peak: [0.82, 0.79],
+            input_peak_hold: [0.91, 0.88],
+            output_peak: [0.74, 0.71],
+            output_peak_hold: [0.84, 0.81],
+            hot: false,
+            clipped: false,
+        },
+    );
+    telemetry.bus_meters.insert(
         synth_bus,
         BusMeterTelemetry {
             input_peak: [0.64, 0.60],
@@ -242,6 +283,45 @@ fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
             clipped: false,
         },
     );
+    if let Some(nid) = bass_bus {
+        telemetry.bus_meters.insert(
+            nid,
+            BusMeterTelemetry {
+                input_peak: [0.68, 0.66],
+                input_peak_hold: [0.76, 0.75],
+                output_peak: [0.62, 0.61],
+                output_peak_hold: [0.72, 0.70],
+                hot: false,
+                clipped: false,
+            },
+        );
+    }
+    if let Some(nid) = modal_bus {
+        telemetry.bus_meters.insert(
+            nid,
+            BusMeterTelemetry {
+                input_peak: [0.46, 0.52],
+                input_peak_hold: [0.56, 0.62],
+                output_peak: [0.41, 0.47],
+                output_peak_hold: [0.52, 0.57],
+                hot: false,
+                clipped: false,
+            },
+        );
+    }
+    if let Some(nid) = hall_return {
+        telemetry.bus_meters.insert(
+            nid,
+            BusMeterTelemetry {
+                input_peak: [0.34, 0.38],
+                input_peak_hold: [0.44, 0.48],
+                output_peak: [0.30, 0.35],
+                output_peak_hold: [0.40, 0.44],
+                hot: false,
+                clipped: false,
+            },
+        );
+    }
     telemetry.dynamics_meters.insert(
         master_id,
         DynamicsMeterTelemetry {
@@ -793,12 +873,17 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         master_view.theme = tid;
         let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
             controls_hint: master_hint,
+            bus_strips,
             ..
         })) = master_view.lens.as_ref().map(|l| &l.body)
         else {
             panic!("expected Master Bus SoundstageMacro lens");
         };
         assert_eq!(*master_hint, MASTER_OUT_CONTROLS_HINT);
+        assert!(
+            bus_strips.len() >= 4,
+            "Master Out lens must project all upstream group/return buses into bus_strips"
+        );
         let theme = Theme::from_id(tid);
         let master_rgba = gpu
             .render_rgba8(&master_view, &theme)
@@ -813,6 +898,8 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
             controls_hint: group_hint,
             sends,
+            feeders,
+            inserts,
             ..
         })) = group_view.lens.as_ref().map(|l| &l.body)
         else {
@@ -820,6 +907,11 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         };
         assert_eq!(*group_hint, GROUP_BUS_CONTROLS_HINT);
         assert!(!sends.is_empty(), "Synth Bus must surface Reverb send bar");
+        assert!(!feeders.is_empty(), "Synth Bus must list incoming feeders");
+        assert!(
+            !inserts.is_empty(),
+            "Synth Bus must surface inline FX chain"
+        );
         let group_rgba = gpu
             .render_rgba8(&group_view, &theme)
             .expect("render Group Bus lens");
