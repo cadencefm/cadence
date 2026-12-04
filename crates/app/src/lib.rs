@@ -566,7 +566,11 @@ impl App {
     #[inline]
     pub fn prepend_status(&mut self, prefix: impl Into<String>) {
         let prefix = prefix.into();
-        self.status = Some(match self.status.take() {
+        let existing = self
+            .status
+            .take()
+            .filter(|s| self.toast.as_ref().map(|t| t.message.as_str()) != Some(s.as_str()));
+        self.status = Some(match existing {
             Some(existing) => format!("{prefix} · {existing}"),
             None => prefix,
         });
@@ -704,10 +708,25 @@ impl App {
 
     // Host audio-bridge & replay transport sync setters:
 
+    /// Synchronize live transport step & sub-step fraction from the real-time audio engine.
+    ///
+    /// While `self.transport.playing` is `true`, resolves the active unrolled section pass in
+    /// `O(log passes)` against [`NavState`]'s revision-cached [`ScoreTimeline`] and updates
+    /// `self.nav.active_section` without overwriting stopped manual section selection.
     #[inline]
     pub fn sync_transport_clock(&mut self, step: u64, step_fraction: f32) {
         self.transport.step = step;
         self.transport.step_fraction = step_fraction;
+        if self.transport.playing {
+            let timeline = self.nav.view_cache.timeline(
+                self.doc.project(),
+                self.doc.revision(),
+                &self.live_values,
+            );
+            if let Some(span) = timeline.span_at_step(step) {
+                self.nav.active_section = span.section_id;
+            }
+        }
     }
 
     #[inline]

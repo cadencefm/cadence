@@ -21,6 +21,7 @@ use std::{
 };
 
 const MAX_RENDER_REPORT_BYTES: u64 = 16 * 1024 * 1024;
+const RECOVERY_NOTICE_TOAST_TTL_SECS: f32 = 6.0;
 
 fn write_render_report(
     report_path: &Path,
@@ -351,7 +352,10 @@ fn run() -> Result<()> {
             app.replace_project_clean(rec_project, cur_path, false)?;
             app.set_status("Restored unsaved changes from crash-recovery snapshot");
         } else if dir.has_recovery() {
-            app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
+            app.set_status_toast(
+                "Crash-recovery snapshot found · restart with --recover to restore",
+                RECOVERY_NOTICE_TOAST_TTL_SECS,
+            );
         }
         session_dir = Some(dir);
     }

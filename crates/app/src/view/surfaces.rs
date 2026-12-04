@@ -669,7 +669,7 @@ pub(super) fn build_radial(
                 RadialPetalView {
                     tag: p.tag.badge(),
                     label: p.label.clone(),
-                    value_label: Some(scale.format(eff)),
+                    value_label: Some(target.format_value(*scale, eff)),
                     norm: Some(norm),
                     effective_norm: Some(eff),
                     default_norm: Some(*default_norm),

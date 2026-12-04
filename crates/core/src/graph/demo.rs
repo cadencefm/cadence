@@ -72,6 +72,8 @@ pub fn canonical_open_graph_project() -> Project {
             "Drums Bus",
             NodeBody::Bus(BusSpec {
                 gain: 0.72,
+                pan: -0.06,
+                width: 1.08,
                 ..BusSpec::group()
             }),
         )
@@ -81,6 +83,8 @@ pub fn canonical_open_graph_project() -> Project {
             "Synth Bus",
             NodeBody::Bus(BusSpec {
                 gain: 0.54,
+                pan: -0.34,
+                width: 1.26,
                 ..BusSpec::group()
             }),
         )
@@ -90,6 +94,8 @@ pub fn canonical_open_graph_project() -> Project {
             "Bass Bus",
             NodeBody::Bus(BusSpec {
                 gain: 0.56,
+                pan: 0.0,
+                width: 0.62,
                 ..BusSpec::group()
             }),
         )
@@ -99,6 +105,8 @@ pub fn canonical_open_graph_project() -> Project {
             "Modal Bus",
             NodeBody::Bus(BusSpec {
                 gain: 0.52,
+                pan: 0.36,
+                width: 1.22,
                 ..BusSpec::group()
             }),
         )
@@ -108,6 +116,8 @@ pub fn canonical_open_graph_project() -> Project {
             "Hall Return",
             NodeBody::Bus(BusSpec {
                 gain: 0.44,
+                pan: 0.16,
+                width: 1.45,
                 ..BusSpec::aux_return()
             }),
         )
@@ -1258,4 +1268,57 @@ pub fn canonical_open_graph_project() -> Project {
         .validate()
         .expect("canonical_open_graph_project must validate cleanly");
     project
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_demo_buses_span_balanced_stereo_soundstage() {
+        let project = canonical_open_graph_project();
+        let bus_by_name = |name: &str| -> BusSpec {
+            project
+                .graph
+                .nodes()
+                .values()
+                .find_map(|n| match &n.body {
+                    NodeBody::Bus(b) if n.name == name => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing bus '{name}'"))
+        };
+
+        let master = project
+            .graph
+            .master_bus_id()
+            .and_then(|id| match &project.graph.node(id)?.body {
+                NodeBody::Bus(b) => Some(*b),
+                _ => None,
+            })
+            .expect("master bus");
+        assert!((master.pan - 0.0).abs() < 1e-6);
+        assert!((master.width - 1.0).abs() < 1e-6);
+
+        let expected = [
+            ("Drums Bus", -0.06_f32, 1.08_f32),
+            ("Bass Bus", 0.0_f32, 0.62_f32),
+            ("Synth Bus", -0.34_f32, 1.26_f32),
+            ("Modal Bus", 0.36_f32, 1.22_f32),
+            ("Hall Return", 0.16_f32, 1.45_f32),
+        ];
+        for (name, pan, width) in expected {
+            let bus = bus_by_name(name);
+            assert!(
+                (bus.pan - pan).abs() < 1e-6,
+                "{name} pan mismatch: expected {pan}, got {}",
+                bus.pan
+            );
+            assert!(
+                (bus.width - width).abs() < 1e-6,
+                "{name} width mismatch: expected {width}, got {}",
+                bus.width
+            );
+        }
+    }
 }

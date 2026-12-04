@@ -611,7 +611,7 @@ pub fn build_orbit_ring_radial(
                     min: -16.0,
                     max: 16.0,
                     step: 1.0,
-                    unit: "st",
+                    unit: "steps",
                 },
                 default_norm: 0.5,
                 modulatable: false,

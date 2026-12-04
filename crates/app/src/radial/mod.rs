@@ -289,6 +289,26 @@ impl SculptTarget {
             _ => None,
         }
     }
+
+    /// Format a normalized `[0.0, 1.0]` value for this [`SculptTarget`], rendering signed
+    /// pluralized step offsets for [`Self::SectionPartPhase`] (`"0 steps"`, `"+2 steps"`,
+    /// `"-1 step"`) while delegating standard scales to [`ValueScale::format`].
+    pub fn format_value(self, scale: ValueScale, norm: f32) -> String {
+        match self {
+            Self::SectionPartPhase { .. } => {
+                let steps = scale.denormalize(norm).round() as i32;
+                let mag = crate::sheet::pluralize(steps.unsigned_abs() as usize, "step", "steps");
+                if steps == 0 {
+                    mag
+                } else if steps > 0 {
+                    format!("+{mag}")
+                } else {
+                    format!("-{mag}")
+                }
+            }
+            _ => scale.format(norm),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

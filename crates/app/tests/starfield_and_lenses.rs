@@ -1876,3 +1876,173 @@ fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
             < 1e-4
     );
 }
+
+#[test]
+fn live_playback_clock_sync_tracks_active_section_and_preserves_stopped_selection() {
+    use cadence_core::graph::demo::canonical_open_graph_project;
+
+    let project = canonical_open_graph_project();
+    let intro = project.start_section;
+    let verse = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| n.name == "Verse")
+        .expect("Verse section present")
+        .id;
+    let turnaround = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| n.name == "Turnaround")
+        .expect("Turnaround section present")
+        .id;
+
+    let mut app = App::from_project(project, Arc::new(MemoryHostIo::default()));
+    let tel = AudioTelemetry::default();
+    assert_eq!(app.nav().active_section, intro);
+
+    // Stopped editing: `sync_transport_clock` while `!playing` never overwrites manual section selection.
+    app.set_active_section(verse);
+    app.sync_transport_clock(0, 0.0);
+    assert_eq!(
+        app.nav().active_section,
+        verse,
+        "Stopped clock sync at step 0 must preserve explicit active_section"
+    );
+
+    // Live playback: `Intro` spans `0..16`, `Verse` pass 1 spans `16..32`, `Turnaround` spans `32..48`,
+    // and `Verse` pass 2 spans `48..64` (1 bar = 16 steps each).
+    app.set_active_section(intro);
+    app.set_playing_from_host(true);
+    app.sync_transport_clock(4, 0.25);
+    assert_eq!(app.nav().active_section, intro);
+    assert_eq!(app.workspace_view(&tel).chrome.active_section_name, "Intro");
+
+    app.sync_transport_clock(20, 0.0);
+    assert_eq!(
+        app.nav().active_section,
+        verse,
+        "Live playback clock sync at step 20 must advance active_section from Intro to Verse"
+    );
+    let verse_view = app.workspace_view(&tel);
+    assert_eq!(verse_view.chrome.active_section_name, "Verse");
+    assert!(verse_view.moons.top_left.subtitle.starts_with("Verse"));
+    assert!(verse_view
+        .ribbon
+        .spans
+        .iter()
+        .any(|sp| sp.section_id == verse && sp.is_active && sp.is_focused_context));
+
+    app.sync_transport_clock(36, 0.5);
+    assert_eq!(app.nav().active_section, turnaround);
+    assert_eq!(
+        app.workspace_view(&tel).chrome.active_section_name,
+        "Turnaround"
+    );
+
+    app.sync_transport_clock(52, 0.0);
+    assert_eq!(app.nav().active_section, verse);
+
+    // Stopping playback and manually selecting `Verse` stays preserved across stopped clock updates.
+    app.set_playing_from_host(false);
+    app.set_active_section(verse);
+    app.sync_transport_clock(0, 0.0);
+    assert_eq!(app.nav().active_section, verse);
+}
+
+#[test]
+fn conductor_orbit_radial_formats_part_phase_in_signed_steps_and_toast_isolation() {
+    use cadence_core::graph::demo::canonical_open_graph_project;
+
+    let project = canonical_open_graph_project();
+    let verse = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| n.name == "Verse")
+        .expect("Verse section present")
+        .id;
+
+    let mut app = App::from_project(project, Arc::new(MemoryHostIo::default()));
+    let tel = AudioTelemetry::default();
+    assert!(app.dive_lens_to(verse));
+    assert_eq!(app.workspace_view(&tel).mode_badge, "LENS · ORBIT");
+
+    // Open Orbit Ring Radial (`e`) and inspect `[t] § Transpose` ("st") vs `[p] § Phase Shift` ("steps").
+    press_steps(&mut app, &["e"]);
+    let view0 = app.workspace_view(&tel);
+    let rad0 = view0.radial.as_ref().expect("Orbit Ring Radial open");
+    let transpose_petal = rad0
+        .petals
+        .iter()
+        .find(|p| p.label == "§ Transpose")
+        .expect("§ Transpose petal");
+    assert_eq!(transpose_petal.value_label.as_deref(), Some("0 st"));
+
+    let phase_petal = rad0
+        .petals
+        .iter()
+        .find(|p| p.label == "§ Phase Shift")
+        .expect("§ Phase Shift petal");
+    let phase_val0 = phase_petal.value_label.as_deref().expect("phase value");
+    assert_eq!(phase_val0, "0 steps");
+    assert!(
+        !phase_val0.ends_with(" st"),
+        "§ Phase Shift must never format semitone unit 'st': {phase_val0}"
+    );
+
+    // Select `[p] § Phase Shift` and sculpt `+2 steps`, `-1 step`, and `=` exact-input hint!
+    press_steps(&mut app, &["p", "k", "k"]);
+    let phase_plus2 = app
+        .workspace_view(&tel)
+        .radial
+        .unwrap()
+        .petals
+        .into_iter()
+        .find(|p| p.label == "§ Phase Shift")
+        .unwrap()
+        .value_label
+        .unwrap();
+    assert_eq!(phase_plus2, "+2 steps");
+    assert!(!phase_plus2.ends_with(" st"));
+
+    press_steps(&mut app, &["j", "j", "j"]);
+    let phase_minus1 = app
+        .workspace_view(&tel)
+        .radial
+        .unwrap()
+        .petals
+        .into_iter()
+        .find(|p| p.label == "§ Phase Shift")
+        .unwrap()
+        .value_label
+        .unwrap();
+    assert_eq!(phase_minus1, "-1 step");
+    assert!(!phase_minus1.ends_with(" st"));
+
+    press_steps(&mut app, &["="]);
+    let hint = app
+        .radial()
+        .and_then(|r| r.exact_input_hint())
+        .expect("exact input hint");
+    assert!(hint.contains("steps"), "expected steps hint, got {hint}");
+    assert!(!hint.ends_with(" st"), "hint must not use 'st': {hint}");
+    press_steps(&mut app, &["Esc", "Esc"]);
+
+    // Startup-style 6s recovery toast auto-expires cleanly and never leaks into `prepend_status`.
+    app.set_status_toast(
+        "Crash-recovery snapshot found · restart with --recover to restore",
+        6.0,
+    );
+    assert_eq!(
+        app.status_toast(),
+        Some("Crash-recovery snapshot found · restart with --recover to restore")
+    );
+    app.prepend_status("Audio fallback active");
+    assert_eq!(app.status(), Some("Audio fallback active"));
+    assert!(!app.tick_status_toast(5.5));
+    assert!(app.tick_status_toast(1.0));
+    assert_eq!(app.status_toast(), None);
+    assert_eq!(app.status(), Some("Audio fallback active"));
+}
