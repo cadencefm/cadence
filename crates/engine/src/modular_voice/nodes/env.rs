@@ -1,14 +1,11 @@
 //! ADSR / Hold-Decay modular envelope voice node with pre-delay, multi-burst, and external TrigIn.
 
 use super::{
-    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    process_single_frame_via_block, smooth_f32_settled, BlockInputs, BlockProcessCtx, NodeInputs,
     ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{acid_filter_decay_ms, flush_denormal_f64, ModularEnv};
-use cadence_core::rack::{
-    EnvModule, FilterMode, ModuleKind, ModuleKindTag, ModuleParam, TriggerMode,
-};
+use cadence_core::rack::{EnvModule, FilterMode, ModuleKind, ModuleParam, TriggerMode};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct EnvNode {
@@ -40,35 +37,7 @@ impl EnvNode {
 }
 
 impl VoiceModule for EnvNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Env
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Env(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Env,
-            |k| match k {
-                ModuleKind::Env(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(Env);
 
     #[inline]
     fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
@@ -151,17 +120,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let env_p = self.current;
-        if self.has_trig_in && !self.stopped {
-            if self.prev_trig < TRIG_THRESHOLD && inputs.trig_in >= TRIG_THRESHOLD {
-                self.env.retrigger(ctx.sample_rate, env_p.to_dsp_params());
-            } else if self.prev_trig >= TRIG_THRESHOLD && inputs.trig_in < TRIG_THRESHOLD {
-                self.env.release();
-            }
-            self.prev_trig = inputs.trig_in;
-        }
-        let v = self.env.next(env_p.sustain);
-        [v, v]
+        process_single_frame_via_block(self, inputs, ctx)
     }
 
     #[inline]

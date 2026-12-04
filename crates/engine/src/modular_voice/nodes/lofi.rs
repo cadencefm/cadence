@@ -1,14 +1,13 @@
 //! Lo-Fi bit-depth quantizer and sample-rate decimator voice node.
 
 use super::{
-    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    process_single_frame_via_block, smooth_f32_settled, BlockInputs, BlockProcessCtx, NodeInputs,
     ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     flush_denormal_f64, LoFiProcessor, LogSmoother, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ,
 };
-use cadence_core::rack::{LoFiModule, ModuleKind, ModuleKindTag, ModuleParam};
+use cadence_core::rack::{LoFiModule, ModuleKind, ModuleParam};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LoFiNode {
@@ -35,35 +34,7 @@ impl LoFiNode {
 }
 
 impl VoiceModule for LoFiNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::LoFi
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::LoFi(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::LoFi,
-            |k| match k {
-                ModuleKind::LoFi(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(LoFi);
 
     #[inline]
     fn sync_target_logs(&mut self) {
@@ -121,14 +92,8 @@ impl VoiceModule for LoFiNode {
     }
 
     #[inline]
-    fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let lofi = self.current;
-        self.proc.process_stereo(
-            inputs.in_audio,
-            lofi.bits,
-            self.rate.current() as f32,
-            lofi.mix,
-        )
+    fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
+        process_single_frame_via_block(self, inputs, ctx)
     }
 
     #[inline]

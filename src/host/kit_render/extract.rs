@@ -3,6 +3,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::load_graph_samples;
+use cadence_core::dsp::math::LIN_FLOOR_F32;
 use cadence_core::eval::{compile_audition_score, compile_execution_plan};
 use cadence_core::graph::{
     load_preset, load_project, InPort, NodeBody, NodeId, OutPort, ParamId, Project, ProjectGraph,
@@ -15,7 +16,13 @@ use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// Sample-accurate onset threshold for leading silence detection.
-pub(super) const ONSET_THRESHOLD: f32 = 1e-6;
+pub(super) const ONSET_THRESHOLD: f32 = LIN_FLOOR_F32;
+pub(super) const MAX_KIT_NAME_CHARS: usize = 48;
+pub(super) const MAX_NODE_NAME_CHARS: usize = 48;
+pub(super) const MAX_PAD_NAME_CHARS: usize = 32;
+pub(super) const MAX_PIN_LABEL_CHARS: usize = 24;
+pub(super) const MAX_VOICE_PRESET_NAME_CHARS: usize = 80;
+const MAX_MIDI_NOTE: u8 = 127;
 
 pub(super) enum SourceDocument {
     Preset(SubgraphPreset),
@@ -30,26 +37,6 @@ pub(super) struct SourcePad {
     pub preset: SubgraphPreset,
     pub pins: Vec<(String, NodeId, ParamId)>,
     pub project_nodes: Option<BTreeSet<NodeId>>,
-}
-
-pub(super) fn slugify_voice(name: &str) -> String {
-    let mut out = String::new();
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-        } else if (ch.is_whitespace() || ch == '-' || ch == '_')
-            && !out.ends_with('-')
-            && !out.is_empty()
-        {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "voice".into()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 pub(super) fn truncate_printable(raw: &str, max_chars: usize, fallback: &str) -> String {
@@ -230,7 +217,7 @@ fn extract_pads_from_splits(graph: &ProjectGraph, from_project: bool) -> Result<
             .collect();
         out_wires.sort_by_key(|w| match w.payload {
             WirePayload::Events(r) => (r.low_midi, r.high_midi, w.id.get()),
-            _ => (127, 127, w.id.get()),
+            _ => (MAX_MIDI_NOTE, MAX_MIDI_NOTE, w.id.get()),
         });
 
         for w in out_wires {
@@ -252,12 +239,15 @@ fn extract_pads_from_splits(graph: &ProjectGraph, from_project: bool) -> Result<
                 .unwrap_or_else(|| format!("Pad {}", pads.len() + 1));
             let raw_preset = SubgraphPreset::extract(
                 graph,
-                truncate_printable(&pad_name, 80, "Drum"),
+                truncate_printable(&pad_name, MAX_VOICE_PRESET_NAME_CHARS, "Drum"),
                 Some("Drum".into()),
                 &comp,
             )?;
             let pad_preset = finalize_pad_preset(raw_preset)?;
-            let midi = route.root_override.unwrap_or(route.low_midi).min(127);
+            let midi = route
+                .root_override
+                .unwrap_or(route.low_midi)
+                .min(MAX_MIDI_NOTE);
             let (_, inferred_choke) = drum_midi::infer_mapping(&pad_name, &used_notes);
             used_notes.push(midi);
             let pins = graph
@@ -268,7 +258,7 @@ fn extract_pads_from_splits(graph: &ProjectGraph, from_project: bool) -> Result<
                 .map(|(_, label, nid, pid)| (label.clone(), *nid, *pid))
                 .collect();
             pads.push(SourcePad {
-                name: truncate_printable(&pad_name, 32, "Pad"),
+                name: truncate_printable(&pad_name, MAX_PAD_NAME_CHARS, "Pad"),
                 midi,
                 choke_group: route.choke_group.or(inferred_choke),
                 preset: pad_preset,
@@ -294,7 +284,7 @@ pub(super) fn extract_source_pads(
             let all_nodes: BTreeSet<NodeId> = preset.graph.nodes().keys().copied().collect();
             let raw = SubgraphPreset::extract(
                 &preset.graph,
-                truncate_printable(&preset.name, 80, "Drum"),
+                truncate_printable(&preset.name, MAX_VOICE_PRESET_NAME_CHARS, "Drum"),
                 Some("Drum".into()),
                 &all_nodes,
             )?;
@@ -310,7 +300,7 @@ pub(super) fn extract_source_pads(
             Ok((
                 preset.name.clone(),
                 vec![SourcePad {
-                    name: truncate_printable(&preset.name, 32, "Pad"),
+                    name: truncate_printable(&preset.name, MAX_PAD_NAME_CHARS, "Pad"),
                     midi,
                     choke_group,
                     preset: pad_preset,
@@ -371,13 +361,13 @@ pub(super) fn extract_source_pads(
                 used_notes.push(midi);
                 let raw = SubgraphPreset::extract(
                     &project.graph,
-                    truncate_printable(&name, 80, "Drum"),
+                    truncate_printable(&name, MAX_VOICE_PRESET_NAME_CHARS, "Drum"),
                     Some("Drum".into()),
                     &members,
                 )?;
                 let pad_preset = finalize_pad_preset(raw)?;
                 pads.push(SourcePad {
-                    name: truncate_printable(&name, 32, "Pad"),
+                    name: truncate_printable(&name, MAX_PAD_NAME_CHARS, "Pad"),
                     midi,
                     choke_group,
                     preset: pad_preset,
@@ -420,15 +410,7 @@ pub(super) fn render_pad_stem(
             .all(|n| !matches!(n.body, NodeBody::Split(_)))
         {
             let mut solo_proj = src_proj.clone();
-            let all_ids: Vec<NodeId> = solo_proj.graph.nodes().keys().copied().collect();
-            for nid in all_ids {
-                if let Some(node) = solo_proj.graph.node_mut(nid) {
-                    node.solo = proj_nodes.contains(&nid);
-                    if proj_nodes.contains(&nid) {
-                        node.muted = false;
-                    }
-                }
-            }
+            solo_proj.graph.solo_only_nodes(proj_nodes);
             let solo_plan = compile_execution_plan(&solo_proj, sample_rate)?;
             if !solo_plan.score.events.is_empty() {
                 let loaded = load_graph_samples(&solo_proj, &mut library);

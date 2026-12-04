@@ -7,18 +7,22 @@
 //! screenshots.
 use super::ctl::{resolve_ctl_socket, send_ctl_request};
 use super::protocol::{
-    read_bounded_line, HostRequest, ListenRequest, PointerRequest, RequestLine, ScreenshotRequest,
-    DEFAULT_LISTEN_SAMPLE_RATE,
+    read_bounded_line, write_json_line, HostRequest, ListenRequest, PointerRequest, RequestLine,
+    ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE, MAX_LIVE_LISTEN_SECS, MAX_SCREENSHOT_HEIGHT,
+    MAX_SCREENSHOT_WIDTH, MIN_LIVE_LISTEN_SECS, MIN_SCREENSHOT_DIM,
 };
 use anyhow::{bail, Context, Result};
 use cadence_app::{Action, KeySequence};
+use cadence_core::runtime::{MAX_AUDIO_SAMPLE_RATE_HZ, MIN_AUDIO_SAMPLE_RATE_HZ};
+use cadence_core::store::MAX_RECOVERY_BYTES;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_MCP_REQUEST_BYTES: usize = 1024 * 1024;
-const MAX_INLINE_MEDIA_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_INLINE_MEDIA_BYTES: u64 = MAX_RECOVERY_BYTES;
+const INITIAL_MCP_LINE_CAPACITY: usize = 4096;
 
 /// Run the stdio MCP server loop on `stdin`/`stdout` targeting a live `--ctl` socket.
 pub fn run_mcp_stdio(
@@ -42,7 +46,7 @@ pub fn serve_mcp_io<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
 ) -> Result<()> {
-    let mut line = Vec::with_capacity(4096);
+    let mut line = Vec::with_capacity(INITIAL_MCP_LINE_CAPACITY);
     loop {
         match read_bounded_line(&mut reader, &mut line, MAX_MCP_REQUEST_BYTES, true)
             .context("Reading MCP JSON-RPC message")?
@@ -52,7 +56,10 @@ pub fn serve_mcp_io<R: BufRead, W: Write>(
                 let err = jsonrpc_error(
                     Value::Null,
                     -32600,
-                    "MCP JSON-RPC message exceeds 1 MiB limit",
+                    &format!(
+                        "MCP JSON-RPC message exceeds {} MiB limit",
+                        MAX_MCP_REQUEST_BYTES / (1024 * 1024)
+                    ),
                 );
                 write_json_line(&mut writer, &err)?;
             }
@@ -76,13 +83,6 @@ pub fn serve_mcp_io<R: BufRead, W: Write>(
             }
         }
     }
-    Ok(())
-}
-
-fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> Result<()> {
-    serde_json::to_writer(&mut *writer, value)?;
-    writer.write_all(b"\n")?;
-    writer.flush()?;
     Ok(())
 }
 
@@ -319,14 +319,14 @@ fn tool_definitions() -> Value {
                     },
                     "width": {
                         "type": "integer",
-                        "minimum": 64,
-                        "maximum": 7680,
+                        "minimum": MIN_SCREENSHOT_DIM,
+                        "maximum": MAX_SCREENSHOT_WIDTH,
                         "description": "Optional pixel width override (defaults to live window width)."
                     },
                     "height": {
                         "type": "integer",
-                        "minimum": 64,
-                        "maximum": 4320,
+                        "minimum": MIN_SCREENSHOT_DIM,
+                        "maximum": MAX_SCREENSHOT_HEIGHT,
                         "description": "Optional pixel height override (defaults to live window height)."
                     },
                     "include_image": {
@@ -391,16 +391,16 @@ fn tool_definitions() -> Value {
                     },
                     "seconds": {
                         "type": "number",
-                        "minimum": 0.25,
-                        "maximum": 30.0,
+                        "minimum": MIN_LIVE_LISTEN_SECS,
+                        "maximum": MAX_LIVE_LISTEN_SECS,
                         "description": "Capture duration in seconds (required for mode='live')."
                     },
                     "sample_rate": {
                         "type": "integer",
-                        "minimum": 8000,
-                        "maximum": 192000,
+                        "minimum": MIN_AUDIO_SAMPLE_RATE_HZ,
+                        "maximum": MAX_AUDIO_SAMPLE_RATE_HZ,
                         "default": DEFAULT_LISTEN_SAMPLE_RATE,
-                        "description": "Output WAV sample rate in Hz (default 24000)."
+                        "description": format!("Output WAV sample rate in Hz (default {DEFAULT_LISTEN_SAMPLE_RATE}).")
                     },
                     "out_path": {
                         "type": "string",
@@ -408,7 +408,10 @@ fn tool_definitions() -> Value {
                     },
                     "include_audio": {
                         "type": "boolean",
-                        "description": "Include an inline base64 audio/wav content block in the tool response when within 16 MiB (default true).",
+                        "description": format!(
+                            "Include an inline base64 audio/wav content block in the tool response when within {} MiB (default true).",
+                            MAX_INLINE_MEDIA_BYTES / (1024 * 1024)
+                        ),
                         "default": true
                     }
                 },

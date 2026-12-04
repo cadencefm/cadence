@@ -2,9 +2,10 @@
 //! `.take.jsonl` dynamic schedule WAV renderer.
 
 use super::bridge::ExportWavSummary;
-use super::{build_sample_bank_for_plan, build_sample_bank_for_score};
+use super::protocol::StereoLevelSummary;
+use super::{build_sample_bank_for_plan, build_sample_bank_for_score, slugify_filename};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_app::App;
+use cadence_app::{App, HostIo};
 use cadence_core::assets::{load_graph_samples_with, SampleIssue};
 use cadence_core::config::UserConfig;
 use cadence_core::eval::{compile_execution_plan_with_context, CompileContext};
@@ -12,9 +13,11 @@ use cadence_core::graph::demo::canonical_open_graph_project;
 use cadence_core::graph::{InPort, NodeBody, NodeId, OutPort, Project};
 use cadence_core::music::EndRule;
 use cadence_core::runtime::{sort_sample_bank, SampleBank};
+use cadence_core::sampler::SampleLibrary;
 use cadence_core::score::ScoreWindow;
 use cadence_core::take::Take;
-use cadence_engine::audio::{render_schedule_report, RenderReport};
+use cadence_engine::audio::{render_schedule_measure, render_schedule_report, RenderReport};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Build the single canonical self-contained open-graph studio showcase (`960 PPQ`,
@@ -29,26 +32,6 @@ pub struct GraphStemExportSummary {
     pub master_path: PathBuf,
     pub stem_paths: Vec<PathBuf>,
     pub master_report: RenderReport,
-}
-
-fn sanitize_stem_filename(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-        } else if (ch.is_whitespace() || ch == '-' || ch == '_')
-            && !out.ends_with('-')
-            && !out.is_empty()
-        {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "Stem".into()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 /// Export `00-Master.wav` plus one isolated stereo WAV per active voice group in `app`.
@@ -106,25 +89,11 @@ pub fn render_graph_stems_with_context(
             continue;
         };
         let mut solo_proj = app.project().clone();
-        let all_ids: Vec<NodeId> = solo_proj.graph.nodes().keys().copied().collect();
-        for id in all_ids {
-            if let Some(n) = solo_proj.graph.node_mut(id) {
-                n.solo = false;
-            }
-        }
-        if let Some(gid) = vg.group_id {
-            if let Some(grp) = solo_proj.graph.group(gid).cloned() {
-                for m in grp.members {
-                    if let Some(n) = solo_proj.graph.node_mut(m) {
-                        n.solo = true;
-                        n.muted = false;
-                    }
-                }
-            }
-        } else if let Some(n) = solo_proj.graph.node_mut(member_nid) {
-            n.solo = true;
-            n.muted = false;
-        }
+        let keep: BTreeSet<NodeId> = vg
+            .group_id
+            .and_then(|gid| solo_proj.graph.group(gid).map(|grp| grp.members.clone()))
+            .unwrap_or_else(|| BTreeSet::from([member_nid]));
+        solo_proj.graph.solo_only_nodes(&keep);
         let stem_plan = compile_execution_plan_with_context(
             &solo_proj,
             Some(app.live_values()),
@@ -140,7 +109,7 @@ pub fn render_graph_stems_with_context(
         let stem_path = out_dir.join(format!(
             "{:02}-{}.wav",
             idx + 1,
-            sanitize_stem_filename(inst_name)
+            slugify_filename(inst_name, "Stem", false)
         ));
         render_schedule_report(
             &[(0, &stem_plan.score)],
@@ -223,60 +192,41 @@ pub fn execute_export_wav_with_context(
     };
 
     let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
-    let rms = ((report.output.rms[0] * report.output.rms[0]
-        + report.output.rms[1] * report.output.rms[1])
-        * 0.5)
-        .sqrt();
+    let (levels, peak_lr_db) = StereoLevelSummary::from_channel_stats(
+        report.output.peak,
+        report.output.rms,
+        report.output.full_scale_samples > 0,
+    );
     Ok(ExportWavSummary {
         target: path.display().to_string(),
         files_written,
         duration_sec,
-        peak_left_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[0]),
-        peak_right_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[1]),
-        rms_db: cadence_core::dsp::lin_to_db_f64(rms),
+        peak_left_db: peak_lr_db[0],
+        peak_right_db: peak_lr_db[1],
+        rms_db: levels.rms_db,
         clips: report.output.full_scale_samples,
         sample_rate: report.sample_rate,
     })
 }
 
-/// Replay and render every timestamped [`TakeState`] of a recorded `.take.jsonl` [`Take`]
-/// through `render_schedule_report`, preserving sampler buffers from earlier segments even
-/// if those `Sampler` nodes were later replaced or deleted mid-take.
-pub fn render_take_wav(
-    take: &Take,
-    tail_bars: u32,
-    app_context: &App,
-    dest_wav: &Path,
-    sample_rate: u32,
-) -> Result<RenderReport> {
-    render_take_wav_with_context(
-        take,
-        tail_bars,
-        app_context,
-        dest_wav,
-        sample_rate,
-        &CompileContext::default(),
-    )
+struct PreparedTakeSchedule {
+    segments: Vec<(u64, ScoreWindow)>,
+    bank: SampleBank,
+    steps: u64,
 }
 
-/// Replay and render a recorded `.take.jsonl` [`Take`] using an explicit [`CompileContext`].
-pub fn render_take_wav_with_context(
+fn prepare_take_schedule(
     take: &Take,
     tail_bars: u32,
-    app_context: &App,
-    dest_wav: &Path,
+    host_io: &dyn HostIo,
+    mut lib: SampleLibrary,
     sample_rate: u32,
     ctx: &CompileContext<'_>,
-) -> Result<RenderReport> {
+) -> Result<PreparedTakeSchedule> {
     let states = take.replay_states()?;
     if states.is_empty() {
         bail!("Take contains no replay states");
     }
-    let mut lib = app_context.host_io().discover_samples(
-        &[],
-        app_context.project_path(),
-        app_context.config(),
-    );
     let mut merged_bank: SampleBank = Vec::new();
     let mut merged_issues: Vec<SampleIssue> = Vec::new();
     let mut compiled_segments: Vec<(u64, ScoreWindow)> = Vec::with_capacity(states.len());
@@ -319,9 +269,9 @@ pub fn render_take_wav_with_context(
         let seg_samples = load_graph_samples_with(
             &seg_proj,
             &mut lib,
-            |p| app_context.host_io().is_file(p),
-            |p| app_context.host_io().canonicalize(p),
-            |p, lbl| app_context.host_io().load_sample_file(p, lbl),
+            |p| host_io.is_file(p),
+            |p| host_io.canonicalize(p),
+            |p, lbl| host_io.load_sample_file(p, lbl),
         );
         merged_bank.extend(seg_samples.bank);
         for issue in seg_samples.issues {
@@ -338,15 +288,116 @@ pub fn render_take_wav_with_context(
     }
     sort_sample_bank(&mut merged_bank);
     let steps = take.render_steps(tail_bars)?;
-    let schedule_refs: Vec<(u64, &ScoreWindow)> = compiled_segments
+    Ok(PreparedTakeSchedule {
+        segments: compiled_segments,
+        bank: merged_bank,
+        steps,
+    })
+}
+
+/// Replay and measure a recorded `.take.jsonl` [`Take`] in memory without writing a WAV file.
+pub fn render_take_measure(
+    take: &Take,
+    tail_bars: u32,
+    app_context: &App,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    render_take_measure_with_context(
+        take,
+        tail_bars,
+        app_context,
+        sample_rate,
+        &CompileContext::default(),
+    )
+}
+
+/// Replay and measure a recorded `.take.jsonl` [`Take`] in memory using an explicit [`CompileContext`].
+pub fn render_take_measure_with_context(
+    take: &Take,
+    tail_bars: u32,
+    app_context: &App,
+    sample_rate: u32,
+    ctx: &CompileContext<'_>,
+) -> Result<RenderReport> {
+    let lib = app_context.host_io().discover_samples(
+        &[],
+        app_context.project_path(),
+        app_context.config(),
+    );
+    let prepared = prepare_take_schedule(
+        take,
+        tail_bars,
+        app_context.host_io(),
+        lib,
+        sample_rate,
+        ctx,
+    )?;
+    let schedule_refs: Vec<(u64, &ScoreWindow)> = prepared
+        .segments
+        .iter()
+        .map(|(at, score)| (*at, score))
+        .collect();
+    render_schedule_measure(
+        &schedule_refs,
+        take.header.start_step,
+        prepared.steps,
+        prepared.bank,
+        sample_rate,
+    )
+}
+
+/// Replay and render every timestamped [`TakeState`] of a recorded `.take.jsonl` [`Take`]
+/// through `render_schedule_report`, preserving sampler buffers from earlier segments even
+/// if those `Sampler` nodes were later replaced or deleted mid-take.
+pub fn render_take_wav(
+    take: &Take,
+    tail_bars: u32,
+    app_context: &App,
+    dest_wav: &Path,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    render_take_wav_with_context(
+        take,
+        tail_bars,
+        app_context,
+        dest_wav,
+        sample_rate,
+        &CompileContext::default(),
+    )
+}
+
+/// Replay and render a recorded `.take.jsonl` [`Take`] using an explicit [`CompileContext`].
+pub fn render_take_wav_with_context(
+    take: &Take,
+    tail_bars: u32,
+    app_context: &App,
+    dest_wav: &Path,
+    sample_rate: u32,
+    ctx: &CompileContext<'_>,
+) -> Result<RenderReport> {
+    let lib = app_context.host_io().discover_samples(
+        &[],
+        app_context.project_path(),
+        app_context.config(),
+    );
+    let prepared = prepare_take_schedule(
+        take,
+        tail_bars,
+        app_context.host_io(),
+        lib,
+        sample_rate,
+        ctx,
+    )?;
+    let schedule_refs: Vec<(u64, &ScoreWindow)> = prepared
+        .segments
         .iter()
         .map(|(at, score)| (*at, score))
         .collect();
     render_schedule_report(
         &schedule_refs,
         take.header.start_step,
-        steps,
-        merged_bank,
+        prepared.steps,
+        prepared.bank,
         dest_wav,
         sample_rate,
     )

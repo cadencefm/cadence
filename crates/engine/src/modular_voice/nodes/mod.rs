@@ -1,6 +1,63 @@
 //! Self-contained per-module voice nodes, uniform [`VoiceModule`] lifecycle trait,
 //! and exhaustive zero-cost static dispatch (`dispatch_module_node!`).
 
+/// Implement `VoiceModule::{tag, target_params, write_target_normalized}` uniformly
+/// for a module node struct whose `self.target` mirrors its `ModuleKind` variant.
+macro_rules! impl_voice_module_targets {
+    ($variant:ident) => {
+        #[inline]
+        fn tag(&self) -> cadence_core::rack::ModuleKindTag {
+            cadence_core::rack::ModuleKindTag::$variant
+        }
+
+        #[inline]
+        fn target_params(&self) -> crate::modular_voice::ModuleParams {
+            crate::modular_voice::ModuleParams::$variant(self.target)
+        }
+
+        #[inline]
+        fn write_target_normalized(
+            &mut self,
+            param: cadence_core::rack::ModuleParam,
+            norm: f32,
+            total_frames: usize,
+        ) -> bool {
+            super::write_copy_module_normalized(
+                &mut self.target,
+                cadence_core::rack::ModuleKind::$variant,
+                |k| match k {
+                    cadence_core::rack::ModuleKind::$variant(m) => Some(m),
+                    _ => None,
+                },
+                param,
+                norm,
+                total_frames,
+            )
+        }
+    };
+    (sampler: $variant:ident) => {
+        #[inline]
+        fn tag(&self) -> cadence_core::rack::ModuleKindTag {
+            cadence_core::rack::ModuleKindTag::$variant
+        }
+
+        #[inline]
+        fn target_params(&self) -> crate::modular_voice::ModuleParams {
+            crate::modular_voice::ModuleParams::$variant(self.target)
+        }
+
+        #[inline]
+        fn write_target_normalized(
+            &mut self,
+            param: cadence_core::rack::ModuleParam,
+            norm: f32,
+            total_frames: usize,
+        ) -> bool {
+            self.target.write_normalized(param, norm, total_frames)
+        }
+    };
+}
+
 mod drive;
 mod env;
 mod filter;
@@ -27,9 +84,11 @@ pub(super) use vco::VcoNode;
 
 use super::{ModuleParams, VoiceLockKey};
 use cadence_core::dsp::{
-    flush_denormal_f64, midi_to_hz, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64,
-    semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, stereo_mid_f64, ModalResonator,
+    control_stride_last_tick, control_stride_mask, flush_denormal_f64, midi_to_hz,
+    sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64, semitones_to_ratio_f64,
+    smooth_step_f32, smooth_step_f64, ModalResonator,
 };
+use cadence_core::music::{CONCERT_A4_HZ, CONCERT_A4_MIDI, MIDDLE_C_MIDI, SEMITONES_PER_OCTAVE};
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, PitchTracking};
 use cadence_core::runtime::SampleBank;
 use cadence_core::sampler::SampleData;
@@ -39,6 +98,111 @@ use std::sync::Arc;
 pub(super) const TRIG_THRESHOLD: f64 = 0.5;
 /// Minimum CV delta required to trigger a sub-rate coefficient refresh on modulated nodes.
 pub(super) const CV_CHANGE_EPS: f64 = 1e-5;
+/// Maximum pitch/transposition excursion in semitones (`±8 octaves = ±96 semitones`).
+pub(super) const MAX_PITCH_OFFSET_SEMITONES: f64 = 96.0;
+const MIN_CHROMATIC_PITCH: f64 = -64.0;
+const MAX_CHROMATIC_PITCH: f64 = 180.0;
+const MAX_FIXED_HZ_GUARD: f64 = 1e9;
+
+/// Sub-rate CV decimation tracker shared by modulated voice nodes (`DriveNode`, `FilterNode`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SubrateCvTracker {
+    last_cv: f64,
+    sub_counter: u32,
+    subrate_mask: u32,
+}
+
+impl SubrateCvTracker {
+    #[inline]
+    pub(super) fn new(sample_rate: f64, target_hz: f64) -> Self {
+        Self {
+            last_cv: f64::NAN,
+            sub_counter: 0,
+            subrate_mask: control_stride_mask(sample_rate, target_hz),
+        }
+    }
+
+    #[inline]
+    pub(super) fn reconfigure(&mut self, sample_rate: f64, target_hz: f64, reset_cv: bool) {
+        self.subrate_mask = control_stride_mask(sample_rate, target_hz);
+        self.sub_counter = 0;
+        if reset_cv {
+            self.last_cv = f64::NAN;
+        }
+    }
+
+    #[inline]
+    pub(super) fn reset_cv(&mut self) {
+        self.last_cv = f64::NAN;
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn mask(&self) -> u32 {
+        self.subrate_mask
+    }
+
+    #[inline]
+    pub(super) fn poll(
+        &mut self,
+        cv: f64,
+        control_tick: bool,
+        has_cv: bool,
+        big_jump_threshold: f64,
+        sub_tick_without_cv: bool,
+    ) -> bool {
+        let cv_uninit = !self.last_cv.is_finite();
+        let cv_delta = if cv_uninit {
+            0.0
+        } else {
+            (cv - self.last_cv).abs()
+        };
+        let sub_tick = self.sub_counter == 0;
+        let big_jump = has_cv && cv_delta >= big_jump_threshold;
+        let sub_trigger = sub_tick
+            && if has_cv {
+                cv_delta > CV_CHANGE_EPS
+            } else {
+                sub_tick_without_cv
+            };
+        let need_update = cv_uninit || control_tick || big_jump || sub_trigger;
+        self.sub_counter = if need_update {
+            1 & self.subrate_mask
+        } else {
+            self.sub_counter.wrapping_add(1) & self.subrate_mask
+        };
+        if need_update {
+            self.last_cv = cv;
+        }
+        need_update
+    }
+
+    #[inline]
+    pub(super) fn advance_no_cv_block(
+        &mut self,
+        start_ctrl: u32,
+        ctrl_mask: u32,
+        len: usize,
+    ) -> bool {
+        let last_tick = control_stride_last_tick(start_ctrl, ctrl_mask, len);
+        let need_update = !self.last_cv.is_finite() || last_tick.is_some();
+        if need_update {
+            self.last_cv = 0.0;
+        }
+        self.sub_counter = match last_tick {
+            Some(t) => (1u32.wrapping_add((len - 1 - t) as u32)) & self.subrate_mask,
+            None => self.sub_counter.wrapping_add(len as u32) & self.subrate_mask,
+        };
+        need_update
+    }
+}
+
+/// Filter key-tracking pitch offset in octaves relative to middle C (`C4 = MIDI 60`).
+#[inline]
+pub(super) fn filter_key_track_octaves(note_pitch: f64, key_tracking: f32) -> f64 {
+    (note_pitch - f64::from(MIDDLE_C_MIDI)) / f64::from(SEMITONES_PER_OCTAVE)
+        * f64::from(key_tracking)
+}
 
 /// Advance a single-precision smoother and return `true` when it has settled to `target`.
 #[inline]
@@ -77,11 +241,21 @@ pub(super) fn tracked_pitch_arg(p: TrackedPitch) -> (f64, f64) {
         p.rack_tune + f64::from(p.tune_semitones) + f64::from(p.fine_cents) * 0.01 + p.pitch_cv;
     match p.mode {
         PitchTracking::Fixed => (
-            sanitize_clamp_f64(offset, -96.0, 96.0, 0.0),
-            sanitize_clamp_f64(p.fixed_hz, 0.0, 1e9, 440.0),
+            sanitize_clamp_f64(
+                offset,
+                -MAX_PITCH_OFFSET_SEMITONES,
+                MAX_PITCH_OFFSET_SEMITONES,
+                0.0,
+            ),
+            sanitize_clamp_f64(p.fixed_hz, 0.0, MAX_FIXED_HZ_GUARD, CONCERT_A4_HZ),
         ),
         PitchTracking::Chromatic => (
-            sanitize_clamp_f64(p.note_pitch + offset, -64.0, 180.0, 69.0),
+            sanitize_clamp_f64(
+                p.note_pitch + offset,
+                MIN_CHROMATIC_PITCH,
+                MAX_CHROMATIC_PITCH,
+                f64::from(CONCERT_A4_MIDI),
+            ),
             0.0,
         ),
     }
@@ -173,14 +347,6 @@ pub(super) struct NodeInputs {
     pub pw_cv: f64,
     pub trig_in: f64,
     pub filter_env_level: f64,
-}
-
-impl NodeInputs {
-    /// Voltage-average mono CV sum (`0.5 * (L + R)`), preserving exact unity for mono CV wires.
-    #[inline]
-    pub(super) fn cv_mono(&self) -> f64 {
-        stereo_mid_f64(self.cv_stereo)
-    }
 }
 
 /// Shared per-frame voice context passed into [`VoiceModule::process`].
@@ -275,6 +441,77 @@ pub(super) fn write_copy_module_normalized<T: Copy>(
     }
 }
 
+/// Shared per-frame fallback for [`VoiceModule::process_block`] implementations.
+#[inline]
+pub(super) fn process_block_per_frame<M: VoiceModule + ?Sized>(
+    node: &mut M,
+    inputs: &BlockInputs<'_>,
+    ctx: &mut BlockProcessCtx<'_>,
+    out: &mut [[f64; 2]],
+) {
+    let start_ctrl = ctx.start_ctrl;
+    let ctrl_mask = ctx.ctrl_mask;
+    let mut pctx = ProcessCtx {
+        sample_rate: ctx.sample_rate,
+        bpm: ctx.bpm,
+        note_pitch: ctx.note_pitch,
+        rack_tune: ctx.rack_tune,
+        velocity: ctx.velocity,
+        zone_pan: ctx.zone_pan,
+        control_tick: false,
+        use_fallback_gate: ctx.use_fallback_gate,
+        fallback_env: ctx.fallback_env,
+        bank: ctx.bank,
+        preview: ctx.preview,
+        resonator_banks: ctx.resonator_banks,
+    };
+    for (i, dst) in out.iter_mut().enumerate() {
+        pctx.control_tick = (start_ctrl.wrapping_add(i as u32) & ctrl_mask) == 0;
+        let frame_in = inputs.frame(i);
+        let y = node.process(&frame_in, &mut pctx);
+        *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
+    }
+}
+
+/// Delegate a single-frame [`VoiceModule::process`] call directly to [`VoiceModule::process_block`]
+/// so nodes with vectorized block kernels maintain a single DSP implementation.
+#[inline]
+pub(super) fn process_single_frame_via_block<M: VoiceModule + ?Sized>(
+    node: &mut M,
+    inputs: &NodeInputs,
+    ctx: &mut ProcessCtx<'_>,
+) -> [f64; 2] {
+    let binputs = BlockInputs {
+        in_audio: std::slice::from_ref(&inputs.in_audio),
+        cv_stereo: std::slice::from_ref(&inputs.cv_stereo),
+        pitch_cv: std::slice::from_ref(&inputs.pitch_cv),
+        fm_cycles: std::slice::from_ref(&inputs.fm_cycles),
+        pw_cv: std::slice::from_ref(&inputs.pw_cv),
+        trig_in: std::slice::from_ref(&inputs.trig_in),
+        filter_env_level: std::slice::from_ref(&inputs.filter_env_level),
+        has_pitch_cv: inputs.pitch_cv != 0.0,
+        has_pw_cv: inputs.pw_cv != 0.0,
+    };
+    let mut bctx = BlockProcessCtx {
+        sample_rate: ctx.sample_rate,
+        bpm: ctx.bpm,
+        note_pitch: ctx.note_pitch,
+        rack_tune: ctx.rack_tune,
+        velocity: ctx.velocity,
+        zone_pan: ctx.zone_pan,
+        start_ctrl: u32::from(!ctx.control_tick),
+        ctrl_mask: 1,
+        use_fallback_gate: ctx.use_fallback_gate,
+        fallback_env: ctx.fallback_env,
+        bank: ctx.bank,
+        preview: ctx.preview,
+        resonator_banks: ctx.resonator_banks,
+    };
+    let mut out = [[0.0; 2]; 1];
+    node.process_block(&binputs, &mut bctx, &mut out);
+    out[0]
+}
+
 /// Uniform zero-cost lifecycle contract implemented by all 11 modular voice nodes.
 pub(super) trait VoiceModule {
     fn tag(&self) -> ModuleKindTag;
@@ -312,26 +549,7 @@ pub(super) trait VoiceModule {
         ctx: &mut BlockProcessCtx<'_>,
         out: &mut [[f64; 2]],
     ) {
-        let mut pctx = ProcessCtx {
-            sample_rate: ctx.sample_rate,
-            bpm: ctx.bpm,
-            note_pitch: ctx.note_pitch,
-            rack_tune: ctx.rack_tune,
-            velocity: ctx.velocity,
-            zone_pan: ctx.zone_pan,
-            control_tick: false,
-            use_fallback_gate: ctx.use_fallback_gate,
-            fallback_env: ctx.fallback_env,
-            bank: ctx.bank,
-            preview: ctx.preview,
-            resonator_banks: ctx.resonator_banks,
-        };
-        for (i, dst) in out.iter_mut().enumerate() {
-            pctx.control_tick = (ctx.start_ctrl.wrapping_add(i as u32) & ctx.ctrl_mask) == 0;
-            let frame_in = inputs.frame(i);
-            let y = self.process(&frame_in, &mut pctx);
-            *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
-        }
+        process_block_per_frame(self, inputs, ctx, out);
     }
 
     #[inline]

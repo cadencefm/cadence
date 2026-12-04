@@ -6,12 +6,15 @@
 
 mod common;
 
+use cadence::host::render_take_measure;
+use cadence_app::{App, CoreHostIo};
 use cadence_core::{
     assets::load_graph_samples,
+    config::UserConfig,
     dsp::{db_to_lin, lin_to_db_f64},
     eval::{
-        compile_audition_plan, compile_audition_score, compile_execution_plan,
-        compile_execution_plan_with_live, walk_score, AUDITION_GATE_STEPS,
+        compile_audition_plan, compile_audition_score, compile_execution_plan, walk_score,
+        AUDITION_GATE_STEPS,
     },
     graph::{
         load_project, save_project, BusSpec, CombineMode, CurveClock, CurveDomain, CurvePoint,
@@ -27,21 +30,21 @@ use cadence_core::{
         drum_midi, EnvModule, FilterModule, PitchTracking, ResonatorModule, SamplerModule,
         TriggerMode, VcaModule, VcoModule, Waveform,
     },
-    runtime::{sort_sample_bank, SampleBank, TransportIntent},
+    runtime::TransportIntent,
     sampler::SampleLibrary,
-    score::ScoreWindow,
     take::{Take, TakeChange, TakeEvent, TakeHeader},
 };
 use cadence_engine::audio::{
-    render_graph_project_f32, render_graph_project_measure, render_schedule_f32,
-    render_schedule_measure, AudioRuntime, RenderReport,
+    render_graph_project_f32, render_graph_project_measure, render_schedule_f32, AudioRuntime,
+    RenderReport,
 };
 use common::{
-    add_node, channel_rms, window_rms, wire_activate, wire_signal, write_decay_wav, write_sine_wav,
+    add_node, channel_rms, stereo_rms, wire_activate, wire_signal, write_decay_wav, write_sine_wav,
     zero_crossing_rate,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
@@ -240,7 +243,7 @@ fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, S
 }
 
 fn measure_synthetic_take_window(sample_dir: &Path, sample_rate: u32) -> RenderReport {
-    let (project, mut library) = build_synthetic_showcase(sample_dir, EndRule::Stop);
+    let (project, _) = build_synthetic_showcase(sample_dir, EndRule::Stop);
     let take = Take {
         header: TakeHeader::new(&project, 0),
         events: vec![TakeEvent {
@@ -250,40 +253,12 @@ fn measure_synthetic_take_window(sample_dir: &Path, sample_rate: u32) -> RenderR
         }],
         end_step: 48,
     };
-    let states = take.replay_states().expect("replay synthetic take states");
-    assert!(!states.is_empty(), "synthetic take must produce states");
-
-    let mut merged_bank: SampleBank = Vec::new();
-    let mut compiled_segments: Vec<(u64, ScoreWindow)> = Vec::with_capacity(states.len());
-    for (at, state) in states {
-        let seg_proj = (*state.project).clone();
-        let plan =
-            compile_execution_plan_with_live(&seg_proj, Some(&state.live_values), sample_rate)
-                .expect("compile take segment");
-        let seg_samples = load_graph_samples(&seg_proj, &mut library);
-        seg_samples
-            .ensure_ready()
-            .expect("take segment samples ready");
-        for (id, sample) in seg_samples.bank {
-            if !merged_bank.iter().any(|(existing, _)| *existing == id) {
-                merged_bank.push((id, sample));
-            }
-        }
-        compiled_segments.push((at, plan.score));
-    }
-    sort_sample_bank(&mut merged_bank);
-
-    let render_steps = take.render_steps(2).expect("take render steps");
-    let full_end = take.header.start_step + render_steps;
-    let mut schedule: Vec<(u64, &ScoreWindow)> = Vec::new();
-    schedule.push((0, &compiled_segments[0].1));
-    for (at, score) in &compiled_segments {
-        if *at > 0 && *at < full_end {
-            schedule.push((*at, score));
-        }
-    }
-    render_schedule_measure(&schedule, 0, render_steps, merged_bank, sample_rate)
-        .expect("render synthetic take")
+    let cfg = UserConfig {
+        sample_dirs: vec![sample_dir.to_string_lossy().into_owned()],
+        ..UserConfig::default()
+    };
+    let app = App::from_project_with_config(project, cfg, Arc::new(CoreHostIo));
+    render_take_measure(&take, 2, &app, sample_rate).expect("render synthetic take")
 }
 
 fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
@@ -1027,11 +1002,11 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
 
     // 1. Sub-step `micro = 25` (+0.25 step -> +1_500 frames): step 4.0..4.23 is silent while 4.25..4.35 spikes!
     assert!(
-        window_rms(&frames, 4 * spf, 4 * spf + 1_450) < 1e-4,
+        stereo_rms(&frames, 4 * spf, 4 * spf + 1_450) < 1e-4,
         "before micro=+0.25 step offset must remain silent"
     );
     assert!(
-        window_rms(&frames, 4 * spf + 1_500, 4 * spf + 2_100) > 0.1,
+        stereo_rms(&frames, 4 * spf + 1_500, 4 * spf + 2_100) > 0.1,
         "exact micro=+0.25 step frame (25_500) must fire transient"
     );
 
@@ -1039,7 +1014,7 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     for sub in [0_usize, 2_000, 4_000] {
         let onset = 8 * spf + sub;
         assert!(
-            window_rms(&frames, onset, onset + 400) > 0.1,
+            stereo_rms(&frames, onset, onset + 400) > 0.1,
             "ratchet sub-hit at +{sub} frames must fire crisp impulse"
         );
     }
@@ -1047,19 +1022,19 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     // 3. Pickup anacrusis (`step 28` = `32 - 4`) AND 5/4 downbeat (`step 32`) AND 7/8 bars (`steps 72 & 86`):
     // In Section B (20-step pattern anchored at bar start 32), pickup window [28..32) plays pattern steps 16..20 -> hit on step 16 lands at step 28!
     assert!(
-        window_rms(&frames, 28 * spf, 28 * spf + 500) > 0.1,
+        stereo_rms(&frames, 28 * spf, 28 * spf + 500) > 0.1,
         "pickup_steps=4 anacrusis hit must land at exact song step 28"
     );
     assert!(
-        window_rms(&frames, 32 * spf, 32 * spf + 500) > 0.1,
+        stereo_rms(&frames, 32 * spf, 32 * spf + 500) > 0.1,
         "5/4 section bar 1 downbeat must land at exact song step 32"
     );
     assert!(
-        window_rms(&frames, 72 * spf, 72 * spf + 500) > 0.1,
+        stereo_rms(&frames, 72 * spf, 72 * spf + 500) > 0.1,
         "7/8 section bar 1 downbeat must land at exact song step 72"
     );
     assert!(
-        window_rms(&frames, 86 * spf, 86 * spf + 500) > 0.1,
+        stereo_rms(&frames, 86 * spf, 86 * spf + 500) > 0.1,
         "7/8 section bar 2 downbeat (72 + 14) must land at exact song step 86"
     );
 }
@@ -1694,8 +1669,8 @@ fn split_velocity_gain_and_choke_invariants() {
         "velocity==0.5 must trigger strictly 880 Hz Hard zone without 220 Hz Soft bleed (zcr_hard={zcr_hard:.4}, zcr_soft={zcr_soft:.4})"
     );
 
-    let rms_hard = window_rms(&frames, 500, 2 * spf);
-    let rms_soft = window_rms(&frames, 4 * spf + 500, 6 * spf);
+    let rms_hard = stereo_rms(&frames, 500, 2 * spf);
+    let rms_soft = stereo_rms(&frames, 4 * spf + 500, 6 * spf);
     let gain_diff_db = lin_to_db_f64(rms_hard / rms_soft);
     assert!(
         (gain_diff_db - 6.02).abs() < 0.45,
@@ -1703,8 +1678,8 @@ fn split_velocity_gain_and_choke_invariants() {
     );
 
     // 2. Choke group silencing: sustaining Hard triggered at step 8 is choked at step 9; by step 11 it must be silent.
-    let pre_choke_rms = window_rms(&frames, 8 * spf + 400, 9 * spf - 100);
-    let post_choke_rms = window_rms(&frames, 11 * spf, 14 * spf);
+    let pre_choke_rms = stereo_rms(&frames, 8 * spf + 400, 9 * spf - 100);
+    let post_choke_rms = stereo_rms(&frames, 11 * spf, 14 * spf);
     assert!(pre_choke_rms > 0.08, "Hard zone must sound during step 8");
     assert!(
         post_choke_rms < 1e-3,
@@ -1814,10 +1789,10 @@ fn cross_port_pitch_and_trig_and_audition_release_tail_invariants() {
 
     let (_, modal_frames) = render_graph_project_f32(&modal, Vec::new(), sr).unwrap();
     let spf = 6_000_usize;
-    let rms_step4 = window_rms(&modal_frames, 4 * spf, 5 * spf);
-    let rms_step5_pitch_only = window_rms(&modal_frames, 5 * spf, 6 * spf);
-    let rms_step7 = window_rms(&modal_frames, 7 * spf, 8 * spf);
-    let rms_step8_trig_only = window_rms(&modal_frames, 8 * spf, 9 * spf);
+    let rms_step4 = stereo_rms(&modal_frames, 4 * spf, 5 * spf);
+    let rms_step5_pitch_only = stereo_rms(&modal_frames, 5 * spf, 6 * spf);
+    let rms_step7 = stereo_rms(&modal_frames, 7 * spf, 8 * spf);
+    let rms_step8_trig_only = stereo_rms(&modal_frames, 8 * spf, 9 * spf);
     assert!(
         rms_step5_pitch_only <= rms_step4 * 1.15,
         "PitchOnly step 5 must not fire a new strike burst (step4={rms_step4}, step5={rms_step5_pitch_only})"
@@ -1964,9 +1939,9 @@ fn cross_port_pitch_and_trig_and_audition_release_tail_invariants() {
         .unwrap();
 
         let gate_end = (plan.gate_steps as usize) * aud_spf;
-        let gate_rms = window_rms(&frames, aud_spf, gate_end - aud_spf / 2);
-        let early_tail_rms = window_rms(&frames, gate_end + 100, gate_end + aud_spf);
-        let late_tail_rms = window_rms(&frames, frames.len() - aud_spf, frames.len() - 300);
+        let gate_rms = stereo_rms(&frames, aud_spf, gate_end - aud_spf / 2);
+        let early_tail_rms = stereo_rms(&frames, gate_end + 100, gate_end + aud_spf);
+        let late_tail_rms = stereo_rms(&frames, frames.len() - aud_spf, frames.len() - 300);
         assert!(
             gate_rms > 0.05,
             "{label}: audition gate window must render audible waveform (rms={gate_rms:.4})"
@@ -2254,7 +2229,7 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
 
     let (_, kit_frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
     for (step, &(name, _, _, _, _)) in pad_specs.iter().enumerate() {
-        let rms = window_rms(&kit_frames, step * spf + 20, step * spf + 240);
+        let rms = stereo_rms(&kit_frames, step * spf + 20, step * spf + 240);
         assert!(
             rms > 0.03,
             "9-pad Split kit step {step} ({name}) must sound cleanly (rms={rms:.5})"
@@ -2318,8 +2293,8 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
     );
 
     let (_, branched_frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
-    let oh_ring = window_rms(&branched_frames, spf, 3 * spf);
-    let oh_after_choke = window_rms(&branched_frames, 6 * spf, 9 * spf);
+    let oh_ring = stereo_rms(&branched_frames, spf, 3 * spf);
+    let oh_after_choke = stereo_rms(&branched_frames, 6 * spf, 9 * spf);
     assert!(
         oh_ring > 0.03 && oh_after_choke < 1e-4,
         "CH on its native channel must choke OH on its branched Delay channel (ring={oh_ring:.5}, after={oh_after_choke:.6})"
@@ -2419,8 +2394,8 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
         .unwrap();
 
     let (_, choke_frames) = render_graph_project_f32(&choke_proj, Vec::new(), sr).unwrap();
-    let before_choke = window_rms(&choke_frames, spf, 3 * spf);
-    let after_choke = window_rms(&choke_frames, 5 * spf, 9 * spf);
+    let before_choke = stereo_rms(&choke_frames, spf, 3 * spf);
+    let after_choke = stereo_rms(&choke_frames, 5 * spf, 9 * spf);
     assert!(
         before_choke > 0.15 && after_choke < 1e-4,
         "explicit InPort::Choke wire at step 4 must silence sustaining voice (before={before_choke:.4}, after={after_choke:.6})"
@@ -2497,9 +2472,9 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
         .unwrap();
 
     let (_, one_frames) = render_graph_project_f32(&p_one, Vec::new(), sr).unwrap();
-    let rms_s0 = window_rms(&one_frames, 300, 2 * spf - 300);
-    let rms_gap = window_rms(&one_frames, 2 * spf + 800, 4 * spf - 100);
-    let rms_s4 = window_rms(&one_frames, 4 * spf + 300, 6 * spf - 300);
+    let rms_s0 = stereo_rms(&one_frames, 300, 2 * spf - 300);
+    let rms_gap = stereo_rms(&one_frames, 2 * spf + 800, 4 * spf - 100);
+    let rms_s4 = stereo_rms(&one_frames, 4 * spf + 300, 6 * spf - 300);
     let zcr_220 = zero_crossing_rate(&one_frames, 300, 2 * spf - 300);
     let zcr_440 = zero_crossing_rate(&one_frames, 4 * spf + 300, 6 * spf - 300);
     assert!(
@@ -2607,8 +2582,8 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
         (env_t, InPort::TrigIn),
     );
     let (_, trig_frames) = render_graph_project_f32(&p_trig, Vec::new(), sr).unwrap();
-    let trig_s0 = window_rms(&trig_frames, 300, 2 * spf - 300);
-    let trig_s4 = window_rms(&trig_frames, 4 * spf + 300, 6 * spf - 300);
+    let trig_s0 = stereo_rms(&trig_frames, 300, 2 * spf - 300);
+    let trig_s4 = stereo_rms(&trig_frames, 4 * spf + 300, 6 * spf - 300);
     let trig_zcr = zero_crossing_rate(&trig_frames, 4 * spf + 300, 6 * spf - 300);
     assert!(
         trig_s0 < 1e-4 && trig_s4 > 0.15,

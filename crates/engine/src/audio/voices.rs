@@ -5,7 +5,7 @@ use crate::modular_voice::ModularVoice;
 use cadence_core::dsp::{
     control_stride_mask, flush_denormal_f32, one_pole_coeff_ms, pan_stereo_balance_f64,
     sanitize_sample, sanitize_sample_rate, stereo_mid_f32, LogSmoother, Smoother, Svf, SvfCoeffs,
-    AUDIO_SUB_BLOCK_FRAMES,
+    AUDIBLE_MAX_HZ, AUDIBLE_MIN_HZ, AUDIO_SUB_BLOCK_FRAMES, NOISE_LPF_BYPASS_HZ,
 };
 use cadence_core::rack::FilterMode;
 use cadence_core::runtime::RackActivityTelemetry;
@@ -15,6 +15,19 @@ use std::sync::Arc;
 /// Target Rack-bus SVF coefficient update cadence (`6 kHz`:
 /// `8` frames @ 44.1/48 kHz, `16` @ 96 kHz, `32` @ 192 kHz).
 const RACK_SVF_CTRL_TARGET_HZ: f64 = 6_000.0;
+/// Rack-bus parameter smoothing time constant (`4.0 ms`).
+const RACK_BUS_SMOOTH_MS: f32 = 4.0;
+/// Maximum Rack-bus SVF resonance (`0.95`, keeping bus filtering below self-oscillation).
+const RACK_MAX_RESONANCE: f32 = 0.95;
+/// Resonance threshold (`0.001`) above which the Rack-bus SVF stays engaged even near `20 kHz`.
+const RACK_SVF_RES_BYPASS_EPS: f32 = 1e-3;
+const RACK_MIN_CUTOFF_HZ: f64 = AUDIBLE_MIN_HZ as f64;
+const RACK_MAX_CUTOFF_HZ: f64 = AUDIBLE_MAX_HZ as f64;
+
+#[inline]
+fn rack_svf_is_active(fc: f64, res: f32) -> bool {
+    fc < f64::from(NOISE_LPF_BYPASS_HZ) || res > RACK_SVF_RES_BYPASS_EPS
+}
 
 /// Origin classification for an active voice slot, governing post-mute Cue bus
 /// routing and audition lifetime semantics.
@@ -77,17 +90,21 @@ impl Voice {
             track_id: 0,
             zone_id: 0,
             modular: ModularVoice::new_boxed_inactive(sr),
-            gain_scale: Smoother::new(1.0, 4.0, sr),
-            rack_pan_sm: Smoother::new(0.0, 4.0, sr),
+            gain_scale: Smoother::new(1.0, RACK_BUS_SMOOTH_MS, sr),
+            rack_pan_sm: Smoother::new(0.0, RACK_BUS_SMOOTH_MS, sr),
             cached_rack_pan_bits: 0.0_f64.to_bits(),
             cached_rack_pan_lr: [1.0, 1.0],
             rack_svf: Svf::default(),
-            rack_svf_coeffs: SvfCoeffs::new(sr, 20_000.0, 0.0),
-            cached_rack_svf_key: (20_000.0_f64.to_bits(), 0.0_f32.to_bits()),
-            rack_cutoff: LogSmoother::new_clamped(20_000.0, 20.0, 20_000.0),
-            rack_cutoff_target_hz: 20_000.0,
-            rack_cutoff_coeff: one_pole_coeff_ms(4.0, sr),
-            rack_res_sm: Smoother::new(0.0, 4.0, sr),
+            rack_svf_coeffs: SvfCoeffs::new(sr, RACK_MAX_CUTOFF_HZ, 0.0),
+            cached_rack_svf_key: (RACK_MAX_CUTOFF_HZ.to_bits(), 0.0_f32.to_bits()),
+            rack_cutoff: LogSmoother::new_clamped(
+                RACK_MAX_CUTOFF_HZ,
+                RACK_MIN_CUTOFF_HZ,
+                RACK_MAX_CUTOFF_HZ,
+            ),
+            rack_cutoff_target_hz: RACK_MAX_CUTOFF_HZ,
+            rack_cutoff_coeff: one_pole_coeff_ms(RACK_BUS_SMOOTH_MS, sr),
+            rack_res_sm: Smoother::new(0.0, RACK_BUS_SMOOTH_MS, sr),
             rack_svf_ctrl: 0,
             rack_svf_mask: control_stride_mask(sr, RACK_SVF_CTRL_TARGET_HZ),
             rack_svf_was_active: false,
@@ -144,24 +161,25 @@ impl Voice {
         self.sample_rate = sr;
         let g = f64::from(sanitize_sample(gain_lin).max(0.0));
         let pan = f64::from(sanitize_sample(rack_pan).clamp(-1.0, 1.0));
-        let fc = f64::from(sanitize_sample(cutoff_hz)).clamp(20.0, 20_000.0);
-        let res = sanitize_sample(resonance).clamp(0.0, 0.95);
-        self.gain_scale = Smoother::new(g, 4.0, sr);
-        self.rack_pan_sm = Smoother::new(pan, 4.0, sr);
+        let fc =
+            f64::from(sanitize_sample(cutoff_hz)).clamp(RACK_MIN_CUTOFF_HZ, RACK_MAX_CUTOFF_HZ);
+        let res = sanitize_sample(resonance).clamp(0.0, RACK_MAX_RESONANCE);
+        self.gain_scale = Smoother::new(g, RACK_BUS_SMOOTH_MS, sr);
+        self.rack_pan_sm = Smoother::new(pan, RACK_BUS_SMOOTH_MS, sr);
         self.cached_rack_pan_bits = pan.to_bits();
         self.cached_rack_pan_lr = if pan == 0.0 {
             [1.0, 1.0]
         } else {
             pan_stereo_balance_f64(pan)
         };
-        self.rack_cutoff = LogSmoother::new_clamped(fc, 20.0, 20_000.0);
+        self.rack_cutoff = LogSmoother::new_clamped(fc, RACK_MIN_CUTOFF_HZ, RACK_MAX_CUTOFF_HZ);
         self.rack_cutoff_target_hz = fc;
-        self.rack_cutoff_coeff = one_pole_coeff_ms(4.0, sr);
-        self.rack_res_sm = Smoother::new(f64::from(res), 4.0, sr);
+        self.rack_cutoff_coeff = one_pole_coeff_ms(RACK_BUS_SMOOTH_MS, sr);
+        self.rack_res_sm = Smoother::new(f64::from(res), RACK_BUS_SMOOTH_MS, sr);
         self.rack_svf.reset();
         self.rack_svf_ctrl = 0;
         self.rack_svf_mask = control_stride_mask(sr, RACK_SVF_CTRL_TARGET_HZ);
-        self.rack_svf_was_active = fc < 19_900.0 || res > 0.001;
+        self.rack_svf_was_active = rack_svf_is_active(fc, res);
         if self.rack_svf_was_active {
             self.cached_rack_svf_key = (fc.to_bits(), res.to_bits());
             self.rack_svf_coeffs = SvfCoeffs::new(sr, fc, res);
@@ -180,8 +198,9 @@ impl Voice {
     ) {
         let g = f64::from(sanitize_sample(gain_lin).max(0.0));
         let pan = f64::from(sanitize_sample(rack_pan).clamp(-1.0, 1.0));
-        let fc = f64::from(sanitize_sample(cutoff_hz)).clamp(20.0, 20_000.0);
-        let res = f64::from(sanitize_sample(resonance).clamp(0.0, 0.95));
+        let fc =
+            f64::from(sanitize_sample(cutoff_hz)).clamp(RACK_MIN_CUTOFF_HZ, RACK_MAX_CUTOFF_HZ);
+        let res = f64::from(sanitize_sample(resonance).clamp(0.0, RACK_MAX_RESONANCE));
         self.gain_scale.set_target(g);
         self.rack_pan_sm.set_target(pan);
         if (fc - self.rack_cutoff_target_hz).abs() > 0.0 {
@@ -260,7 +279,7 @@ impl Voice {
             let [rpl, rpr] = self.cached_rack_pan_lr;
             let scale_l = rpl * gain_scale;
             let scale_r = rpr * gain_scale;
-            let filter_active = fc < 19_900.0 || res > 0.001;
+            let filter_active = rack_svf_is_active(fc, res);
 
             if !filter_active {
                 if self.rack_svf_was_active {
@@ -334,7 +353,7 @@ impl Voice {
             let rack_pan = self.rack_pan_sm.next();
             let fc = self.rack_cutoff.step(self.rack_cutoff_coeff);
             let res = self.rack_res_sm.next() as f32;
-            let filter_active = fc < 19_900.0 || res > 0.001;
+            let filter_active = rack_svf_is_active(fc, res);
 
             let mut stereo = [f64::from(raw[0]), f64::from(raw[1])];
             if filter_active {

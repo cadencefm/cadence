@@ -1,19 +1,18 @@
 //! 2x oversampled multi-mode waveshaper voice node with asymmetry, DC blocker, and tone LPF.
 
 use super::{
-    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
-    ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, CV_CHANGE_EPS,
+    process_single_frame_via_block, smooth_f32_settled, BlockInputs, BlockProcessCtx, NodeInputs,
+    ProcessCtx, SubrateCvTracker, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::math::LIN_FLOOR_F64;
 use cadence_core::dsp::{
-    control_stride_mask, db_to_lin_f64, flush_denormal_f64, mix_stereo_f64, sanitize_clamp_f32,
-    sanitize_clamp_f64, shape_drive_oversampled_2x_coeffs, stereo_mid_f64, DcBlocker,
-    DriveShaperCoeffs, Halfband2x, Halfband2xDryAlign, LogSmoother, ModalResonator, TptOnePoleLpf,
-    DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
+    db_to_lin_f64, flush_denormal_f64, mix_stereo_f64, sanitize_clamp_f32, sanitize_clamp_f64,
+    shape_drive_oversampled_2x_coeffs, stereo_mid_f64, DcBlocker, DriveShaperCoeffs, Halfband2x,
+    Halfband2xDryAlign, LogSmoother, ModalResonator, TptOnePoleLpf, DRIVE_MAX_OUTPUT_DB,
+    DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
 use cadence_core::mixer::DriveMode;
-use cadence_core::rack::{DriveModule, ModuleKind, ModuleKindTag, ModuleParam};
+use cadence_core::rack::{DriveModule, ModuleKind, ModuleParam};
 
 const DRIVE_CV_RATE_HZ: f64 = 6_000.0;
 const BIG_DRIVE_CV_JUMP: f64 = 0.08;
@@ -29,9 +28,7 @@ pub(in crate::modular_voice) struct DriveNode {
     dc_blocker: DcBlocker,
     tone: LogSmoother,
     has_cv: bool,
-    last_cv: f64,
-    cv_sub_counter: u32,
-    cv_subrate_mask: u32,
+    cv_tracker: SubrateCvTracker,
     cached_shaper_key: (u64, u64, DriveMode),
     cached_shaper: DriveShaperCoeffs,
     cached_out_db_bits: u32,
@@ -67,9 +64,7 @@ impl DriveNode {
             cached_tone_key: (tone_hz.to_bits(), sample_rate.to_bits()),
             tone,
             has_cv: false,
-            last_cv: f64::NAN,
-            cv_sub_counter: 0,
-            cv_subrate_mask: control_stride_mask(sample_rate, DRIVE_CV_RATE_HZ),
+            cv_tracker: SubrateCvTracker::new(sample_rate, DRIVE_CV_RATE_HZ),
             cached_shaper_key: (init_drive.to_bits(), init_asym.to_bits(), params.mode),
             cached_shaper: DriveShaperCoeffs::new(init_drive, init_asym, params.mode),
             cached_out_db_bits: clamped_db.to_bits(),
@@ -84,30 +79,15 @@ impl DriveNode {
 
     #[cfg(test)]
     pub(in crate::modular_voice) fn cv_subrate_mask(&self) -> u32 {
-        self.cv_subrate_mask
+        self.cv_tracker.mask()
     }
 
     #[inline]
     fn refresh_shaper_for_cv(&mut self, drv: DriveModule, cv_mono: f64, control_tick: bool) {
-        let cv_uninit = !self.last_cv.is_finite();
-        let cv_delta = if cv_uninit {
-            0.0
-        } else {
-            (cv_mono - self.last_cv).abs()
-        };
-        let sub_tick = self.cv_sub_counter == 0;
-        let big_jump = self.has_cv && cv_delta >= BIG_DRIVE_CV_JUMP;
-        let need_update = cv_uninit
-            || control_tick
-            || big_jump
-            || (sub_tick && (!self.has_cv || cv_delta > CV_CHANGE_EPS));
-        self.cv_sub_counter = if need_update {
-            1 & self.cv_subrate_mask
-        } else {
-            self.cv_sub_counter.wrapping_add(1) & self.cv_subrate_mask
-        };
-        if need_update {
-            self.last_cv = cv_mono;
+        if self
+            .cv_tracker
+            .poll(cv_mono, control_tick, self.has_cv, BIG_DRIVE_CV_JUMP, true)
+        {
             let eff_drive = sanitize_clamp_f64(f64::from(drv.drive) + cv_mono, 0.0, 1.0, 0.0);
             let asym = sanitize_clamp_f64(f64::from(drv.asymmetry), -1.0, 1.0, 0.0);
             let shaper_key = (eff_drive.to_bits(), asym.to_bits(), drv.mode);
@@ -120,35 +100,7 @@ impl DriveNode {
 }
 
 impl VoiceModule for DriveNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Drive
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Drive(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Drive,
-            |k| match k {
-                ModuleKind::Drive(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(Drive);
 
     #[inline]
     fn sync_target_logs(&mut self) {
@@ -187,9 +139,8 @@ impl VoiceModule for DriveNode {
             self.current = drv;
         }
         self.has_cv = ctx.has_cv;
-        self.cv_subrate_mask = control_stride_mask(ctx.sample_rate, DRIVE_CV_RATE_HZ);
-        self.cv_sub_counter = 0;
-        self.last_cv = f64::NAN;
+        self.cv_tracker
+            .reconfigure(ctx.sample_rate, DRIVE_CV_RATE_HZ, true);
 
         if ctx.eff_retarget {
             self.dc_blocker.set_sample_rate(ctx.sample_rate);
@@ -240,44 +191,7 @@ impl VoiceModule for DriveNode {
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let drv = self.current;
-        let cv_mono = if self.has_cv { inputs.cv_mono() } else { 0.0 };
-        self.refresh_shaper_for_cv(drv, cv_mono, ctx.control_tick);
-
-        let mix = f64::from(drv.mix);
-        let settled_wet =
-            mix >= 1.0 - LIN_FLOOR_F64 && f64::from(self.target.mix) >= 1.0 - LIN_FLOOR_F64;
-        let dry_aligned = if settled_wet {
-            if self.dry_align_active {
-                self.dry_align.reset();
-                self.dry_align_active = false;
-            }
-            inputs.in_audio
-        } else {
-            if !self.dry_align_active {
-                self.dry_align.prime_dc(inputs.in_audio);
-                self.dry_align_active = true;
-            }
-            self.dry_align.process_stereo(inputs.in_audio)
-        };
-        let shaped =
-            shape_drive_oversampled_2x_coeffs(&mut self.os, inputs.in_audio, self.cached_shaper);
-        let dc_free = self.dc_blocker.process_stereo(shaped);
-        let toned = self.tone_lpf.process_stereo(dc_free);
-        let clamped_db =
-            sanitize_clamp_f32(drv.output_db, DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB, 0.0);
-        let out_db_bits = clamped_db.to_bits();
-        if out_db_bits != self.cached_out_db_bits {
-            self.cached_out_db_bits = out_db_bits;
-            self.cached_out_gain = db_to_lin_f64(f64::from(clamped_db));
-        }
-        let out_g = self.cached_out_gain;
-        let wet = [toned[0] * out_g, toned[1] * out_g];
-        if settled_wet {
-            wet
-        } else {
-            mix_stereo_f64(dry_aligned, wet, mix)
-        }
+        process_single_frame_via_block(self, inputs, ctx)
     }
 
     #[inline]

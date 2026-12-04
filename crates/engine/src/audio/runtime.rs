@@ -8,9 +8,15 @@ use super::input::{build_input_stream_for_format, resolve_input_stream};
 use super::input::{process_input_slice, InputMeterState};
 use super::shared::*;
 use super::*;
-use cadence_core::dsp::{hann_fade_out, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_core::dsp::{
+    hann_fade_out, one_pole_coeff_ms, one_pole_decay_ms, sanitize_clamp_f32, sanitize_sample,
+    stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES, DEFAULT_SAMPLE_RATE_HZ,
+};
 use cadence_core::mixer::MAX_EFFECT_DEVICES;
-use cadence_core::rack::{compile_zone_graph, ModuleKind, RackPatch, RackZone, SampleLoopMode};
+use cadence_core::music::{DEFAULT_BPM, MAX_MIDI_NOTE};
+use cadence_core::rack::{
+    compile_zone_graph, ModuleKind, ModuleParam, RackPatch, RackZone, SampleLoopMode,
+};
 use cadence_core::runtime::{
     default_auto_buffer_frames, sort_sample_bank, AudioErrorCode, AudioInputRequest,
     AudioInputStatus, AudioInventory, AudioStreamRequest, CaptureArmSpec, CapturePhase,
@@ -35,7 +41,11 @@ const OVERLOAD_SUSTAINED_SEC: f64 = 0.050;
 const OVERLOAD_SEVERE_MULTIPLIER: u32 = 4;
 const OVERLOAD_ACTIVE_PEAK_THRESHOLD: f32 = 1e-4;
 /// Smoothing time constant (`120 ms`) for callback CPU load EMA.
-const WATCHDOG_EMA_TAU_SEC: f64 = 0.12;
+const WATCHDOG_EMA_TAU_MS: f64 = 120.0;
+/// Peak CPU load hold duration (`1.0 s`) before decaying back toward EMA load.
+const WATCHDOG_PEAK_HOLD_SEC: f64 = 1.0;
+/// Smoothing time constant (`600 ms`) for callback peak CPU load decay.
+const WATCHDOG_PEAK_DECAY_MS: f64 = 600.0;
 
 /// Compute the click-free overload fade-out length in frames scaled to `sample_rate` Hz,
 /// bounded by [`OVERLOAD_FADE_BUF_CAPACITY`].
@@ -181,18 +191,27 @@ impl CallbackWatchdog {
         if !self.initialized {
             self.ema_load = ratio;
             self.peak_load = ratio;
-            self.peak_hold_secs = 1.0;
+            self.peak_hold_secs = WATCHDOG_PEAK_HOLD_SEC;
             self.initialized = true;
         } else {
-            let alpha = (1.0 - (-budget_secs / WATCHDOG_EMA_TAU_SEC).exp()).clamp(1e-4, 1.0);
+            let (alpha, decay) = if budget_secs > 0.0 {
+                let ref_sr = f64::from(DEFAULT_SAMPLE_RATE_HZ);
+                let frames_at_ref = (budget_secs * ref_sr).max(1e-6);
+                (
+                    one_pole_coeff_ms((WATCHDOG_EMA_TAU_MS / frames_at_ref) as f32, ref_sr)
+                        .clamp(1e-4, 1.0),
+                    one_pole_decay_ms((WATCHDOG_PEAK_DECAY_MS / frames_at_ref) as f32, ref_sr),
+                )
+            } else {
+                (1e-4, 1.0)
+            };
             self.ema_load += (ratio - self.ema_load) * alpha;
             if ratio >= self.peak_load {
                 self.peak_load = ratio;
-                self.peak_hold_secs = 1.0;
+                self.peak_hold_secs = WATCHDOG_PEAK_HOLD_SEC;
             } else if self.peak_hold_secs > 0.0 {
                 self.peak_hold_secs = (self.peak_hold_secs - budget_secs).max(0.0);
             } else {
-                let decay = (-budget_secs / 0.6).exp();
                 self.peak_load = (self.peak_load * decay).max(self.ema_load);
             }
         }
@@ -432,40 +451,17 @@ impl AudioTapHandle {
             && !self.shared.ctrl.failed.load(Ordering::Acquire)
     }
 
-    /// Arm the lock-free tap ring, discarding any previously unread frames without racing `tap_write`.
+    /// Arm the lock-free tap ring, discarding any previously unread frames without racing `write`.
     pub fn start(&self) {
         self.shared.ctrl.tap_enabled.store(false, Ordering::Release);
-        let write = self.shared.spsc.tap_write.load(Ordering::Acquire);
-        self.shared.spsc.tap_read.store(write, Ordering::Release);
-        self.shared.spsc.tap_dropped.store(0, Ordering::Relaxed);
+        self.shared.spsc.tap.reset_consumer();
         self.shared.ctrl.tap_enabled.store(true, Ordering::Release);
     }
 
     /// Drain all currently available stereo frames into `out`, returning dropped frames since last drain.
     pub fn drain(&self, out: &mut Vec<[f32; 2]>) -> u64 {
-        let write = self.shared.spsc.tap_write.load(Ordering::Acquire);
-        let read = self.shared.spsc.tap_read.load(Ordering::Relaxed);
-        let available = write.wrapping_sub(read).min(AUDIO_TAP_CAPACITY as u64) as usize;
-        if available > 0 {
-            out.reserve(available);
-            for offset in 0..available {
-                let slot = (read.wrapping_add(offset as u64) as usize) & AUDIO_TAP_MASK;
-                let left =
-                    f32::from_bits(self.shared.ctrl.audio_tap[slot][0].load(Ordering::Relaxed));
-                let right =
-                    f32::from_bits(self.shared.ctrl.audio_tap[slot][1].load(Ordering::Relaxed));
-                out.push([left, right]);
-            }
-            self.shared
-                .spsc
-                .tap_read
-                .store(read.wrapping_add(available as u64), Ordering::Release);
-        }
-        if self.shared.spsc.tap_dropped.load(Ordering::Relaxed) != 0 {
-            self.shared.spsc.tap_dropped.swap(0, Ordering::Relaxed)
-        } else {
-            0
-        }
+        let (_drained, dropped) = self.shared.spsc.tap.drain_into_vec(out, AUDIO_TAP_CAPACITY);
+        dropped
     }
 
     /// Disarm the lock-free tap ring so the audio callback does zero tap work.
@@ -485,6 +481,9 @@ pub struct AudioRuntime {
     active_output_is_default: bool,
     active_input_request: AudioInputRequest,
     active_input_name: Option<String>,
+    setup_error: Option<String>,
+    startup_warning: Option<String>,
+    input_setup_error: Option<String>,
     synthetic_input_state: InputMeterState,
     silent_mode: bool,
     worker: Option<JoinHandle<()>>,
@@ -535,14 +534,6 @@ impl AudioRuntime {
                 "native audio is disabled in this build; use --silent or build with the audio feature"
             )
         }
-    }
-
-    /// Re-open the active native audio output device cleanly after a stream error
-    /// or hardware disconnect, preserving the current [`AudioStreamRequest`] and
-    /// keeping existing [`AudioTapHandle`]s alive.
-    pub fn restart_device(&mut self, project: ScoreWindow, samples: SampleBank) -> Result<()> {
-        let request = self.active_request.clone();
-        self.reconfigure_device(project, samples, request)
     }
 
     /// Validate and switch to a new output device, sample rate, or buffer size while
@@ -604,6 +595,8 @@ impl AudioRuntime {
                 Ok(stream) => {
                     self.stream = Some(stream);
                     self.silent_mode = false;
+                    self.setup_error = None;
+                    self.startup_warning = resolved.warning;
                     self.active_request = resolved.effective_request;
                     self.active_output_name = Some(resolved.device_name.clone());
                     self.active_output_is_default = resolved.is_default;
@@ -616,12 +609,12 @@ impl AudioRuntime {
                     Ok(())
                 }
                 Err(err) => {
-                    let msg = format!("{err:#}");
+                    self.setup_error = Some(format!("{err:#}"));
+                    self.startup_warning = None;
                     self.shared
                         .out
                         .error_code
                         .store(AudioErrorCode::BackendError as u8, Ordering::Release);
-                    self.shared.set_last_error(Some(msg));
                     self.shared.ctrl.playing.store(false, Ordering::Release);
                     self.shared.ctrl.failed.store(true, Ordering::Release);
                     self.stream = None;
@@ -650,14 +643,25 @@ impl AudioRuntime {
         &self.active_request
     }
 
-    /// Last off-RT stream error or diagnostic warning, falling back to the latched
-    /// atomic [`AudioErrorCode`] message when overloaded or failed.
+    /// Last off-RT stream setup error, latched real-time [`AudioErrorCode`] message,
+    /// or non-fatal startup fallback warning.
     pub fn last_error(&self) -> Option<String> {
-        if let Some(err) = self.shared.last_error() {
-            return Some(err);
+        if let Some(err) = &self.setup_error {
+            return Some(err.clone());
         }
         let code = AudioErrorCode::from_u8(self.shared.out.error_code.load(Ordering::Acquire));
-        code.message().map(str::to_owned)
+        if let Some(msg) = code.message() {
+            return Some(msg.to_owned());
+        }
+        self.startup_warning.clone()
+    }
+
+    /// Last off-RT audio input setup error or latched real-time input stream error message.
+    pub fn input_last_error(&self) -> Option<String> {
+        if let Some(err) = &self.input_setup_error {
+            return Some(err.clone());
+        }
+        self.shared.input_rt_error_message()
     }
 
     /// Immediately silence all ringing voices and FX tails at the current step and
@@ -767,7 +771,7 @@ impl AudioRuntime {
                 active_input_buffer_frames: input_tel.buffer_frames,
                 silent_mode: true,
                 last_error: self.last_error(),
-                input_last_error: self.shared.input_last_error(),
+                input_last_error: self.input_last_error(),
                 ..AudioInventory::default()
             };
         }
@@ -791,7 +795,7 @@ impl AudioRuntime {
                 active_input_buffer_frames: input_tel.buffer_frames,
                 silent_mode: false,
                 last_error: self.last_error(),
-                input_last_error: self.shared.input_last_error(),
+                input_last_error: self.input_last_error(),
             }
         }
         #[cfg(not(feature = "audio"))]
@@ -806,7 +810,7 @@ impl AudioRuntime {
                 active_input_buffer_frames: input_tel.buffer_frames,
                 silent_mode: true,
                 last_error: self.last_error(),
-                input_last_error: self.shared.input_last_error(),
+                input_last_error: self.input_last_error(),
                 ..AudioInventory::default()
             }
         }
@@ -952,6 +956,9 @@ impl AudioRuntime {
             active_output_is_default: false,
             active_input_request: AudioInputRequest::default(),
             active_input_name: None,
+            setup_error: None,
+            startup_warning: None,
+            input_setup_error: None,
             synthetic_input_state: InputMeterState::new(SILENT_RATE),
             silent_mode: true,
             worker: Some(worker),
@@ -972,9 +979,6 @@ impl AudioRuntime {
         let resolved = resolve_output_stream(&request, false)?;
         let shared = Shared::new_arc();
         shared.ctrl.is_silent.store(false, Ordering::Release);
-        if let Some(warning) = resolved.warning.clone() {
-            shared.set_last_error(Some(warning));
-        }
         apply_stream_metadata(&shared, &resolved);
         let engine = Engine::new(project, samples, resolved.sample_rate, Arc::clone(&shared));
         let stream = build_stream_for_format(
@@ -999,6 +1003,9 @@ impl AudioRuntime {
             active_output_is_default: resolved.is_default,
             active_input_request: AudioInputRequest::default(),
             active_input_name: None,
+            setup_error: None,
+            startup_warning: resolved.warning,
+            input_setup_error: None,
             synthetic_input_state: InputMeterState::new(resolved.sample_rate),
             silent_mode: false,
             worker: None,
@@ -1182,13 +1189,19 @@ impl AudioRuntime {
     /// the lock-free audition voice.
     pub fn preview_sample_spec(&self, spec: cadence_core::sampler::SamplePreview) {
         let mut zone = RackZone::blank_sample(1, "Preview");
-        let root = spec.root_midi.min(127);
+        let root = spec.root_midi.min(MAX_MIDI_NOTE);
         let frames = spec.sample.frames;
+        let (coarse_lo, coarse_hi) = ModuleParam::CoarseTune.range();
+        let (fine_lo, fine_hi) = ModuleParam::Fine.range();
+        let (xfade_lo, xfade_hi) = ModuleParam::LoopXfade.range();
+        let (level_lo, level_hi) = ModuleParam::Level.range();
         zone.root_midi = root;
         if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
             smp.root_midi = root;
-            smp.coarse_semitones = spec.coarse_semitones.clamp(-48, 48);
-            smp.fine_cents = spec.fine_cents.clamp(-100.0, 100.0);
+            smp.coarse_semitones = spec
+                .coarse_semitones
+                .clamp(coarse_lo as i16, coarse_hi as i16);
+            smp.fine_cents = sanitize_clamp_f32(spec.fine_cents, fine_lo, fine_hi, 0.0);
             smp.sample_start = spec.sample_start.min(frames.saturating_sub(1));
             smp.sample_end = if spec.sample_end == 0 {
                 frames
@@ -1199,9 +1212,9 @@ impl AudioRuntime {
             smp.loop_mode = spec.loop_mode;
             smp.loop_start = spec.loop_start.min(frames.saturating_sub(1));
             smp.loop_end = spec.loop_end.min(frames);
-            smp.loop_xfade_ms = spec.loop_xfade_ms.clamp(0.0, 250.0);
+            smp.loop_xfade_ms = sanitize_clamp_f32(spec.loop_xfade_ms, xfade_lo, xfade_hi, 0.0);
             smp.one_shot = spec.loop_mode == SampleLoopMode::Off;
-            smp.level = spec.level.clamp(0.0, 2.0);
+            smp.level = sanitize_clamp_f32(spec.level, level_lo, level_hi, 1.0);
         }
         if let Ok(graph) = compile_zone_graph(&zone) {
             self.publish_audition(AuditionKind::Sample {
@@ -1224,7 +1237,7 @@ impl AudioRuntime {
         self.publish_audition(AuditionKind::Rack {
             patch,
             compiled_zones,
-            midi: midi.min(127),
+            midi: midi.min(MAX_MIDI_NOTE),
             velocity: velocity.clamp(0.0, 1.0),
         });
         Ok(())
@@ -1243,17 +1256,7 @@ impl AudioRuntime {
             .min(MAX_INSTRUMENTS))
             .find(|&i| self.shared.input_track_id(i) == Some(id))
     }
-    pub fn audition_instrument(&self, id: u64, midi: u8, velocity: f32) -> bool {
-        let Some(index) = self.instrument_index(id) else {
-            return false;
-        };
-        if !velocity.is_finite() || midi > 127 {
-            return false;
-        }
-        let vel = (velocity.clamp(0.0, 1.0) * 65_535.0).round() as u64;
-        let packed = 1 | ((index as u64) << 3) | ((midi as u64) << 11) | (vel << 18);
-        self.shared.push_event_for_id(packed, id)
-    }
+
     pub fn live_note_on_instrument(
         &self,
         id: u64,
@@ -1265,36 +1268,44 @@ impl AudioRuntime {
         let Some(index) = self.instrument_index(id) else {
             return false;
         };
-        if !velocity.is_finite() || midi > 127 {
+        if !velocity.is_finite() || midi > MAX_MIDI_NOTE {
             return false;
         }
-        let velocity = (velocity.clamp(0.0, 1.0) * 65535.0).round() as u64;
-        // Tag 2 = sustained `VoiceOrigin::LiveHeld`; tag 7 = non-sustained `VoiceOrigin::LiveOneShot`
-        // (kept distinct from tag 1 `VoiceOrigin::Audition` so muted-channel one-shots do not alias).
-        let tag = if sustain { 2 } else { 7 };
-        let packed = tag | ((index as u64) << 3) | ((midi as u64) << 11) | (velocity << 18);
-        if sustain && self.shared.ctrl.note_owned[index][usize::from(midi)].load(Ordering::Acquire)
-        {
-            let old =
-                self.shared.ctrl.note_owners[index][usize::from(midi)].load(Ordering::Relaxed);
+        let key = usize::from(midi);
+        if sustain && self.shared.ctrl.note_owned[index][key].load(Ordering::Acquire) {
+            let old = self.shared.ctrl.note_owners[index][key].load(Ordering::Relaxed);
             if old != id
-                && !self
-                    .shared
-                    .push_event_for_id(3 | ((index as u64) << 3) | ((midi as u64) << 11), old)
+                && !self.shared.push_event_for_id(
+                    PackedRtEvent::LiveNoteOff {
+                        track_index: index,
+                        midi,
+                    },
+                    old,
+                )
             {
                 self.shared.request_release_all();
                 return false;
             }
         }
-        let accepted = self.shared.push_bound_event(packed, id, source_lane);
+        let accepted = self.shared.push_bound_event(
+            PackedRtEvent::LiveNoteOn {
+                track_index: index,
+                midi,
+                velocity: velocity.clamp(0.0, 1.0),
+                sustain,
+            },
+            id,
+            source_lane,
+        );
         if accepted && sustain {
-            self.shared.ctrl.note_owners[index][usize::from(midi)].store(id, Ordering::Relaxed);
-            self.shared.ctrl.note_owned[index][usize::from(midi)].store(true, Ordering::Release);
+            self.shared.ctrl.note_owners[index][key].store(id, Ordering::Relaxed);
+            self.shared.ctrl.note_owned[index][key].store(true, Ordering::Release);
         }
         accepted
     }
+
     pub fn live_note_off_instrument(&self, id: u64, midi: u8) -> bool {
-        if midi > 127 {
+        if midi > MAX_MIDI_NOTE {
             return false;
         }
         let key = usize::from(midi);
@@ -1302,9 +1313,13 @@ impl AudioRuntime {
             self.shared.ctrl.note_owned[i][key].load(Ordering::Acquire)
                 && self.shared.ctrl.note_owners[i][key].load(Ordering::Relaxed) == id
         }) {
-            let accepted = self
-                .shared
-                .push_event_for_id(3 | ((index as u64) << 3) | ((midi as u64) << 11), id);
+            let accepted = self.shared.push_event_for_id(
+                PackedRtEvent::LiveNoteOff {
+                    track_index: index,
+                    midi,
+                },
+                id,
+            );
             self.shared.ctrl.note_owned[index][key].store(false, Ordering::Release);
             // NoteOff must never leave a voice held merely because auditions filled
             // the bounded queue. A rare overload releases all owned live voices.
@@ -1313,6 +1328,11 @@ impl AudioRuntime {
             }
         }
         true
+    }
+
+    /// Release all currently held live keyboard/MIDI voices in a single lock-free atomic flag.
+    pub fn release_all_live(&self) {
+        self.shared.request_release_all();
     }
 
     /// Configure which Eurorack Modular Rack `(instrument_id, zone_id)` publishes live
@@ -1461,40 +1481,13 @@ impl AudioRuntime {
         }
     }
 
-    /// Reset peak holds/overload latches without editing the musical project.
-    pub fn clear_mixer_meters(&self, channel: Option<ChannelRef>) {
-        let Some(channel) = channel else {
-            self.shared
-                .ctrl
-                .clear_all_meters
-                .store(true, Ordering::Release);
-            self.shared
-                .inp
-                .input_clear_meters
-                .store(true, Ordering::Release);
-            self.shared
-                .inp
-                .input_clipped
-                .store(false, Ordering::Relaxed);
-            return;
-        };
-        let (kind, id) = match channel {
-            ChannelRef::Master => (0, 0),
-            ChannelRef::Channel(id) => (2, id),
-        };
-        if !self.shared.push_event_for_id(4 | (kind << 3), id) {
-            // Meter resets are harmless session state; queue pressure must not
-            // silently lose a requested clear. Clearing all is the bounded fallback.
-            self.shared
-                .ctrl
-                .clear_all_meters
-                .store(true, Ordering::Release);
-        }
-    }
-
     /// Clear latched clip/hot indicators and peak holds without resetting live ballistic meters.
     pub fn clear_clips(&self) {
         self.shared.ctrl.clear_clips.store(true, Ordering::Release);
+        self.shared
+            .inp
+            .input_clear_clips
+            .store(true, Ordering::Release);
         self.shared
             .inp
             .input_clipped
@@ -1523,7 +1516,7 @@ impl AudioRuntime {
         if bpm.is_finite() && bpm >= 1.0 {
             bpm
         } else {
-            120.0
+            DEFAULT_BPM
         }
     }
 
@@ -1564,7 +1557,7 @@ impl AudioRuntime {
 
         let Some(requested_name) = normalized_req_name else {
             self.stop_input_stream();
-            self.shared.set_input_last_error(None);
+            self.input_setup_error = None;
             self.active_input_name = None;
             return Ok(());
         };
@@ -1578,7 +1571,7 @@ impl AudioRuntime {
 
         if self.silent_mode {
             self.active_input_name = Some(requested_name);
-            self.shared.set_input_last_error(None);
+            self.input_setup_error = None;
             return Ok(());
         }
 
@@ -1590,7 +1583,7 @@ impl AudioRuntime {
             match resolve_input_stream(&requested_name, preferred_sr, preferred_buf) {
                 Ok(resolved) => {
                     self.stop_input_stream();
-                    self.shared.set_input_last_error(None);
+                    self.input_setup_error = None;
                     self.shared
                         .inp
                         .input_sample_rate
@@ -1624,26 +1617,24 @@ impl AudioRuntime {
                             Ok(())
                         }
                         Err(err) => {
-                            let msg = format!("{err:#}");
+                            self.input_setup_error = Some(format!("{err:#}"));
                             self.shared.reset_input_stream_state();
                             self.shared
                                 .inp
                                 .input_status
                                 .store(AudioInputStatus::Failed as u8, Ordering::Release);
-                            self.shared.set_input_last_error(Some(msg));
                             self.active_input_name = None;
                             Err(err)
                         }
                     }
                 }
                 Err(err) => {
-                    let msg = format!("{err:#}");
+                    self.input_setup_error = Some(format!("{err:#}"));
                     self.stop_input_stream();
                     self.shared
                         .inp
                         .input_status
                         .store(AudioInputStatus::Failed as u8, Ordering::Release);
-                    self.shared.set_input_last_error(Some(msg));
                     self.active_input_name = None;
                     Err(err)
                 }
@@ -1652,7 +1643,7 @@ impl AudioRuntime {
         #[cfg(not(feature = "audio"))]
         {
             self.active_input_name = Some(requested_name);
-            self.shared.set_input_last_error(None);
+            self.input_setup_error = None;
             Ok(())
         }
     }
@@ -1678,13 +1669,7 @@ impl AudioRuntime {
             .ctrl
             .capture_phase
             .store(CapturePhase::Idle as u8, Ordering::Release);
-        let head = self.shared.spsc.capture_write.load(Ordering::Acquire);
-        self.shared.spsc.capture_read.store(head, Ordering::Release);
-        self.shared.spsc.capture_dropped.store(0, Ordering::Relaxed);
-        self.shared
-            .spsc
-            .capture_frames_written
-            .store(0, Ordering::Release);
+        self.shared.spsc.capture.reset_consumer();
         self.shared.out.capture_end_step.store(0, Ordering::Release);
         self.shared
             .ctrl
@@ -1797,43 +1782,14 @@ impl AudioRuntime {
             .ctrl
             .capture_tail_frames
             .store(0, Ordering::Release);
-        let head = self.shared.spsc.capture_write.load(Ordering::Acquire);
-        self.shared.spsc.capture_read.store(head, Ordering::Release);
-        self.shared.spsc.capture_dropped.store(0, Ordering::Relaxed);
-        self.shared
-            .spsc
-            .capture_frames_written
-            .store(0, Ordering::Release);
+        self.shared.spsc.capture.reset_consumer();
         self.shared.refresh_monitoring_active();
     }
 
     /// Off-RT lock-free consumer draining up to `max_frames` captured stereo frames
     /// from the capture ring. Returns `(drained_frames, dropped_frames_since_last_drain)`.
     pub fn drain_capture_frames(&self, out: &mut Vec<[f32; 2]>, max_frames: usize) -> (usize, u64) {
-        let read = self.shared.spsc.capture_read.load(Ordering::Relaxed);
-        let write = self.shared.spsc.capture_write.load(Ordering::Acquire);
-        let available = (write.wrapping_sub(read) as usize).min(max_frames);
-        if available > 0 {
-            out.reserve(available);
-            for offset in 0..available {
-                let slot = (read.wrapping_add(offset as u64) as usize) & AUDIO_CAPTURE_MASK;
-                let left =
-                    f32::from_bits(self.shared.ctrl.capture_ring[slot][0].load(Ordering::Relaxed));
-                let right =
-                    f32::from_bits(self.shared.ctrl.capture_ring[slot][1].load(Ordering::Relaxed));
-                out.push([left, right]);
-            }
-            self.shared
-                .spsc
-                .capture_read
-                .store(read.wrapping_add(available as u64), Ordering::Release);
-        }
-        let dropped = if self.shared.spsc.capture_dropped.load(Ordering::Relaxed) != 0 {
-            self.shared.spsc.capture_dropped.swap(0, Ordering::Relaxed)
-        } else {
-            0
-        };
-        (available, dropped)
+        self.shared.spsc.capture.drain_into_vec(out, max_frames)
     }
 
     /// Deterministic headless/test injection feeding stereo frames directly through
@@ -2278,7 +2234,6 @@ where
                 cpal::StreamError::DeviceNotAvailable => AudioErrorCode::DeviceUnavailable,
                 _ => AudioErrorCode::BackendError,
             };
-            err_shared.set_last_error(Some(error.to_string()));
             err_shared
                 .out
                 .error_code

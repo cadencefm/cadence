@@ -7,7 +7,6 @@ use super::{
 use crate::host::{HeadlessOutcomeHooks, HostSession};
 use anyhow::{Context, Result};
 use cadence_app::App;
-use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_engine::audio::AudioRuntime;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +15,21 @@ use std::time::Duration;
 
 const IDLE_TICK: Duration = Duration::from_millis(16);
 const STDIO_QUEUE_CAPACITY: usize = 64;
+
+/// Serialize `value` as one compact JSONL line (`\n`-terminated) and flush `writer`.
+pub(crate) fn write_json_line<W: Write>(
+    writer: &mut W,
+    value: &serde_json::Value,
+) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, value).map_err(io::Error::other)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+#[inline]
+pub(crate) fn oversized_request_message() -> String {
+    format!("JSONL request exceeds {} KiB", MAX_REQUEST_BYTES / 1024)
+}
 
 enum OwnedRequestLine {
     Eof,
@@ -62,7 +76,10 @@ pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
     engine: Option<&mut AudioRuntime>,
     record_take: Option<&Path>,
 ) -> Result<()> {
-    let mut session = HostSession::headless(FilterGrooveCatalog::empty());
+    let grooves = app
+        .host_io()
+        .discover_filter_grooves(&[], app.project_path(), app.config());
+    let mut session = HostSession::headless(grooves);
     process_requests_with_session(app, input, stdout, engine, record_take, &mut session)
 }
 
@@ -136,10 +153,8 @@ pub fn process_requests_with_session<R: BufRead + Send + 'static, W: Write>(
                     Ok(Ok(OwnedRequestLine::Oversized)) => {
                         failed = true;
                         let response =
-                            error_response(None, app.revision(), "JSONL request exceeds 64 KiB");
-                        serde_json::to_writer(&mut stdout, &response)?;
-                        writeln!(stdout)?;
-                        stdout.flush()?;
+                            error_response(None, app.revision(), oversized_request_message());
+                        write_json_line(&mut stdout, &response)?;
                     }
                     Ok(Ok(OwnedRequestLine::Complete(bytes))) => {
                         if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -171,9 +186,7 @@ pub fn process_requests_with_session<R: BufRead + Send + 'static, W: Write>(
                             };
                         failed |= req_failed;
                         session.sync_recovery(app);
-                        serde_json::to_writer(&mut stdout, &response)?;
-                        writeln!(stdout)?;
-                        stdout.flush()?;
+                        write_json_line(&mut stdout, &response)?;
                         if quit {
                             break;
                         }
@@ -202,7 +215,7 @@ pub fn process_requests_with_session<R: BufRead + Send + 'static, W: Write>(
                 RequestLine::Eof => break,
                 RequestLine::Oversized => {
                     failed = true;
-                    error_response(None, app.revision(), "JSONL request exceeds 64 KiB")
+                    error_response(None, app.revision(), oversized_request_message())
                 }
                 RequestLine::Complete if line.iter().all(u8::is_ascii_whitespace) => continue,
                 RequestLine::Complete => {
@@ -232,9 +245,7 @@ pub fn process_requests_with_session<R: BufRead + Send + 'static, W: Write>(
                     response
                 }
             };
-            serde_json::to_writer(&mut stdout, &response)?;
-            writeln!(stdout)?;
-            stdout.flush()?;
+            write_json_line(&mut stdout, &response)?;
             if quit {
                 break;
             }

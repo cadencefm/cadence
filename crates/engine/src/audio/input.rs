@@ -1,9 +1,10 @@
 //! Lock-free, zero-allocation CPAL audio input capture, live stereo metering,
 //! and drift-tolerant software input monitoring.
 use super::shared::*;
+use super::{FLOAT_CLIP_THRESHOLD, PEAK_HOLD_SECONDS};
 use cadence_core::dsp::{
     control_stride_mask, one_pole_decay_ms, sanitize_sample, sanitize_sample_rate, stereo_mid_f32,
-    PeakHold,
+    PeakHold, BYPASS_FADE_MS,
 };
 use cadence_core::runtime::{
     AudioInputMode, AudioInputStatus, CapturePhase, InputMonitorMode, MAX_AUDIO_SAMPLE_RATE,
@@ -52,10 +53,10 @@ impl InputSample for i32 {
     }
 }
 
-const INPUT_HOLD_SECONDS: f64 = 1.5;
-const INPUT_CLIP_THRESHOLD: f32 = 0.9999;
+const INPUT_METER_DECAY_MS: f32 = 220.0;
+const INPUT_HOLD_DECAY_MS: f32 = 450.0;
 /// Click-free software monitor fade time (`1.5 ms`), scaled by output sample rate.
-const MONITOR_RAMP_SEC: f64 = 0.0015;
+const MONITOR_RAMP_SEC: f64 = (BYPASS_FADE_MS as f64) * 0.001;
 /// Drift-guard high-water latency threshold (`45 ms`) in input frames.
 const MONITOR_HIGH_WATER_SEC: f64 = 0.045;
 /// Post-trim target ring depth (`6 ms`) in input frames.
@@ -101,12 +102,12 @@ impl InputMeterState {
             peak: [0.0; 2],
             peak_hold: [PeakHold::new(); 2],
             clipped: false,
-            decay_coeff: 0.999,
-            hold_decay_coeff: 0.999,
-            hold_duration_frames: 72_000,
+            decay_coeff: 0.0,
+            hold_decay_coeff: 0.0,
+            hold_duration_frames: 0,
             sample_rate: 0,
             wave_counter: 0,
-            wave_mask: 31,
+            wave_mask: 0,
             wave_peak: 0.0,
         };
         s.configure(sample_rate);
@@ -119,26 +120,35 @@ impl InputMeterState {
         if self.sample_rate != sr {
             self.sample_rate = sr;
             let sr_f = f64::from(sr);
-            self.decay_coeff = one_pole_decay_ms(220.0, sr_f) as f32;
-            self.hold_decay_coeff = one_pole_decay_ms(450.0, sr_f) as f32;
-            self.hold_duration_frames = (INPUT_HOLD_SECONDS * sr_f).round() as u32;
+            self.decay_coeff = one_pole_decay_ms(INPUT_METER_DECAY_MS, sr_f) as f32;
+            self.hold_decay_coeff = one_pole_decay_ms(INPUT_HOLD_DECAY_MS, sr_f) as f32;
+            self.hold_duration_frames = (PEAK_HOLD_SECONDS * sr_f).round().max(1.0) as u32;
             self.wave_mask = control_stride_mask(sr_f, WAVE_DOWNSAMPLE_TARGET_HZ);
         }
     }
 
+    #[cfg(test)]
     #[inline]
     pub(super) fn clear(&mut self) {
         self.peak = [0.0; 2];
+        self.clear_clips();
+    }
+
+    #[inline]
+    pub(super) fn clear_clips(&mut self) {
         self.peak_hold[0].reset();
         self.peak_hold[1].reset();
         self.clipped = false;
     }
 
     #[inline]
-    fn observe(&mut self, stereo: [f32; 2]) {
+    fn observe(&mut self, stereo: [f32; 2], non_finite: bool) {
+        if non_finite {
+            self.clipped = true;
+        }
         for (ch, sample) in stereo.into_iter().enumerate() {
             let a = sample.abs();
-            if a >= INPUT_CLIP_THRESHOLD {
+            if a > FLOAT_CLIP_THRESHOLD {
                 self.clipped = true;
             }
             self.peak[ch] = (self.peak[ch] * self.decay_coeff).max(a);
@@ -153,19 +163,21 @@ impl InputMeterState {
     }
 }
 
-/// Extract routed stereo `[left, right]` from one interleaved hardware input frame.
+/// Extract routed stereo `[left, right]` and whether any raw active input channel was non-finite.
 #[inline]
-fn route_input_frame<T: InputSample>(frame: &[T], mode: AudioInputMode) -> [f32; 2] {
-    let ch0 = sanitize_sample(frame.first().map_or(0.0, |s| s.to_unit_f32()));
-    let ch1 = if frame.len() >= 2 {
-        sanitize_sample(frame[1].to_unit_f32())
+fn route_input_frame<T: InputSample>(frame: &[T], mode: AudioInputMode) -> ([f32; 2], bool) {
+    let raw0 = frame.first().map_or(0.0, |s| s.to_unit_f32());
+    let (raw1, has_ch1) = if frame.len() >= 2 {
+        (frame[1].to_unit_f32(), true)
     } else {
-        ch0
+        (raw0, false)
     };
+    let ch0 = sanitize_sample(raw0);
+    let ch1 = if has_ch1 { sanitize_sample(raw1) } else { ch0 };
     match mode {
-        AudioInputMode::Stereo => [ch0, ch1],
-        AudioInputMode::MonoLeft => [ch0, ch0],
-        AudioInputMode::MonoRight => [ch1, ch1],
+        AudioInputMode::Stereo => ([ch0, ch1], !raw0.is_finite() || !raw1.is_finite()),
+        AudioInputMode::MonoLeft => ([ch0, ch0], !raw0.is_finite()),
+        AudioInputMode::MonoRight => ([ch1, ch1], !raw1.is_finite()),
     }
 }
 
@@ -205,8 +217,8 @@ pub(super) fn process_input_slice<T: InputSample>(
         .input_status
         .store(AudioInputStatus::Running as u8, Ordering::Release);
 
-    if shared.inp.input_clear_meters.swap(false, Ordering::AcqRel) {
-        state.clear();
+    if shared.inp.input_clear_clips.swap(false, Ordering::AcqRel) {
+        state.clear_clips();
         shared.inp.input_clipped.store(false, Ordering::Relaxed);
     }
 
@@ -242,29 +254,25 @@ pub(super) fn process_input_slice<T: InputSample>(
             .store(monitoring, Ordering::Release);
     }
 
-    let mut cap_write = shared.spsc.capture_write.load(Ordering::Relaxed);
-    let cap_read = shared.spsc.capture_read.load(Ordering::Acquire);
-    let mut cap_written_delta = 0_u64;
-    let mut cap_dropped_delta = 0_u64;
+    let mut cap_writer = shared.spsc.capture.writer();
     let mut tail_remaining = if phase == CapturePhase::Finishing {
         shared.ctrl.capture_tail_frames.load(Ordering::Acquire)
     } else {
         0
     };
 
-    let mut mon_write = shared.spsc.monitor_write.load(Ordering::Relaxed);
-    let mon_read = shared.spsc.monitor_read.load(Ordering::Acquire);
+    let mut mon_writer = shared.spsc.monitor.writer();
     let mut wave_write = shared.inp.input_wave_write.load(Ordering::Relaxed) % WAVE_SAMPLES;
     let mut wave_dirty = false;
     let mut any_nonzero = false;
 
     for frame_idx in 0..frames {
         let offset = frame_idx * channels;
-        let stereo = route_input_frame(&data[offset..offset + channels], mode);
+        let (stereo, non_finite) = route_input_frame(&data[offset..offset + channels], mode);
         if stereo[0] != 0.0 || stereo[1] != 0.0 {
             any_nonzero = true;
         }
-        state.observe(stereo);
+        state.observe(stereo, non_finite);
 
         let mono_sample = stereo_mid_f32(stereo);
         if mono_sample.abs() >= state.wave_peak.abs() {
@@ -292,41 +300,15 @@ pub(super) fn process_input_slice<T: InputSample>(
             CapturePhase::Idle | CapturePhase::Armed => false,
         };
         if should_capture {
-            if cap_write.wrapping_sub(cap_read) < AUDIO_CAPTURE_CAPACITY as u64 {
-                let slot = (cap_write as usize) & AUDIO_CAPTURE_MASK;
-                shared.ctrl.capture_ring[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
-                shared.ctrl.capture_ring[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
-                cap_write = cap_write.wrapping_add(1);
-                cap_written_delta += 1;
-            } else {
-                cap_dropped_delta += 1;
-            }
+            let _ = cap_writer.try_push(stereo);
         }
 
-        if monitoring && mon_write.wrapping_sub(mon_read) < AUDIO_MONITOR_CAPACITY as u64 {
-            let slot = (mon_write as usize) & AUDIO_MONITOR_MASK;
-            shared.ctrl.monitor_ring[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
-            shared.ctrl.monitor_ring[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
-            mon_write = mon_write.wrapping_add(1);
+        if monitoring {
+            let _ = mon_writer.try_push(stereo);
         }
     }
 
-    if cap_written_delta > 0 {
-        shared
-            .spsc
-            .capture_write
-            .store(cap_write, Ordering::Release);
-        shared
-            .spsc
-            .capture_frames_written
-            .fetch_add(cap_written_delta, Ordering::Release);
-    }
-    if cap_dropped_delta > 0 {
-        shared
-            .spsc
-            .capture_dropped
-            .fetch_add(cap_dropped_delta, Ordering::Relaxed);
-    }
+    cap_writer.commit();
     if phase == CapturePhase::Finishing {
         shared
             .ctrl
@@ -342,10 +324,7 @@ pub(super) fn process_input_slice<T: InputSample>(
         }
     }
     if monitoring {
-        shared
-            .spsc
-            .monitor_write
-            .store(mon_write, Ordering::Release);
+        mon_writer.commit();
     }
     if wave_dirty {
         shared
@@ -370,7 +349,7 @@ pub(super) fn process_input_slice<T: InputSample>(
     }
 }
 
-/// Strictly RT-safe, SPSC consumer draining `Shared::monitor_ring` into the output
+/// Strictly RT-safe, SPSC consumer draining `Shared::spsc.monitor` into the output
 /// audio callback with fractional linear resampling and clock-drift protection.
 pub(super) struct InputMonitorDrain {
     active_gain: f32,
@@ -400,18 +379,6 @@ impl InputMonitorDrain {
         self.frac = 0.0;
     }
 
-    #[inline]
-    fn pop_frame(shared: &Shared, read: &mut u64, write: u64) -> Option<[f32; 2]> {
-        if write.wrapping_sub(*read) == 0 {
-            return None;
-        }
-        let slot = (*read as usize) & AUDIO_MONITOR_MASK;
-        let l = f32::from_bits(shared.ctrl.monitor_ring[slot][0].load(Ordering::Relaxed));
-        let r = f32::from_bits(shared.ctrl.monitor_ring[slot][1].load(Ordering::Relaxed));
-        *read = read.wrapping_add(1);
-        Some([l, r])
-    }
-
     #[cfg(test)]
     #[inline]
     pub(super) fn next_frame(&mut self, shared: &Shared, output_sample_rate: f64) -> [f32; 2] {
@@ -436,10 +403,7 @@ impl InputMonitorDrain {
         }
         let want_monitor = shared.inp.input_monitoring_active.load(Ordering::Acquire);
         if !want_monitor && self.active_gain <= 0.0 {
-            let write = shared.spsc.monitor_write.load(Ordering::Acquire);
-            if shared.spsc.monitor_read.load(Ordering::Relaxed) != write {
-                shared.spsc.monitor_read.store(write, Ordering::Release);
-            }
+            shared.spsc.monitor.discard_unread();
             self.primed = false;
             out.fill([0.0, 0.0]);
             return false;
@@ -463,28 +427,23 @@ impl InputMonitorDrain {
             (f64::from(shared.out.buffer_frames.load(Ordering::Relaxed)) * step).ceil() as u64;
         let (high_water, target_depth) = monitor_watermarks(in_sr_f, in_buf.max(out_buf_in));
 
-        let mut read = shared.spsc.monitor_read.load(Ordering::Relaxed);
-        let write = shared.spsc.monitor_write.load(Ordering::Acquire);
+        let mut reader = shared.spsc.monitor.reader();
 
         // Guard against clock drift between separate input & output audio hardware once per sub-block.
-        if write.wrapping_sub(read) > high_water {
-            read = write.wrapping_sub(target_depth);
+        if reader.trim_to_depth(high_water, target_depth) {
             self.primed = false;
             self.frac = 0.0;
         }
 
         for dst in out.iter_mut() {
             if !want_monitor && self.active_gain <= 0.0 {
-                read = write;
+                reader.skip_all();
                 self.primed = false;
                 *dst = [0.0, 0.0];
                 continue;
             }
             if !self.primed {
-                if let (Some(a), Some(b)) = (
-                    Self::pop_frame(shared, &mut read, write),
-                    Self::pop_frame(shared, &mut read, write),
-                ) {
+                if let (Some(a), Some(b)) = (reader.pop(), reader.pop()) {
                     self.prev_frame = a;
                     self.next_frame = b;
                     self.primed = true;
@@ -501,7 +460,7 @@ impl InputMonitorDrain {
 
             let mut starved = false;
             while self.frac >= 1.0 {
-                if let Some(next) = Self::pop_frame(shared, &mut read, write) {
+                if let Some(next) = reader.pop() {
                     self.prev_frame = self.next_frame;
                     self.next_frame = next;
                     self.frac -= 1.0;
@@ -526,7 +485,7 @@ impl InputMonitorDrain {
             } else {
                 self.active_gain = (self.active_gain - ramp_step).max(0.0);
                 if !want_monitor && self.active_gain <= 0.0 {
-                    read = write;
+                    reader.skip_all();
                     self.primed = false;
                 }
             }
@@ -537,7 +496,7 @@ impl InputMonitorDrain {
             ];
         }
 
-        shared.spsc.monitor_read.store(read, Ordering::Release);
+        reader.commit();
         true
     }
 }
@@ -699,6 +658,16 @@ pub(super) fn build_input_stream_for_format(
                     process_input_slice(&mut state, &data_shared, data, channels, sample_rate);
                 },
                 move |err| {
+                    let code = match err {
+                        cpal::StreamError::DeviceNotAvailable => {
+                            AudioInputErrorCode::DeviceUnavailable
+                        }
+                        _ => AudioInputErrorCode::BackendError,
+                    };
+                    err_shared
+                        .inp
+                        .input_error_code
+                        .store(code as u8, Ordering::Release);
                     err_shared
                         .inp
                         .input_status
@@ -707,7 +676,6 @@ pub(super) fn build_input_stream_for_format(
                         .inp
                         .input_monitoring_active
                         .store(false, Ordering::Release);
-                    err_shared.set_input_last_error(Some(format!("Audio input error: {err}")));
                 },
                 None,
             )

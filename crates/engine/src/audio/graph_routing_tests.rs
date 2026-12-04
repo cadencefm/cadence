@@ -11,20 +11,7 @@ use cadence_core::music::EndRule;
 use cadence_core::rack::{EnvModule, NoiseModule, VcaModule, VcoModule, Waveform};
 use std::collections::BTreeSet;
 
-fn rms_slice(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
-    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
-    if slice.is_empty() {
-        return 0.0;
-    }
-    let energy: f64 = slice
-        .iter()
-        .map(|&[l, r]| {
-            let m = 0.5 * (f64::from(l) + f64::from(r));
-            m * m
-        })
-        .sum();
-    (energy / (slice.len() as f64)).sqrt()
-}
+use crate::test_fixtures::mid_rms_window as rms_slice;
 
 #[test]
 fn pure_sidechain_trig_ducks_continuous_drone_and_parallel_limiter_pdc_renders_cleanly() {

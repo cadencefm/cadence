@@ -2,14 +2,13 @@
 
 use super::{
     smooth_f32_settled, smooth_f64_settled, NodeInputs, ProcessCtx, TriggerCtx, TriggerState,
-    VoiceLocks, VoiceModule, TRIG_THRESHOLD,
+    VoiceLocks, VoiceModule, MAX_PITCH_OFFSET_SEMITONES, TRIG_THRESHOLD,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     decay_coeff_60db_ms, semitones_to_ratio_f64, SamplerCursor, FAST_RELEASE_MS,
     TAIL_SILENCE_FLOOR_F64,
 };
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, SampleLoopMode, SamplerParams};
+use cadence_core::rack::{ModuleKind, ModuleParam, SampleLoopMode, SamplerParams};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct SamplerNode {
@@ -54,25 +53,7 @@ impl SamplerNode {
 }
 
 impl VoiceModule for SamplerNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Sampler
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Sampler(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        self.target.write_normalized(param, norm, total_frames)
-    }
+    impl_voice_module_targets!(sampler: Sampler);
 
     #[inline]
     fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
@@ -189,7 +170,7 @@ impl VoiceModule for SamplerNode {
             + self.coarse_smooth
             + f64::from(smp.fine_cents) * 0.01
             + inputs.pitch_cv)
-            .clamp(-96.0, 96.0);
+            .clamp(-MAX_PITCH_OFFSET_SEMITONES, MAX_PITCH_OFFSET_SEMITONES);
         let ratio_key = (semis.to_bits(), sample.sample_rate, sr.to_bits());
         if ratio_key != self.cached_ratio_key {
             self.cached_ratio_key = ratio_key;

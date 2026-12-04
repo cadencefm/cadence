@@ -1,14 +1,25 @@
 //! Tempo-syncable multi-shape LFO voice node with Sample/Hold PRNG.
 
 use super::{
-    write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs, ProcessCtx, TriggerCtx,
-    TriggerState, VoiceLocks, VoiceModule,
+    process_single_frame_via_block, BlockInputs, BlockProcessCtx, NodeInputs, ProcessCtx,
+    TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    flush_denormal_f64, ideal_waveform_f64, phase_wrap, LogSmoother, XorShift32,
+    eval_lfo_shape_f64, flush_denormal_f64, phase_wrap, LogSmoother, XorShift32,
 };
-use cadence_core::rack::{LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, Waveform};
+use cadence_core::rack::{LfoModule, ModuleKind, ModuleParam};
+
+const LFO_MIN_RATE_HZ: f64 = 0.01;
+const LFO_SEED_SALT: u32 = 0xa511_e9b3;
+
+#[inline]
+fn apply_lfo_polarity(bipolar_sample: f64, is_bipolar: bool) -> f64 {
+    if is_bipolar {
+        bipolar_sample
+    } else {
+        0.5 * (bipolar_sample + 1.0)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LfoNode {
@@ -29,41 +40,13 @@ impl LfoNode {
             phase: 0.0,
             rng: XorShift32::new(1),
             hold: 0.0,
-            rate: LogSmoother::new(f64::from(params.rate_hz), 0.01),
+            rate: LogSmoother::new(f64::from(params.rate_hz), LFO_MIN_RATE_HZ),
         }
     }
 }
 
 impl VoiceModule for LfoNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Lfo
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Lfo(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Lfo,
-            |k| match k {
-                ModuleKind::Lfo(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(Lfo);
 
     #[inline]
     fn sync_target_logs(&mut self) {
@@ -105,7 +88,7 @@ impl VoiceModule for LfoNode {
             return;
         }
 
-        let mut rng = XorShift32::new(ctx.base_seed.wrapping_add(0xa511_e9b3).wrapping_add(
+        let mut rng = XorShift32::new(ctx.base_seed.wrapping_add(LFO_SEED_SALT).wrapping_add(
             u32::from(ctx.mod_id).wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32),
         ));
         self.hold = rng.next_bipolar_f64();
@@ -115,7 +98,7 @@ impl VoiceModule for LfoNode {
         } else {
             phase_wrap(ctx.clock * lfo.effective_hz(ctx.bpm))
         };
-        self.rate = LogSmoother::new(f64::from(lfo.rate_hz), 0.01);
+        self.rate = LogSmoother::new(f64::from(lfo.rate_hz), LFO_MIN_RATE_HZ);
     }
 
     #[inline]
@@ -125,26 +108,8 @@ impl VoiceModule for LfoNode {
     }
 
     #[inline]
-    fn process(&mut self, _inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let lfo = self.current;
-        let bipolar = match lfo.shape {
-            LfoShape::Sine => ideal_waveform_f64(Waveform::Sine, self.phase, 0.5),
-            LfoShape::Triangle => ideal_waveform_f64(Waveform::Triangle, self.phase, 0.5),
-            LfoShape::Saw => ideal_waveform_f64(Waveform::Saw, self.phase, 0.5),
-            LfoShape::Square => ideal_waveform_f64(Waveform::Pulse, self.phase, 0.5),
-            LfoShape::SampleHold => self.hold,
-        };
-        let val = if lfo.bipolar {
-            bipolar
-        } else {
-            0.5 * (bipolar + 1.0)
-        };
-        let old_phase = self.phase;
-        self.phase = phase_wrap(self.phase + lfo.effective_hz(ctx.bpm) / ctx.sample_rate);
-        if self.phase < old_phase {
-            self.hold = self.rng.next_bipolar_f64();
-        }
-        [val, val]
+    fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
+        process_single_frame_via_block(self, inputs, ctx)
     }
 
     #[inline]
@@ -159,18 +124,8 @@ impl VoiceModule for LfoNode {
         let shape = lfo.shape;
         let is_bipolar = lfo.bipolar;
         for dst in out.iter_mut() {
-            let bipolar = match shape {
-                LfoShape::Sine => ideal_waveform_f64(Waveform::Sine, self.phase, 0.5),
-                LfoShape::Triangle => ideal_waveform_f64(Waveform::Triangle, self.phase, 0.5),
-                LfoShape::Saw => ideal_waveform_f64(Waveform::Saw, self.phase, 0.5),
-                LfoShape::Square => ideal_waveform_f64(Waveform::Pulse, self.phase, 0.5),
-                LfoShape::SampleHold => self.hold,
-            };
-            let val = flush_denormal_f64(if is_bipolar {
-                bipolar
-            } else {
-                0.5 * (bipolar + 1.0)
-            });
+            let bipolar = eval_lfo_shape_f64(shape, self.phase, self.hold);
+            let val = flush_denormal_f64(apply_lfo_polarity(bipolar, is_bipolar));
             let old_phase = self.phase;
             self.phase = phase_wrap(self.phase + inc);
             if self.phase < old_phase {

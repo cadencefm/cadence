@@ -10,7 +10,10 @@ use cadence_app::{Action, App, AppOutcome};
 use cadence_core::dsp::LivePeakRecorder;
 use cadence_core::graph::{InPort, NodeBody, OutPort, WirePayload};
 use cadence_core::rack::SamplerModule;
-use cadence_core::runtime::{AudioInputStatus, CaptureArmSpec, CapturePhase};
+use cadence_core::runtime::{
+    AudioInputStatus, CaptureArmSpec, CapturePhase, MIN_AUDIO_SAMPLE_RATE_HZ,
+};
+use cadence_core::sampler::PEAK_BINS;
 use cadence_engine::audio::{finalize_recording_wav, AudioRuntime};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,10 +21,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Upper bound on in-memory recording capture length (15 minutes at any sample rate).
 const MAX_RECORDING_SECONDS: usize = 15 * 60;
+/// Initial pre-allocated recording buffer duration in seconds.
+const INITIAL_RECORDING_BUFFER_SECONDS: usize = 4;
 /// Maximum time to wait in `CapturePhase::Finishing` for post-punch-out tail frames
 /// before force-sealing (guards against disconnected or silent input streams).
 const FINISHING_TIMEOUT: Duration = Duration::from_millis(450);
-const LIVE_PEAK_BINS: usize = 512;
 const INITIAL_PEAK_FRAMES_PER_BIN: usize = 128;
 
 static RECORDING_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -123,8 +127,10 @@ impl HostRecorder {
                 output_path,
                 locator,
                 quantized,
-                frames: Vec::with_capacity((sr as usize).saturating_mul(4)),
-                peak_tracker: LivePeakRecorder::new(LIVE_PEAK_BINS, INITIAL_PEAK_FRAMES_PER_BIN),
+                frames: Vec::with_capacity(
+                    (sr as usize).saturating_mul(INITIAL_RECORDING_BUFFER_SECONDS),
+                ),
+                peak_tracker: LivePeakRecorder::new(PEAK_BINS, INITIAL_PEAK_FRAMES_PER_BIN),
                 dropped_frames: 0,
                 sample_rate: sr,
                 seen_recording: !quantized && inp.status == AudioInputStatus::Running,
@@ -166,7 +172,7 @@ impl HostRecorder {
         if inp.sample_rate > 0 {
             rec.sample_rate = inp.sample_rate;
         }
-        let sr = rec.sample_rate.max(8_000);
+        let sr = rec.sample_rate.max(MIN_AUDIO_SAMPLE_RATE_HZ);
         let max_frames = (sr as usize).saturating_mul(MAX_RECORDING_SECONDS);
         let prev_len = rec.frames.len();
         let remaining_cap = max_frames.saturating_sub(prev_len);
@@ -236,7 +242,7 @@ impl HostRecorder {
             return Ok(None);
         }
 
-        let final_sr = finished.sample_rate.max(8_000);
+        let final_sr = finished.sample_rate.max(MIN_AUDIO_SAMPLE_RATE_HZ);
         let trim_frames = if finished.quantized {
             final_inp.round_trip_latency_frames(
                 final_snap.health,

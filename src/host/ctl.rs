@@ -14,6 +14,8 @@ use super::protocol::{
     execute_host_request_bytes, read_bounded_line, read_request_line, HostRequest,
     HostRequestContext, HostRequestOutcome, RequestLine, ScreenshotCapture, MAX_REQUEST_BYTES,
 };
+#[cfg(unix)]
+use super::protocol::{oversized_request_message, write_json_line};
 use super::{EngineRuntimeState, OutcomeHooks};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_app::App;
@@ -90,10 +92,13 @@ mod unix_impl {
 
     const CTL_QUEUE_CAPACITY: usize = 32;
     const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(40);
+    const REJECT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
     const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(15);
-    /// Upper bound on a single `--ctl` JSON response line (16 MiB — accommodates full
-    /// non-compact `ctl state` project snapshots up to `MAX_DOCUMENT_BYTES` without OOM).
-    const MAX_CTL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+    const INITIAL_LINE_BUF_CAPACITY: usize = 4096;
+    const MAX_CTL_SESSION_SCAN: usize = 256;
+    /// Upper bound on a single `--ctl` JSON response line (`MAX_RECOVERY_BYTES` — accommodates
+    /// full non-compact `ctl state` project snapshots without unbounded allocation).
+    const MAX_CTL_RESPONSE_BYTES: usize = cadence_core::store::MAX_RECOVERY_BYTES as usize;
 
     struct ActiveConnectionGuard(Arc<AtomicUsize>);
 
@@ -210,7 +215,7 @@ mod unix_impl {
                                     .is_ok();
                                 if !slot_acquired {
                                     let _ = stream.set_nonblocking(false);
-                                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                                    let _ = stream.set_write_timeout(Some(REJECT_WRITE_TIMEOUT));
                                     let resp = serde_json::json!({
                                         "ok": false,
                                         "error": format!(
@@ -378,7 +383,7 @@ mod unix_impl {
                 Ok(RequestLine::Oversized) => {
                     let resp = serde_json::json!({
                         "ok": false,
-                        "error": "JSONL request exceeds 64 KiB",
+                        "error": oversized_request_message(),
                     });
                     if write_json_line(&mut writer, &resp).is_err() {
                         break;
@@ -427,13 +432,6 @@ mod unix_impl {
         }
     }
 
-    fn write_json_line(writer: &mut UnixStream, value: &serde_json::Value) -> Result<()> {
-        serde_json::to_writer(&mut *writer, value)?;
-        writer.write_all(b"\n")?;
-        writer.flush()?;
-        Ok(())
-    }
-
     /// Resolve the Unix control socket path from explicit `--sock`, `--session-dir`,
     /// `CADENCE_CTL_SOCK`, the current workspace's live session socket, or the newest
     /// live socket under Cadence's platform sessions directory.
@@ -468,7 +466,6 @@ mod unix_impl {
             }
         }
         if let Ok(sessions_dir) = cadence_core::store::SessionDir::sessions_dir() {
-            const MAX_CTL_SESSION_SCAN: usize = 256;
             if let Ok(entries) = fs::read_dir(&sessions_dir) {
                 let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
                 for entry in entries.take(MAX_CTL_SESSION_SCAN).flatten() {
@@ -529,7 +526,7 @@ mod unix_impl {
         stream.flush().context("Flushing control request")?;
 
         let mut reader = BufReader::new(stream);
-        let mut raw_line = Vec::with_capacity(4096.min(max_response_bytes));
+        let mut raw_line = Vec::with_capacity(INITIAL_LINE_BUF_CAPACITY.min(max_response_bytes));
         match read_bounded_line(&mut reader, &mut raw_line, max_response_bytes, false)
             .context("Reading control response")?
         {

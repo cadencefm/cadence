@@ -26,52 +26,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-fn window_rms(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
-    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
-    if slice.is_empty() {
-        return 0.0;
-    }
-    let energy: f64 = slice
-        .iter()
-        .map(|&[l, r]| {
-            let m = 0.5 * (f64::from(l) + f64::from(r));
-            m * m
-        })
-        .sum();
-    (energy / (slice.len() as f64)).sqrt()
-}
-
-fn channel_rms(frames: &[[f32; 2]], ch: usize, start: usize, end: usize) -> f64 {
-    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
-    if slice.is_empty() {
-        return 0.0;
-    }
-    let energy: f64 = slice
-        .iter()
-        .map(|f| {
-            let s = f64::from(f[ch]);
-            s * s
-        })
-        .sum();
-    (energy / (slice.len() as f64)).sqrt()
-}
-
-fn zero_crossing_rate(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
-    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
-    if slice.len() < 2 {
-        return 0.0;
-    }
-    let mut crossings = 0usize;
-    let mut prev = 0.5 * (slice[0][0] + slice[0][1]);
-    for &[l, r] in &slice[1..] {
-        let cur = 0.5 * (l + r);
-        if (prev <= 0.0 && cur > 0.0) || (prev >= 0.0 && cur < 0.0) {
-            crossings += 1;
-        }
-        prev = cur;
-    }
-    (crossings as f64) / ((slice.len() - 1) as f64)
-}
+use crate::test_fixtures::{
+    channel_rms_window as channel_rms, mid_rms_window as window_rms,
+    zero_crossing_rate_window as zero_crossing_rate,
+};
 
 #[test]
 fn cross_port_pitch_and_trig_resonator_renders_pitch_shifts_without_false_retriggers_zero_alloc() {

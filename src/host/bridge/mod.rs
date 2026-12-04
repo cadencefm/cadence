@@ -20,12 +20,18 @@ use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::graph::{NodeId, ParamTarget, Project};
 use cadence_core::music::EndRule;
 use cadence_core::rack::RackPatch;
-use cadence_core::runtime::{AudioStreamRequest, SampleBank, TransportIntent};
+use cadence_core::runtime::{
+    AudioStreamRequest, SampleBank, TransportIntent, DEFAULT_SAMPLE_RATE_HZ,
+    MIN_AUDIO_SAMPLE_RATE_HZ,
+};
 use cadence_core::sampler::SampleLibrary;
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+const TEST_TONE_MIDI: u8 = 69;
+const TEST_TONE_VELOCITY: f32 = 0.72;
 
 /// Post-export WAV / Stems telemetry summary surfaced in JSONL / `--ctl` responses.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -74,10 +80,6 @@ pub struct EngineRuntimeState {
 }
 
 impl EngineRuntimeState {
-    pub fn with_session(session_dir: Option<SessionDir>) -> Self {
-        Self::with_session_and_grooves(session_dir, FilterGrooveCatalog::empty())
-    }
-
     pub fn with_session_and_grooves(
         session_dir: Option<SessionDir>,
         filter_grooves: FilterGrooveCatalog,
@@ -91,12 +93,15 @@ impl EngineRuntimeState {
         }
     }
 
-    pub fn set_filter_grooves(&mut self, grooves: FilterGrooveCatalog) {
+    #[cfg(feature = "gui")]
+    pub(crate) fn replace_filter_grooves(&mut self, grooves: FilterGrooveCatalog) {
         self.filter_grooves = grooves;
+        self.plan = None;
+        self.published_revision = None;
     }
 
     #[inline]
-    fn compile_ctx(&self) -> CompileContext<'_> {
+    pub(crate) fn compile_context(&self) -> CompileContext<'_> {
         if self.filter_grooves.is_empty() {
             CompileContext::default()
         } else {
@@ -162,6 +167,34 @@ impl EngineRuntimeState {
         build_sample_bank_for_score_with_lib(app, aud_score, self.plan.as_ref(), lib).bank
     }
 
+    /// Tear down any active published node audition and restore the main score on `engine`.
+    fn stop_published_audition(
+        &mut self,
+        app: &App,
+        engine: &mut AudioRuntime,
+        rebuild_bank: Option<bool>,
+        restore_transport: bool,
+    ) -> Result<bool> {
+        if self.published_audition.take().is_none() {
+            return Ok(false);
+        }
+        self.active_audition_plan = None;
+        if let Some(plan) = self.plan.clone() {
+            let bank = rebuild_bank.map(|force| self.resolve_sample_bank(app, &plan, force));
+            let aud_gen = engine.replace_audition_project(plan.score, bank, false)?;
+            self.expected_audition_generation = aud_gen;
+        }
+        if restore_transport {
+            let _ = engine.transport(TransportIntent::Seek {
+                step: app.transport().step,
+            });
+            let _ = engine.transport(TransportIntent::Play {
+                playing: app.transport().playing,
+            });
+        }
+        Ok(true)
+    }
+
     /// Reconfigure the live `AudioRuntime` device/stream while preserving the compiled `ExecutionPlan`.
     pub fn reconfigure_stream(
         &mut self,
@@ -169,13 +202,13 @@ impl EngineRuntimeState {
         engine: &mut AudioRuntime,
         req: AudioStreamRequest,
     ) -> Result<()> {
-        let sr = engine.sample_rate().max(8_000);
+        let sr = engine.sample_rate().max(MIN_AUDIO_SAMPLE_RATE_HZ);
         let plan = self.ensure_plan(app, sr)?.clone();
         let bank = self.resolve_sample_bank(app, &plan, false);
         engine.reconfigure_device(plan.score, bank, req)?;
-        let new_sr = engine.sample_rate().max(8_000);
+        let new_sr = engine.sample_rate().max(MIN_AUDIO_SAMPLE_RATE_HZ);
         if new_sr != sr {
-            let ctx = self.compile_ctx();
+            let ctx = self.compile_context();
             if let Ok(recompiled) = compile_execution_plan_with_context(
                 app.project(),
                 Some(app.live_values()),
@@ -194,7 +227,7 @@ impl EngineRuntimeState {
             || self.published_revision != Some(app.revision())
             || self.published_live != *app.live_values();
         if needs_compile {
-            let ctx = self.compile_ctx();
+            let ctx = self.compile_context();
             let compiled = compile_execution_plan_with_context(
                 app.project(),
                 Some(app.live_values()),
@@ -245,7 +278,9 @@ impl EngineRuntimeState {
             .iter()
             .any(|cmd| matches!(cmd, HostCommand::Transport(_)));
 
-        let sr = audio.as_deref().map_or(48_000, AudioRuntime::sample_rate);
+        let sr = audio
+            .as_deref()
+            .map_or(DEFAULT_SAMPLE_RATE_HZ, AudioRuntime::sample_rate);
         let plan_changed = self.plan.is_none()
             || self.published_revision != Some(app.revision())
             || self.published_live != *app.live_values();
@@ -288,7 +323,7 @@ impl EngineRuntimeState {
             }
 
             if tier0_patches.is_none() && !tier1_patched {
-                let ctx = self.compile_ctx();
+                let ctx = self.compile_context();
                 match compile_execution_plan_with_context(
                     app.project(),
                     Some(app.live_values()),
@@ -326,7 +361,7 @@ impl EngineRuntimeState {
                                     ));
                                     let new_sr = engine.sample_rate();
                                     if new_sr != sr {
-                                        let ctx = self.compile_ctx();
+                                        let ctx = self.compile_context();
                                         if let Ok(recompiled) = compile_execution_plan_with_context(
                                             app.project(),
                                             Some(app.live_values()),
@@ -360,53 +395,27 @@ impl EngineRuntimeState {
                     AuditionCommand::Stop => {
                         engine.stop_audition();
                         self.expected_audition_generation = engine.audition_generation();
-                        if self.published_audition.take().is_some() {
-                            self.active_audition_plan = None;
-                            if let Some(plan) = self.plan.clone() {
-                                let bank = outcome
-                                    .samples_changed
-                                    .then(|| self.resolve_sample_bank(app, &plan, true));
-                                match engine.replace_audition_project(plan.score, bank, false) {
-                                    Ok(gen) => self.expected_audition_generation = gen,
-                                    Err(err) => record_err(err),
-                                }
-                            }
-                            if !has_explicit_transport {
-                                let _ = engine.transport(TransportIntent::Seek {
-                                    step: app.transport().step,
-                                });
-                                let _ = engine.transport(TransportIntent::Play {
-                                    playing: app.transport().playing,
-                                });
-                            }
+                        if let Err(err) = self.stop_published_audition(
+                            app,
+                            engine,
+                            outcome.samples_changed.then_some(true),
+                            !has_explicit_transport,
+                        ) {
+                            record_err(err);
                         }
                     }
                     AuditionCommand::Sample(preview) => {
-                        if self.published_audition.take().is_some() {
-                            self.active_audition_plan = None;
-                            if let Some(plan) = self.plan.as_ref() {
-                                if let Ok(gen) =
-                                    engine.replace_audition_project(plan.score.clone(), None, false)
-                                {
-                                    self.expected_audition_generation = gen;
-                                }
-                            }
-                        }
+                        let _ = self.stop_published_audition(app, engine, None, false);
                         engine.preview_sample_spec(preview.clone());
                         self.expected_audition_generation = engine.audition_generation();
                     }
                     AuditionCommand::TestTone => {
-                        if self.published_audition.take().is_some() {
-                            self.active_audition_plan = None;
-                            if let Some(plan) = self.plan.as_ref() {
-                                if let Ok(gen) =
-                                    engine.replace_audition_project(plan.score.clone(), None, false)
-                                {
-                                    self.expected_audition_generation = gen;
-                                }
-                            }
-                        }
-                        let _ = engine.preview_rack(RackPatch::default_synth(), 69, 0.72);
+                        let _ = self.stop_published_audition(app, engine, None, false);
+                        let _ = engine.preview_rack(
+                            RackPatch::default_synth(),
+                            TEST_TONE_MIDI,
+                            TEST_TONE_VELOCITY,
+                        );
                         self.expected_audition_generation = engine.audition_generation();
                     }
                     AuditionCommand::Node(_) => {}
@@ -420,8 +429,8 @@ impl EngineRuntimeState {
                     || stream_reconfigured
                     || self.published_audition.as_ref() != Some(&aud_key)
                 {
-                    let aud_src = project_with_live_values(app.project(), app.live_values());
-                    let ctx = self.compile_ctx();
+                    let aud_src = app.project().with_live_values(app.live_values());
+                    let ctx = self.compile_context();
                     match compile_audition_plan_in(&aud_src, nid, &ctx) {
                         Ok(aud_plan) => {
                             let aud_bank = self.resolve_audition_sample_bank(app, &aud_plan.score);
@@ -453,22 +462,14 @@ impl EngineRuntimeState {
                         }
                     }
                 }
-            } else if self.published_audition.take().is_some() {
-                self.active_audition_plan = None;
-                if let Some(plan) = self.plan.clone() {
-                    let bank = self.resolve_sample_bank(app, &plan, outcome.samples_changed);
-                    match engine.replace_audition_project(plan.score, Some(bank), false) {
-                        Ok(gen) => self.expected_audition_generation = gen,
-                        Err(err) => record_err(err),
-                    }
-                }
-                if !has_explicit_transport {
-                    let _ = engine.transport(TransportIntent::Seek {
-                        step: app.transport().step,
-                    });
-                    let _ = engine.transport(TransportIntent::Play {
-                        playing: app.transport().playing,
-                    });
+            } else if self.published_audition.is_some() {
+                if let Err(err) = self.stop_published_audition(
+                    app,
+                    engine,
+                    Some(outcome.samples_changed),
+                    !has_explicit_transport,
+                ) {
+                    record_err(err);
                 }
             } else if !stream_reconfigured && plan_changed {
                 if let Some(patches) = tier0_patches {
@@ -558,13 +559,7 @@ impl EngineRuntimeState {
                         }
                     }
                     HostCommand::AllNotesOff => {
-                        if let Some(plan) = self.plan.as_ref() {
-                            for vg in &plan.voice_groups {
-                                for m in 0..=127 {
-                                    engine.live_note_off_instrument(vg.inst_id, m);
-                                }
-                            }
-                        }
+                        engine.release_all_live();
                         engine.stop_audition();
                     }
                     HostCommand::ClearClips => {
@@ -606,8 +601,8 @@ impl EngineRuntimeState {
                     .as_deref()
                     .map(AudioRuntime::sample_rate)
                     .or(app.config().audio_sample_rate)
-                    .unwrap_or(48_000);
-                let compile_ctx = self.compile_ctx();
+                    .unwrap_or(DEFAULT_SAMPLE_RATE_HZ);
+                let compile_ctx = self.compile_context();
                 match execute_export_wav_with_context(
                     app,
                     path,
@@ -759,16 +754,8 @@ impl EngineRuntimeState {
         {
             // One-shot node audition finished cleanly on the audio thread (verified via
             // monotonic `audition_generation`, preventing frame-0 premature clearing).
-            self.published_audition = None;
-            self.active_audition_plan = None;
             app.clear_audition_from_host();
-            if let Some(plan) = self.plan.as_ref() {
-                if let Ok(aud_gen) =
-                    engine.replace_audition_project(plan.score.clone(), None, false)
-                {
-                    self.expected_audition_generation = aud_gen;
-                }
-            }
+            let _ = self.stop_published_audition(app, engine, None, false);
             mutated = true;
         }
 
@@ -787,7 +774,7 @@ impl EngineRuntimeState {
     /// for `App::workspace_view` and `--ctl meters`.
     pub fn build_telemetry(&mut self, app: &App, engine: &AudioRuntime) -> AudioTelemetry {
         let snap = engine.snapshot();
-        let sr = snap.sample_rate.max(8_000);
+        let sr = snap.sample_rate.max(MIN_AUDIO_SAMPLE_RATE_HZ);
         let _ = self.ensure_plan(app, sr);
         project_snapshot_telemetry(
             app,
@@ -796,31 +783,6 @@ impl EngineRuntimeState {
             self.active_audition_plan.as_ref(),
         )
     }
-}
-
-fn project_with_live_values(
-    project: &Project,
-    live_values: &BTreeMap<ParamTarget, f32>,
-) -> Project {
-    if live_values.is_empty() {
-        return project.clone();
-    }
-    let mut copy = project.clone();
-    for (&target, &norm) in live_values {
-        match target {
-            ParamTarget::Node { node, param } => {
-                if let Some(n) = copy.graph.node_mut(node) {
-                    let _ = n.body.write_param_norm(param, norm);
-                }
-            }
-            ParamTarget::Wire { wire, param } => {
-                if let Some(w) = copy.graph.wire_mut(wire) {
-                    let _ = w.write_param_norm(param, norm);
-                }
-            }
-        }
-    }
-    copy
 }
 
 fn resolve_voice_inst_id(
@@ -975,48 +937,8 @@ mod tests {
         }
 
         impl HostIo for CountingHostIo {
-            fn current_dir(&self) -> Result<PathBuf> {
-                self.inner.current_dir()
-            }
-            fn home_dir(&self) -> Option<PathBuf> {
-                self.inner.home_dir()
-            }
-            fn exists(&self, path: &Path) -> bool {
-                self.inner.exists(path)
-            }
-            fn is_dir(&self, path: &Path) -> bool {
-                self.inner.is_dir(path)
-            }
-            fn is_file(&self, path: &Path) -> bool {
-                self.inner.is_file(path)
-            }
-            fn file_len(&self, path: &Path) -> Result<u64> {
-                self.inner.file_len(path)
-            }
-            fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
-                self.inner.canonicalize(path)
-            }
-            fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>> {
-                self.inner.read_dir(path)
-            }
-            fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
-                self.inner.read_bounded(path, max_bytes)
-            }
-            fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-                self.inner.write_atomic(path, max_bytes, payload)
-            }
-            fn create_dir_all(&self, path: &Path) -> Result<()> {
-                self.inner.create_dir_all(path)
-            }
-            fn remove_file(&self, path: &Path) -> Result<()> {
-                self.inner.remove_file(path)
-            }
-            fn config_path(&self) -> PathBuf {
-                self.inner.config_path()
-            }
-            fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
-                self.inner.save_user_config(config)
-            }
+            crate::host::session::delegate_host_io_common!(self => self.inner);
+
             fn audio_inventory(&self) -> AudioInventory {
                 self.inner.audio_inventory()
             }
@@ -1030,64 +952,8 @@ mod tests {
                 self.inner
                     .discover_samples(extra_dirs, project_path, config)
             }
-            fn discover_sample_entries(
-                &self,
-                extra_dirs: &[PathBuf],
-                project_path: Option<&Path>,
-                config: &UserConfig,
-            ) -> Vec<SampleCatalogEntry> {
-                let _ = AssetRootKind::Project;
-                self.inner
-                    .discover_sample_entries(extra_dirs, project_path, config)
-            }
-            fn discover_subgraph_presets(
-                &self,
-                extra_dirs: &[PathBuf],
-                project_path: Option<&Path>,
-                config: &UserConfig,
-            ) -> Vec<SubgraphPresetEntry> {
-                self.inner
-                    .discover_subgraph_presets(extra_dirs, project_path, config)
-            }
-            fn load_sample_file(
-                &self,
-                path: &Path,
-                label: Option<String>,
-            ) -> Result<Arc<SampleData>> {
-                self.inner.load_sample_file(path, label)
-            }
-            fn load_project_or_bundle(&self, path: &Path) -> Result<(Project, PathBuf)> {
-                self.inner.load_project_or_bundle(path)
-            }
-            fn bundle_project(
-                &self,
-                project: &Project,
-                asset_base: &Path,
-                library: &SampleLibrary,
-                resolved_samplers: &BTreeMap<cadence_core::graph::NodeId, PathBuf>,
-                target_dir: &Path,
-            ) -> Result<(Project, GraphBundleReport)> {
-                self.inner.bundle_project(
-                    project,
-                    asset_base,
-                    library,
-                    resolved_samplers,
-                    target_dir,
-                )
-            }
-            fn save_portable_bundle(
-                &self,
-                project: &Project,
-                library: &SampleLibrary,
-                target_dir: &Path,
-            ) -> Result<GraphBundleReport> {
-                self.inner
-                    .save_portable_bundle(project, library, target_dir)
-            }
-            fn import_external(&self, path: &Path) -> Result<Project> {
-                self.inner.import_external(path)
-            }
         }
+        let _ = AssetRootKind::Project;
 
         // Write synthetic WAV samples to a tempdir (zero dependency on private `./samples/`).
         let dir = tempfile::tempdir().unwrap();

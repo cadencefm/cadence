@@ -4,7 +4,15 @@
 //! pure and work without hardware dependencies; OS device access (`midir`) is gated
 //! behind the `midi` feature.
 use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback, TransportLedKind};
+use cadence_core::music::MAX_MIDI_NOTE;
+use cadence_core::rack::drum_midi;
 pub use cadence_core::runtime::MidiMessage;
+
+const PAD_VEL_HIGH_THRESHOLD: u8 = 64;
+const PAD_VEL_LOW_THRESHOLD: u8 = 8;
+const PAD_VEL_MED: u8 = 64;
+const ARTURIA_OLED_LINE1_LEN: usize = 19;
+const ARTURIA_OLED_LINE2_LEN: usize = 15;
 
 #[cfg(any(feature = "midi", test))]
 mod ring {
@@ -168,14 +176,14 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
             }
             MidiFeedback::PadRgb { index, r, g, b } => {
                 let lit = (*r).max(*g).max(*b);
-                let vel = if lit > 64 {
-                    127
-                } else if lit > 8 {
-                    64
+                let vel = if lit > PAD_VEL_HIGH_THRESHOLD {
+                    MAX_MIDI_NOTE
+                } else if lit > PAD_VEL_LOW_THRESHOLD {
+                    PAD_VEL_MED
                 } else {
                     0
                 };
-                vec![vec![0x99, 36 + (index & 7), vel]]
+                vec![vec![0x99, drum_midi::BD + (index & 7), vel]]
             }
             MidiFeedback::InitDawMode(_)
             | MidiFeedback::Display { .. }
@@ -243,8 +251,8 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
                 line2,
                 value_bar,
             } => {
-                let l1 = sanitize_ascii(line1, 19);
-                let l2 = sanitize_ascii(line2, 15);
+                let l1 = sanitize_ascii(line1, ARTURIA_OLED_LINE1_LEN);
+                let l2 = sanitize_ascii(line2, ARTURIA_OLED_LINE2_LEN);
                 let mut msg = vec![0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x04, 0x02, 0x60];
                 if let Some(val) = value_bar {
                     msg.extend_from_slice(&[0x1F, 0x03, 0x01, val & 0x7F, 0x00, 0x00]);
@@ -380,9 +388,11 @@ mod device {
         })
     }
 
+    const MAX_MIDI_DRAIN: usize = 256;
+
     impl MidiInput {
         pub fn drain(&self) -> Vec<MidiMessage> {
-            self.ring.drain(256)
+            self.ring.drain(MAX_MIDI_DRAIN)
         }
 
         pub fn dropped_count(&self) -> u64 {

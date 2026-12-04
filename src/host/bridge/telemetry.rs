@@ -3,6 +3,7 @@
 
 use cadence_app::view::{AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry};
 use cadence_app::App;
+use cadence_core::dsp::{eval_sampler_frame_at_elapsed, semitones_to_ratio_f64, SamplerRegion};
 use cadence_core::eval::{
     evaluate_control_node, step_seconds_at_bpm, AuditionPlan, ControlEvalCtx, ExecutionPlan,
     StreamOp,
@@ -11,11 +12,14 @@ use cadence_core::graph::{
     out_port_signal, NodeBody, NodeId, ParamTarget, Project, SignalKind, WireId,
 };
 use cadence_core::mixer::ChannelRef;
-use cadence_core::runtime::AudioSnapshot;
+use cadence_core::runtime::{AudioSnapshot, MIN_AUDIO_SAMPLE_RATE_HZ};
 use cadence_core::sampler::SampleLoopMode;
 use cadence_core::score::ScoreWindow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+const MAX_PLAYHEAD_TUNE_SEMITONES: f64 = 96.0;
+const ONESHOT_OFF_RELEASE_TAIL_STEPS: f64 = 2.0;
 
 /// Synced slice of [`App`] model state needed to project [`AudioSnapshot`] into [`AudioTelemetry`]
 /// inside `&self` GUI callbacks (`cadence_gui::HostBridge::telemetry`).
@@ -428,53 +432,32 @@ fn eval_sampler_frame_at_step(
         return None;
     }
     let dt_steps = cur_step - onset_step;
-    if !sm.one_shot && sm.loop_mode == SampleLoopMode::Off && dt_steps > gate_steps + 2.0 {
-        return None;
-    }
-    let semis = f64::from(i16::from(midi_note) - i16::from(sm.root_midi))
+    let semis = (f64::from(i16::from(midi_note) - i16::from(sm.root_midi))
         + f64::from(sm.coarse_semitones)
-        + f64::from(sm.fine_cents) / 100.0;
-    let ratio = cadence_core::dsp::semitones_to_ratio_f64(semis);
+        + f64::from(sm.fine_cents) * 0.01)
+        .clamp(-MAX_PLAYHEAD_TUNE_SEMITONES, MAX_PLAYHEAD_TUNE_SEMITONES);
+    let ratio = semitones_to_ratio_f64(semis);
     let dt_sec = dt_steps * step_seconds_at_bpm(bpm);
-    let adv_frames = (dt_sec * f64::from(sample_sr.max(8_000)) * ratio).floor() as usize;
-    let start = sm.sample_start.min(total_frames.saturating_sub(1));
-    let end = if sm.sample_end > start {
-        sm.sample_end.min(total_frames)
+    let elapsed_source_frames =
+        (dt_sec * f64::from(sample_sr.max(MIN_AUDIO_SAMPLE_RATE_HZ)) * ratio).floor() as usize;
+    let gate_open = if sm.loop_mode == SampleLoopMode::Off {
+        dt_steps <= gate_steps + ONESHOT_OFF_RELEASE_TAIL_STEPS
     } else {
-        total_frames
+        dt_steps <= gate_steps
     };
-    if sm.loop_mode == SampleLoopMode::Off {
-        let pos = start.saturating_add(adv_frames);
-        (pos < end).then_some(pos)
-    } else {
-        if dt_steps > gate_steps {
-            return None;
-        }
-        let l_start = sm.loop_start.clamp(start, end.saturating_sub(1));
-        let l_end = if sm.loop_end > l_start {
-            sm.loop_end.min(end)
-        } else {
-            end
-        };
-        let span = l_end.saturating_sub(l_start).max(1);
-        let pos = start.saturating_add(adv_frames);
-        if pos < l_end {
-            Some(pos)
-        } else {
-            let rel = pos - l_start;
-            match sm.loop_mode {
-                SampleLoopMode::Forward => Some(l_start + (rel % span)),
-                SampleLoopMode::PingPong => {
-                    let cycle = span * 2;
-                    let ph = rel % cycle;
-                    Some(if ph < span {
-                        l_start + ph
-                    } else {
-                        l_end.saturating_sub(1).saturating_sub(ph - span)
-                    })
-                }
-                SampleLoopMode::Off => None,
-            }
-        }
-    }
+    let region = SamplerRegion {
+        sample_start: sm.sample_start,
+        sample_end: sm.sample_end,
+        loop_mode: sm.loop_mode,
+        loop_start: sm.loop_start,
+        loop_end: sm.loop_end,
+        loop_xfade_ms: sm.loop_xfade_ms,
+    };
+    eval_sampler_frame_at_elapsed(
+        region,
+        total_frames,
+        elapsed_source_frames,
+        gate_open,
+        sm.one_shot,
+    )
 }

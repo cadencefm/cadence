@@ -9,6 +9,7 @@
 
 mod extract;
 
+use super::slugify_filename;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::dsp::{db_to_lin, hann_fade_out};
 use cadence_core::graph::{
@@ -17,9 +18,12 @@ use cadence_core::graph::{
     SUBGRAPH_PRESET_VERSION,
 };
 use cadence_core::rack::{SamplerModule, VcaModule};
+use cadence_core::runtime::{MAX_AUDIO_SAMPLE_RATE_HZ, MIN_AUDIO_SAMPLE_RATE_HZ};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLoopMode, SampleMetadata};
+use cadence_engine::audio::FLOAT_CLIP_THRESHOLD;
 use extract::{
-    extract_source_pads, load_source_document, render_pad_stem, slugify_voice, truncate_printable,
+    extract_source_pads, load_source_document, render_pad_stem, truncate_printable,
+    MAX_KIT_NAME_CHARS, MAX_NODE_NAME_CHARS, MAX_PIN_LABEL_CHARS, MAX_VOICE_PRESET_NAME_CHARS,
     ONSET_THRESHOLD,
 };
 use std::collections::BTreeSet;
@@ -29,6 +33,8 @@ use std::path::{Component, Path, PathBuf};
 const TAIL_THRESHOLD_DBFS: f32 = -72.0;
 /// Smooth half-cosine fade-out duration at the trimmed tail end (milliseconds).
 const TAIL_FADE_MS: f64 = 2.0;
+/// Minimum tail fade length in samples.
+const MIN_TAIL_FADE_FRAMES: usize = 16;
 /// Stereo difference below which a voice is written as a compact mono WAV.
 const MONO_EPSILON: f32 = 1e-5;
 
@@ -192,6 +198,55 @@ fn portable_kit_locator(wav_path: &Path, preset_dir: Option<&Path>) -> Result<St
     )
 }
 
+fn init_kit_split_bus_graph(
+    kit_name: &str,
+) -> Result<(ProjectGraph, NodeId, NodeId, BTreeSet<NodeId>)> {
+    let mut graph = ProjectGraph::new();
+    let split_id = graph.insert_node(
+        truncate_printable(
+            &format!("{kit_name} Split"),
+            MAX_NODE_NAME_CHARS,
+            "Kit Split",
+        ),
+        NodeBody::Split(SplitSpec::default()),
+    )?;
+    let bus_id = graph.insert_node(
+        truncate_printable(&format!("{kit_name} Bus"), MAX_NODE_NAME_CHARS, "Kit Bus"),
+        NodeBody::Bus(BusSpec::group()),
+    )?;
+    let members = BTreeSet::from([split_id, bus_id]);
+    Ok((graph, split_id, bus_id, members))
+}
+
+fn save_kit_subgraph_preset(
+    out_path: &Path,
+    kit_name: &str,
+    mut graph: ProjectGraph,
+    members: BTreeSet<NodeId>,
+    split_id: NodeId,
+    bus_id: NodeId,
+    macro_pins: Vec<(SafeTag, String, NodeId, ParamId)>,
+) -> Result<PathBuf> {
+    let kit_gid = graph.create_group(kit_name, GroupScope::Visual, members)?;
+    if let Some(grp) = graph.group_mut(kit_gid) {
+        grp.folded = true;
+        if !macro_pins.is_empty() {
+            grp.macro_pins = macro_pins;
+        }
+    }
+    let preset = SubgraphPreset {
+        version: SUBGRAPH_PRESET_VERSION,
+        name: kit_name.to_owned(),
+        category: Some("Kit".into()),
+        graph,
+        entry_port: Some((split_id, InPort::Events)),
+        exit_port: Some((bus_id, OutPort::Out)),
+    };
+    preset.validate()?;
+    save_preset(out_path, &preset)?;
+    Ok(out_path.to_path_buf())
+}
+
 /// Export each active pad/voice of `opts.source_project` into any combination of:
 /// - baked 16-bit WAV stems (`out_samples`) + `Split` kit `SubgraphPreset` (`out_preset`)
 /// - live multi-pad modular synth `Split` kit `SubgraphPreset` (`out_synth_preset`)
@@ -208,8 +263,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         "--render-kit requires at least one output: --out-samples + --out-preset, --out-synth-preset, or --out-voices-dir"
     );
     ensure!(
-        (8_000..=192_000).contains(&opts.sample_rate),
-        "Sample rate must be between 8000 and 192000 Hz"
+        (MIN_AUDIO_SAMPLE_RATE_HZ..=MAX_AUDIO_SAMPLE_RATE_HZ).contains(&opts.sample_rate),
+        "Sample rate must be between {MIN_AUDIO_SAMPLE_RATE_HZ} and {MAX_AUDIO_SAMPLE_RATE_HZ} Hz"
     );
 
     let doc = load_source_document(opts.source_project)?;
@@ -225,13 +280,17 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(
-            || truncate_printable(&source_name, 48, "Kit"),
-            |s| truncate_printable(s, 48, "Kit"),
+            || truncate_printable(&source_name, MAX_KIT_NAME_CHARS, "Kit"),
+            |s| truncate_printable(s, MAX_KIT_NAME_CHARS, "Kit"),
         );
     let synth_kit_name = if kit_name.to_ascii_lowercase().ends_with("synth") {
         kit_name.clone()
     } else {
-        truncate_printable(&format!("{kit_name} Synth"), 48, "Kit Synth")
+        truncate_printable(
+            &format!("{kit_name} Synth"),
+            MAX_KIT_NAME_CHARS,
+            "Kit Synth",
+        )
     };
 
     let mut voices = Vec::new();
@@ -254,20 +313,12 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             })?;
         }
 
-        let fade_frames =
-            ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize).max(16);
+        let fade_frames = ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize)
+            .max(MIN_TAIL_FADE_FRAMES);
         let tail_threshold = db_to_lin(TAIL_THRESHOLD_DBFS);
 
-        let mut baked_graph = ProjectGraph::new();
-        let split_id = baked_graph.insert_node(
-            truncate_printable(&format!("{kit_name} Split"), 48, "Kit Split"),
-            NodeBody::Split(SplitSpec::default()),
-        )?;
-        let bus_id = baked_graph.insert_node(
-            truncate_printable(&format!("{kit_name} Bus"), 48, "Kit Bus"),
-            NodeBody::Bus(BusSpec::group()),
-        )?;
-        let mut baked_members = BTreeSet::from([split_id, bus_id]);
+        let (mut baked_graph, split_id, bus_id, mut baked_members) =
+            init_kit_split_bus_graph(&kit_name)?;
         voices.reserve(pads.len());
 
         for (idx, pad) in pads.iter().enumerate() {
@@ -322,7 +373,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 sum_r += f64::from(frame[1]);
             }
             ensure!(
-                peak <= 1.0,
+                peak <= FLOAT_CLIP_THRESHOLD,
                 "Voice '{}' peak {:.4} exceeds 0 dBFS",
                 pad.name,
                 peak
@@ -342,7 +393,11 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             }
 
             let dc_abs = (sum_l.abs().max(sum_r.abs()) / left.len().max(1) as f64) as f32;
-            let filename = format!("{:02}-{}.wav", idx + 1, slugify_voice(&pad.name));
+            let filename = format!(
+                "{:02}-{}.wav",
+                idx + 1,
+                slugify_filename(&pad.name, "voice", true)
+            );
             let wav_path = out_samples.join(&filename);
             let locator = portable_kit_locator(&wav_path, preset_dir)?;
             let meta = SampleMetadata {
@@ -366,7 +421,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             total_bytes += bytes;
 
             let sampler_id = baked_graph.insert_node(
-                truncate_printable(&pad.name, 48, "Pad"),
+                truncate_printable(&pad.name, MAX_NODE_NAME_CHARS, "Pad"),
                 NodeBody::Sampler(SamplerModule {
                     path: Some(locator.clone()),
                     root_midi: pad.midi,
@@ -376,7 +431,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 }),
             )?;
             let vca_id = baked_graph.insert_node(
-                truncate_printable(&format!("{} VCA", pad.name), 48, "Pad VCA"),
+                truncate_printable(&format!("{} VCA", pad.name), MAX_NODE_NAME_CHARS, "Pad VCA"),
                 NodeBody::Vca(VcaModule::default()),
             )?;
             baked_graph.connect_wire(
@@ -414,21 +469,15 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             });
         }
 
-        let kit_gid = baked_graph.create_group(&kit_name, GroupScope::Visual, baked_members)?;
-        if let Some(grp) = baked_graph.group_mut(kit_gid) {
-            grp.folded = true;
-        }
-        let baked_preset = SubgraphPreset {
-            version: SUBGRAPH_PRESET_VERSION,
-            name: kit_name.clone(),
-            category: Some("Kit".into()),
-            graph: baked_graph,
-            entry_port: Some((split_id, InPort::Events)),
-            exit_port: Some((bus_id, OutPort::Out)),
-        };
-        baked_preset.validate()?;
-        save_preset(out_preset, &baked_preset)?;
-        preset_path = Some(out_preset.to_path_buf());
+        preset_path = Some(save_kit_subgraph_preset(
+            out_preset,
+            &kit_name,
+            baked_graph,
+            baked_members,
+            split_id,
+            bus_id,
+            Vec::new(),
+        )?);
     }
 
     let mut synth_preset_path = None;
@@ -448,16 +497,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 )
             })?;
         }
-        let mut synth_graph = ProjectGraph::new();
-        let split_id = synth_graph.insert_node(
-            truncate_printable(&format!("{synth_kit_name} Split"), 48, "Kit Split"),
-            NodeBody::Split(SplitSpec::default()),
-        )?;
-        let bus_id = synth_graph.insert_node(
-            truncate_printable(&format!("{synth_kit_name} Bus"), 48, "Kit Bus"),
-            NodeBody::Bus(BusSpec::group()),
-        )?;
-        let mut all_members = BTreeSet::from([split_id, bus_id]);
+        let (mut synth_graph, split_id, bus_id, mut all_members) =
+            init_kit_split_bus_graph(&synth_kit_name)?;
         let mut remapped_pad_pins: Vec<Vec<(String, NodeId, ParamId)>> =
             Vec::with_capacity(pads.len());
 
@@ -493,8 +534,11 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 .iter()
                 .filter_map(|(lbl, old_nid, pid)| {
                     let new_nid = *ins.node_map.get(old_nid)?;
-                    let prefixed =
-                        truncate_printable(&format!("{} {}", pad.name, lbl), 24, "Macro");
+                    let prefixed = truncate_printable(
+                        &format!("{} {}", pad.name, lbl),
+                        MAX_PIN_LABEL_CHARS,
+                        "Macro",
+                    );
                     Some((prefixed, new_nid, *pid))
                 })
                 .collect();
@@ -522,22 +566,15 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
         synth_zone_count = pads.len();
         synth_pin_count = macro_pins.len();
-        let kit_gid = synth_graph.create_group(&synth_kit_name, GroupScope::Visual, all_members)?;
-        if let Some(grp) = synth_graph.group_mut(kit_gid) {
-            grp.folded = true;
-            grp.macro_pins = macro_pins;
-        }
-        let synth_preset = SubgraphPreset {
-            version: SUBGRAPH_PRESET_VERSION,
-            name: synth_kit_name.clone(),
-            category: Some("Kit".into()),
-            graph: synth_graph,
-            entry_port: Some((split_id, InPort::Events)),
-            exit_port: Some((bus_id, OutPort::Out)),
-        };
-        synth_preset.validate()?;
-        save_preset(out_synth_preset, &synth_preset)?;
-        synth_preset_path = Some(out_synth_preset.to_path_buf());
+        synth_preset_path = Some(save_kit_subgraph_preset(
+            out_synth_preset,
+            &synth_kit_name,
+            synth_graph,
+            all_members,
+            split_id,
+            bus_id,
+            macro_pins,
+        )?);
     }
 
     if let Some(out_voices_dir) = opts.out_voices_dir {
@@ -547,13 +584,17 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 out_voices_dir.display()
             )
         })?;
-        let kit_slug = slugify_voice(&kit_name);
+        let kit_slug = slugify_filename(&kit_name, "kit", true);
         voice_presets.reserve(pads.len());
         let mut used_filenames = BTreeSet::new();
 
         for (idx, pad) in pads.iter().enumerate() {
-            let preset_name = truncate_printable(&format!("{kit_name} {}", pad.name), 80, "Drum");
-            let slug = slugify_voice(&pad.name);
+            let preset_name = truncate_printable(
+                &format!("{kit_name} {}", pad.name),
+                MAX_VOICE_PRESET_NAME_CHARS,
+                "Drum",
+            );
+            let slug = slugify_filename(&pad.name, "voice", true);
             let base_filename = format!("{kit_slug}-{slug}.json");
             let filename = if used_filenames.insert(base_filename.clone()) {
                 base_filename

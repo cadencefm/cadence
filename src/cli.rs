@@ -8,8 +8,11 @@ use cadence::host::{
     },
 };
 use cadence_app::{Action, KeySequence, KeyStep};
+use cadence_core::runtime::DEFAULT_SAMPLE_RATE_HZ;
 use clap::{ArgGroup, Parser, Subcommand};
 use std::path::PathBuf;
+
+pub(crate) const DEFAULT_TAKE_TAIL_BARS: u32 = 2;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -174,11 +177,11 @@ pub(crate) struct Args {
     pub take: Option<PathBuf>,
 
     /// Bars of release tail appended after a recorded take's final step during `--render`.
-    #[arg(long = "take-tail-bars", default_value_t = 2)]
+    #[arg(long = "take-tail-bars", default_value_t = DEFAULT_TAKE_TAIL_BARS)]
     pub take_tail_bars: u32,
 
     /// Output sample rate in Hz for offline rendering (default `48000`).
-    #[arg(long = "sample-rate", default_value_t = 48_000)]
+    #[arg(long = "sample-rate", default_value_t = DEFAULT_SAMPLE_RATE_HZ)]
     pub sample_rate: u32,
 
     /// Write the built-in demo as a standalone JSON project and exit.
@@ -413,8 +416,8 @@ pub(crate) fn has_top_level_session_flags(args: &Args) -> bool {
         || args.record_take.is_some()
         || args.replay_take.is_some()
         || args.take.is_some()
-        || args.take_tail_bars != 2
-        || args.sample_rate != 48_000
+        || args.take_tail_bars != DEFAULT_TAKE_TAIL_BARS
+        || args.sample_rate != DEFAULT_SAMPLE_RATE_HZ
         || args.write_demo.is_some()
         || args.script.is_some()
         || args.key_script.is_some()

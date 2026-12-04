@@ -40,51 +40,6 @@ fn issue_label(inst_name: &str, zone_count: usize, zone_name: &str) -> String {
     }
 }
 
-fn load_score_samples_with(
-    score: &ScoreWindow,
-    library: &mut SampleLibrary,
-    is_file: impl Fn(&Path) -> bool,
-    canonicalize: impl Fn(&Path) -> Result<PathBuf>,
-    load_file: impl Fn(&Path, Option<String>) -> Result<Arc<SampleData>>,
-) -> SampleLoadReport {
-    let mut report = SampleLoadReport {
-        bank: Vec::new(),
-        issues: Vec::new(),
-    };
-    for inst in &score.instruments {
-        let zone_count = inst.rack.zones.len();
-        for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
-            let path = smp.path.as_deref();
-            let message = match path {
-                Some(path) => match library.load_with(path, &is_file, &canonicalize, &load_file) {
-                    Ok(sample) => {
-                        report
-                            .bank
-                            .push((module_sample_key(inst.id, zone_id, mod_id), sample));
-                        continue;
-                    }
-                    Err(error) => format!("{error:#}"),
-                },
-                None => {
-                    if zone_count <= 1 {
-                        "No sample assigned; load a sample before rendering".to_string()
-                    } else {
-                        format!("Zone {} has no sample assigned", zone.name)
-                    }
-                }
-            };
-            report.issues.push(SampleIssue {
-                instrument_id: inst.id,
-                instrument_name: issue_label(&inst.name, zone_count, &zone.name),
-                path: path.map(str::to_string),
-                message,
-            });
-        }
-    }
-    sort_sample_bank(&mut report.bank);
-    report
-}
-
 /// Defend public DSP/export APIs against incomplete caller-provided banks.
 pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Result<()> {
     let sorted = bank.is_sorted_by_key(|(id, _)| *id);
@@ -126,6 +81,135 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
     ensure_samples_ready(&issues)
 }
 
+/// Canonical [`SampleBank`] key for a standalone `NodeBody::Sampler` node (`zone = 1, module = 1`).
+#[inline]
+pub fn standalone_sampler_key(nid: crate::graph::NodeId) -> u64 {
+    module_sample_key(nid.get() & 0x3FFF_FFFF, 1, 1)
+}
+
+fn load_standalone_samplers_into(
+    project: &crate::graph::Project,
+    by_path: &std::collections::BTreeMap<&str, &Arc<SampleData>>,
+    library: &mut SampleLibrary,
+    bank: &mut SampleBank,
+    is_file: &impl Fn(&Path) -> bool,
+    canonicalize: &impl Fn(&Path) -> Result<PathBuf>,
+    load_file: &impl Fn(&Path, Option<String>) -> Result<Arc<SampleData>>,
+) {
+    for (&nid, node) in project.graph.nodes() {
+        let crate::graph::NodeBody::Sampler(smp) = &node.body else {
+            continue;
+        };
+        let key = standalone_sampler_key(nid);
+        if bank.iter().any(|&(k, _)| k == key) {
+            continue;
+        }
+        if let Some(path) = smp.path.as_deref() {
+            if let Some(&mem_sample) = by_path.get(path) {
+                bank.push((key, Arc::clone(mem_sample)));
+            } else if let Ok(sample) = library.load_with(path, is_file, canonicalize, load_file) {
+                bank.push((key, sample));
+            }
+        }
+    }
+}
+
+/// Prepare a sorted [`SampleBank`] and readiness [`SampleIssue`]s for an already-compiled
+/// [`ScoreWindow`] of `project`, prioritizing `in_memory` `NodeId` sample buffers (such as
+/// unsaved destructive sample edits) over disk loads via `library`.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_score_samples_with(
+    project: &crate::graph::Project,
+    score: &ScoreWindow,
+    voice_groups: Option<&[crate::eval::CompiledVoiceGroup]>,
+    in_memory: &std::collections::BTreeMap<crate::graph::NodeId, Arc<SampleData>>,
+    library: &mut SampleLibrary,
+    is_file: impl Fn(&Path) -> bool,
+    canonicalize: impl Fn(&Path) -> Result<PathBuf>,
+    load_file: impl Fn(&Path, Option<String>) -> Result<Arc<SampleData>>,
+) -> SampleLoadReport {
+    let mut by_path: std::collections::BTreeMap<&str, &Arc<SampleData>> =
+        std::collections::BTreeMap::new();
+    for (&nid, sample) in in_memory {
+        if let Some(crate::graph::NodeBody::Sampler(sm)) = project.graph.node(nid).map(|n| &n.body)
+        {
+            if let Some(p) = sm.path.as_deref() {
+                by_path.insert(p, sample);
+            }
+        }
+    }
+
+    let mut report = SampleLoadReport {
+        bank: Vec::new(),
+        issues: Vec::new(),
+    };
+    if let Some(vgs) = voice_groups {
+        for vg in vgs {
+            for (&nid, &(zid, mid)) in &vg.node_to_module {
+                if let Some(buf) = in_memory.get(&nid) {
+                    report
+                        .bank
+                        .push((module_sample_key(vg.inst_id, zid, mid), Arc::clone(buf)));
+                }
+            }
+        }
+    }
+    for (&nid, buf) in in_memory {
+        report
+            .bank
+            .push((standalone_sampler_key(nid), Arc::clone(buf)));
+    }
+
+    for inst in &score.instruments {
+        let zone_count = inst.rack.zones.len();
+        for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
+            let key = module_sample_key(inst.id, zone_id, mod_id);
+            if report.bank.iter().any(|&(k, _)| k == key) {
+                continue;
+            }
+            let path = smp.path.as_deref();
+            let message = match path {
+                Some(p) if by_path.contains_key(p) => {
+                    report.bank.push((key, Arc::clone(by_path[p])));
+                    continue;
+                }
+                Some(p) => match library.load_with(p, &is_file, &canonicalize, &load_file) {
+                    Ok(sample) => {
+                        report.bank.push((key, sample));
+                        continue;
+                    }
+                    Err(error) => format!("{error:#}"),
+                },
+                None => {
+                    if zone_count <= 1 {
+                        "No sample assigned; load a sample before rendering".to_string()
+                    } else {
+                        format!("Zone {} has no sample assigned", zone.name)
+                    }
+                }
+            };
+            report.issues.push(SampleIssue {
+                instrument_id: inst.id,
+                instrument_name: issue_label(&inst.name, zone_count, &zone.name),
+                path: path.map(str::to_string),
+                message,
+            });
+        }
+    }
+
+    load_standalone_samplers_into(
+        project,
+        &by_path,
+        library,
+        &mut report.bank,
+        &is_file,
+        &canonicalize,
+        &load_file,
+    );
+    sort_sample_bank(&mut report.bank);
+    report
+}
+
 /// Prepare all sampler assets referenced anywhere in a [`crate::graph::Project`]
 /// (covering both compiled voice/rig instruments and standalone `Sampler` nodes for audition).
 pub fn load_graph_samples(
@@ -149,31 +233,37 @@ pub fn load_graph_samples_with(
     canonicalize: impl Fn(&Path) -> Result<PathBuf>,
     load_file: impl Fn(&Path, Option<String>) -> Result<Arc<SampleData>>,
 ) -> SampleLoadReport {
-    let mut report = match crate::eval::compile_graph_project(project) {
-        Ok(score) => load_score_samples_with(&score, library, &is_file, &canonicalize, &load_file),
-        Err(_) => SampleLoadReport {
-            bank: Vec::new(),
-            issues: Vec::new(),
-        },
-    };
-
-    for (&nid, node) in project.graph.nodes() {
-        let crate::graph::NodeBody::Sampler(smp) = &node.body else {
-            continue;
-        };
-        let standalone_key = module_sample_key(nid.get() & 0x3FFF_FFFF, 1, 1);
-        let already = report.bank.iter().any(|&(k, _)| k == standalone_key);
-        if already {
-            continue;
-        }
-        if let Some(path) = smp.path.as_deref() {
-            if let Ok(sample) = library.load_with(path, &is_file, &canonicalize, &load_file) {
-                report.bank.push((standalone_key, sample));
-            }
+    let empty_mem = std::collections::BTreeMap::new();
+    match crate::eval::compile_execution_plan(project, crate::dsp::DEFAULT_SAMPLE_RATE_HZ) {
+        Ok(plan) => prepare_score_samples_with(
+            project,
+            &plan.score,
+            Some(&plan.voice_groups),
+            &empty_mem,
+            library,
+            is_file,
+            canonicalize,
+            load_file,
+        ),
+        Err(_) => {
+            let mut report = SampleLoadReport {
+                bank: Vec::new(),
+                issues: Vec::new(),
+            };
+            let empty_by_path = std::collections::BTreeMap::new();
+            load_standalone_samplers_into(
+                project,
+                &empty_by_path,
+                library,
+                &mut report.bank,
+                &is_file,
+                &canonicalize,
+                &load_file,
+            );
+            sort_sample_bank(&mut report.bank);
+            report
         }
     }
-    sort_sample_bank(&mut report.bank);
-    report
 }
 
 /// Reject an unready resource set with every part/path diagnostic intact.

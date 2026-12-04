@@ -1,12 +1,11 @@
 //! Voltage-controlled amplifier and 4-quadrant audio-rate ring modulator voice node.
 
 use super::{
-    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    process_single_frame_via_block, smooth_f32_settled, BlockInputs, BlockProcessCtx, NodeInputs,
     ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{flush_denormal_f64, TAIL_SILENCE_FLOOR_F64};
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, VcaModule};
+use cadence_core::rack::{ModuleKind, ModuleParam, VcaModule};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct VcaNode {
@@ -35,35 +34,7 @@ impl VcaNode {
 }
 
 impl VoiceModule for VcaNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Vca
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Vca(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Vca,
-            |k| match k {
-                ModuleKind::Vca(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(Vca);
 
     #[inline]
     fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
@@ -95,17 +66,8 @@ impl VoiceModule for VcaNode {
     }
 
     #[inline]
-    fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let gain = f64::from(self.current.gain);
-        if self.has_cv {
-            let bias = f64::from(self.current.bias);
-            [
-                inputs.in_audio[0] * gain * (bias + inputs.cv_stereo[0]),
-                inputs.in_audio[1] * gain * (bias + inputs.cv_stereo[1]),
-            ]
-        } else {
-            [inputs.in_audio[0] * gain, inputs.in_audio[1] * gain]
-        }
+    fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
+        process_single_frame_via_block(self, inputs, ctx)
     }
 
     #[inline]

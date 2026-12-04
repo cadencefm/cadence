@@ -1,21 +1,26 @@
 //! Bandlimited PolyBLEP/PolyBLAMP VCO voice node with unison and 2x oversampled through-zero FM.
 
 use super::{
-    resolve_tracked_pitch_hz, smooth_f32_settled, tracked_pitch_arg, tracked_pitch_arg_to_hz,
-    write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs, ProcessCtx,
-    TrackedPitch, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
+    process_block_per_frame, resolve_tracked_pitch_hz, smooth_f32_settled, tracked_pitch_arg,
+    tracked_pitch_arg_to_hz, BlockInputs, BlockProcessCtx, NodeInputs, ProcessCtx, TrackedPitch,
+    TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     flush_denormal_f64, mix_seed, oscillator_sample, phase_wrap, sanitize_clamp_f64,
     sanitize_sample_f64, sanitize_sample_rate, step_vco_bank, step_vco_bank_fm_2x,
     unison_gain_comp, unison_offsets, Halfband2x, LogSmoother, VcoStepParams, XorShift32,
-    MAX_UNISON, NYQUIST_SAFE_RATIO,
+    AUDIBLE_MIN_HZ, MAX_UNISON, NYQUIST_SAFE_RATIO,
 };
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, PitchTracking, VcoModule};
+use cadence_core::music::CONCERT_A4_HZ;
+use cadence_core::rack::{ModuleKind, ModuleParam, PitchTracking, VcoModule};
 
 const VCO_MIN_HZ: f64 = 0.01;
-const VCO_FALLBACK_HZ: f64 = 440.0;
+const VCO_FALLBACK_HZ: f64 = CONCERT_A4_HZ;
+const VCO_FIXED_MIN_HZ: f64 = AUDIBLE_MIN_HZ as f64;
+const VCO_UNISON_SEED_SALT: u32 = 0x69a4_2b17;
+const VCO_UNISON_JITTER_SCALE: f64 = 0.13;
+const VCO_MIN_PW: f64 = 0.02;
+const VCO_MAX_PW: f64 = 0.98;
 
 /// Irregular phase offsets for unison copies `1..MAX_UNISON` so zero-detune
 /// unison never cancels the fundamental.
@@ -50,11 +55,11 @@ impl VcoNode {
             unison_ratios: [1.0; MAX_UNISON],
             unison_pan: [[1.0; 2]; MAX_UNISON],
             unison_gain: 1.0,
-            fixed_hz: LogSmoother::new(f64::from(params.fixed_hz), 20.0),
+            fixed_hz: LogSmoother::new(f64::from(params.fixed_hz), VCO_FIXED_MIN_HZ),
             has_fm_in: false,
             cached_unison_key: (0, u32::MAX, u32::MAX),
             cached_pitch_key: (PitchTracking::Chromatic, u64::MAX, u64::MAX, u64::MAX),
-            cached_base_hz: 440.0,
+            cached_base_hz: VCO_FALLBACK_HZ,
         };
         node.update_unison();
         node
@@ -62,10 +67,13 @@ impl VcoNode {
 
     fn compute_fresh_phases(vco: VcoModule, ctx: &TriggerCtx) -> [f64; MAX_UNISON] {
         let mut seed = XorShift32::new(mix_seed(ctx.base_seed, u32::from(ctx.mod_id)));
-        let mut unison_seed =
-            XorShift32::new(ctx.base_seed.wrapping_add(0x69a4_2b17).wrapping_add(
-                u32::from(ctx.mod_id).wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32),
-            ));
+        let mut unison_seed = XorShift32::new(
+            ctx.base_seed
+                .wrapping_add(VCO_UNISON_SEED_SALT)
+                .wrapping_add(
+                    u32::from(ctx.mod_id).wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32),
+                ),
+        );
         let phase0_deg = phase_wrap(f64::from(vco.phase_deg) / 360.0);
         let base_hz = resolve_tracked_pitch_hz(
             TrackedPitch {
@@ -92,7 +100,7 @@ impl VcoNode {
             phases[copy] = if ctx.phase_reset {
                 phase_wrap(p0 + offset)
             } else {
-                phase_wrap(p0 + offset + unison_seed.next_bipolar_f64() * 0.13)
+                phase_wrap(p0 + offset + unison_seed.next_bipolar_f64() * VCO_UNISON_JITTER_SCALE)
             };
         }
         phases
@@ -163,35 +171,7 @@ impl VcoNode {
 }
 
 impl VoiceModule for VcoNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Vco
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Vco(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Vco,
-            |k| match k {
-                ModuleKind::Vco(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(Vco);
 
     #[inline]
     fn sync_target_logs(&mut self) {
@@ -245,7 +225,7 @@ impl VoiceModule for VcoNode {
             self.phases = Self::compute_fresh_phases(target, ctx);
             self.fm_os = Halfband2x::new();
             self.prev_fm_2x = 0.0;
-            self.fixed_hz = LogSmoother::new(f64::from(target.fixed_hz), 20.0);
+            self.fixed_hz = LogSmoother::new(f64::from(target.fixed_hz), VCO_FIXED_MIN_HZ);
         } else {
             self.fixed_hz.set_target(f64::from(target.fixed_hz));
             if !ctx.eff_legato {
@@ -296,7 +276,12 @@ impl VoiceModule for VcoNode {
         let sr = ctx.sample_rate;
         let base_hz =
             self.resolve_cached_base_hz(vco, sr, ctx.note_pitch, ctx.rack_tune, inputs.pitch_cv);
-        let pw = sanitize_clamp_f64(f64::from(vco.pulse_width) + inputs.pw_cv, 0.02, 0.98, 0.5);
+        let pw = sanitize_clamp_f64(
+            f64::from(vco.pulse_width) + inputs.pw_cv,
+            VCO_MIN_PW,
+            VCO_MAX_PW,
+            0.5,
+        );
         let unison_count = usize::from(vco.unison_voices.clamp(1, MAX_UNISON as u8));
         let level = f64::from(vco.level) * self.unison_gain;
 
@@ -346,7 +331,7 @@ impl VoiceModule for VcoNode {
                 0.0,
             ))
             .max(0.0);
-            let pw = sanitize_clamp_f64(f64::from(vco.pulse_width), 0.02, 0.98, 0.5);
+            let pw = sanitize_clamp_f64(f64::from(vco.pulse_width), VCO_MIN_PW, VCO_MAX_PW, 0.5);
             let unison_count = usize::from(vco.unison_voices.clamp(1, MAX_UNISON as u8));
             let level = sanitize_sample_f64(f64::from(vco.level) * self.unison_gain);
             let nyq_cap = sr * NYQUIST_SAFE_RATIO;
@@ -385,27 +370,6 @@ impl VoiceModule for VcoNode {
             return;
         }
 
-        let start_ctrl = ctx.start_ctrl;
-        let ctrl_mask = ctx.ctrl_mask;
-        let mut pctx = ProcessCtx {
-            sample_rate: ctx.sample_rate,
-            bpm: ctx.bpm,
-            note_pitch: ctx.note_pitch,
-            rack_tune: ctx.rack_tune,
-            velocity: ctx.velocity,
-            zone_pan: ctx.zone_pan,
-            control_tick: false,
-            use_fallback_gate: ctx.use_fallback_gate,
-            fallback_env: ctx.fallback_env,
-            bank: ctx.bank,
-            preview: ctx.preview,
-            resonator_banks: ctx.resonator_banks,
-        };
-        for (i, dst) in out.iter_mut().enumerate() {
-            pctx.control_tick = (start_ctrl.wrapping_add(i as u32) & ctrl_mask) == 0;
-            let frame_in = inputs.frame(i);
-            let y = self.process(&frame_in, &mut pctx);
-            *dst = [flush_denormal_f64(y[0]), flush_denormal_f64(y[1])];
-        }
+        process_block_per_frame(self, inputs, ctx, out);
     }
 }

@@ -499,7 +499,7 @@ impl Engine {
             count += 1;
         }
         for slot in &self.shared.ctrl.mixer_meters[count..] {
-            slot.kind.store(0, Ordering::Relaxed);
+            slot.clear();
         }
         let mut fx_count = 0;
         for (slot, meter) in self
@@ -674,16 +674,6 @@ impl Engine {
 
     pub(super) fn poll_controls(&mut self) {
         let cutoff = self.shared.ctrl.event_sequence.load(Ordering::Acquire);
-        if self
-            .shared
-            .ctrl
-            .clear_all_meters
-            .swap(false, Ordering::AcqRel)
-        {
-            self.mixer.clear_meters(None);
-            self.clear_rack_activity_peaks();
-            self.publish_mixer_meters();
-        }
         if self.shared.ctrl.clear_clips.swap(false, Ordering::AcqRel) {
             self.mixer.clear_clips(None);
             self.publish_mixer_meters();
@@ -772,7 +762,7 @@ impl Engine {
                 .filter(|request| request.sequence <= cutoff)
             {
                 events[count] = LiveEvent {
-                    packed: 6,
+                    packed: PackedRtEvent::AuditionSlot.encode(),
                     sequence: request.sequence,
                     project_generation: request.project_generation,
                     ..LiveEvent::default()
@@ -784,7 +774,7 @@ impl Engine {
         events[..count].sort_unstable_by_key(|event| event.sequence);
         for event in &events[..count] {
             self.handle_live_event(*event);
-            if event.packed & 7 == 5 {
+            if PackedRtEvent::is_transport_bits(event.packed) {
                 self.shared
                     .ctrl
                     .transport_pending
@@ -821,109 +811,83 @@ impl Engine {
         if event.project_generation != self.project_generation {
             return;
         }
-        let tag = event.packed & 0b111;
-        if tag == 6 {
-            self.trigger_audition();
-            return;
-        }
-        if tag == 5 {
-            if let Some(intent) = unpack_transport_intent(event.packed >> 3) {
-                self.apply_transport(intent);
-            }
-            return;
-        }
-        if tag == 4 {
-            let channel = match (event.packed >> 3) & 0b11 {
-                0 => ChannelRef::Master,
-                2 => ChannelRef::Channel(event.track_id),
-                _ => return,
-            };
-            self.mixer.clear_meters(Some(channel));
-            self.publish_mixer_meters();
-            return;
-        }
-        let midi = ((event.packed >> 11) & 0x7f) as u8;
-        let velocity = ((event.packed >> 18) & 0xffff) as f32 / 65_535.0;
-        let Some(track_idx) = self
-            .project
-            .instruments
-            .iter()
-            .position(|t| t.id == event.track_id)
-        else {
+        let Some(decoded) = PackedRtEvent::decode(event.packed) else {
             return;
         };
-        if matches!(tag, 1 | 2 | 7) {
-            if let Some(binding) = event.source_lane {
-                self.mixer.trigger_lane(binding);
-            }
-        }
-        let note = LiveNote {
-            track_idx,
-            track_id: event.track_id,
-            midi,
-            velocity,
-        };
-        match tag {
-            1 => {
+        match decoded {
+            PackedRtEvent::AuditionSlot => self.trigger_audition(),
+            PackedRtEvent::Transport(intent) => self.apply_transport(intent),
+            PackedRtEvent::LiveNoteOn {
+                midi,
+                velocity,
+                sustain,
+                ..
+            } => {
+                let Some(track_idx) = self
+                    .project
+                    .instruments
+                    .iter()
+                    .position(|t| t.id == event.track_id)
+                else {
+                    return;
+                };
+                if let Some(binding) = event.source_lane {
+                    self.mixer.trigger_lane(binding);
+                }
                 self.audition_serial = self.audition_serial.wrapping_add(1);
                 let seed = self.audition_serial;
-                let gate_seconds = attack_aware_gate_seconds(&self.project.instruments[track_idx]);
-                let ctx = trigger_ctx!(self);
-                self.voice_pool.trigger_on_track(
-                    &ctx,
-                    &TriggerRequest {
-                        inst_index: track_idx,
-                        origin: VoiceOrigin::Audition,
-                        live_key: None,
+                if sustain {
+                    let note = LiveNote {
+                        track_idx,
+                        track_id: event.track_id,
                         midi,
-                        velocity: velocity * 0.85,
-                        gate_seconds,
-                        seed,
-                        mod_pos: None,
-                        locks: &[],
-                        port_mask: cadence_core::score::PortMask::PitchAndTrig,
-                        slide: false,
-                        continuous_gate: false,
-                        poly_cap: None,
-                    },
-                );
+                        velocity,
+                    };
+                    let ctx = trigger_ctx!(self);
+                    self.voice_pool.handle_live_note_on(&ctx, note, seed);
+                } else {
+                    let gate_seconds =
+                        attack_aware_gate_seconds(&self.project.instruments[track_idx]);
+                    let ctx = trigger_ctx!(self);
+                    self.voice_pool.trigger_on_track(
+                        &ctx,
+                        &TriggerRequest {
+                            inst_index: track_idx,
+                            origin: VoiceOrigin::LiveOneShot,
+                            live_key: None,
+                            midi,
+                            velocity: velocity * LIVE_NOTE_VEL_SCALE,
+                            gate_seconds,
+                            seed,
+                            mod_pos: None,
+                            locks: &[],
+                            port_mask: cadence_core::score::PortMask::PitchAndTrig,
+                            slide: false,
+                            continuous_gate: false,
+                            poly_cap: None,
+                        },
+                    );
+                }
             }
-            7 => {
-                self.audition_serial = self.audition_serial.wrapping_add(1);
-                let seed = self.audition_serial;
-                let gate_seconds = attack_aware_gate_seconds(&self.project.instruments[track_idx]);
-                let ctx = trigger_ctx!(self);
-                self.voice_pool.trigger_on_track(
-                    &ctx,
-                    &TriggerRequest {
-                        inst_index: track_idx,
-                        origin: VoiceOrigin::LiveOneShot,
-                        live_key: None,
-                        midi,
-                        velocity: velocity * 0.90,
-                        gate_seconds,
-                        seed,
-                        mod_pos: None,
-                        locks: &[],
-                        port_mask: cadence_core::score::PortMask::PitchAndTrig,
-                        slide: false,
-                        continuous_gate: false,
-                        poly_cap: None,
-                    },
-                );
-            }
-            2 => {
-                self.audition_serial = self.audition_serial.wrapping_add(1);
-                let seed = self.audition_serial;
-                let ctx = trigger_ctx!(self);
-                self.voice_pool.handle_live_note_on(&ctx, note, seed);
-            }
-            3 => {
+            PackedRtEvent::LiveNoteOff { midi, .. } => {
+                let Some(track_idx) = self
+                    .project
+                    .instruments
+                    .iter()
+                    .position(|t| t.id == event.track_id)
+                else {
+                    return;
+                };
+                let note = LiveNote {
+                    track_idx,
+                    track_id: event.track_id,
+                    midi,
+                    velocity: 0.0,
+                };
                 let ctx = trigger_ctx!(self);
                 self.voice_pool
                     .handle_live_note_off(&ctx, note, &mut self.audition_serial);
             }
-            _ => {}
         }
     }
 
@@ -1051,7 +1015,7 @@ impl Engine {
             .out
             .step_position
             .store(pack_step_position(abs_step, 0.0), Ordering::Release);
-        let step_seconds = step_seconds_for_bpm(self.active_bpm);
+        let step_seconds = step_seconds_at_bpm(self.active_bpm);
         let origin = if self.audition_mode {
             VoiceOrigin::Audition
         } else {
@@ -1124,7 +1088,7 @@ impl Engine {
             limit = limit.min(self.scheduler.frames_until_sub_event(limit));
             self.scheduler.advance_until_step_due(
                 limit,
-                step_seconds_for_bpm(self.active_bpm),
+                step_seconds_at_bpm(self.active_bpm),
                 self.sample_rate,
             )
         } else {
@@ -1197,26 +1161,7 @@ impl Engine {
 
         // Lock-free SPSC stereo tap ring (zero overhead when disabled).
         if self.shared.ctrl.tap_enabled.load(Ordering::Relaxed) {
-            let mut write = self.shared.spsc.tap_write.load(Ordering::Relaxed);
-            let read = self.shared.spsc.tap_read.load(Ordering::Acquire);
-            let free =
-                (AUDIO_TAP_CAPACITY as u64).saturating_sub(write.wrapping_sub(read)) as usize;
-            let to_write = n.min(free);
-            for &[l, r] in &out[..to_write] {
-                let slot = (write as usize) & AUDIO_TAP_MASK;
-                self.shared.ctrl.audio_tap[slot][0].store(l.to_bits(), Ordering::Relaxed);
-                self.shared.ctrl.audio_tap[slot][1].store(r.to_bits(), Ordering::Relaxed);
-                write = write.wrapping_add(1);
-            }
-            if to_write > 0 {
-                self.shared.spsc.tap_write.store(write, Ordering::Release);
-            }
-            if to_write < n {
-                self.shared
-                    .spsc
-                    .tap_dropped
-                    .fetch_add((n - to_write) as u64, Ordering::Relaxed);
-            }
+            self.shared.spsc.tap.push_slice(&out[..n]);
         }
 
         // Peak-preserving signed-max waveform downsample at ~1_500 Hz across sample rates

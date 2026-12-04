@@ -8,14 +8,20 @@ use crate::host::{build_sample_bank_for_plan, project_snapshot_telemetry, Outcom
 use anyhow::{bail, ensure, Result};
 use cadence_app::view::AudioTelemetry;
 use cadence_app::{App, AppOutcome, StateReport};
+use cadence_core::config::{MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH};
 use cadence_core::dsp::{lin_to_db_f64, resample_stereo, sanitize_sample};
-use cadence_core::eval::{compile_execution_plan_with_live, ExecutionPlan, StreamOp};
+use cadence_core::eval::{
+    compile_execution_plan_with_context, CompileContext, ExecutionPlan, StreamOp,
+};
 use cadence_core::graph::{GroupId, NodeBody, NodeId, Project};
 use cadence_core::music::TimeSignature;
-use cadence_core::runtime::AudioSnapshot;
-use cadence_engine::audio::{
-    render_schedule_f32, write_stereo_wav_16bit, AudioRuntime, AudioTapHandle,
+use cadence_core::runtime::{
+    AudioSnapshot, DEFAULT_SAMPLE_RATE_HZ, MAX_AUDIO_SAMPLE_RATE_HZ, MIN_AUDIO_SAMPLE_RATE_HZ,
 };
+use cadence_engine::audio::{
+    render_schedule_f32, write_stereo_wav_16bit, AudioRuntime, AudioTapHandle, FLOAT_CLIP_THRESHOLD,
+};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -23,10 +29,68 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const MAX_LISTEN_BARS: u32 = 256;
-const MIN_SCREENSHOT_DIM: u32 = 64;
-const MAX_SCREENSHOT_WIDTH: u32 = 7680;
-const MAX_SCREENSHOT_HEIGHT: u32 = 4320;
+pub const MAX_LISTEN_BARS: u32 = 256;
+pub const MIN_SCREENSHOT_DIM: u32 = 64;
+pub const MAX_SCREENSHOT_WIDTH: u32 = MAX_WINDOW_WIDTH;
+pub const MAX_SCREENSHOT_HEIGHT: u32 = MAX_WINDOW_HEIGHT;
+
+const TAP_RESERVE_FRAMES: usize = 1024;
+const TAP_DEADLINE_SLACK_SECS: f64 = 3.0;
+const TAP_POLL_INTERVAL: Duration = Duration::from_millis(12);
+
+/// Authoritative stereo peak, stereo power RMS, dBFS, and clipping summary shared by
+/// `listen --live`, `listen --bars`, and offline WAV export telemetry.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StereoLevelSummary {
+    pub peak_db: f64,
+    pub rms_db: f64,
+    pub clipped: bool,
+}
+
+impl StereoLevelSummary {
+    pub(crate) fn from_frames(frames: &[[f32; 2]]) -> Self {
+        let mut peak = 0.0_f64;
+        let mut sq_sum = 0.0_f64;
+        let mut clipped = false;
+        for &[l, r] in frames {
+            if !l.is_finite()
+                || !r.is_finite()
+                || l.abs() > FLOAT_CLIP_THRESHOLD
+                || r.abs() > FLOAT_CLIP_THRESHOLD
+            {
+                clipped = true;
+            }
+            let lf = f64::from(sanitize_sample(l));
+            let rf = f64::from(sanitize_sample(r));
+            peak = peak.max(lf.abs()).max(rf.abs());
+            sq_sum += 0.5 * (lf * lf + rf * rf);
+        }
+        let rms = (sq_sum / frames.len().max(1) as f64).sqrt();
+        Self {
+            peak_db: lin_to_db_f64(peak),
+            rms_db: lin_to_db_f64(rms),
+            clipped,
+        }
+    }
+
+    pub(crate) fn from_channel_stats(
+        peak_lr: [f64; 2],
+        rms_lr: [f64; 2],
+        clipped: bool,
+    ) -> (Self, [f64; 2]) {
+        let overall_peak = peak_lr[0].max(peak_lr[1]);
+        let overall_rms = (0.5 * (rms_lr[0] * rms_lr[0] + rms_lr[1] * rms_lr[1])).sqrt();
+        let peak_lr_db = [lin_to_db_f64(peak_lr[0]), lin_to_db_f64(peak_lr[1])];
+        (
+            Self {
+                peak_db: lin_to_db_f64(overall_peak),
+                rms_db: lin_to_db_f64(overall_rms),
+                clipped,
+            },
+            peak_lr_db,
+        )
+    }
+}
 
 pub(super) struct TapBusyGuard {
     pub tap: AudioTapHandle,
@@ -71,17 +135,19 @@ impl LiveListenJob {
         let result: Result<serde_json::Value> = (|| {
             let src_sr = tap.sample_rate();
             let target_src_frames = ((self.seconds * f64::from(src_sr)).round() as usize).max(1);
-            let mut captured: Vec<[f32; 2]> = Vec::with_capacity(target_src_frames + 1024);
+            let mut captured: Vec<[f32; 2]> =
+                Vec::with_capacity(target_src_frames + TAP_RESERVE_FRAMES);
             let mut dropped_frames = 0u64;
             tap.start();
-            let deadline = Instant::now() + Duration::from_secs_f64(self.seconds + 3.0);
+            let deadline =
+                Instant::now() + Duration::from_secs_f64(self.seconds + TAP_DEADLINE_SLACK_SECS);
             while captured.len() < target_src_frames && Instant::now() < deadline {
                 dropped_frames = dropped_frames.saturating_add(tap.drain(&mut captured));
                 if !tap.is_alive() {
                     break;
                 }
                 if captured.len() < target_src_frames {
-                    std::thread::sleep(Duration::from_millis(12));
+                    std::thread::sleep(TAP_POLL_INTERVAL);
                 }
             }
             tap.stop();
@@ -93,24 +159,12 @@ impl LiveListenJob {
                 !captured.is_empty(),
                 "Live audio tap captured zero frames (audio engine may be stopped or unavailable)"
             );
-            let mut raw_peak = 0.0_f64;
-            let mut raw_sq = 0.0_f64;
-            let mut raw_clipped = false;
-            for &[l, r] in &captured {
-                if !l.is_finite() || !r.is_finite() || l.abs() > 1.0 || r.abs() > 1.0 {
-                    raw_clipped = true;
-                }
-                let lf = f64::from(sanitize_sample(l));
-                let rf = f64::from(sanitize_sample(r));
-                raw_peak = raw_peak.max(lf.abs()).max(rf.abs());
-                raw_sq += 0.5 * (lf * lf + rf * rf);
-            }
+            let summary = StereoLevelSummary::from_frames(&captured);
             let resampled = resample_stereo(&captured, src_sr, self.sample_rate);
             let wav_report =
                 write_stereo_wav_16bit(&self.out_path, self.sample_rate, &resampled, true)?;
-            let rms = (raw_sq / captured.len().max(1) as f64).sqrt();
             let duration_sec = wav_report.frames as f64 / f64::from(self.sample_rate);
-            let clipped = raw_clipped || wav_report.full_scale_samples > 0;
+            let clipped = summary.clipped || wav_report.full_scale_samples > 0;
             Ok(serde_json::json!({
                 "id": id,
                 "ok": true,
@@ -122,8 +176,8 @@ impl LiveListenJob {
                     "source_sample_rate": src_sr,
                     "frames": wav_report.frames,
                     "duration_sec": duration_sec,
-                    "peak_db": lin_to_db_f64(raw_peak),
-                    "rms_db": lin_to_db_f64(rms),
+                    "peak_db": summary.peak_db,
+                    "rms_db": summary.rms_db,
                     "clipped": clipped,
                     "full_scale_samples": wav_report.full_scale_samples,
                     "dropped_frames": dropped_frames,
@@ -311,12 +365,7 @@ fn apply_temporary_solo(project: &Project, solo: &[String]) -> Result<Project> {
     if solo.is_empty() {
         return Ok(cloned);
     }
-    let all_ids: Vec<NodeId> = cloned.graph.nodes().keys().copied().collect();
-    for nid in all_ids {
-        if let Some(node) = cloned.graph.node_mut(nid) {
-            node.solo = false;
-        }
-    }
+    let mut keep = BTreeSet::new();
     for raw in solo {
         let token = raw.trim();
         ensure!(!token.is_empty(), "Empty --solo node/group specifier");
@@ -330,10 +379,7 @@ fn apply_temporary_solo(project: &Project, solo: &[String]) -> Result<Project> {
             .find(|n| parsed_nid == Some(n.id) || n.name.eq_ignore_ascii_case(token))
             .map(|n| n.id)
         {
-            if let Some(node) = cloned.graph.node_mut(nid) {
-                node.solo = true;
-                node.muted = false;
-            }
+            keep.insert(nid);
             continue;
         }
 
@@ -344,14 +390,9 @@ fn apply_temporary_solo(project: &Project, solo: &[String]) -> Result<Project> {
             .groups()
             .values()
             .find(|g| parsed_gid == Some(g.id) || g.name.eq_ignore_ascii_case(token))
-            .map(|g| g.members.clone())
+            .map(|g| &g.members)
         {
-            for nid in members {
-                if let Some(node) = cloned.graph.node_mut(nid) {
-                    node.solo = true;
-                    node.muted = false;
-                }
-            }
+            keep.extend(members.iter().copied());
             continue;
         }
 
@@ -373,9 +414,11 @@ fn apply_temporary_solo(project: &Project, solo: &[String]) -> Result<Project> {
             groups.join(", ")
         );
     }
+    cloned.graph.solo_only_nodes(&keep);
     Ok(cloned)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_listen_bars(
     app: &App,
     id: Option<serde_json::Value>,
@@ -384,6 +427,7 @@ pub(super) fn execute_listen_bars(
     solo: &[String],
     sample_rate: u32,
     out_path: PathBuf,
+    compile_ctx: &CompileContext<'_>,
 ) -> Result<serde_json::Value> {
     ensure!(
         start_bar >= 1 && end_bar > start_bar,
@@ -395,13 +439,17 @@ pub(super) fn execute_listen_bars(
         "Listen range {start_bar}..{end_bar} exceeds maximum {MAX_LISTEN_BARS} bars"
     );
     ensure!(
-        (8_000..=192_000).contains(&sample_rate),
-        "Listen sample_rate must be between 8000 and 192000 Hz"
+        (MIN_AUDIO_SAMPLE_RATE_HZ..=MAX_AUDIO_SAMPLE_RATE_HZ).contains(&sample_rate),
+        "Listen sample_rate must be between {MIN_AUDIO_SAMPLE_RATE_HZ} and {MAX_AUDIO_SAMPLE_RATE_HZ} Hz"
     );
 
     let solo_project = apply_temporary_solo(app.project(), solo)?;
-    let plan =
-        compile_execution_plan_with_live(&solo_project, Some(app.live_values()), sample_rate)?;
+    let plan = compile_execution_plan_with_context(
+        &solo_project,
+        Some(app.live_values()),
+        sample_rate,
+        compile_ctx,
+    )?;
     let start_step = plan.timeline.bar_map.bar_start((start_bar - 1) as usize);
     let end_step = plan.timeline.bar_map.bar_start((end_bar - 1) as usize);
     let steps = end_step.saturating_sub(start_step).max(1);
@@ -433,32 +481,19 @@ pub(super) fn execute_listen_bars(
             .step_to_frame(bar_end_step as f64, sample_rate)
             .saturating_sub(base_frame) as usize)
             .clamp(from, total_frames);
-        let slice = &f32_frames[from..to];
-        let mut bar_peak = 0.0_f64;
-        let mut bar_sq = 0.0_f64;
-        let mut bar_clipped = false;
-        for &[l, r] in slice {
-            if !l.is_finite() || !r.is_finite() || l.abs() > 1.0 || r.abs() > 1.0 {
-                bar_clipped = true;
-            }
-            let lf = f64::from(sanitize_sample(l));
-            let rf = f64::from(sanitize_sample(r));
-            bar_peak = bar_peak.max(lf.abs()).max(rf.abs());
-            bar_sq += 0.5 * (lf * lf + rf * rf);
-        }
-        any_bar_clipped |= bar_clipped;
-        let bar_rms = (bar_sq / slice.len().max(1) as f64).sqrt();
+        let bar_summary = StereoLevelSummary::from_frames(&f32_frames[from..to]);
+        any_bar_clipped |= bar_summary.clipped;
         per_bar.push(serde_json::json!({
             "bar": start_bar + idx as u32,
-            "peak_db": lin_to_db_f64(bar_peak),
-            "rms_db": lin_to_db_f64(bar_rms),
-            "clipped": bar_clipped,
+            "peak_db": bar_summary.peak_db,
+            "rms_db": bar_summary.rms_db,
+            "clipped": bar_summary.clipped,
         }));
     }
 
-    let overall_peak = report.output.peak[0].max(report.output.peak[1]);
-    let overall_rms = ((report.output.rms[0].powi(2) + report.output.rms[1].powi(2)) * 0.5).sqrt();
     let clipped = any_bar_clipped || report.channels.iter().any(|c| c.clipped);
+    let (overall, _) =
+        StereoLevelSummary::from_channel_stats(report.output.peak, report.output.rms, clipped);
     let duration_sec = wav_stats.frames as f64 / f64::from(sample_rate);
 
     Ok(serde_json::json!({
@@ -474,12 +509,12 @@ pub(super) fn execute_listen_bars(
             "sample_rate": sample_rate,
             "frames": wav_stats.frames,
             "duration_sec": duration_sec,
-            "clipped": clipped,
+            "clipped": overall.clipped,
             "full_scale_samples": wav_stats.full_scale_samples,
             "peak": report.output.peak,
-            "peak_db": lin_to_db_f64(overall_peak),
+            "peak_db": overall.peak_db,
             "rms": report.output.rms,
-            "rms_db": lin_to_db_f64(overall_rms),
+            "rms_db": overall.rms_db,
             "bars": per_bar,
             "channels": report.channels,
             "effects": report.effects,
@@ -547,6 +582,113 @@ pub(super) fn insert_starfield_state_fields(
     );
 }
 
+fn insert_session_transport_fields(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    app: &App,
+) {
+    obj.insert("status".into(), serde_json::json!(app.status()));
+    obj.insert("vamp".into(), serde_json::Value::Bool(app.transport().vamp));
+    obj.insert(
+        "follow".into(),
+        serde_json::Value::Bool(app.transport().follow),
+    );
+    obj.insert(
+        "record_armed".into(),
+        serde_json::Value::Bool(app.transport().record_armed),
+    );
+    obj.insert(
+        "audition_node".into(),
+        serde_json::json!(app.transport().audition_node),
+    );
+    obj.insert(
+        "cued_section".into(),
+        serde_json::json!(app
+            .transport()
+            .cued_section
+            .map(|(section, pass)| serde_json::json!({ "section": section, "pass": pass }))),
+    );
+}
+
+/// Serialize the canonical compact session state JSON shared by `--key-script` `expect`
+/// assertions and compact host protocol responses.
+pub(crate) fn serialize_compact_state_json(app: &App) -> serde_json::Value {
+    let report = build_state_report(app, true);
+    let mut state = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(obj) = state.as_object_mut() {
+        obj.insert("mode_badge".into(), serde_json::json!(app.mode_badge()));
+        obj.insert(
+            "sheet_open".into(),
+            serde_json::Value::Bool(app.sheet().is_some()),
+        );
+        obj.insert(
+            "radial_open".into(),
+            serde_json::Value::Bool(app.radial().is_some()),
+        );
+        obj.insert(
+            "jam_open".into(),
+            serde_json::Value::Bool(app.jam().is_open()),
+        );
+        insert_session_transport_fields(obj, app);
+        insert_starfield_state_fields(obj, app);
+    }
+    state
+}
+
+/// Populate `bus_meters`, `effect_meters`, `health`, `audio_input` (and optional `master` or
+/// `transport` envelope) from a single computation of bus and dynamics meters.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_meter_telemetry_fields(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    app: &App,
+    snap: &AudioSnapshot,
+    telemetry: &AudioTelemetry,
+    plan: Option<&ExecutionPlan>,
+    audio: Option<&AudioRuntime>,
+    include_master: bool,
+    transport_envelope: Option<(f64, TimeSignature)>,
+) {
+    let buses = serde_json::Value::Array(bus_meters_json(app, telemetry));
+    let effects = serde_json::Value::Array(effect_meters_json(app, snap, plan));
+    let health = audio_health_json(snap, audio);
+    let audio_input = audio_input_json(snap);
+
+    if include_master {
+        obj.insert(
+            "master".into(),
+            serde_json::json!({
+                "peak": telemetry.master_peak,
+                "peak_hold": telemetry.master_peak_hold,
+                "clipped": telemetry.master_clipped,
+            }),
+        );
+    }
+
+    if let Some((active_bpm, active_ts)) = transport_envelope {
+        obj.insert(
+            "transport".into(),
+            serde_json::json!({
+                "bus_meters": buses.clone(),
+                "effect_meters": effects.clone(),
+                "health": health,
+                "audio_input": audio_input,
+                "playing": telemetry.playing,
+                "absolute_step": telemetry.absolute_step,
+                "pending": snap.pending,
+                "next_step": snap.next_step,
+                "active_bpm": active_bpm,
+                "active_time_signature": active_ts,
+            }),
+        );
+        obj.insert("bus_meters".into(), buses);
+        obj.insert("effect_meters".into(), effects);
+    } else {
+        obj.insert("bus_meters".into(), buses);
+        obj.insert("effect_meters".into(), effects);
+        obj.insert("health".into(), health);
+        obj.insert("audio_input".into(), audio_input);
+    }
+}
+
 pub(super) struct StateResponseOptions {
     pub id: Option<serde_json::Value>,
     pub compact: bool,
@@ -582,27 +724,7 @@ pub(super) fn finish_state_response(
     if let Some(obj) = response.as_object_mut() {
         obj.insert("id".into(), opts.id.unwrap_or(serde_json::Value::Null));
         obj.insert("ok".into(), serde_json::Value::Bool(true));
-        obj.insert("status".into(), serde_json::json!(app.status()));
-        obj.insert("vamp".into(), serde_json::Value::Bool(app.transport().vamp));
-        obj.insert(
-            "follow".into(),
-            serde_json::Value::Bool(app.transport().follow),
-        );
-        obj.insert(
-            "record_armed".into(),
-            serde_json::Value::Bool(app.transport().record_armed),
-        );
-        obj.insert(
-            "audition_node".into(),
-            serde_json::json!(app.transport().audition_node),
-        );
-        obj.insert(
-            "cued_section".into(),
-            serde_json::json!(app
-                .transport()
-                .cued_section
-                .map(|(section, pass)| serde_json::json!({ "section": section, "pass": pass }))),
-        );
+        insert_session_transport_fields(obj, app);
         insert_starfield_state_fields(obj, app);
         if let Some(nid) = opts.outcome.created_node {
             obj.insert("created_node".into(), serde_json::json!(nid));
@@ -634,28 +756,24 @@ pub(super) fn finish_state_response(
             Some(&snap),
             opts.prefer_model_bpm,
         );
-        let buses = bus_meters_json(app, &telemetry);
-        let effects = effect_meters_json(app, &snap, plan);
-        response["playing"] = serde_json::json!(telemetry.playing);
-        response["step"] = serde_json::json!(live_step);
-        response["active_bpm"] = serde_json::json!(active_bpm);
-        response["active_time_signature"] = serde_json::json!(active_ts);
-        response["bus_meters"] = serde_json::json!(buses);
-        response["effect_meters"] = serde_json::json!(effects);
-        response["transport"] = serde_json::json!({
-            "bus_meters": bus_meters_json(app, &telemetry),
-            "effect_meters": effect_meters_json(app, &snap, plan),
-            "health": audio_health_json(&snap, Some(audio)),
-            "audio_input": audio_input_json(&snap),
-            "playing": telemetry.playing,
-            "absolute_step": live_step,
-            "pending": snap.pending,
-            "next_step": snap.next_step,
-            "active_bpm": active_bpm,
-            "active_time_signature": active_ts,
-        });
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert("playing".into(), serde_json::json!(telemetry.playing));
+            obj.insert("step".into(), serde_json::json!(live_step));
+            obj.insert("active_bpm".into(), serde_json::json!(active_bpm));
+            obj.insert("active_time_signature".into(), serde_json::json!(active_ts));
+            insert_meter_telemetry_fields(
+                obj,
+                app,
+                &snap,
+                &telemetry,
+                plan,
+                Some(audio),
+                false,
+                Some((active_bpm, active_ts)),
+            );
+        }
     } else {
-        let _ = ctx.runtime_state.ensure_plan(app, 48_000);
+        let _ = ctx.runtime_state.ensure_plan(app, DEFAULT_SAMPLE_RATE_HZ);
         let (active_bpm, active_ts) = active_tempo_and_meter(
             app,
             ctx.runtime_state.cached_plan(),
@@ -694,7 +812,7 @@ pub(super) fn build_request_telemetry(
     if let Some(audio) = ctx.audio.as_deref() {
         ctx.runtime_state.build_telemetry(app, audio)
     } else {
-        let _ = ctx.runtime_state.ensure_plan(app, 48_000);
+        let _ = ctx.runtime_state.ensure_plan(app, DEFAULT_SAMPLE_RATE_HZ);
         project_snapshot_telemetry(
             app,
             &AudioSnapshot::default(),
@@ -728,8 +846,10 @@ pub(super) fn execute_screenshot(
     }
     #[cfg(feature = "gui")]
     {
-        let width = req.width.unwrap_or(super::DEFAULT_SCREENSHOT_WIDTH);
-        let height = req.height.unwrap_or(super::DEFAULT_SCREENSHOT_HEIGHT);
+        let (cfg_w, cfg_h) = app.config().window_dimensions();
+        let width = req.width.unwrap_or(cfg_w);
+        let height = req.height.unwrap_or(cfg_h);
+        let scale = app.config().clamped_ui_scale();
         let view = app.workspace_view(&telemetry);
         let theme = cadence_gui::theme::Theme::from_id(view.theme);
         let mut gpu = cadence_gui::headless::HeadlessGpu::new(width, height)?;
@@ -739,7 +859,7 @@ pub(super) fn execute_screenshot(
             path: dest,
             width,
             height,
-            scale: 1.0,
+            scale,
         })
     }
     #[cfg(not(feature = "gui"))]

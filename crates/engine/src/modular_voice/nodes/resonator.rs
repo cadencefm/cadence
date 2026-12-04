@@ -1,24 +1,26 @@
 //! Physical 32-mode modal resonator voice node referencing the voice's heap-hosted bank pool.
 
 use super::{
-    resolve_tracked_pitch_hz, smooth_f32_settled, write_copy_module_normalized, BlockInputs,
+    process_single_frame_via_block, resolve_tracked_pitch_hz, smooth_f32_settled, BlockInputs,
     BlockProcessCtx, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState, VoiceLocks,
     VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     decay_coeff_60db_ms, flush_denormal_f64, mix_seed, sanitize_clamp_f32, stereo_mid_f64,
-    LogSmoother, ModalResonator, NoiseGen, NYQUIST_SAFE_RATIO, RESONATOR_ABS_UPDATE_FLOOR,
-    RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ, RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
-    RESONATOR_PARAM_UPDATE_EPS, RESONATOR_REL_UPDATE_EPS, TAIL_SILENCE_FLOOR_F64,
+    LogSmoother, ModalResonator, NoiseGen, AUDIBLE_MIN_HZ, DEFAULT_SAMPLE_RATE_HZ,
+    NYQUIST_SAFE_RATIO, RESONATOR_ABS_UPDATE_FLOOR, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
+    RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ, RESONATOR_PARAM_UPDATE_EPS, RESONATOR_REL_UPDATE_EPS,
+    TAIL_SILENCE_FLOOR_F64,
 };
+use cadence_core::music::CONCERT_A4_HZ;
 use cadence_core::rack::{
-    ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, ResonatorMode, ResonatorModule,
-    MAX_RESONATORS_PER_ZONE,
+    ModuleKind, ModuleParam, NoiseColor, ResonatorMode, ResonatorModule, MAX_RESONATORS_PER_ZONE,
 };
 
 const INTERNAL_STRIKE_DECAY_MS: f64 = 12.0;
 const INTERNAL_STRIKE_GAIN: f64 = 1.5;
+const RESONATOR_DEFAULT_BRIGHTNESS: f32 = 0.65;
+const RESONATOR_FIXED_MIN_HZ: f64 = AUDIBLE_MIN_HZ as f64;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct ResonatorNode {
@@ -50,7 +52,7 @@ impl ResonatorNode {
             current: params,
             target: params,
             bank_idx: 0,
-            fixed_hz: LogSmoother::new(f64::from(params.fixed_hz), 20.0),
+            fixed_hz: LogSmoother::new(f64::from(params.fixed_hz), RESONATOR_FIXED_MIN_HZ),
             decay: LogSmoother::new_clamped(
                 f64::from(params.decay_ms),
                 f64::from(RESONATOR_MIN_DECAY_MS),
@@ -60,7 +62,7 @@ impl ResonatorNode {
             has_cv: false,
             exciter_amp: 0.0,
             exciter_decay: 0.0,
-            noise: NoiseGen::new(1, 48_000.0),
+            noise: NoiseGen::new(1, f64::from(DEFAULT_SAMPLE_RATE_HZ)),
             applied_mode: params.mode,
             applied_f0_hz: 0.0,
             applied_structure: -1.0,
@@ -115,12 +117,17 @@ impl ResonatorNode {
             },
             f64::from(RESONATOR_MIN_HZ),
             max_hz,
-            440.0,
+            CONCERT_A4_HZ,
         );
         let eff_bright = if self.has_cv {
-            sanitize_clamp_f32(res.brightness + cv_mono as f32, 0.0, 1.0, 0.65)
+            sanitize_clamp_f32(
+                res.brightness + cv_mono as f32,
+                0.0,
+                1.0,
+                RESONATOR_DEFAULT_BRIGHTNESS,
+            )
         } else {
-            sanitize_clamp_f32(res.brightness, 0.0, 1.0, 0.65)
+            sanitize_clamp_f32(res.brightness, 0.0, 1.0, RESONATOR_DEFAULT_BRIGHTNESS)
         };
         let decay_ms = self.decay.current() as f32;
         let needs_update = !self.initialized
@@ -158,35 +165,7 @@ impl ResonatorNode {
 }
 
 impl VoiceModule for ResonatorNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Resonator
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Resonator(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Resonator,
-            |k| match k {
-                ModuleKind::Resonator(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(Resonator);
 
     #[inline]
     fn sync_target_logs(&mut self) {
@@ -272,7 +251,7 @@ impl VoiceModule for ResonatorNode {
             bank.reset(ctx.sample_rate);
         }
         self.bank_idx = bank_idx as u8;
-        self.fixed_hz = LogSmoother::new(f64::from(res.fixed_hz), 20.0);
+        self.fixed_hz = LogSmoother::new(f64::from(res.fixed_hz), RESONATOR_FIXED_MIN_HZ);
         self.decay = LogSmoother::new_clamped(
             f64::from(res.decay_ms),
             f64::from(RESONATOR_MIN_DECAY_MS),
@@ -337,33 +316,7 @@ impl VoiceModule for ResonatorNode {
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let res = self.current;
-        if let Some(bank) = ctx.resonator_banks.get_mut(usize::from(self.bank_idx)) {
-            if !self.initialized || ctx.control_tick {
-                self.sync_bank_params(
-                    bank,
-                    res,
-                    ctx.sample_rate,
-                    ctx.note_pitch,
-                    ctx.rack_tune,
-                    inputs.pitch_cv,
-                    inputs.cv_mono(),
-                );
-            }
-            let in_audio = if self.exciter_amp > TAIL_SILENCE_FLOOR_F64 {
-                let exc = self.noise.next_sample(NoiseColor::White) * self.exciter_amp;
-                self.exciter_amp *= self.exciter_decay;
-                if self.exciter_amp <= TAIL_SILENCE_FLOOR_F64 {
-                    self.exciter_amp = 0.0;
-                }
-                [inputs.in_audio[0] + exc, inputs.in_audio[1] + exc]
-            } else {
-                inputs.in_audio
-            };
-            bank.process_stereo(in_audio, f64::from(res.mix))
-        } else {
-            inputs.in_audio
-        }
+        process_single_frame_via_block(self, inputs, ctx)
     }
 
     #[inline]

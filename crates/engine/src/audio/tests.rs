@@ -1,6 +1,6 @@
 use super::*;
 use crate::audio::engine::Engine;
-use crate::audio::shared::Shared;
+use crate::audio::shared::{PackedRtEvent, ProjectPublication, Shared};
 use cadence_core::dsp::{resample_stereo, EnvMode};
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, ChannelSend, EffectDevice, Mixer, MixerAutomation,
@@ -782,7 +782,7 @@ fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32
 }
 
 #[test]
-fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
+fn acid_303_accent_and_split_kit_with_hat_choke_render_cleanly() {
     // 1. Verify AcidLowPass accented hit is brighter/hotter than unaccented hit.
     let mut acid = RackPatch::acid_303();
     {
@@ -806,7 +806,7 @@ fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
         "Acid accented hit ({accent}) should punch noticeably harder than soft ({soft})"
     );
 
-    // 2. Verify multi-zone drumkit Rack renders drums AND closed hat actually chokes open hat.
+    // 2. Verify multi-zone Split Kit renders drums AND closed hat actually chokes open hat.
     let kit = RackPatch {
         kit_name: "Test Kit".into(),
         zones: vec![
@@ -861,7 +861,7 @@ fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
     let report = measure_bars(&score, Vec::new(), 1, 24_000).unwrap();
     assert!(
         report.output.peak[0] > 0.15,
-        "Drumkit Rack must render audible punch (peak={})",
+        "Split Kit must render audible punch (peak={})",
         report.output.peak[0]
     );
     assert!(report.output.peak[0].is_finite());
@@ -1111,7 +1111,15 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     );
 
     // Triggering HatHPF (MIDI 42) while rack.cutoff_hz = 300 Hz keeps internal HPF cutoff >= 7000 Hz.
-    assert!(shared.push_event_for_id(1 | (42u64 << 11) | (65_535u64 << 18), 10));
+    assert!(shared.push_event_for_id(
+        PackedRtEvent::LiveNoteOn {
+            track_index: 0,
+            midi: 42,
+            velocity: 1.0,
+            sustain: false,
+        },
+        10,
+    ));
     engine.poll_controls();
     for _ in 0..32 {
         engine.next_frame();
@@ -2356,14 +2364,19 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     shared.publish_input_tracks(&score);
 
     // 1. Live event mailbox overflow increments `event_overflows` cleanly without blocking.
-    let packed_audition = 1 | (60_u64 << 11) | (32_768_u64 << 18);
+    let packed_event = PackedRtEvent::LiveNoteOn {
+        track_index: 0,
+        midi: 60,
+        velocity: 0.5,
+        sustain: false,
+    };
     for i in 0..MAILBOXES {
         assert!(
-            shared.push_event_for_id(packed_audition, inst_id),
+            shared.push_event_for_id(packed_event, inst_id),
             "slot {i} must accept before mailbox fills"
         );
     }
-    assert!(!shared.push_event_for_id(packed_audition, inst_id));
+    assert!(!shared.push_event_for_id(packed_event, inst_id));
     assert_eq!(shared.out.event_overflows.load(Ordering::Relaxed), 1);
 
     // 2. When mailboxes are saturated, `live_note_off_instrument` triggers `release_all_requested`
@@ -2437,7 +2450,8 @@ fn audio_tap_handle_overflow_tracks_dropped_frames_and_recovers() {
     let prefill = AUDIO_TAP_CAPACITY - 16;
     shared
         .spsc
-        .tap_write
+        .tap
+        .write
         .store(prefill as u64, Ordering::Release);
     for _ in 0..(16 + extra_dropped) {
         let _ = engine.next_frame();
@@ -2700,7 +2714,16 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
         .ctrl
         .capture_phase
         .store(CapturePhase::Recording as u8, Ordering::Release);
-    let stereo_in: Vec<f32> = vec![0.25, -0.5, f32::NAN, 0.75, 1.0, -0.1, f32::INFINITY, 0.4];
+    // Exact full-scale `1.0` must NOT clip; only `> 1.0` or non-finite samples latch `clipped`.
+    let unit_in: Vec<f32> = vec![1.0, -1.0];
+    process_input_slice(&mut state, &shared, &unit_in, 2, 48_000);
+    assert!(
+        !shared.read_input_telemetry().clipped,
+        "exact 1.0 dBFS sample must not latch input clip"
+    );
+    shared.spsc.capture.reset_consumer();
+
+    let stereo_in: Vec<f32> = vec![0.25, -0.5, f32::NAN, 0.75, 1.05, -0.1, f32::INFINITY, 0.4];
     process_input_slice(&mut state, &shared, &stereo_in, 2, 48_000);
 
     let tel = shared.read_input_telemetry();
@@ -2708,27 +2731,22 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
     assert_eq!(tel.sample_rate, 48_000);
     assert_eq!(tel.channels, 2);
     assert_eq!(tel.buffer_frames, 4);
-    assert!(tel.clipped, "full-scale 1.0 sample must latch input clip");
-    assert!(tel.peak_hold[0] >= 0.99);
+    assert!(
+        tel.clipped,
+        "> 1.0 or non-finite sample must latch input clip"
+    );
+    assert!(tel.peak_hold[0] >= 1.04);
     assert!(tel.peak_hold[1] >= 0.74);
     assert_eq!(tel.captured_frames, 4);
 
     // Verify captured stereo frames match sanitized input exactly.
     let mut drained = Vec::new();
-    let read = shared.spsc.capture_read.load(Ordering::Relaxed);
-    let write = shared.spsc.capture_write.load(Ordering::Acquire);
-    assert_eq!(write.wrapping_sub(read), 4);
-    for i in 0..4 {
-        let slot = ((read + i) as usize) & crate::audio::shared::AUDIO_CAPTURE_MASK;
-        drained.push([
-            f32::from_bits(shared.ctrl.capture_ring[slot][0].load(Ordering::Relaxed)),
-            f32::from_bits(shared.ctrl.capture_ring[slot][1].load(Ordering::Relaxed)),
-        ]);
-    }
-    shared.spsc.capture_read.store(write, Ordering::Release);
+    let (drained_count, dropped_count) = shared.spsc.capture.drain_into_vec(&mut drained, 16);
+    assert_eq!(drained_count, 4);
+    assert_eq!(dropped_count, 0);
     assert_eq!(
         drained,
-        vec![[0.25, -0.5], [0.0, 0.75], [1.0, -0.1], [0.0, 0.4]]
+        vec![[0.25, -0.5], [0.0, 0.75], [1.05, -0.1], [0.0, 0.4]]
     );
 
     // 2. MonoLeft and MonoRight duplicate the chosen channel onto both L and R.
@@ -2738,38 +2756,23 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
         .store(AudioInputMode::MonoLeft.to_u8(), Ordering::Release);
     let interleaved = vec![0.3_f32, -0.8_f32, 0.6, -0.2];
     process_input_slice(&mut state, &shared, &interleaved, 2, 48_000);
-    let r = shared.spsc.capture_read.load(Ordering::Relaxed);
-    let w = shared.spsc.capture_write.load(Ordering::Acquire);
-    assert_eq!(w.wrapping_sub(r), 2);
-    let slot0 = (r as usize) & crate::audio::shared::AUDIO_CAPTURE_MASK;
-    assert_eq!(
-        [
-            f32::from_bits(shared.ctrl.capture_ring[slot0][0].load(Ordering::Relaxed)),
-            f32::from_bits(shared.ctrl.capture_ring[slot0][1].load(Ordering::Relaxed)),
-        ],
-        [0.3, 0.3]
-    );
-    shared.spsc.capture_read.store(w, Ordering::Release);
+    drained.clear();
+    let (n_left, _) = shared.spsc.capture.drain_into_vec(&mut drained, 16);
+    assert_eq!(n_left, 2);
+    assert_eq!(drained[0], [0.3, 0.3]);
 
     shared
         .ctrl
         .input_mode
         .store(AudioInputMode::MonoRight.to_u8(), Ordering::Release);
     process_input_slice(&mut state, &shared, &interleaved, 2, 48_000);
-    let r = shared.spsc.capture_read.load(Ordering::Relaxed);
-    let w = shared.spsc.capture_write.load(Ordering::Acquire);
-    let slot0 = (r as usize) & crate::audio::shared::AUDIO_CAPTURE_MASK;
-    assert_eq!(
-        [
-            f32::from_bits(shared.ctrl.capture_ring[slot0][0].load(Ordering::Relaxed)),
-            f32::from_bits(shared.ctrl.capture_ring[slot0][1].load(Ordering::Relaxed)),
-        ],
-        [-0.8, -0.8]
-    );
-    shared.spsc.capture_read.store(w, Ordering::Release);
+    drained.clear();
+    let (n_right, _) = shared.spsc.capture.drain_into_vec(&mut drained, 16);
+    assert_eq!(n_right, 2);
+    assert_eq!(drained[0], [-0.8, -0.8]);
 
-    // 3. Clearing input meters resets clip latch and peak holds on next callback.
-    shared.inp.input_clear_meters.store(true, Ordering::Release);
+    // 3. Clearing input clips resets clip latch and peak holds on next callback.
+    shared.inp.input_clear_clips.store(true, Ordering::Release);
     shared.inp.input_clipped.store(false, Ordering::Relaxed);
     let quiet = vec![0.05_f32, 0.05_f32];
     process_input_slice(&mut state, &shared, &quiet, 2, 48_000);
@@ -2778,14 +2781,14 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
     assert!(cleared.peak_hold[0] < 0.1);
 
     // 4. Overflowing the capture ring without draining increments dropped counter instead of panicking.
-    let head = shared.spsc.capture_write.load(Ordering::Acquire);
-    shared.spsc.capture_read.store(
+    let head = shared.spsc.capture.write.load(Ordering::Acquire);
+    shared.spsc.capture.read.store(
         head.wrapping_sub(AUDIO_CAPTURE_CAPACITY as u64 - 2),
         Ordering::Release,
     );
     let burst = vec![0.1_f32; 16]; // 8 stereo frames -> 2 fit, 6 dropped
     process_input_slice(&mut state, &shared, &burst, 2, 48_000);
-    assert_eq!(shared.spsc.capture_dropped.load(Ordering::Relaxed), 6);
+    assert_eq!(shared.spsc.capture.dropped.load(Ordering::Relaxed), 6);
 
     // 5. Sustained bit-for-bit 0.0 audio triggers `digital_silence` after 0.25 s across sample
     //    rates and callback sizes, and a single non-zero sample clears it immediately.
@@ -2921,18 +2924,10 @@ fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
         process_input_slice(&mut in_state, &shared, &tone_44k, 2, 44_100);
     }
     let (high_water, target_depth) = crate::audio::input::monitor_watermarks(44_100.0, 1024);
-    let queued_before = shared
-        .spsc
-        .monitor_write
-        .load(Ordering::Acquire)
-        .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed));
+    let queued_before = shared.spsc.monitor.queued_frames();
     assert!(queued_before > high_water);
     let _ = drain.next_frame(&shared, 48_000.0);
-    let queued_after = shared
-        .spsc
-        .monitor_write
-        .load(Ordering::Acquire)
-        .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed));
+    let queued_after = shared.spsc.monitor.queued_frames();
     assert!(
         queued_after <= target_depth && queued_after + 4 >= target_depth,
         "drift guard must trim excess monitor latency back to target depth ({target_depth}): got {queued_after}"
@@ -3008,22 +3003,16 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
         // Push 2 callbacks of jitter (2 * buf_frames <= high_water): must NOT trim or drop frames.
         process_input_slice(&mut in_state, &shared, &chunk, 2, sr);
         process_input_slice(&mut in_state, &shared, &chunk, 2, sr);
-        let write_before = shared.spsc.monitor_write.load(Ordering::Acquire);
+        let write_before = shared.spsc.monitor.write.load(Ordering::Acquire);
         let _ = drain.next_frame(&shared, f64::from(sr));
-        let queued = write_before.wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed));
+        let queued = write_before.wrapping_sub(shared.spsc.monitor.read.load(Ordering::Relaxed));
         assert!(
             queued >= (buf_frames * 2 - 4) as u64,
             "sr={sr} buf={buf_frames}: normal 2-buffer jitter falsely triggered drift trim (queued={queued})"
         );
 
         // Overflow past high_water -> drift guard trims cleanly to target_depth and sustains one full callback.
-        while shared
-            .spsc
-            .monitor_write
-            .load(Ordering::Acquire)
-            .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed))
-            <= high_water
-        {
+        while shared.spsc.monitor.queued_frames() <= high_water {
             process_input_slice(&mut in_state, &shared, &chunk, 2, sr);
         }
         let mut min_abs_tail = 0.0_f32;
@@ -3070,13 +3059,7 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
                 [s, -s]
             })
             .collect();
-        while shared
-            .spsc
-            .monitor_write
-            .load(Ordering::Acquire)
-            .wrapping_sub(shared.spsc.monitor_read.load(Ordering::Relaxed))
-            <= high_water
-        {
+        while shared.spsc.monitor.queued_frames() <= high_water {
             process_input_slice(&mut in_state, &shared, &chunk, 2, in_sr);
         }
         // Draining one full synchronous output callback after drift trim must not starve.
@@ -5238,13 +5221,20 @@ fn audition_routes_post_mute_cue_bus_with_dry_scope_while_live_one_shot_respects
         channel: 1,
     });
     let score = p.compile().unwrap();
-    let pack = |tag: u64, midi: u8| -> u64 { tag | ((midi as u64) << 11) | (65_535u64 << 18) };
 
-    // 1. LiveOneShot (`tag = 7`) on muted channel stays silent on Master output.
+    // 1. LiveOneShot on muted channel stays silent on Master output.
     let shared_one_shot = Shared::new_arc();
     let mut engine_one_shot =
         Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared_one_shot));
-    shared_one_shot.push_event_for_id(pack(7, 69), 1);
+    shared_one_shot.push_event_for_id(
+        PackedRtEvent::LiveNoteOn {
+            track_index: 0,
+            midi: 69,
+            velocity: 1.0,
+            sustain: false,
+        },
+        1,
+    );
     engine_one_shot.poll_controls();
     let mut out = vec![[0.0_f32; 2]; 1024];
     for chunk in out.chunks_mut(64) {
@@ -5255,14 +5245,32 @@ fn audition_routes_post_mute_cue_bus_with_dry_scope_while_live_one_shot_respects
         .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()));
     assert!(
         one_shot_peak < 1e-5,
-        "LiveOneShot (tag=7) must respect channel mute and NOT route onto Cue bus: peak={one_shot_peak}"
+        "LiveOneShot must respect channel mute and NOT route onto Cue bus: peak={one_shot_peak}"
     );
 
-    // 2. Audition (`tag = 1`) on the same muted channel IS audible via post-mute Cue bus
-    //    AND populates dry `track_waveform` scope!
+    // 2. Audition score (`audition_mode = true`) on the same muted channel IS audible via
+    //    post-mute Cue bus AND populates dry `track_waveform` scope!
+    p.lanes.push(TestLane {
+        id: 1,
+        inst_id: 1,
+        start_step: 0,
+        length_steps: 16,
+        pattern_steps: 16,
+        events: vec![note(0, 9)],
+    });
+    let aud_score = p.compile().unwrap();
     let shared_aud = Shared::new_arc();
     let mut engine_aud = Engine::new(score, Vec::new(), sr, Arc::clone(&shared_aud));
-    shared_aud.push_event_for_id(pack(1, 69), 1);
+    shared_aud.ctrl.project_slot.publish(ProjectPublication {
+        project: Some(Box::new(aud_score)),
+        samples: None,
+        prepared_effects: Vec::new(),
+        retired_effects: Vec::with_capacity(cadence_core::mixer::MAX_EFFECT_DEVICES),
+        generation: 0,
+        audition_mode: Some(true),
+        audition_generation: Some(1),
+    });
+    shared_aud.ctrl.playing.store(true, Ordering::Release);
     engine_aud.poll_controls();
     let mut aud_out = vec![[0.0_f32; 2]; 1024];
     for chunk in aud_out.chunks_mut(64) {
@@ -5273,7 +5281,7 @@ fn audition_routes_post_mute_cue_bus_with_dry_scope_while_live_one_shot_respects
         .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()));
     assert!(
         aud_peak > 0.05,
-        "Audition (tag=1) on muted channel must be audible via post-mute Cue bus: peak={aud_peak}"
+        "Audition on muted channel must be audible via post-mute Cue bus: peak={aud_peak}"
     );
     let track_scope_peak = (0..super::shared::WAVE_SAMPLES).fold(0.0_f32, |acc, i| {
         let bits = shared_aud.ctrl.track_waveform[0][i].load(Ordering::Relaxed);
@@ -5314,8 +5322,15 @@ fn slow_attack_audition_uses_attack_aware_gate_and_silence_zeroes_waveform_rings
     let shared = Shared::new_arc();
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
 
-    let packed = 1u64 | (60u64 << 11) | (65_535u64 << 18);
-    shared.push_event_for_id(packed, 1);
+    shared.push_event_for_id(
+        PackedRtEvent::LiveNoteOn {
+            track_index: 0,
+            midi: 60,
+            velocity: 1.0,
+            sustain: false,
+        },
+        1,
+    );
     engine.poll_controls();
     // Render 0.60 s (9_600 frames): well past the old hardcoded 0.22 s gate.
     // Attack-aware gating keeps the note gated past its 500 ms attack peak.
@@ -5598,4 +5613,51 @@ fn transport_stop_decays_reverb_tails_honestly_to_silence_and_latches_clips_unti
         !master_cleared.clipped && !master_cleared.hot,
         "clear_clips must clear latched clipped and hot flags: {master_cleared:?}"
     );
+}
+
+#[test]
+fn packed_channel_kind_packed_rt_event_and_input_error_code_roundtrip_cleanly() {
+    use super::shared::{AudioInputErrorCode, PackedChannelKind, PackedRtEvent, EVENT_HAS_BINDING};
+
+    assert_eq!(PackedChannelKind::decode_ref(0, 99), None);
+    for ch in [ChannelRef::Master, ChannelRef::Channel(42)] {
+        let (raw, id) = PackedChannelKind::encode_ref(ch);
+        assert_eq!(PackedChannelKind::decode_ref(raw, id), Some(ch));
+    }
+
+    let events = [
+        PackedRtEvent::LiveNoteOn {
+            track_index: 3,
+            midi: 64,
+            velocity: 1.0,
+            sustain: true,
+        },
+        PackedRtEvent::LiveNoteOn {
+            track_index: 7,
+            midi: 36,
+            velocity: 0.0,
+            sustain: false,
+        },
+        PackedRtEvent::LiveNoteOff {
+            track_index: 3,
+            midi: 64,
+        },
+        PackedRtEvent::Transport(TransportIntent::Play { playing: true }),
+        PackedRtEvent::Transport(TransportIntent::Seek { step: 128 }),
+        PackedRtEvent::Transport(TransportIntent::Reset { step: 0 }),
+        PackedRtEvent::AuditionSlot,
+    ];
+    for ev in events {
+        let bits = ev.encode();
+        assert_eq!(PackedRtEvent::decode(bits), Some(ev));
+        assert_eq!(PackedRtEvent::decode(bits | EVENT_HAS_BINDING), Some(ev));
+        assert_eq!(
+            PackedRtEvent::is_transport_bits(bits),
+            matches!(ev, PackedRtEvent::Transport(_))
+        );
+    }
+
+    assert_eq!(AudioInputErrorCode::from_u8(0).message(), None);
+    assert!(AudioInputErrorCode::from_u8(1).message().is_some());
+    assert!(AudioInputErrorCode::from_u8(2).message().is_some());
 }

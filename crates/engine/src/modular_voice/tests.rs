@@ -1,5 +1,6 @@
 use super::*;
 use crate::mix_engine::tests::assert_no_heap_operations;
+use crate::test_fixtures::synthetic_mono_sample as synthetic_sample;
 use cadence_core::dsp::{
     acid_filter_decay_ms, db_to_lin_f64, pan_mono_equal_power_f64, VOICE_GUARD_CEILING,
     VOICE_GUARD_KNEE,
@@ -38,25 +39,6 @@ fn spec<'a>(
         rack_tune: 0.0,
         is_preview: false,
     }
-}
-
-fn synthetic_sample(frames: usize, sample_rate: u32, freq_hz: f64) -> Arc<SampleData> {
-    let left: Box<[f32]> = (0..frames)
-        .map(|i| (TAU * freq_hz * i as f64 / f64::from(sample_rate)).sin() as f32)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    Arc::new(SampleData {
-        path_label: "./test.wav".into(),
-        resolved_path: std::path::PathBuf::from("test.wav"),
-        name: "test".into(),
-        sample_rate,
-        channels: 1,
-        frames,
-        left,
-        right: None,
-        peaks: vec![(-1.0, 1.0); 64].into_boxed_slice(),
-        meta: SampleMetadata::default(),
-    })
 }
 
 fn dft_power(samples: &[f64], freq_hz: f64, sr: f64) -> f64 {

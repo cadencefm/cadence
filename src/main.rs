@@ -14,13 +14,13 @@ use cadence_engine::audio;
 use clap::Parser;
 use cli::{has_top_level_session_flags, run_ctl_client, validate_args, Args, Command};
 use std::{
-    fs::File,
-    io::{self, BufReader},
+    io::{self, BufReader, Cursor},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-const MAX_RENDER_REPORT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_RENDER_REPORT_BYTES: u64 = cadence_core::store::MAX_RECOVERY_BYTES;
+const MAX_SCRIPT_FILE_BYTES: u64 = cadence_core::store::MAX_RECOVERY_BYTES;
 const RECOVERY_NOTICE_TOAST_TTL_SECS: f32 = 6.0;
 
 fn write_render_report(
@@ -370,18 +370,28 @@ fn run() -> Result<()> {
     };
 
     if let Some(path) = &args.script {
-        let reader = BufReader::new(
-            File::open(path).with_context(|| format!("opening script {}", path.display()))?,
-        );
         let mut script_session = host::HostSession::headless(grooves.clone());
-        host::process_requests_with_session(
-            &mut app,
-            reader,
-            io::stdout().lock(),
-            None,
-            None,
-            &mut script_session,
-        )?;
+        if path == Path::new("-") {
+            host::process_requests_with_session(
+                &mut app,
+                BufReader::new(io::stdin()),
+                io::stdout().lock(),
+                None,
+                None,
+                &mut script_session,
+            )?;
+        } else {
+            let bytes = cadence_core::store::read_bounded(path, MAX_SCRIPT_FILE_BYTES)
+                .with_context(|| format!("reading script {}", path.display()))?;
+            host::process_requests_with_session(
+                &mut app,
+                Cursor::new(bytes),
+                io::stdout().lock(),
+                None,
+                None,
+                &mut script_session,
+            )?;
+        }
     }
     if let Some(path) = &args.key_script {
         let summary = host::replay_key_script(&mut app, path)?;

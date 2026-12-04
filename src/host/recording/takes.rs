@@ -6,7 +6,9 @@ use cadence_app::{App, AppOutcome};
 use cadence_core::config::UserConfig;
 use cadence_core::graph::{NodeBody, NodeId, NoteSpan, ParamTarget, Project};
 use cadence_core::store::{SessionDir, DEFAULT_UNKEPT_TAKES};
-use cadence_core::take::{Take, TakeChange, TakeHeader, TakeJournal, TakeJournalSink};
+use cadence_core::take::{
+    Take, TakeChange, TakeHeader, TakeJournal, TakeJournalSink, MAX_TAKE_BYTES,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -168,7 +170,10 @@ impl HostTakeRecorder {
 
         if any_capped && !self.warned_capped {
             self.warned_capped = true;
-            app.set_status("Take journal reached 32 MiB cap; further events skipped");
+            app.set_status(format!(
+                "Take journal reached {} MiB cap; further events skipped",
+                MAX_TAKE_BYTES / (1024 * 1024)
+            ));
         }
         if !changes.is_empty() || app.revision() != prev.revision {
             self.baseline = Some(ObservedAppSnapshot::capture(app));

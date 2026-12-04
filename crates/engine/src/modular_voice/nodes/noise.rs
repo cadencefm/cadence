@@ -1,15 +1,16 @@
 //! White/Pink noise generator voice node with independent TPT 1-pole HPF and LPF band shaping.
 
 use super::{
-    smooth_f32_settled, write_copy_module_normalized, BlockInputs, BlockProcessCtx, NodeInputs,
+    process_single_frame_via_block, smooth_f32_settled, BlockInputs, BlockProcessCtx, NodeInputs,
     ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     flush_denormal_f64, mix_seed, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
-    NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ,
+    AUDIBLE_MIN_HZ, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ,
 };
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
+use cadence_core::rack::{ModuleKind, ModuleParam, NoiseModule};
+
+const NOISE_MIN_CUTOFF_HZ: f64 = AUDIBLE_MIN_HZ as f64;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct NoiseNode {
@@ -27,8 +28,8 @@ pub(in crate::modular_voice) struct NoiseNode {
 impl NoiseNode {
     #[inline]
     pub(super) fn new(params: NoiseModule, sample_rate: f64) -> Self {
-        let hp = LogSmoother::new(f64::from(params.highpass_hz), 20.0);
-        let lp = LogSmoother::new(f64::from(params.lowpass_hz), 20.0);
+        let hp = LogSmoother::new(f64::from(params.highpass_hz), NOISE_MIN_CUTOFF_HZ);
+        let lp = LogSmoother::new(f64::from(params.lowpass_hz), NOISE_MIN_CUTOFF_HZ);
         let sr_bits = sample_rate.to_bits();
         Self {
             current: params,
@@ -50,35 +51,7 @@ impl NoiseNode {
 }
 
 impl VoiceModule for NoiseNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Noise
-    }
-
-    #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Noise(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Noise,
-            |k| match k {
-                ModuleKind::Noise(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
+    impl_voice_module_targets!(Noise);
 
     #[inline]
     fn sync_target_logs(&mut self) {
@@ -132,8 +105,8 @@ impl VoiceModule for NoiseNode {
 
         let seed = mix_seed(ctx.base_seed, u32::from(ctx.mod_id));
         self.gen = NoiseGen::new(seed, ctx.sample_rate);
-        self.hp = LogSmoother::new(f64::from(noise.highpass_hz), 20.0);
-        self.lp = LogSmoother::new(f64::from(noise.lowpass_hz), 20.0);
+        self.hp = LogSmoother::new(f64::from(noise.highpass_hz), NOISE_MIN_CUTOFF_HZ);
+        self.lp = LogSmoother::new(f64::from(noise.lowpass_hz), NOISE_MIN_CUTOFF_HZ);
         let hp_hz = self.hp.current();
         let lp_hz = self.lp.current();
         let sr_bits = ctx.sample_rate.to_bits();
@@ -170,21 +143,8 @@ impl VoiceModule for NoiseNode {
     }
 
     #[inline]
-    fn process(&mut self, _inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let noise = self.current;
-        let colored = self.gen.next_sample(noise.color);
-        let hp = if noise.highpass_hz > NOISE_HPF_BYPASS_HZ {
-            self.hpf.process_mono(colored)
-        } else {
-            colored
-        };
-        let lp = if noise.lowpass_hz < NOISE_LPF_BYPASS_HZ {
-            self.lpf.process_mono(hp)
-        } else {
-            hp
-        };
-        let v = lp * f64::from(noise.level);
-        [v, v]
+    fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
+        process_single_frame_via_block(self, inputs, ctx)
     }
 
     #[inline]

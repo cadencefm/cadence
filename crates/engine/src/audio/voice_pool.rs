@@ -6,9 +6,11 @@ use super::voices::{HeldNotes, Voice, VoiceOrigin};
 use super::*;
 use crate::mix_engine::InstMask;
 use crate::modular_voice::{VoiceStart, ZoneTriggerSpec};
+use cadence_core::dsp::math::LIN_FLOOR_F32;
 use cadence_core::dsp::{
-    db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
+    db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIBLE_MAX_HZ, AUDIO_SUB_BLOCK_FRAMES,
 };
+use cadence_core::music::MAX_MIDI_NOTE;
 use cadence_core::rack::{
     module_sample_key, InstrumentParam, ModuleKind, RackPatch, RackZone, VoiceMode, VoiceSettings,
 };
@@ -22,6 +24,47 @@ const STEAL_FADE_SEC: f64 = 0.002;
 const STEAL_FADE_MIN_FRAMES: u16 = 16;
 const STEAL_FADE_MAX_FRAMES: u16 = 2048;
 const MONO_PITCH_SLOTS: usize = MAX_INSTRUMENTS * 4;
+/// Classic acid portamento glide duration (`55.0 ms`) applied on `slide` notes.
+const ACID_SLIDE_GLIDE_MS: f32 = 55.0;
+/// Bounded safety gate (`25.0 s`) for sustained live Jam/MIDI notes so lost NoteOffs still decay.
+const LIVE_HELD_SAFETY_GATE_SEC: f64 = 25.0;
+/// Default audition velocity (`0.82`) for off-timeline browser sample previews.
+const PREVIEW_SAMPLE_VEL: f32 = 0.82;
+/// Minimum envelope attack floor (`4.0 ms`) when sizing Rack preset preview gate duration.
+const RACK_PREVIEW_MIN_ATTACK_MS: f32 = 4.0;
+
+#[derive(Default)]
+struct StealVictimPicker {
+    count: usize,
+    best_rel: Option<(usize, f32, u32)>,
+    best_old: Option<(usize, u32)>,
+}
+
+impl StealVictimPicker {
+    #[inline]
+    fn observe(&mut self, idx: usize, voice: &Voice) {
+        self.count += 1;
+        if self.best_old.is_none_or(|(_, age)| voice.age >= age) {
+            self.best_old = Some((idx, voice.age));
+        }
+        if voice.is_releasing() {
+            let lvl = voice.current_level();
+            if self
+                .best_rel
+                .is_none_or(|(_, b_lvl, b_age)| lvl < b_lvl || (lvl == b_lvl && voice.age > b_age))
+            {
+                self.best_rel = Some((idx, lvl, voice.age));
+            }
+        }
+    }
+
+    #[inline]
+    fn pick(self) -> Option<usize> {
+        self.best_rel
+            .map(|(i, _, _)| i)
+            .or_else(|| self.best_old.map(|(i, _)| i))
+    }
+}
 
 #[inline]
 pub(super) fn steal_fade_frames(sample_rate: f64) -> u16 {
@@ -438,7 +481,7 @@ impl VoicePool {
         if !active {
             return;
         }
-        if sample[0].abs() < 1e-6 && sample[1].abs() < 1e-6 {
+        if sample[0].abs() < LIN_FLOOR_F32 && sample[1].abs() < LIN_FLOOR_F32 {
             return;
         }
         let fade_frames = steal_fade_frames(sample_rate);
@@ -468,34 +511,19 @@ impl VoicePool {
             return slot;
         }
 
-        let mut best_rel: Option<(usize, f32, u32)> = None;
-        let mut best_old: Option<(usize, u32)> = None;
+        let mut picker = StealVictimPicker::default();
         let mut best_any: (usize, u32) = (0, 0);
 
         for (index, voice) in self.voices.iter().enumerate() {
             if voice.age >= best_any.1 {
                 best_any = (index, voice.age);
             }
-            if voice.track == PREVIEW_TRACK {
-                continue;
-            }
-            if best_old.is_none_or(|(_, age)| voice.age >= age) {
-                best_old = Some((index, voice.age));
-            }
-            if voice.is_releasing() {
-                let lvl = voice.current_level();
-                if best_rel.is_none_or(|(_, b_lvl, b_age)| {
-                    lvl < b_lvl || (lvl == b_lvl && voice.age > b_age)
-                }) {
-                    best_rel = Some((index, lvl, voice.age));
-                }
+            if voice.track != PREVIEW_TRACK {
+                picker.observe(index, voice);
             }
         }
 
-        let slot = best_rel
-            .map(|(i, _, _)| i)
-            .or_else(|| best_old.map(|(i, _)| i))
-            .unwrap_or(best_any.0);
+        let slot = picker.pick().unwrap_or(best_any.0);
         self.record_steal_fade_at(slot, sample_rate);
         self.voice_cursor = (slot + 1) % VOICES;
         slot
@@ -511,31 +539,16 @@ impl VoicePool {
         poly_cap: Option<u8>,
     ) -> usize {
         if let Some(cap) = poly_cap.filter(|&c| c > 0) {
-            let mut active_on_track = 0usize;
-            let mut best_rel: Option<(usize, f32, u32)> = None;
-            let mut best_old: Option<(usize, u32)> = None;
+            let mut picker = StealVictimPicker::default();
             for &slot_u16 in &self.active_voices[..self.active_voice_count] {
                 let idx = usize::from(slot_u16);
                 let v = &self.voices[idx];
-                if !v.active || v.track == PREVIEW_TRACK || v.track_id != track_id {
-                    continue;
-                }
-                active_on_track += 1;
-                if best_old.is_none_or(|(_, age)| v.age >= age) {
-                    best_old = Some((idx, v.age));
-                }
-                if v.is_releasing() {
-                    let lvl = v.current_level();
-                    if best_rel.is_none_or(|(_, bl, ba)| lvl < bl || (lvl == bl && v.age > ba)) {
-                        best_rel = Some((idx, lvl, v.age));
-                    }
+                if v.active && v.track != PREVIEW_TRACK && v.track_id == track_id {
+                    picker.observe(idx, v);
                 }
             }
-            if active_on_track >= usize::from(cap) {
-                if let Some(victim) = best_rel
-                    .map(|(i, _, _)| i)
-                    .or_else(|| best_old.map(|(i, _)| i))
-                {
+            if picker.count >= usize::from(cap) {
+                if let Some(victim) = picker.pick() {
                     self.record_steal_fade_at(victim, sample_rate);
                     return victim;
                 }
@@ -669,10 +682,10 @@ impl VoicePool {
                 graph,
             } => {
                 let slot = self.allocate_voice_slot(sr);
-                let root = sample.meta.root_midi.min(127);
+                let root = sample.meta.root_midi.min(MAX_MIDI_NOTE);
                 let start = VoiceStart {
                     midi: root,
-                    velocity: 0.82,
+                    velocity: PREVIEW_SAMPLE_VEL,
                     gate_frames: None,
                     seed: seed_base,
                     clock_seconds,
@@ -690,7 +703,7 @@ impl VoicePool {
                     is_preview: true,
                 });
                 voice.modular.finalize_trigger(start, false, false);
-                voice.snap_rack_bus(1.0, 0.0, 20_000.0, 0.0, sr);
+                voice.snap_rack_bus(1.0, 0.0, AUDIBLE_MAX_HZ, 0.0, sr);
                 self.activate_preview_voice(slot, zone.id, u32::MAX);
             }
             AuditionKind::Rack {
@@ -732,7 +745,7 @@ impl VoicePool {
                                 _ => None,
                             }
                         })
-                        .fold(4.0_f32, f32::max);
+                        .fold(RACK_PREVIEW_MIN_ATTACK_MS, f32::max);
                     let gate_seconds = (f64::from(max_attack) * 0.001 + 0.3).clamp(0.5, 3.0);
                     let gate_frames =
                         (gate_seconds * sr).round().clamp(1.0, u32::MAX as f64) as u32;
@@ -806,8 +819,8 @@ impl VoicePool {
                 origin: VoiceOrigin::LiveHeld,
                 live_key: Some(note.midi),
                 midi: note.midi,
-                velocity: note.velocity * 0.90,
-                gate_seconds: 25.0,
+                velocity: note.velocity * LIVE_NOTE_VEL_SCALE,
+                gate_seconds: LIVE_HELD_SAFETY_GATE_SEC,
                 seed,
                 mod_pos: None,
                 locks: &[],
@@ -873,8 +886,8 @@ impl VoicePool {
                     origin: VoiceOrigin::LiveHeld,
                     live_key: Some(hk),
                     midi: hk,
-                    velocity: hv * 0.90,
-                    gate_seconds: 25.0,
+                    velocity: hv * LIVE_NOTE_VEL_SCALE,
+                    gate_seconds: LIVE_HELD_SAFETY_GATE_SEC,
                     seed: *audition_serial,
                     mod_pos: None,
                     locks: &[],
@@ -912,39 +925,18 @@ impl VoicePool {
         }
         let continuous_gate = event.continuous_gate();
         let poly_cap = event.poly_voice_cap();
-        let step_sec = step_seconds_for_bpm(ctx.bpm);
-        self.trigger_on_track(
-            ctx,
-            &TriggerRequest {
-                inst_index,
-                origin,
-                live_key: None,
-                midi: event.midi,
-                velocity: event.velocity,
-                gate_seconds: step_sec * f64::from(event.gate),
-                seed: seed_base,
-                mod_pos: Some(mod_pos),
-                locks,
-                port_mask,
-                slide,
-                continuous_gate,
-                poly_cap,
-            },
-        );
-        for (idx, tone) in event.chord_tones().iter().enumerate() {
-            let chord_seed = seed_base.wrapping_add(
-                ((idx as u32) + 1).wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32),
-            );
+        let step_sec = step_seconds_at_bpm(ctx.bpm);
+        let mut trigger_tone = |midi: u8, velocity: f32, gate: f32, seed: u32| {
             self.trigger_on_track(
                 ctx,
                 &TriggerRequest {
                     inst_index,
                     origin,
                     live_key: None,
-                    midi: tone.midi,
-                    velocity: tone.velocity,
-                    gate_seconds: step_sec * f64::from(tone.gate),
-                    seed: chord_seed,
+                    midi,
+                    velocity,
+                    gate_seconds: step_sec * f64::from(gate),
+                    seed,
                     mod_pos: Some(mod_pos),
                     locks,
                     port_mask,
@@ -953,6 +945,13 @@ impl VoicePool {
                     poly_cap,
                 },
             );
+        };
+        trigger_tone(event.midi, event.velocity, event.gate, seed_base);
+        for (idx, tone) in event.chord_tones().iter().enumerate() {
+            let chord_seed = seed_base.wrapping_add(
+                ((idx as u32) + 1).wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32),
+            );
+            trigger_tone(tone.midi, tone.velocity, tone.gate, chord_seed);
         }
     }
 
@@ -970,13 +969,13 @@ impl VoicePool {
             return;
         };
         let track_id = inst.id;
-        let pitch = f64::from(midi.min(127));
+        let pitch = f64::from(midi.min(MAX_MIDI_NOTE));
         for zone in &inst.rack.zones {
             if midi >= zone.low_midi && midi <= zone.high_midi {
                 self.record_mono_pitch(track_id, zone.id, pitch);
             }
         }
-        let glide_override = slide.then_some(55.0_f32);
+        let glide_override = slide.then_some(ACID_SLIDE_GLIDE_MS);
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let voice = &mut self.voices[usize::from(slot_u16)];
             if voice.active && voice.track != PREVIEW_TRACK && voice.track_id == track_id {

@@ -8,7 +8,6 @@ use super::RecoverySync;
 use anyhow::Result;
 use cadence_app::{
     App, CoreHostIo, GraphBundleReport, HostIo, SampleCatalogEntry, SubgraphPresetEntry,
-    TakeCatalogEntry,
 };
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::FilterGrooveCatalog;
@@ -21,54 +20,116 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Forward the common non-device [`HostIo`] filesystem, config, catalog, and bundle methods
+/// to `$inner` (`CoreHostIo` or a wrapped inner `HostIo`).
+macro_rules! delegate_host_io_common {
+    ($self:ident => $inner:expr) => {
+        fn current_dir(&$self) -> Result<PathBuf> {
+            ($inner).current_dir()
+        }
+        fn home_dir(&$self) -> Option<PathBuf> {
+            ($inner).home_dir()
+        }
+        fn exists(&$self, path: &Path) -> bool {
+            ($inner).exists(path)
+        }
+        fn is_dir(&$self, path: &Path) -> bool {
+            ($inner).is_dir(path)
+        }
+        fn is_file(&$self, path: &Path) -> bool {
+            ($inner).is_file(path)
+        }
+        fn file_len(&$self, path: &Path) -> Result<u64> {
+            ($inner).file_len(path)
+        }
+        fn canonicalize(&$self, path: &Path) -> Result<PathBuf> {
+            ($inner).canonicalize(path)
+        }
+        fn read_dir(&$self, path: &Path) -> Result<Vec<DirEntryInfo>> {
+            ($inner).read_dir(path)
+        }
+        fn read_bounded(&$self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+            ($inner).read_bounded(path, max_bytes)
+        }
+        fn write_atomic(&$self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
+            ($inner).write_atomic(path, max_bytes, payload)
+        }
+        fn create_dir_all(&$self, path: &Path) -> Result<()> {
+            ($inner).create_dir_all(path)
+        }
+        fn remove_file(&$self, path: &Path) -> Result<()> {
+            ($inner).remove_file(path)
+        }
+        fn config_path(&$self) -> PathBuf {
+            ($inner).config_path()
+        }
+        fn save_user_config(&$self, config: &UserConfig) -> Result<PathBuf> {
+            ($inner).save_user_config(config)
+        }
+        fn discover_sample_entries(
+            &$self,
+            extra_dirs: &[PathBuf],
+            project_path: Option<&Path>,
+            config: &UserConfig,
+        ) -> Vec<SampleCatalogEntry> {
+            ($inner).discover_sample_entries(extra_dirs, project_path, config)
+        }
+        fn discover_subgraph_presets(
+            &$self,
+            extra_dirs: &[PathBuf],
+            project_path: Option<&Path>,
+            config: &UserConfig,
+        ) -> Vec<SubgraphPresetEntry> {
+            ($inner).discover_subgraph_presets(extra_dirs, project_path, config)
+        }
+        fn load_sample_file(&$self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
+            ($inner).load_sample_file(path, label)
+        }
+        fn load_project_or_bundle(&$self, path: &Path) -> Result<(Project, PathBuf)> {
+            ($inner).load_project_or_bundle(path)
+        }
+        fn bundle_project(
+            &$self,
+            project: &Project,
+            asset_base: &Path,
+            library: &SampleLibrary,
+            resolved_samplers: &BTreeMap<NodeId, PathBuf>,
+            target_dir: &Path,
+        ) -> Result<(Project, GraphBundleReport)> {
+            ($inner).bundle_project(project, asset_base, library, resolved_samplers, target_dir)
+        }
+        fn save_portable_bundle(
+            &$self,
+            project: &Project,
+            library: &SampleLibrary,
+            target_dir: &Path,
+        ) -> Result<GraphBundleReport> {
+            ($inner).save_portable_bundle(project, library, target_dir)
+        }
+        fn import_external(&$self, path: &Path) -> Result<Project> {
+            ($inner).import_external(path)
+        }
+        fn import_external_with_context(
+            &$self,
+            path: &Path,
+            extra_dirs: &[PathBuf],
+            config: &UserConfig,
+        ) -> Result<(Project, Option<String>)> {
+            ($inner).import_external_with_context(path, extra_dirs, config)
+        }
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use delegate_host_io_common;
+
 /// OS-backed [`HostIo`] adapter extending [`CoreHostIo`] with live CPAL audio device
 /// inventory and hardware MIDI input/output port enumeration.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostOsIo;
 
 impl HostIo for HostOsIo {
-    fn current_dir(&self) -> Result<PathBuf> {
-        CoreHostIo.current_dir()
-    }
-    fn home_dir(&self) -> Option<PathBuf> {
-        CoreHostIo.home_dir()
-    }
-    fn exists(&self, path: &Path) -> bool {
-        CoreHostIo.exists(path)
-    }
-    fn is_dir(&self, path: &Path) -> bool {
-        CoreHostIo.is_dir(path)
-    }
-    fn is_file(&self, path: &Path) -> bool {
-        CoreHostIo.is_file(path)
-    }
-    fn file_len(&self, path: &Path) -> Result<u64> {
-        CoreHostIo.file_len(path)
-    }
-    fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
-        CoreHostIo.canonicalize(path)
-    }
-    fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>> {
-        CoreHostIo.read_dir(path)
-    }
-    fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
-        CoreHostIo.read_bounded(path, max_bytes)
-    }
-    fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-        CoreHostIo.write_atomic(path, max_bytes, payload)
-    }
-    fn create_dir_all(&self, path: &Path) -> Result<()> {
-        CoreHostIo.create_dir_all(path)
-    }
-    fn remove_file(&self, path: &Path) -> Result<()> {
-        CoreHostIo.remove_file(path)
-    }
-    fn config_path(&self) -> PathBuf {
-        CoreHostIo.config_path()
-    }
-    fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
-        CoreHostIo.save_user_config(config)
-    }
+    delegate_host_io_common!(self => CoreHostIo);
+
     fn audio_inventory(&self) -> AudioInventory {
         AudioRuntime::enumerate_system_inventory()
     }
@@ -100,22 +161,6 @@ impl HostIo for HostOsIo {
     ) -> SampleLibrary {
         CoreHostIo.discover_samples(extra_dirs, project_path, config)
     }
-    fn discover_sample_entries(
-        &self,
-        extra_dirs: &[PathBuf],
-        project_path: Option<&Path>,
-        config: &UserConfig,
-    ) -> Vec<SampleCatalogEntry> {
-        CoreHostIo.discover_sample_entries(extra_dirs, project_path, config)
-    }
-    fn discover_subgraph_presets(
-        &self,
-        extra_dirs: &[PathBuf],
-        project_path: Option<&Path>,
-        config: &UserConfig,
-    ) -> Vec<SubgraphPresetEntry> {
-        CoreHostIo.discover_subgraph_presets(extra_dirs, project_path, config)
-    }
     fn discover_filter_grooves(
         &self,
         extra_dirs: &[PathBuf],
@@ -123,47 +168,6 @@ impl HostIo for HostOsIo {
         config: &UserConfig,
     ) -> FilterGrooveCatalog {
         CoreHostIo.discover_filter_grooves(extra_dirs, project_path, config)
-    }
-    fn discover_takes(&self, project_path: Option<&Path>) -> Vec<TakeCatalogEntry> {
-        CoreHostIo.discover_takes(project_path)
-    }
-    fn load_take(&self, path: &Path) -> Result<cadence_core::take::Take> {
-        CoreHostIo.load_take(path)
-    }
-    fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
-        CoreHostIo.load_sample_file(path, label)
-    }
-    fn load_project_or_bundle(&self, path: &Path) -> Result<(Project, PathBuf)> {
-        CoreHostIo.load_project_or_bundle(path)
-    }
-    fn bundle_project(
-        &self,
-        project: &Project,
-        asset_base: &Path,
-        library: &SampleLibrary,
-        resolved_samplers: &BTreeMap<NodeId, PathBuf>,
-        target_dir: &Path,
-    ) -> Result<(Project, GraphBundleReport)> {
-        CoreHostIo.bundle_project(project, asset_base, library, resolved_samplers, target_dir)
-    }
-    fn save_portable_bundle(
-        &self,
-        project: &Project,
-        library: &SampleLibrary,
-        target_dir: &Path,
-    ) -> Result<GraphBundleReport> {
-        CoreHostIo.save_portable_bundle(project, library, target_dir)
-    }
-    fn import_external(&self, path: &Path) -> Result<Project> {
-        CoreHostIo.import_external(path)
-    }
-    fn import_external_with_context(
-        &self,
-        path: &Path,
-        extra_dirs: &[PathBuf],
-        config: &UserConfig,
-    ) -> Result<(Project, Option<String>)> {
-        CoreHostIo.import_external_with_context(path, extra_dirs, config)
     }
 }
 
@@ -211,17 +215,6 @@ impl HostSession {
         self.errors.push(err);
     }
 
-    /// Record an error from `res`, returning `Some(T)` on success.
-    pub fn record_result<T>(&mut self, res: Result<T>) -> Option<T> {
-        match res {
-            Ok(v) => Some(v),
-            Err(err) => {
-                self.errors.push(err);
-                None
-            }
-        }
-    }
-
     /// Start explicit `--record-take <path>` recording on the session runtime.
     pub fn start_take(&mut self, path: PathBuf, app: &App) -> Result<()> {
         self.runtime_state
@@ -254,13 +247,7 @@ impl HostSession {
         }
         if let Some(engine) = audio {
             engine.stop_audition();
-            if let Some(plan) = self.runtime_state.cached_plan() {
-                for vg in &plan.voice_groups {
-                    for midi in 0..=127 {
-                        engine.live_note_off_instrument(vg.inst_id, midi);
-                    }
-                }
-            }
+            engine.release_all_live();
             self.runtime_state.recorder.cancel(engine);
             engine.panic_silence();
         }

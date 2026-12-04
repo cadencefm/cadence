@@ -20,8 +20,8 @@ pub use bridge::{
 };
 pub use export::{
     default_demo_project, execute_export_wav, execute_export_wav_with_context, render_graph_stems,
-    render_graph_stems_with_context, render_take_wav, render_take_wav_with_context,
-    GraphStemExportSummary,
+    render_graph_stems_with_context, render_take_measure, render_take_measure_with_context,
+    render_take_wav, render_take_wav_with_context, GraphStemExportSummary,
 };
 #[cfg(feature = "gui")]
 pub use gui::run_gui;
@@ -40,22 +40,43 @@ pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 pub use session::{HostOsIo, HostSession};
 
 use anyhow::Result;
-use cadence_app::App;
-use cadence_core::assets::{load_graph_samples_with, SampleIssue, SampleLoadReport};
-use cadence_core::bundle::{load_bundle, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE};
+use cadence_app::{App, CoreHostIo, HostIo};
+use cadence_core::assets::{prepare_score_samples_with, SampleLoadReport};
 use cadence_core::eval::{compile_execution_plan_with_context, CompileContext, ExecutionPlan};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
-use cadence_core::graph::{load_project, NodeBody, Project};
-use cadence_core::rack::module_sample_key;
-use cadence_core::runtime::{sort_sample_bank, AudioStreamRequest};
-use cadence_core::sampler::{SampleData, SampleLibrary};
+use cadence_core::graph::Project;
+use cadence_core::runtime::{AudioStreamRequest, DEFAULT_SAMPLE_RATE_HZ};
+use cadence_core::sampler::SampleLibrary;
 use cadence_core::score::ScoreWindow;
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+const RECOVERY_THROTTLE: Duration = Duration::from_secs(2);
+const INITIAL_RECOVERY_OFFSET: Duration = Duration::from_secs(10);
+
+/// Normalize an arbitrary title/label into a safe ASCII filename stem (`[A-Za-z0-9-]`).
+pub fn slugify_filename(raw: &str, fallback: &str, lowercase: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(if lowercase {
+                ch.to_ascii_lowercase()
+            } else {
+                ch
+            });
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 /// Throttled atomic crash-recovery autosave tied to a [`SessionDir`].
 pub struct RecoverySync {
@@ -71,7 +92,7 @@ impl RecoverySync {
         Self {
             session,
             last_revision: None,
-            last_write: Instant::now() - Duration::from_secs(10),
+            last_write: Instant::now() - INITIAL_RECOVERY_OFFSET,
             has_written,
         }
     }
@@ -87,7 +108,7 @@ impl RecoverySync {
         if app.dirty() {
             let rev = app.revision();
             if self.last_revision != Some(rev)
-                && self.last_write.elapsed() >= Duration::from_secs(2)
+                && self.last_write.elapsed() >= RECOVERY_THROTTLE
                 && session.write_recovery(app.project()).is_ok()
             {
                 self.last_revision = Some(rev);
@@ -127,18 +148,7 @@ impl RecoverySync {
 /// Load a saved `.json` graph [`Project`] or a `.cadpkg` portable bundle directory,
 /// returning `(project, canonical_project_json_path)`.
 pub fn load_graph_project_or_bundle(path: &Path) -> Result<(Project, PathBuf)> {
-    let is_bundle = path.is_dir()
-        || path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case(BUNDLE_EXTENSION));
-    if is_bundle {
-        let (project, bundle_dir) = load_bundle(path)?;
-        Ok((project, bundle_dir.join(BUNDLE_PROJECT_FILE)))
-    } else {
-        let project = load_project(path)?;
-        Ok((project, path.to_path_buf()))
-    }
+    CoreHostIo.load_project_or_bundle(path)
 }
 
 /// Load a crash-recovery graph [`Project`] snapshot from `session` if present.
@@ -174,102 +184,16 @@ pub fn build_sample_bank_for_score_with_lib(
     plan: Option<&ExecutionPlan>,
     lib: &mut SampleLibrary,
 ) -> SampleLoadReport {
-    let mut by_path: BTreeMap<String, Arc<SampleData>> = BTreeMap::new();
-    for (&nid, sample) in app.sample_buffers() {
-        if let Some(NodeBody::Sampler(sm)) = app.project().graph.node(nid).map(|n| &n.body) {
-            if let Some(p) = &sm.path {
-                by_path.insert(p.clone(), Arc::clone(sample));
-            }
-        }
-    }
-
-    let mut base = load_graph_samples_with(
+    prepare_score_samples_with(
         app.project(),
+        score,
+        plan.map(|p| p.voice_groups.as_slice()),
+        app.sample_buffers(),
         lib,
         |p| app.host_io().is_file(p),
         |p| app.host_io().canonicalize(p),
         |p, lbl| app.host_io().load_sample_file(p, lbl),
-    );
-
-    if let Some(exec) = plan {
-        for vg in &exec.voice_groups {
-            for (&nid, &(zid, mid)) in &vg.node_to_module {
-                if let Some(buf) = app.sample_buffer(nid) {
-                    let key = module_sample_key(vg.inst_id, zid, mid);
-                    base.bank.retain(|(k, _)| *k != key);
-                    base.bank.push((key, Arc::clone(buf)));
-                }
-            }
-        }
-    }
-
-    let mut issues: Vec<SampleIssue> = Vec::new();
-    for inst in &score.instruments {
-        let zone_count = inst.rack.zones.len();
-        for (zid, zone, mid, smp) in inst.rack.sampler_modules() {
-            let key = module_sample_key(inst.id, zid, mid);
-            if base.bank.iter().any(|(k, _)| *k == key) {
-                continue;
-            }
-            if let Some(path) = smp.path.as_deref() {
-                if let Some(mem_sample) = by_path.get(path) {
-                    base.bank.push((key, Arc::clone(mem_sample)));
-                    continue;
-                }
-                match lib.load_with(
-                    path,
-                    |p| app.host_io().is_file(p),
-                    |p| app.host_io().canonicalize(p),
-                    |p, lbl| app.host_io().load_sample_file(p, lbl),
-                ) {
-                    Ok(loaded) => {
-                        base.bank.push((key, loaded));
-                        continue;
-                    }
-                    Err(err) => {
-                        issues.push(SampleIssue {
-                            instrument_id: inst.id,
-                            instrument_name: if zone_count <= 1 {
-                                inst.name.clone()
-                            } else {
-                                format!("{} [{}]", inst.name, zone.name)
-                            },
-                            path: Some(path.to_string()),
-                            message: format!("{err:#}"),
-                        });
-                    }
-                }
-            } else {
-                issues.push(SampleIssue {
-                    instrument_id: inst.id,
-                    instrument_name: if zone_count <= 1 {
-                        inst.name.clone()
-                    } else {
-                        format!("{} [{}]", inst.name, zone.name)
-                    },
-                    path: None,
-                    message: "No sample assigned; load a sample before rendering".into(),
-                });
-            }
-        }
-    }
-
-    for (&nid, buf) in app.sample_buffers() {
-        let standalone_key = module_sample_key(nid.get() & 0x3FFF_FFFF, 1, 1);
-        base.bank.retain(|(k, _)| *k != standalone_key);
-        base.bank.push((standalone_key, Arc::clone(buf)));
-    }
-
-    sort_sample_bank(&mut base.bank);
-    SampleLoadReport {
-        bank: base.bank,
-        issues,
-    }
-}
-
-/// Inspect sample readiness across the current `App` project without starting audio.
-pub fn inspect_app_samples(app: &App) -> Result<(ExecutionPlan, SampleLoadReport)> {
-    inspect_app_samples_with_grooves(app, None)
+    )
 }
 
 /// Inspect sample readiness using an optional explicit [`FilterGrooveCatalog`].
@@ -280,8 +204,12 @@ pub fn inspect_app_samples_with_grooves(
     let ctx = CompileContext {
         filter_grooves: grooves,
     };
-    let plan =
-        compile_execution_plan_with_context(app.project(), Some(app.live_values()), 48_000, &ctx)?;
+    let plan = compile_execution_plan_with_context(
+        app.project(),
+        Some(app.live_values()),
+        DEFAULT_SAMPLE_RATE_HZ,
+        &ctx,
+    )?;
     let report = build_sample_bank_for_plan(app, &plan);
     Ok((plan, report))
 }
@@ -312,7 +240,7 @@ pub fn start_audio_with_config_and_grooves(
     let ctx = CompileContext {
         filter_grooves: grooves,
     };
-    let target_sr = request.sample_rate.unwrap_or(48_000);
+    let target_sr = request.sample_rate.unwrap_or(DEFAULT_SAMPLE_RATE_HZ);
     let plan = compile_execution_plan_with_context(
         app.project(),
         Some(app.live_values()),
@@ -359,9 +287,12 @@ mod tests {
     use cadence_app::{Action, CoreHostIo};
     use cadence_core::bundle::export_bundle;
     use cadence_core::config::UserConfig;
-    use cadence_core::graph::{InPort, NoteSpan, NotesSpec, OutPort, PitchSpec, WirePayload};
+    use cadence_core::graph::{
+        InPort, NodeBody, NoteSpan, NotesSpec, OutPort, PitchSpec, WirePayload,
+    };
     use cadence_core::rack::SamplerModule;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
+    use std::sync::Arc;
 
     #[test]
     fn default_demo_bundle_and_recovery_roundtrip_cleanly() {

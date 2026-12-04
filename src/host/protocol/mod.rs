@@ -9,7 +9,13 @@
 mod capture;
 mod io_loop;
 
-pub use capture::LiveListenJob;
+pub(crate) use capture::{
+    insert_meter_telemetry_fields, serialize_compact_state_json, StereoLevelSummary,
+};
+pub use capture::{
+    LiveListenJob, MAX_LISTEN_BARS, MAX_SCREENSHOT_HEIGHT, MAX_SCREENSHOT_WIDTH, MIN_SCREENSHOT_DIM,
+};
+pub(crate) use io_loop::{oversized_request_message, write_json_line};
 pub use io_loop::{
     process_requests, process_requests_with_session, process_requests_with_take, read_bounded_line,
     read_request_line, RequestLine,
@@ -19,14 +25,16 @@ use super::{EngineRuntimeState, OutcomeHooks};
 use anyhow::{bail, ensure, Result};
 use cadence_app::view::AudioTelemetry;
 use cadence_app::{Action, App, AppOutcome, HostCommand, KeySequence};
+use cadence_core::config::{DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH};
 use cadence_core::graph::{ClusterEndpoint, GroupId, NodeId};
-use cadence_core::runtime::AudioSnapshot;
+use cadence_core::runtime::{
+    AudioSnapshot, DEFAULT_SAMPLE_RATE_HZ, MAX_AUDIO_SAMPLE_RATE_HZ, MIN_AUDIO_SAMPLE_RATE_HZ,
+};
 use cadence_engine::audio::AudioRuntime;
 #[cfg(feature = "gui")]
 use capture::build_request_telemetry;
 use capture::{
-    active_tempo_and_meter, audio_health_json, audio_input_json, bus_meters_json,
-    effect_meters_json, execute_listen_bars, execute_screenshot, finish_state_response,
+    active_tempo_and_meter, execute_listen_bars, execute_screenshot, finish_state_response,
     insert_starfield_state_fields, StateResponseOptions, TapBusyGuard,
 };
 use serde::{Deserialize, Serialize};
@@ -37,10 +45,10 @@ use std::sync::{
 };
 
 pub const DEFAULT_LISTEN_SAMPLE_RATE: u32 = 24_000;
-const MIN_LIVE_LISTEN_SECS: f64 = 0.25;
-const MAX_LIVE_LISTEN_SECS: f64 = 30.0;
-pub const DEFAULT_SCREENSHOT_WIDTH: u32 = 1440;
-pub const DEFAULT_SCREENSHOT_HEIGHT: u32 = 900;
+pub const MIN_LIVE_LISTEN_SECS: f64 = 0.25;
+pub const MAX_LIVE_LISTEN_SECS: f64 = 30.0;
+pub const DEFAULT_SCREENSHOT_WIDTH: u32 = DEFAULT_WINDOW_WIDTH;
+pub const DEFAULT_SCREENSHOT_HEIGHT: u32 = DEFAULT_WINDOW_HEIGHT;
 pub const MAX_REQUEST_BYTES: usize = 65_536;
 #[cfg(not(feature = "gui"))]
 const MAX_POINTER_WHEEL_STEPS: f32 = 6.0;
@@ -502,69 +510,45 @@ pub fn execute_host_request(
     }
 
     if request.meters {
-        let response = if let Some(audio) = ctx.audio.as_deref() {
+        let (snap, telemetry, audio_opt, prefer_model) = if let Some(audio) = ctx.audio.as_deref() {
             let snap = audio.snapshot();
             let telemetry = ctx.runtime_state.build_telemetry(app, audio);
-            let plan = ctx.runtime_state.cached_plan();
-            let step = telemetry.absolute_step;
-            let (active_bpm, active_ts) =
-                active_tempo_and_meter(app, plan, step, Some(audio), Some(&snap), false);
-            serde_json::json!({
-                "id": id,
-                "ok": true,
-                "revision": app.revision(),
-                "playing": telemetry.playing,
-                "step": step,
-                "bpm": app.project().meta.bpm,
-                "active_bpm": active_bpm,
-                "time_signature": app.project().meta.time_signature,
-                "active_time_signature": active_ts,
-                "status": app.status(),
-                "dirty": app.dirty(),
-                "master": {
-                    "peak": telemetry.master_peak,
-                    "peak_hold": telemetry.master_peak_hold,
-                    "clipped": telemetry.master_clipped,
-                },
-                "bus_meters": bus_meters_json(app, &telemetry),
-                "effect_meters": effect_meters_json(app, &snap, plan),
-                "health": audio_health_json(&snap, Some(audio)),
-                "audio_input": audio_input_json(&snap),
-            })
+            (snap, telemetry, Some(audio), false)
         } else {
-            let empty = AudioSnapshot::default();
-            let _ = ctx.runtime_state.ensure_plan(app, 48_000);
-            let (active_bpm, active_ts) = active_tempo_and_meter(
-                app,
-                ctx.runtime_state.cached_plan(),
-                app.transport().step,
-                None,
-                None,
-                true,
-            );
-            serde_json::json!({
-                "id": id,
-                "ok": true,
-                "revision": app.revision(),
-                "playing": app.transport().playing,
-                "step": app.transport().step,
-                "bpm": app.project().meta.bpm,
-                "active_bpm": active_bpm,
-                "time_signature": app.project().meta.time_signature,
-                "active_time_signature": active_ts,
-                "status": app.status(),
-                "dirty": app.dirty(),
-                "master": {
-                    "peak": [0.0, 0.0],
-                    "peak_hold": [0.0, 0.0],
-                    "clipped": false,
-                },
-                "bus_meters": [],
-                "effect_meters": [],
-                "health": audio_health_json(&empty, None),
-                "audio_input": audio_input_json(&empty),
-            })
+            let _ = ctx.runtime_state.ensure_plan(app, DEFAULT_SAMPLE_RATE_HZ);
+            let telemetry = AudioTelemetry {
+                playing: app.transport().playing,
+                absolute_step: app.transport().step,
+                ..AudioTelemetry::default()
+            };
+            (AudioSnapshot::default(), telemetry, None, true)
         };
+        let plan = ctx.runtime_state.cached_plan();
+        let step = telemetry.absolute_step;
+        let (active_bpm, active_ts) = active_tempo_and_meter(
+            app,
+            plan,
+            step,
+            audio_opt,
+            audio_opt.map(|_| &snap),
+            prefer_model,
+        );
+        let mut response = serde_json::json!({
+            "id": id,
+            "ok": true,
+            "revision": app.revision(),
+            "playing": telemetry.playing,
+            "step": step,
+            "bpm": app.project().meta.bpm,
+            "active_bpm": active_bpm,
+            "time_signature": app.project().meta.time_signature,
+            "active_time_signature": active_ts,
+            "status": app.status(),
+            "dirty": app.dirty(),
+        });
+        if let Some(obj) = response.as_object_mut() {
+            insert_meter_telemetry_fields(obj, app, &snap, &telemetry, plan, audio_opt, true, None);
+        }
         return HostRequestOutcome::Immediate {
             response,
             mutated: false,
@@ -583,6 +567,7 @@ pub fn execute_host_request(
                 out_path,
             } => {
                 let dest = out_path.unwrap_or_else(|| ctx.default_ear_path.clone());
+                let compile_ctx = ctx.runtime_state.compile_context();
                 match execute_listen_bars(
                     app,
                     id.clone(),
@@ -591,6 +576,7 @@ pub fn execute_host_request(
                     &solo,
                     sample_rate,
                     dest,
+                    &compile_ctx,
                 ) {
                     Ok(response) => HostRequestOutcome::Immediate {
                         response,
@@ -635,12 +621,14 @@ pub fn execute_host_request(
                         failed: true,
                     };
                 }
-                if !(8_000..=192_000).contains(&sample_rate) {
+                if !(MIN_AUDIO_SAMPLE_RATE_HZ..=MAX_AUDIO_SAMPLE_RATE_HZ).contains(&sample_rate) {
                     return HostRequestOutcome::Immediate {
                         response: error_response(
                             id,
                             app.revision(),
-                            "listen sample_rate must be between 8000 and 192000 Hz",
+                            format!(
+                                "listen sample_rate must be between {MIN_AUDIO_SAMPLE_RATE_HZ} and {MAX_AUDIO_SAMPLE_RATE_HZ} Hz"
+                            ),
                         ),
                         mutated: false,
                         quit: false,
@@ -909,6 +897,7 @@ fn execute_pointer_request(
                     *sess = HeadlessPointerSession::default();
                 }
                 let (w, h) = app.config().window_dimensions();
+                let ui_scale = app.config().clamped_ui_scale();
                 let HeadlessPointerSession {
                     ref mut pointer,
                     ref mut display_list,
@@ -919,9 +908,9 @@ fn execute_pointer_request(
                     app,
                     &telemetry,
                     display_list,
-                    w.max(64) as f32,
-                    h.max(64) as f32,
-                    1.0,
+                    w.max(MIN_SCREENSHOT_DIM) as f32,
+                    h.max(MIN_SCREENSHOT_DIM) as f32,
+                    ui_scale,
                 );
                 sess.last_revision = app.revision();
                 out
@@ -945,12 +934,12 @@ fn execute_pointer_request(
 
     #[cfg(not(feature = "gui"))]
     {
-        use cadence_app::starfield::{
-            CAM_ZOOM_MAX, CAM_ZOOM_MIN, CAM_ZOOM_STEP_FACTOR, STARFIELD_VIEWPORT_H,
-            STARFIELD_VIEWPORT_W,
-        };
+        use cadence_app::starfield::{CAM_ZOOM_MAX, CAM_ZOOM_MIN, CAM_ZOOM_STEP_FACTOR};
         use cadence_app::WorkspaceMode;
         let _ = ctx;
+        let (w, h) = app.config().window_dimensions();
+        let viewport_w = w.max(MIN_SCREENSHOT_DIM) as f32;
+        let viewport_h = h.max(MIN_SCREENSHOT_DIM) as f32;
         let (handled, effect, mutated) = match req.kind {
             PointerKind::Back => {
                 if app.pop_lens() {
@@ -977,13 +966,8 @@ fn execute_pointer_request(
                     if dy.abs() > f32::EPSILON {
                         let steps = dy.clamp(-MAX_POINTER_WHEEL_STEPS, MAX_POINTER_WHEEL_STEPS);
                         let factor = CAM_ZOOM_STEP_FACTOR.powf(steps);
-                        app.starfield_mut().zoom_at_screen_point(
-                            factor,
-                            req.x,
-                            req.y,
-                            STARFIELD_VIEWPORT_W,
-                            STARFIELD_VIEWPORT_H,
-                        );
+                        app.starfield_mut()
+                            .zoom_at_screen_point(factor, req.x, req.y, viewport_w, viewport_h);
                         (true, "map_zoom", true)
                     } else {
                         (false, "noop", false)

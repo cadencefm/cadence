@@ -136,8 +136,8 @@ fn fm_modulation_eq_high_shelf_and_sidechain_trig_ducking_shape_audio() {
             > common::zero_crossing_rate(&pure_sine, 2_000, 30_000) * 1.35,
         "FM modulation must introduce upper sidebands above pure carrier sine"
     );
-    let boost_rms = common::window_rms(&fm_boost, 2_000, 30_000);
-    let cut_rms = common::window_rms(&fm_cut, 2_000, 30_000);
+    let boost_rms = common::stereo_rms(&fm_boost, 2_000, 30_000);
+    let cut_rms = common::stereo_rms(&fm_cut, 2_000, 30_000);
     assert!(
         lin_to_db_f64(boost_rms / cut_rms) > 4.0,
         "EQ high_db +12 dB vs -12 dB must audibly boost FM sideband energy"
@@ -215,8 +215,8 @@ fn fm_modulation_eq_high_shelf_and_sidechain_trig_ducking_shape_audio() {
 
     let (_, duck_frames) = render_graph_project_f32(&duck_proj, Vec::new(), sr).unwrap();
     let spf = 3_000_usize;
-    let ducked_rms = common::window_rms(&duck_frames, 100, spf / 2);
-    let recovered_rms = common::window_rms(&duck_frames, 5 * spf, 7 * spf);
+    let ducked_rms = common::stereo_rms(&duck_frames, 100, spf / 2);
+    let recovered_rms = common::stereo_rms(&duck_frames, 5 * spf, 7 * spf);
     assert!(
         recovered_rms > ducked_rms * 2.0,
         "SidechainTrig must duck step 0 and recover by steps 5..7 (ducked={ducked_rms:.4}, recovered={recovered_rms:.4})"
@@ -276,8 +276,8 @@ fn parallel_limiter_pdc_alignment_and_section_delta_inheritance() {
     pdc_proj.graph.node_mut(vco_lim).unwrap().muted = true;
     let (_, single_frames) = render_graph_project_f32(&pdc_proj, Vec::new(), sr).unwrap();
 
-    let rms_both = common::window_rms(&both_frames, 4_000, 30_000);
-    let rms_single = common::window_rms(&single_frames, 4_000, 30_000);
+    let rms_both = common::stereo_rms(&both_frames, 4_000, 30_000);
+    let rms_single = common::stereo_rms(&single_frames, 4_000, 30_000);
     let sum_db = lin_to_db_f64(rms_both / rms_single);
     assert!(
         (sum_db - 6.02).abs() < 0.35,
@@ -412,9 +412,9 @@ fn parallel_limiter_pdc_alignment_and_section_delta_inheritance() {
 
     let (_, d_frames) = render_graph_project_f32(&delta_proj, Vec::new(), sr).unwrap();
     let bar_len = 16 * 3_000_usize;
-    let rms_s1 = common::window_rms(&d_frames, 1_000, bar_len - 4_000);
-    let rms_s2 = common::window_rms(&d_frames, bar_len + 1_000, 2 * bar_len - 4_000);
-    let rms_s3 = common::window_rms(&d_frames, 2 * bar_len + 6_000, 3 * bar_len - 1_000);
+    let rms_s1 = common::stereo_rms(&d_frames, 1_000, bar_len - 4_000);
+    let rms_s2 = common::stereo_rms(&d_frames, bar_len + 1_000, 2 * bar_len - 4_000);
+    let rms_s3 = common::stereo_rms(&d_frames, 2 * bar_len + 6_000, 3 * bar_len - 1_000);
     let zcr_s1 = common::zero_crossing_rate(&d_frames, 1_000, bar_len - 8_000);
     let zcr_s2 = common::zero_crossing_rate(&d_frames, bar_len + 1_000, 2 * bar_len - 8_000);
     assert!(

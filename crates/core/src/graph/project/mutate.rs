@@ -1,7 +1,7 @@
 //! Validated node, smart-wire, and transparent group mutations with atomic reference pruning.
 
 use super::validate::{validate_wire_endpoints, validate_wire_param_target};
-use super::{ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
+use super::{Project, ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
 use crate::graph::groups::{Group, GroupScope, MAX_MACRO_PINS};
 use crate::graph::ids::{GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId};
 use crate::graph::nodes::{
@@ -449,5 +449,46 @@ impl ProjectGraph {
             .context("All 22 SafeTags are already used on this group")?;
         group.macro_pins.push((tag, label, node_id, param_id));
         Ok(tag)
+    }
+
+    /// Clear `solo` across every node in the graph, then mark each node in `keep`
+    /// as `solo = true` and `muted = false`.
+    pub fn solo_only_nodes(&mut self, keep: &BTreeSet<NodeId>) {
+        for (&id, node) in &mut self.nodes {
+            let selected = keep.contains(&id);
+            node.solo = selected;
+            if selected {
+                node.muted = false;
+            }
+        }
+    }
+
+    /// Overlay normalized live performance overrides onto matching node and wire parameters.
+    pub fn apply_live_values(&mut self, live_values: &BTreeMap<ParamTarget, f32>) {
+        for (&target, &norm) in live_values {
+            match target {
+                ParamTarget::Node { node, param } => {
+                    if let Some(n) = self.nodes.get_mut(&node) {
+                        let _ = n.body.write_param_norm(param, norm);
+                    }
+                }
+                ParamTarget::Wire { wire, param } => {
+                    if let Some(w) = self.wires.get_mut(&wire) {
+                        let _ = w.write_param_norm(param, norm);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Project {
+    /// Return a cloned [`Project`] with normalized `live_values` applied to its graph.
+    pub fn with_live_values(&self, live_values: &BTreeMap<ParamTarget, f32>) -> Self {
+        let mut copy = self.clone();
+        if !live_values.is_empty() {
+            copy.graph.apply_live_values(live_values);
+        }
+        copy
     }
 }

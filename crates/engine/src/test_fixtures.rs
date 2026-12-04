@@ -36,6 +36,80 @@ pub(crate) struct KitchenSinkFixture {
     pub samples: SampleBank,
 }
 
+/// Build a synthetic mono sine wave `SampleData` for self-contained engine tests.
+pub(crate) fn synthetic_mono_sample(
+    frames: usize,
+    sample_rate: u32,
+    freq_hz: f64,
+) -> Arc<SampleData> {
+    let left: Box<[f32]> = (0..frames)
+        .map(|i| (TAU * freq_hz * i as f64 / f64::from(sample_rate)).sin() as f32)
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    Arc::new(SampleData {
+        path_label: "./test.wav".into(),
+        resolved_path: PathBuf::from("test.wav"),
+        name: "test".into(),
+        sample_rate,
+        channels: 1,
+        frames,
+        left,
+        right: None,
+        peaks: vec![(-1.0, 1.0); 64].into_boxed_slice(),
+        meta: SampleMetadata::default(),
+    })
+}
+
+/// Voltage-averaged Mid (`0.5 * (L + R)`) RMS across `frames[start..end]`.
+pub(crate) fn mid_rms_window(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
+    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let energy: f64 = slice
+        .iter()
+        .map(|&[l, r]| {
+            let m = 0.5 * (f64::from(l) + f64::from(r));
+            m * m
+        })
+        .sum();
+    (energy / (slice.len() as f64)).sqrt()
+}
+
+/// Single-channel (`ch = 0` Left, `ch = 1` Right) RMS across `frames[start..end]`.
+pub(crate) fn channel_rms_window(frames: &[[f32; 2]], ch: usize, start: usize, end: usize) -> f64 {
+    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let energy: f64 = slice
+        .iter()
+        .map(|f| {
+            let s = f64::from(f[ch]);
+            s * s
+        })
+        .sum();
+    (energy / (slice.len() as f64)).sqrt()
+}
+
+/// Zero-crossing rate of the Mid (`0.5 * (L + R)`) waveform across `frames[start..end]`.
+pub(crate) fn zero_crossing_rate_window(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
+    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
+    if slice.len() < 2 {
+        return 0.0;
+    }
+    let mut crossings = 0usize;
+    let mut prev = 0.5 * (slice[0][0] + slice[0][1]);
+    for &[l, r] in &slice[1..] {
+        let cur = 0.5 * (l + r);
+        if (prev <= 0.0 && cur > 0.0) || (prev >= 0.0 && cur < 0.0) {
+            crossings += 1;
+        }
+        prev = cur;
+    }
+    (crossings as f64) / ((slice.len() - 1) as f64)
+}
+
 fn synthetic_stereo_sample(frames: usize, sample_rate: u32) -> Arc<SampleData> {
     let sr = f64::from(sample_rate);
     let left: Box<[f32]> = (0..frames)

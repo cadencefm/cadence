@@ -147,15 +147,13 @@ pub fn read_dir_entries(path: &Path) -> Result<Vec<DirEntryInfo>> {
     Ok(entries)
 }
 
-/// Write raw `payload` bytes atomically through a sibling temp file, refusing
-/// writes over `max_bytes` before touching disk.
-pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-    ensure!(
-        payload.len() as u64 <= max_bytes,
-        "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
-        path.display(),
-        payload.len()
-    );
+/// Stream-write `path` atomically through a unique sibling temporary file, syncing both
+/// the file contents and its parent directory before returning, and removing the temporary
+/// file on any write, sync, or rename error.
+pub fn write_atomic_file_with<T>(
+    path: &Path,
+    write_fn: impl FnOnce(&mut File) -> Result<T>,
+) -> Result<T> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -177,22 +175,35 @@ pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result
         .create_new(true)
         .open(&temp)
         .with_context(|| format!("Creating temporary file for {}", path.display()))?;
-    let result = (|| -> Result<()> {
-        {
-            let mut buffered = BufWriter::new(&mut file);
-            buffered.write_all(payload)?;
-            buffered.flush()?;
-        }
+    let result = (|| -> Result<T> {
+        let out = write_fn(&mut file)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, path)?;
         sync_directory(parent);
-        Ok(())
+        Ok(out)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result.with_context(|| format!("Writing {}", path.display()))
+}
+
+/// Write raw `payload` bytes atomically through a sibling temp file, refusing
+/// writes over `max_bytes` before touching disk.
+pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
+    ensure!(
+        payload.len() as u64 <= max_bytes,
+        "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
+        path.display(),
+        payload.len()
+    );
+    write_atomic_file_with(path, |file| {
+        let mut buffered = BufWriter::new(file);
+        buffered.write_all(payload)?;
+        buffered.flush()?;
+        Ok(())
+    })
 }
 
 /// Write `path` atomically through a sibling temp file, refusing writes over

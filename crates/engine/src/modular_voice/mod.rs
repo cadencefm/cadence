@@ -9,9 +9,11 @@ mod nodes;
 use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
     glide_coeff_ms, one_pole_coeff_ms, sanitize_sample, sanitize_sample_rate, smooth_step_f64,
-    stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator, AUDIO_SUB_BLOCK_FRAMES, CHOKE_MS,
-    FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator, AUDIBLE_MAX_HZ,
+    AUDIO_SUB_BLOCK_FRAMES, CHOKE_MS, FAST_RELEASE_MS, MAX_AUDIO_SAMPLE_RATE_HZ,
+    MIN_AUDIO_SAMPLE_RATE_HZ, TAIL_SILENCE_FLOOR_F64,
 };
+use cadence_core::music::{DEFAULT_BPM, MAX_MIDI_NOTE, MIDDLE_C_MIDI};
 pub use cadence_core::rack::SamplerParams;
 use cadence_core::rack::{
     cable_signal_level, denormalize_cable_amount, module_sample_key, CompiledCable, CompiledOp,
@@ -50,6 +52,71 @@ fn sanitize_rack_tune(rack_tune: f32) -> f64 {
     f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0))
 }
 
+#[inline]
+fn clamp_voice_sample_rate(sample_rate: f64) -> f64 {
+    sanitize_sample_rate(sample_rate).clamp(
+        f64::from(MIN_AUDIO_SAMPLE_RATE_HZ),
+        f64::from(MAX_AUDIO_SAMPLE_RATE_HZ),
+    )
+}
+
+/// Signed through-zero FM modulation depth in cycles from bipolar cable attenuverter `amt`.
+#[inline]
+fn signed_fm_depth(amt: f64) -> f64 {
+    amt.signum() * fm_depth_from_amount(amt.abs() as f32)
+}
+
+#[inline]
+fn accumulate_stereo_cable_block(
+    prev_bufs: &[[[f64; 2]; AUDIO_SUB_BLOCK_FRAMES]],
+    from: usize,
+    amt: f64,
+    len: usize,
+    count: &mut u8,
+    direct: &mut Option<usize>,
+    dst: &mut [[f64; 2]],
+) {
+    let src = &prev_bufs[from][..len];
+    if *count == 0 && amt == 1.0 {
+        *direct = Some(from);
+    } else {
+        if let Some(prev_from) = direct.take() {
+            dst[..len].copy_from_slice(&prev_bufs[prev_from][..len]);
+        }
+        if *count == 0 {
+            for i in 0..len {
+                dst[i] = [src[i][0] * amt, src[i][1] * amt];
+            }
+        } else {
+            for i in 0..len {
+                dst[i][0] += src[i][0] * amt;
+                dst[i][1] += src[i][1] * amt;
+            }
+        }
+    }
+    *count = count.saturating_add(1);
+}
+
+#[inline]
+fn accumulate_mono_cable_block(
+    src: &[[f64; 2]],
+    scale: f64,
+    len: usize,
+    has_any: &mut bool,
+    dst: &mut [f64],
+) {
+    if !*has_any {
+        for i in 0..len {
+            dst[i] = stereo_mid_f64(src[i]) * scale;
+        }
+        *has_any = true;
+    } else {
+        for i in 0..len {
+            dst[i] += stereo_mid_f64(src[i]) * scale;
+        }
+    }
+}
+
 /// Pre-allocated heap scratch for acyclic 64-frame sub-block DAG execution (zero RT allocs,
 /// zero debug-stack growth).
 #[derive(Debug)]
@@ -81,6 +148,7 @@ impl SubBlockScratch {
 }
 
 const VOICE_CONTROL_RATE_HZ: f64 = 3_000.0;
+const VOICE_SMOOTH_MS: f32 = 5.0;
 const DEFAULT_TAIL_TIMEOUT_SEC: f64 = 2.0;
 /// Upper fallback cap for stuck/self-oscillating resonator tails (`28 s` covers bright
 /// modes up to `12 s` RT60 decaying below `-120 dB` with excitation headroom; normal
@@ -316,27 +384,28 @@ pub struct ModularVoice {
 impl ModularVoice {
     /// Allocate an inactive [`ModularVoice`] directly on the heap (stack-safe in debug builds).
     pub fn new_boxed_inactive(sample_rate: f64) -> Box<Self> {
-        let sr = sanitize_sample_rate(sample_rate).clamp(8_000.0, 384_000.0);
+        let sr = clamp_voice_sample_rate(sample_rate);
+        let root_pitch = f64::from(MIDDLE_C_MIDI);
         Box::new(Self {
             active: false,
             released: true,
             sample_rate: sr,
-            bpm: 120.0,
+            bpm: DEFAULT_BPM,
             age: 0,
             gate_frames: None,
             voice_settings: VoiceSettings::default(),
             glide_coeff: 1.0,
             cached_glide_ms: 0.0,
-            zone_root_midi: 60,
-            note_pitch: 60.0,
-            target_note_pitch: 60.0,
+            zone_root_midi: MIDDLE_C_MIDI,
+            note_pitch: root_pitch,
+            target_note_pitch: root_pitch,
             velocity: 0.0,
             target_velocity: 0.0,
             zone_pan: 0.0,
             target_zone_pan: 0.0,
             rack_tune: 0.0,
             target_rack_tune: 0.0,
-            smoothing: one_pole_coeff_ms(5.0, sr),
+            smoothing: one_pole_coeff_ms(VOICE_SMOOTH_MS, sr),
             params_settled: false,
             control_synced: false,
             has_feedback_cables: false,
@@ -504,14 +573,14 @@ impl ModularVoice {
     }
 
     /// Diagnostic query: effective modulated cutoff frequency of the first `Filter` module
-    /// (or `20_000.0` if this zone has no `Filter`).
+    /// (or `AUDIBLE_MAX_HZ` if this zone has no `Filter`).
     pub fn effective_filter_cutoff_hz(&self) -> f32 {
         for node in &self.nodes[..self.op_count] {
             if let ModuleNode::Filter(flt) = node {
                 return flt.effective_cutoff_hz;
             }
         }
-        20_000.0
+        AUDIBLE_MAX_HZ
     }
 
     /// Diagnostic query: effective modulated cutoff of a specific `Filter` module by `module_id`.
@@ -605,19 +674,19 @@ impl ModularVoice {
             rack_tune,
             is_preview,
         } = *spec;
-        let sr = sanitize_sample_rate(sample_rate).clamp(8_000.0, 384_000.0);
+        let sr = clamp_voice_sample_rate(sample_rate);
         let same_topology = self.active && self.matches_topology(graph);
         self.sample_rate = sr;
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
         self.bpm = if bpm.is_finite() {
             sanitize_bpm(bpm)
         } else {
-            120.0
+            DEFAULT_BPM
         };
-        self.smoothing = one_pole_coeff_ms(5.0, sr);
+        self.smoothing = one_pole_coeff_ms(VOICE_SMOOTH_MS, sr);
         self.voice_settings = zone.voice;
         self.sync_glide_coeff();
-        self.zone_root_midi = zone.root_midi.min(127);
+        self.zone_root_midi = zone.root_midi.min(MAX_MIDI_NOTE);
         self.target_zone_pan = sanitize_zone_pan(zone_pan);
         self.target_rack_tune = sanitize_rack_tune(rack_tune);
         self.mark_params_dirty();
@@ -752,7 +821,7 @@ impl ModularVoice {
     ) {
         self.voice_settings = voice_settings;
         self.sync_glide_coeff();
-        self.zone_root_midi = zone_root_midi.min(127);
+        self.zone_root_midi = zone_root_midi.min(MAX_MIDI_NOTE);
         self.target_zone_pan = sanitize_zone_pan(zone_pan);
         self.target_rack_tune = sanitize_rack_tune(rack_tune);
         self.mark_params_dirty();
@@ -798,7 +867,7 @@ impl ModularVoice {
         let target_pitch = if self.voice_settings.pitch_tracking == PitchTracking::Fixed {
             f64::from(self.zone_root_midi)
         } else {
-            f64::from(start.midi.min(127))
+            f64::from(start.midi.min(MAX_MIDI_NOTE))
         };
         self.target_note_pitch = target_pitch;
         self.sync_glide_coeff();
@@ -809,7 +878,7 @@ impl ModularVoice {
                 && self.voice_settings.glide_ms > 0.0
                 && self.voice_settings.pitch_tracking != PitchTracking::Fixed
         }) {
-            self.note_pitch = prev_pitch.clamp(0.0, 127.0);
+            self.note_pitch = prev_pitch.clamp(0.0, f64::from(MAX_MIDI_NOTE));
         } else {
             self.note_pitch = target_pitch;
         }
@@ -936,7 +1005,7 @@ impl ModularVoice {
                 self.sync_glide_coeff();
             }
         }
-        let target = f64::from(midi.min(127));
+        let target = f64::from(midi.min(MAX_MIDI_NOTE));
         if target.to_bits() != self.target_note_pitch.to_bits() {
             self.control_synced = false;
         }
@@ -964,7 +1033,7 @@ impl ModularVoice {
         self.set_bpm(bpm);
         self.voice_settings = voice_settings;
         self.sync_glide_coeff();
-        self.zone_root_midi = zone_root_midi.min(127);
+        self.zone_root_midi = zone_root_midi.min(MAX_MIDI_NOTE);
         self.target_zone_pan = sanitize_zone_pan(zone_pan);
         self.target_rack_tune = sanitize_rack_tune(rack_tune);
 
@@ -1492,44 +1561,26 @@ impl ModularVoice {
                 let src = &prev_bufs[from][..len];
                 match c.to_port {
                     InPort::In => {
-                        if in_count == 0 && amt == 1.0 {
-                            in_direct = Some(from);
-                        } else {
-                            if let Some(prev_from) = in_direct.take() {
-                                in_audio[..len].copy_from_slice(&prev_bufs[prev_from][..len]);
-                            }
-                            if in_count == 0 {
-                                for i in 0..len {
-                                    in_audio[i] = [src[i][0] * amt, src[i][1] * amt];
-                                }
-                            } else {
-                                for i in 0..len {
-                                    in_audio[i][0] += src[i][0] * amt;
-                                    in_audio[i][1] += src[i][1] * amt;
-                                }
-                            }
-                        }
-                        in_count = in_count.saturating_add(1);
+                        accumulate_stereo_cable_block(
+                            prev_bufs,
+                            from,
+                            amt,
+                            len,
+                            &mut in_count,
+                            &mut in_direct,
+                            &mut in_audio[..len],
+                        );
                     }
                     InPort::Cv => {
-                        if cv_count == 0 && amt == 1.0 {
-                            cv_direct = Some(from);
-                        } else {
-                            if let Some(prev_from) = cv_direct.take() {
-                                cv_stereo[..len].copy_from_slice(&prev_bufs[prev_from][..len]);
-                            }
-                            if cv_count == 0 {
-                                for i in 0..len {
-                                    cv_stereo[i] = [src[i][0] * amt, src[i][1] * amt];
-                                }
-                            } else {
-                                for i in 0..len {
-                                    cv_stereo[i][0] += src[i][0] * amt;
-                                    cv_stereo[i][1] += src[i][1] * amt;
-                                }
-                            }
-                        }
-                        cv_count = cv_count.saturating_add(1);
+                        accumulate_stereo_cable_block(
+                            prev_bufs,
+                            from,
+                            amt,
+                            len,
+                            &mut cv_count,
+                            &mut cv_direct,
+                            &mut cv_stereo[..len],
+                        );
                         if op.kind == ModuleKindTag::Filter
                             && self.ops[from].kind == ModuleKindTag::Env
                         {
@@ -1549,53 +1600,40 @@ impl ModularVoice {
                         }
                     }
                     InPort::PitchCv => {
-                        if !has_pitch_cv {
-                            for i in 0..len {
-                                pitch_cv[i] = stereo_mid_f64(src[i]) * amt;
-                            }
-                            has_pitch_cv = true;
-                        } else {
-                            for i in 0..len {
-                                pitch_cv[i] += stereo_mid_f64(src[i]) * amt;
-                            }
-                        }
+                        accumulate_mono_cable_block(
+                            src,
+                            amt,
+                            len,
+                            &mut has_pitch_cv,
+                            &mut pitch_cv[..len],
+                        );
                     }
                     InPort::FmIn => {
-                        let depth = amt.signum() * fm_depth_from_amount(amt.abs() as f32);
-                        if !has_fm_in {
-                            for i in 0..len {
-                                fm_cycles[i] = stereo_mid_f64(src[i]) * depth;
-                            }
-                            has_fm_in = true;
-                        } else {
-                            for i in 0..len {
-                                fm_cycles[i] += stereo_mid_f64(src[i]) * depth;
-                            }
-                        }
+                        accumulate_mono_cable_block(
+                            src,
+                            signed_fm_depth(amt),
+                            len,
+                            &mut has_fm_in,
+                            &mut fm_cycles[..len],
+                        );
                     }
                     InPort::PwCv => {
-                        if !has_pw_cv {
-                            for i in 0..len {
-                                pw_cv[i] = stereo_mid_f64(src[i]) * amt;
-                            }
-                            has_pw_cv = true;
-                        } else {
-                            for i in 0..len {
-                                pw_cv[i] += stereo_mid_f64(src[i]) * amt;
-                            }
-                        }
+                        accumulate_mono_cable_block(
+                            src,
+                            amt,
+                            len,
+                            &mut has_pw_cv,
+                            &mut pw_cv[..len],
+                        );
                     }
                     InPort::TrigIn => {
-                        if !has_trig_in {
-                            for i in 0..len {
-                                trig_in[i] = stereo_mid_f64(src[i]) * amt;
-                            }
-                            has_trig_in = true;
-                        } else {
-                            for i in 0..len {
-                                trig_in[i] += stereo_mid_f64(src[i]) * amt;
-                            }
-                        }
+                        accumulate_mono_cable_block(
+                            src,
+                            amt,
+                            len,
+                            &mut has_trig_in,
+                            &mut trig_in[..len],
+                        );
                     }
                 }
             }
@@ -1999,9 +2037,7 @@ fn gather_node_inputs<const RECORD_ACTIVITY: bool>(
                 inputs.pitch_cv += stereo_mid_f64(raw_src) * amt;
             }
             InPort::FmIn => {
-                let mono = stereo_mid_f64(raw_src);
-                let depth = amt.signum() * fm_depth_from_amount(amt.abs() as f32);
-                inputs.fm_cycles += mono * depth;
+                inputs.fm_cycles += stereo_mid_f64(raw_src) * signed_fm_depth(amt);
             }
             InPort::PwCv => {
                 inputs.pw_cv += stereo_mid_f64(raw_src) * amt;

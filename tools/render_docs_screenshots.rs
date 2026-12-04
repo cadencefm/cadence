@@ -15,18 +15,21 @@
 use cadence::host::{default_demo_project, project_snapshot_telemetry};
 use cadence_app::view::WorkspaceView;
 use cadence_app::{Action, App, CoreHostIo, KeySequence, KeyStep};
-use cadence_core::config::{ThemeId, UserConfig};
+use cadence_core::config::{ThemeId, UserConfig, DEFAULT_WINDOW_WIDTH};
+use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::eval::compile_execution_plan;
 use cadence_core::graph::{NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project, WirePayload};
-use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
+use cadence_core::midi_map::{MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::ChannelRef;
 use cadence_core::rack::SamplerModule;
 use cadence_core::runtime::{
     AudioHealth, AudioInputMode, AudioInputStatus, AudioInputTelemetry, AudioSnapshot,
     AudioStreamStatus, CapturePhase, ChannelMeter, InputMonitorMode, MidiMessage,
+    DEFAULT_SAMPLE_RATE_HZ,
 };
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata, SampleSlice, PEAK_BINS};
 use cadence_engine::audio::render_graph_project_f32;
+use cadence_engine::SCOPE_SAMPLES;
 use cadence_gui::display::DisplayList;
 use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
 use cadence_gui::populate_display_list;
@@ -34,16 +37,16 @@ use cadence_gui::theme::Theme;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const SHOT_W: u32 = 1440;
+const SHOT_W: u32 = DEFAULT_WINDOW_WIDTH;
 const SHOT_H: u32 = 860;
-const TELEMETRY_SR: u32 = 48_000;
+const TELEMETRY_SR: u32 = DEFAULT_SAMPLE_RATE_HZ;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 fn synthetic_pad_sample() -> Arc<SampleData> {
-    let frames = 48_000usize;
+    let frames = TELEMETRY_SR as usize;
     let mut left = Vec::with_capacity(frames);
     let mut right = Vec::with_capacity(frames);
     for i in 0..frames {
@@ -55,19 +58,7 @@ fn synthetic_pad_sample() -> Arc<SampleData> {
         left.push(((a + b + c) * env).clamp(-0.92, 0.92));
         right.push(((a - b * 0.6 + c) * env).clamp(-0.92, 0.92));
     }
-    let mut peaks = Vec::with_capacity(PEAK_BINS);
-    for bin in 0..PEAK_BINS {
-        let s = (bin * frames) / PEAK_BINS;
-        let e = (((bin + 1) * frames) / PEAK_BINS).max(s + 1);
-        let mut mn = 0.0_f32;
-        let mut mx = 0.0_f32;
-        for idx in s..e.min(frames) {
-            let v = 0.5 * (left[idx] + right[idx]);
-            mn = mn.min(v);
-            mx = mx.max(v);
-        }
-        peaks.push((mn, mx));
-    }
+    let peaks = compute_waveform_peaks_window(&left, Some(&right), 0, frames, PEAK_BINS);
     Arc::new(SampleData {
         path_label: "samples/brass-swell.wav".into(),
         resolved_path: PathBuf::from("samples/brass-swell.wav"),
@@ -129,21 +120,23 @@ fn build_showcase_project() -> (Project, NodeId) {
 }
 
 fn extract_scope_wave(frames: &[[f32; 2]]) -> Vec<f32> {
-    if frames.len() < 256 {
-        return vec![0.0; 256];
+    if frames.len() < SCOPE_SAMPLES {
+        return vec![0.0; SCOPE_SAMPLES];
     }
     let mut best_off = 0usize;
     let mut best_peak = 0.0_f32;
-    for off in (0..frames.len().saturating_sub(256)).step_by(256) {
-        let pk = frames[off..off + 256].iter().fold(0.0_f32, |acc, lr| {
-            acc.max(0.5 * (lr[0].abs() + lr[1].abs()))
-        });
+    for off in (0..frames.len().saturating_sub(SCOPE_SAMPLES)).step_by(SCOPE_SAMPLES) {
+        let pk = frames[off..off + SCOPE_SAMPLES]
+            .iter()
+            .fold(0.0_f32, |acc, lr| {
+                acc.max(0.5 * (lr[0].abs() + lr[1].abs()))
+            });
         if pk > best_peak {
             best_peak = pk;
             best_off = off;
         }
     }
-    frames[best_off..best_off + 256]
+    frames[best_off..best_off + SCOPE_SAMPLES]
         .iter()
         .map(|lr| (0.5 * (lr[0] + lr[1])).clamp(-0.98, 0.98))
         .collect()
@@ -190,7 +183,7 @@ fn build_live_snapshot(project: &Project, step: u64) -> AudioSnapshot {
             status: AudioStreamStatus::Running,
             cpu_load: 0.09,
             peak_cpu_load: 0.15,
-            buffer_frames: 256,
+            buffer_frames: SCOPE_SAMPLES as u32,
             channels: 2,
             bit_depth: 32,
             sample_format_is_float: true,
@@ -200,7 +193,7 @@ fn build_live_snapshot(project: &Project, step: u64) -> AudioSnapshot {
             status: AudioInputStatus::Running,
             sample_rate: TELEMETRY_SR,
             channels: 2,
-            buffer_frames: 256,
+            buffer_frames: SCOPE_SAMPLES as u32,
             peak: [0.42, 0.39],
             peak_hold: [0.61, 0.58],
             monitoring: true,
@@ -379,7 +372,7 @@ fn main() {
         render_and_verify(
             &mut gpu,
             &mut dl,
-            "04-drawer-piano-roll.png",
+            "04-lens-phrase-bloom.png",
             &view,
             &dark,
             write_pngs,
@@ -399,7 +392,7 @@ fn main() {
         render_and_verify(
             &mut gpu,
             &mut dl,
-            "05-drawer-ensemble-stave.png",
+            "05-lens-conductor-orbit.png",
             &view,
             &dark,
             write_pngs,
@@ -419,7 +412,7 @@ fn main() {
         render_and_verify(
             &mut gpu,
             &mut dl,
-            "06-drawer-curve.png",
+            "06-lens-adsr-curve.png",
             &view,
             &dark,
             write_pngs,
@@ -439,7 +432,7 @@ fn main() {
         render_and_verify(
             &mut gpu,
             &mut dl,
-            "07-drawer-sampler.png",
+            "07-lens-waveform-slice.png",
             &view,
             &dark,
             write_pngs,
@@ -459,7 +452,7 @@ fn main() {
         render_and_verify(
             &mut gpu,
             &mut dl,
-            "08-drawer-console.png",
+            "08-lens-soundstage.png",
             &view,
             &dark,
             write_pngs,
@@ -518,17 +511,6 @@ fn main() {
         app.config_mut().midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
         app.config_mut().midi_out_port = Some("Arturia MiniLab 3 DAW".into());
         app.config_mut().midi_pad_mode = MidiPadMode::Sections;
-        app.config_mut().midi_mappings.push(MidiMapping::new(
-            1,
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 74,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::Param {
-                target: ParamTarget::node(flt, ParamId(1)),
-            },
-        ));
         let _ = app.apply(Action::BindMidi {
             source: MidiSource::Cc {
                 channel: Some(0),

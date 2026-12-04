@@ -1,6 +1,7 @@
 //! Hybrid key and typed-action replay scripts (`--key-script`): executable
 //! construction workflows and headless assertion harnesses.
 
+use super::protocol::serialize_compact_state_json;
 use super::{EngineRuntimeState, HeadlessOutcomeHooks};
 use anyhow::{ensure, Context, Result};
 use cadence_app::{Action, App, KeySequence};
@@ -106,49 +107,11 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             }
         }
 
-        let p = app.project();
-        let resolved = p.resolve_section(app.nav().active_section).ok();
-        let active_bpm = resolved.as_ref().map_or(p.meta.bpm, |r| r.bpm);
-        let active_ts = resolved
-            .as_ref()
-            .map_or(p.meta.time_signature, |r| r.time_signature);
-        let sf = app.starfield();
-        let state = serde_json::json!({
-            "title": p.meta.title,
-            "revision": app.revision(),
-            "dirty": app.dirty(),
-            "mode": app.mode_name(),
-            "mode_badge": app.mode_badge(),
-            "workspace_mode": sf.mode,
-            "center_id": sf.center_id,
-            "cam_zoom": sf.cam_zoom,
-            "pan": [sf.pan_x, sf.pan_y],
-            "lens_kind": sf.active_lens().map(|f| f.lens_kind),
-            "lens_stack_depth": sf.lens_stack.len(),
-            "ribbon_visible": sf.show_ribbon,
-            "focused_moon": sf.focused_moon,
-            "bpm": p.meta.bpm,
-            "active_bpm": active_bpm,
-            "time_signature": p.meta.time_signature,
-            "active_time_signature": active_ts,
-            "playing": app.transport().playing,
-            "step": app.transport().step,
-            "vamp": app.transport().vamp,
-            "follow": app.transport().follow,
-            "record_armed": app.transport().record_armed,
-            "audition_node": app.transport().audition_node,
-            "center_node": app.nav().center_id,
-            "active_section": app.nav().active_section,
-            "nodes": p.graph.nodes().len(),
-            "wires": p.graph.wires().len(),
-            "groups": p.graph.groups().len(),
-            "sheet_open": app.sheet().is_some(),
-            "radial_open": app.radial().is_some(),
-            "drawer_open": app.leaf().is_open(),
-            "jam_open": app.jam().is_open(),
-            "quit": quit,
-        });
-        let project = serde_json::to_value(p)?;
+        let mut state = serialize_compact_state_json(app);
+        if let Some(obj) = state.as_object_mut() {
+            obj.insert("quit".into(), serde_json::Value::Bool(quit));
+        }
+        let project = serde_json::to_value(app.project())?;
         for (key, value) in step.expect {
             let actual = if key.starts_with('/') {
                 project.pointer(&key)
@@ -198,7 +161,7 @@ mod tests {
     fn replay_key_script_executes_action_actions_keys_advance_and_expect_in_order() {
         let mut app = test_app();
         let script = concat!(
-            r#"{"label":"single action","action":{"op":"set_tempo","bpm":136.0},"expect":{"bpm":136.0,"/meta/bpm":136.0}}"#,
+            r#"{"label":"single action","action":{"op":"set_tempo","bpm":136.0},"expect":{"bpm":136.0,"/meta/bpm":136.0,"font_family":"intel_one_mono","ui_scale":1.0,"cued_section":null}}"#,
             "\n",
             r#"{"label":"batch actions","actions":[{"op":"set_tempo","bpm":140.0},{"op":"set_title","title":"Acid Rig"}],"expect":{"bpm":140.0,"title":"Acid Rig"}}"#,
             "\n",
@@ -211,6 +174,10 @@ mod tests {
         assert_eq!(summary["ok"], true);
         assert_eq!(summary["key_steps"], 4);
         assert_eq!(app.project().meta.bpm, 140.0);
+
+        let compact = serialize_compact_state_json(&app);
+        assert!(compact.get("focus_id").is_some());
+        assert!(compact.get("drawer_open").is_none());
     }
 
     #[test]

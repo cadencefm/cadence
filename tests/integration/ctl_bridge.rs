@@ -6,8 +6,11 @@
 
 use crate::common;
 use cadence::host::{
-    ctl::CtlServer, default_demo_project, mcp::serve_mcp_io, CapturedScreenshot,
-    EngineRuntimeState, HeadlessOutcomeHooks, ScreenshotCapture,
+    ctl::CtlServer,
+    default_demo_project,
+    mcp::serve_mcp_io,
+    protocol::{DEFAULT_SCREENSHOT_HEIGHT, DEFAULT_SCREENSHOT_WIDTH},
+    CapturedScreenshot, EngineRuntimeState, HeadlessOutcomeHooks, ScreenshotCapture,
 };
 use cadence_app::{view::AudioTelemetry, App, CoreHostIo};
 use cadence_core::config::UserConfig;
@@ -58,9 +61,9 @@ impl ScreenshotCapture for DeterministicPngCapture {
         std::fs::write(out_path, MINIMAL_PNG_1X1)?;
         Ok(CapturedScreenshot {
             path: out_path.to_path_buf(),
-            width: width.unwrap_or(1440),
-            height: height.unwrap_or(900),
-            scale: 1.0,
+            width: width.unwrap_or(DEFAULT_SCREENSHOT_WIDTH),
+            height: height.unwrap_or(DEFAULT_SCREENSHOT_HEIGHT),
+            scale: app.config().clamped_ui_scale(),
         })
     }
 }
@@ -415,8 +418,8 @@ fn mcp_jsonrpc_stdio_serves_all_seven_cadence_tools_end_to_end() {
             "params": {
                 "name": "cadence_screenshot",
                 "arguments": {
-                    "width": 1440,
-                    "height": 900,
+                    "width": DEFAULT_SCREENSHOT_WIDTH,
+                    "height": DEFAULT_SCREENSHOT_HEIGHT,
                     "out_path": mcp_png.to_str().unwrap()
                 }
             }

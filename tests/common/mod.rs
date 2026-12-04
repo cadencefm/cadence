@@ -95,8 +95,8 @@ pub fn write_decay_wav(
     writer.finalize().expect("finalize synthetic decay WAV");
 }
 
-/// Compute stereo RMS over `frames[start..end]`.
-pub fn window_rms(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
+/// Compute true stereo power RMS (`sqrt(mean(0.5 * (L^2 + R^2)))`) over `frames[start..end]`.
+pub fn stereo_rms(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
     let slice = &frames[start.min(frames.len())..end.min(frames.len())];
     if slice.is_empty() {
         return 0.0;
@@ -104,6 +104,22 @@ pub fn window_rms(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
     let energy: f64 = slice
         .iter()
         .map(|&[l, r]| 0.5 * (f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r)))
+        .sum();
+    (energy / slice.len() as f64).sqrt()
+}
+
+/// Compute Mid-sum mono RMS (`sqrt(mean(((L + R) * 0.5)^2))`) over `frames[start..end]`.
+pub fn mid_rms(frames: &[[f32; 2]], start: usize, end: usize) -> f64 {
+    let slice = &frames[start.min(frames.len())..end.min(frames.len())];
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let energy: f64 = slice
+        .iter()
+        .map(|&[l, r]| {
+            let mid = 0.5 * (f64::from(l) + f64::from(r));
+            mid * mid
+        })
         .sum();
     (energy / slice.len() as f64).sqrt()
 }

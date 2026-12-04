@@ -1,14 +1,15 @@
-//! Lock-free shared audio state, command mailboxes, and atomic score publication.
+//! Lock-free shared audio state, command mailboxes, SPSC stereo rings, and atomic score publication.
 use super::*;
 use crate::mix_engine::{score_effect_specs, ActiveEffect, PreparedEffect};
 use cadence_core::mixer::{EffectKindTag, EffectParam, MAX_EFFECT_DEVICES};
+use cadence_core::music::{DEFAULT_BPM, MAX_MIDI_NOTE};
 use cadence_core::rack::{
     CompiledZoneGraph, ModuleParam, RackPatch, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
 };
 use cadence_core::runtime::{
     AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus, AudioInputTelemetry,
     AudioStreamStatus, CapturePhase, EffectMeter, InputMonitorMode, LiveParamPatch,
-    RackActivityTelemetry, MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE,
+    RackActivityTelemetry, DEFAULT_SAMPLE_RATE_HZ, MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE,
 };
 use std::ptr;
 use std::sync::atomic::{
@@ -17,13 +18,15 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex};
 
 pub(super) const VOICES: usize = 256;
-pub(super) const WAVE_SAMPLES: usize = 256;
+/// Number of downsampled oscilloscope frames published per Master, track, and input ring.
+pub const SCOPE_SAMPLES: usize = 256;
+pub(super) const WAVE_SAMPLES: usize = SCOPE_SAMPLES;
 /// Target oscilloscope downsampling cadence (`1_500 Hz`:
 /// `32` frames @ 44.1/48 kHz, `64` @ 96 kHz, `128` @ 192 kHz).
 pub(super) const WAVE_DOWNSAMPLE_TARGET_HZ: f64 = 1_500.0;
 pub(super) const MAILBOXES: usize = 64;
 pub(super) const TRANSPORT_MAILBOXES: usize = 16;
-pub(super) const SILENT_RATE: u32 = 48_000;
+pub(super) const SILENT_RATE: u32 = DEFAULT_SAMPLE_RATE_HZ;
 pub(super) const SILENT_BLOCK: usize = 256;
 /// Sustained bit-for-bit `0.0` input duration (`0.25 s`) before flagging `digital_silence`.
 pub(super) const INPUT_DIGITAL_SILENCE_SEC: f64 = 0.25;
@@ -34,47 +37,106 @@ pub(super) const TRANSPORT_STEP_MASK: u64 = (1 << 40) - 1;
 /// Packed `(step: 48 bits, frac_u16: 16 bits)` for tear-free snapshot reads.
 pub(super) const STEP_POS_MASK: u64 = (1 << 48) - 1;
 pub(super) const EVENT_HAS_BINDING: u64 = 1 << 62;
+const EVENT_PAYLOAD_MASK: u64 = !(EVENT_RESERVED | EVENT_HAS_BINDING);
 /// Power-of-two stereo audio tap ring capacity (`262_144` frames ≈ 5.46 s @ 48 kHz, ~2 MiB heap-boxed).
 pub const AUDIO_TAP_CAPACITY: usize = 1 << 18;
-pub(super) const AUDIO_TAP_MASK: usize = AUDIO_TAP_CAPACITY - 1;
 /// Power-of-two stereo live audio input capture ring capacity (`262_144` frames ≈ 5.46 s @ 48 kHz).
 pub const AUDIO_CAPTURE_CAPACITY: usize = 1 << 18;
-pub(super) const AUDIO_CAPTURE_MASK: usize = AUDIO_CAPTURE_CAPACITY - 1;
 /// Power-of-two stereo software input monitor ring capacity (`32_768` frames ≈ 170 ms @ 192 kHz,
 /// `85 ms @ 384 kHz`, 256 KiB heap-boxed).
 pub(super) const AUDIO_MONITOR_CAPACITY: usize = 1 << 15;
-pub(super) const AUDIO_MONITOR_MASK: usize = AUDIO_MONITOR_CAPACITY - 1;
 /// Power-of-two lock-free SPSC ring capacity for Tier-0 (`Continuous`) RT parameter pushes.
 pub(super) const LIVE_PARAM_CAPACITY: usize = 128;
 pub(super) const LIVE_PARAM_MASK: usize = LIVE_PARAM_CAPACITY - 1;
 
+/// Lock-free error category stored in the input audio callback's atomic slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum AudioInputErrorCode {
+    #[default]
+    None = 0,
+    DeviceUnavailable = 1,
+    BackendError = 2,
+}
+
+impl AudioInputErrorCode {
+    #[inline]
+    pub(super) const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::DeviceUnavailable,
+            2 => Self::BackendError,
+            _ => Self::None,
+        }
+    }
+
+    #[inline]
+    pub(super) const fn message(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::DeviceUnavailable => Some("Audio input device disconnected or unavailable"),
+            Self::BackendError => Some("Audio input stream error"),
+        }
+    }
+}
+
+/// Authoritative binary tag for [`ChannelRef`] across lock-free meters and parameter rings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum PackedChannelKind {
+    Empty = 0,
+    Master = 1,
+    Channel = 2,
+}
+
+impl PackedChannelKind {
+    #[inline]
+    pub(super) const fn encode_ref(channel: ChannelRef) -> (u8, u64) {
+        match channel {
+            ChannelRef::Master => (Self::Master as u8, 0),
+            ChannelRef::Channel(id) => (Self::Channel as u8, id),
+        }
+    }
+
+    #[inline]
+    pub(super) const fn decode_ref(raw: u8, id: u64) -> Option<ChannelRef> {
+        match raw {
+            1 => Some(ChannelRef::Master),
+            2 => Some(ChannelRef::Channel(id)),
+            _ => None,
+        }
+    }
+}
+
+const LIVE_PARAM_TAG_MASK: u64 = 0b111;
+const LIVE_PARAM_CH_SHIFT: u64 = 3;
+const LIVE_PARAM_CH_MASK: u64 = 0b11;
+
 fn pack_live_param(patch: LiveParamPatch) -> [u64; 3] {
     match patch {
         LiveParamPatch::MixerGain { channel, gain } => {
-            let (is_ch, id) = match channel {
-                ChannelRef::Master => (0u64, 0u64),
-                ChannelRef::Channel(cid) => (1u64, cid),
-            };
-            [1 | (is_ch << 3), id, u64::from(gain.to_bits())]
+            let (kind, id) = PackedChannelKind::encode_ref(channel);
+            [
+                1 | (u64::from(kind) << LIVE_PARAM_CH_SHIFT),
+                id,
+                u64::from(gain.to_bits()),
+            ]
         }
         LiveParamPatch::MixerPan { channel, pan } => {
-            let (is_ch, id) = match channel {
-                ChannelRef::Master => (0u64, 0u64),
-                ChannelRef::Channel(cid) => (1u64, cid),
-            };
-            [2 | (is_ch << 3), id, u64::from(pan.to_bits())]
+            let (kind, id) = PackedChannelKind::encode_ref(channel);
+            [
+                2 | (u64::from(kind) << LIVE_PARAM_CH_SHIFT),
+                id,
+                u64::from(pan.to_bits()),
+            ]
         }
         LiveParamPatch::MixerSend {
             channel,
             target,
             amount,
         } => {
-            let (is_ch, id) = match channel {
-                ChannelRef::Master => (0u64, 0u64),
-                ChannelRef::Channel(cid) => (1u64, cid),
-            };
+            let (kind, id) = PackedChannelKind::encode_ref(channel);
             [
-                3 | (is_ch << 3) | (u64::from(amount.to_bits()) << 32),
+                3 | (u64::from(kind) << LIVE_PARAM_CH_SHIFT) | (u64::from(amount.to_bits()) << 32),
                 id,
                 target,
             ]
@@ -114,25 +176,22 @@ fn pack_live_param(patch: LiveParamPatch) -> [u64; 3] {
 
 fn unpack_live_param(words: [u64; 3]) -> Option<LiveParamPatch> {
     let w0 = words[0];
-    let tag = w0 & 0b111;
-    let decode_ch = |bits: u64, id: u64| -> ChannelRef {
-        if (bits & (1 << 3)) != 0 {
-            ChannelRef::Channel(id)
-        } else {
-            ChannelRef::Master
-        }
+    let tag = w0 & LIVE_PARAM_TAG_MASK;
+    let decode_ch = |bits: u64, id: u64| -> Option<ChannelRef> {
+        let raw_kind = ((bits >> LIVE_PARAM_CH_SHIFT) & LIVE_PARAM_CH_MASK) as u8;
+        PackedChannelKind::decode_ref(raw_kind, id)
     };
     match tag {
         1 => Some(LiveParamPatch::MixerGain {
-            channel: decode_ch(w0, words[1]),
+            channel: decode_ch(w0, words[1])?,
             gain: f32::from_bits(words[2] as u32),
         }),
         2 => Some(LiveParamPatch::MixerPan {
-            channel: decode_ch(w0, words[1]),
+            channel: decode_ch(w0, words[1])?,
             pan: f32::from_bits(words[2] as u32),
         }),
         3 => Some(LiveParamPatch::MixerSend {
-            channel: decode_ch(w0, words[1]),
+            channel: decode_ch(w0, words[1])?,
             target: words[2],
             amount: f32::from_bits((w0 >> 32) as u32),
         }),
@@ -175,7 +234,7 @@ pub(super) fn unpack_step_position(bits: u64) -> (u64, f32) {
     (bits & STEP_POS_MASK, (bits >> 48) as f32 / 65_536.0)
 }
 
-pub(super) fn pack_transport_intent(intent: TransportIntent) -> u64 {
+fn pack_transport_intent(intent: TransportIntent) -> u64 {
     match intent {
         TransportIntent::Play { playing } => 1 | (u64::from(playing) << 2),
         TransportIntent::Seek { step } => 2 | ((step & TRANSPORT_STEP_MASK) << 2),
@@ -183,7 +242,7 @@ pub(super) fn pack_transport_intent(intent: TransportIntent) -> u64 {
     }
 }
 
-pub(super) fn unpack_transport_intent(bits: u64) -> Option<TransportIntent> {
+fn unpack_transport_intent(bits: u64) -> Option<TransportIntent> {
     match bits & 0b11 {
         1 => Some(TransportIntent::Play {
             playing: bits & 4 != 0,
@@ -195,6 +254,108 @@ pub(super) fn unpack_transport_intent(bits: u64) -> Option<TransportIntent> {
             step: (bits >> 2) & TRANSPORT_STEP_MASK,
         }),
         _ => None,
+    }
+}
+
+const RT_EVENT_TAG_MASK: u64 = 0b111;
+const RT_TAG_LIVE_HELD: u64 = 1;
+const RT_TAG_LIVE_ONESHOT: u64 = 2;
+const RT_TAG_LIVE_OFF: u64 = 3;
+const RT_TAG_TRANSPORT: u64 = 4;
+const RT_TAG_AUDITION_SLOT: u64 = 5;
+const RT_TRACK_SHIFT: u64 = 3;
+const RT_TRACK_MASK: u64 = 0xFF;
+const RT_MIDI_SHIFT: u64 = 11;
+const RT_MIDI_MASK: u64 = 0x7F;
+const RT_VEL_SHIFT: u64 = 18;
+const RT_VEL_MASK: u64 = 0xFFFF;
+const RT_VEL_U16_SCALE: f32 = 65_535.0;
+
+/// Single source of truth for lock-free real-time mailbox event bit-packing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PackedRtEvent {
+    LiveNoteOn {
+        track_index: usize,
+        midi: u8,
+        velocity: f32,
+        sustain: bool,
+    },
+    LiveNoteOff {
+        track_index: usize,
+        midi: u8,
+    },
+    Transport(TransportIntent),
+    AuditionSlot,
+}
+
+impl PackedRtEvent {
+    #[inline]
+    pub(super) fn encode(self) -> u64 {
+        match self {
+            Self::LiveNoteOn {
+                track_index,
+                midi,
+                velocity,
+                sustain,
+            } => {
+                let tag = if sustain {
+                    RT_TAG_LIVE_HELD
+                } else {
+                    RT_TAG_LIVE_ONESHOT
+                };
+                let trk = (track_index as u64) & RT_TRACK_MASK;
+                let note = u64::from(midi.min(MAX_MIDI_NOTE)) & RT_MIDI_MASK;
+                let vel = if velocity.is_finite() {
+                    (velocity.clamp(0.0, 1.0) * RT_VEL_U16_SCALE).round() as u64
+                } else {
+                    0
+                } & RT_VEL_MASK;
+                tag | (trk << RT_TRACK_SHIFT) | (note << RT_MIDI_SHIFT) | (vel << RT_VEL_SHIFT)
+            }
+            Self::LiveNoteOff { track_index, midi } => {
+                let trk = (track_index as u64) & RT_TRACK_MASK;
+                let note = u64::from(midi.min(MAX_MIDI_NOTE)) & RT_MIDI_MASK;
+                RT_TAG_LIVE_OFF | (trk << RT_TRACK_SHIFT) | (note << RT_MIDI_SHIFT)
+            }
+            Self::Transport(intent) => {
+                RT_TAG_TRANSPORT | (pack_transport_intent(intent) << RT_TRACK_SHIFT)
+            }
+            Self::AuditionSlot => RT_TAG_AUDITION_SLOT,
+        }
+    }
+
+    #[inline]
+    pub(super) fn decode(raw_bits: u64) -> Option<Self> {
+        let bits = raw_bits & EVENT_PAYLOAD_MASK;
+        let tag = bits & RT_EVENT_TAG_MASK;
+        let track_index = ((bits >> RT_TRACK_SHIFT) & RT_TRACK_MASK) as usize;
+        let midi = ((bits >> RT_MIDI_SHIFT) & RT_MIDI_MASK) as u8;
+        let velocity = ((bits >> RT_VEL_SHIFT) & RT_VEL_MASK) as f32 / RT_VEL_U16_SCALE;
+        match tag {
+            RT_TAG_LIVE_HELD => Some(Self::LiveNoteOn {
+                track_index,
+                midi,
+                velocity,
+                sustain: true,
+            }),
+            RT_TAG_LIVE_ONESHOT => Some(Self::LiveNoteOn {
+                track_index,
+                midi,
+                velocity,
+                sustain: false,
+            }),
+            RT_TAG_LIVE_OFF => Some(Self::LiveNoteOff { track_index, midi }),
+            RT_TAG_TRANSPORT => Some(Self::Transport(unpack_transport_intent(
+                bits >> RT_TRACK_SHIFT,
+            )?)),
+            RT_TAG_AUDITION_SLOT => Some(Self::AuditionSlot),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) const fn is_transport_bits(raw_bits: u64) -> bool {
+        (raw_bits & EVENT_PAYLOAD_MASK & RT_EVENT_TAG_MASK) == RT_TAG_TRANSPORT
     }
 }
 
@@ -378,7 +539,7 @@ impl ProjectPublication {
 }
 
 pub(super) struct SharedChannelMeter {
-    pub(super) kind: AtomicU32,
+    pub(super) kind: AtomicU8,
     pub(super) id: AtomicU64,
     pub(super) input: [AtomicU32; 2],
     pub(super) input_hold: [AtomicU32; 2],
@@ -390,7 +551,7 @@ pub(super) struct SharedChannelMeter {
 impl SharedChannelMeter {
     pub(super) fn new() -> Self {
         Self {
-            kind: AtomicU32::new(0),
+            kind: AtomicU8::new(PackedChannelKind::Empty as u8),
             id: AtomicU64::new(0),
             input: std::array::from_fn(|_| AtomicU32::new(0)),
             input_hold: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -400,11 +561,12 @@ impl SharedChannelMeter {
             clipped: AtomicBool::new(false),
         }
     }
+    pub(super) fn clear(&self) {
+        self.kind
+            .store(PackedChannelKind::Empty as u8, Ordering::Relaxed);
+    }
     pub(super) fn write(&self, meter: ChannelMeter) {
-        let (kind, id) = match meter.channel {
-            ChannelRef::Channel(id) => (2, id),
-            ChannelRef::Master => (3, 0),
-        };
+        let (kind, id) = PackedChannelKind::encode_ref(meter.channel);
         self.id.store(id, Ordering::Relaxed);
         for channel in 0..2 {
             self.input[channel].store(meter.input_peak[channel].to_bits(), Ordering::Relaxed);
@@ -420,11 +582,7 @@ impl SharedChannelMeter {
     }
     pub(super) fn read(&self) -> Option<ChannelMeter> {
         let id = self.id.load(Ordering::Relaxed);
-        let channel = match self.kind.load(Ordering::Relaxed) {
-            2 => ChannelRef::Channel(id),
-            3 => ChannelRef::Master,
-            _ => return None,
-        };
+        let channel = PackedChannelKind::decode_ref(self.kind.load(Ordering::Relaxed), id)?;
         Some(ChannelMeter {
             channel,
             input_peak: std::array::from_fn(|i| {
@@ -570,6 +728,239 @@ const CACHE_LINE_BYTES: usize = 128;
 #[repr(align(128))]
 pub(super) struct CacheLineAlign;
 
+/// Reusable cache-line-isolated lock-free SPSC stereo `f32` ring buffer (`[AtomicU32; 2]`)
+/// shared by output audio tap, live input capture, and software input monitoring.
+#[repr(C, align(128))]
+pub(super) struct StereoSpscRing {
+    buf: Box<[[AtomicU32; 2]]>,
+    mask: usize,
+    pub(super) write: AtomicU64,
+    pub(super) dropped: AtomicU64,
+    pub(super) total_written: AtomicU64,
+    _pad_read: CacheLineAlign,
+    pub(super) read: AtomicU64,
+}
+
+impl StereoSpscRing {
+    pub(super) fn new(capacity: usize) -> Self {
+        assert!(
+            capacity.is_power_of_two(),
+            "StereoSpscRing capacity must be a power of two"
+        );
+        let buf = (0..capacity)
+            .map(|_| [AtomicU32::new(0), AtomicU32::new(0)])
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            buf,
+            mask: capacity - 1,
+            write: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            total_written: AtomicU64::new(0),
+            _pad_read: CacheLineAlign,
+            read: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    pub(super) fn capacity(&self) -> usize {
+        self.mask + 1
+    }
+
+    /// Off-RT / consumer reset: align `read` with `write` and clear dropped/written counters.
+    #[inline]
+    pub(super) fn reset_consumer(&self) {
+        let head = self.write.load(Ordering::Acquire);
+        self.read.store(head, Ordering::Release);
+        self.dropped.store(0, Ordering::Relaxed);
+        self.total_written.store(0, Ordering::Release);
+    }
+
+    /// Consumer fast-skip: discard all currently unread frames without racing `write`.
+    #[inline]
+    pub(super) fn discard_unread(&self) {
+        let head = self.write.load(Ordering::Acquire);
+        if self.read.load(Ordering::Relaxed) != head {
+            self.read.store(head, Ordering::Release);
+        }
+    }
+
+    /// Producer batch push for a contiguous stereo slice, recording any dropped overflow frames.
+    #[inline]
+    pub(super) fn push_slice(&self, frames: &[[f32; 2]]) -> usize {
+        if frames.is_empty() {
+            return 0;
+        }
+        let mut write = self.write.load(Ordering::Relaxed);
+        let read = self.read.load(Ordering::Acquire);
+        let free = (self.capacity() as u64).saturating_sub(write.wrapping_sub(read)) as usize;
+        let to_write = frames.len().min(free);
+        for &[l, r] in &frames[..to_write] {
+            let slot = (write as usize) & self.mask;
+            self.buf[slot][0].store(l.to_bits(), Ordering::Relaxed);
+            self.buf[slot][1].store(r.to_bits(), Ordering::Relaxed);
+            write = write.wrapping_add(1);
+        }
+        if to_write > 0 {
+            self.write.store(write, Ordering::Release);
+            self.total_written
+                .fetch_add(to_write as u64, Ordering::Release);
+        }
+        if to_write < frames.len() {
+            self.dropped
+                .fetch_add((frames.len() - to_write) as u64, Ordering::Relaxed);
+        }
+        to_write
+    }
+
+    /// Open a hoisted single-pass block producer session (amortizing cursor atomics across a callback).
+    #[inline]
+    pub(super) fn writer(&self) -> StereoSpscWriter<'_> {
+        StereoSpscWriter {
+            ring: self,
+            write: self.write.load(Ordering::Relaxed),
+            read: self.read.load(Ordering::Acquire),
+            cap: self.capacity() as u64,
+            written_delta: 0,
+            dropped_delta: 0,
+        }
+    }
+
+    /// Open a hoisted single-pass block consumer session (amortizing cursor atomics across a sub-block).
+    #[inline]
+    pub(super) fn reader(&self) -> StereoSpscReader<'_> {
+        StereoSpscReader {
+            ring: self,
+            read: self.read.load(Ordering::Relaxed),
+            write: self.write.load(Ordering::Acquire),
+        }
+    }
+
+    /// Consumer drain appending up to `max_frames` into `out` and returning `(drained, dropped_since_last)`.
+    pub(super) fn drain_into_vec(
+        &self,
+        out: &mut Vec<[f32; 2]>,
+        max_frames: usize,
+    ) -> (usize, u64) {
+        let write = self.write.load(Ordering::Acquire);
+        let read = self.read.load(Ordering::Relaxed);
+        let available = (write.wrapping_sub(read) as usize)
+            .min(self.capacity())
+            .min(max_frames);
+        if available > 0 {
+            out.reserve(available);
+            for offset in 0..available {
+                let slot = (read.wrapping_add(offset as u64) as usize) & self.mask;
+                let left = f32::from_bits(self.buf[slot][0].load(Ordering::Relaxed));
+                let right = f32::from_bits(self.buf[slot][1].load(Ordering::Relaxed));
+                out.push([left, right]);
+            }
+            self.read
+                .store(read.wrapping_add(available as u64), Ordering::Release);
+        }
+        let dropped = if self.dropped.load(Ordering::Relaxed) != 0 {
+            self.dropped.swap(0, Ordering::Relaxed)
+        } else {
+            0
+        };
+        (available, dropped)
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn queued_frames(&self) -> u64 {
+        self.write
+            .load(Ordering::Acquire)
+            .wrapping_sub(self.read.load(Ordering::Relaxed))
+    }
+}
+
+pub(super) struct StereoSpscWriter<'a> {
+    ring: &'a StereoSpscRing,
+    write: u64,
+    read: u64,
+    cap: u64,
+    written_delta: u64,
+    dropped_delta: u64,
+}
+
+impl StereoSpscWriter<'_> {
+    #[inline]
+    pub(super) fn try_push(&mut self, stereo: [f32; 2]) -> bool {
+        if self.write.wrapping_sub(self.read) < self.cap {
+            let slot = (self.write as usize) & self.ring.mask;
+            self.ring.buf[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
+            self.ring.buf[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
+            self.write = self.write.wrapping_add(1);
+            self.written_delta += 1;
+            true
+        } else {
+            self.dropped_delta += 1;
+            false
+        }
+    }
+
+    #[inline]
+    pub(super) fn commit(self) {
+        if self.written_delta > 0 {
+            self.ring.write.store(self.write, Ordering::Release);
+            self.ring
+                .total_written
+                .fetch_add(self.written_delta, Ordering::Release);
+        }
+        if self.dropped_delta > 0 {
+            self.ring
+                .dropped
+                .fetch_add(self.dropped_delta, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(super) struct StereoSpscReader<'a> {
+    ring: &'a StereoSpscRing,
+    read: u64,
+    write: u64,
+}
+
+impl StereoSpscReader<'_> {
+    #[inline]
+    pub(super) fn available(&self) -> u64 {
+        self.write.wrapping_sub(self.read)
+    }
+
+    #[inline]
+    pub(super) fn trim_to_depth(&mut self, high_water: u64, target_depth: u64) -> bool {
+        if self.available() > high_water {
+            self.read = self.write.wrapping_sub(target_depth);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    pub(super) fn pop(&mut self) -> Option<[f32; 2]> {
+        if self.available() == 0 {
+            return None;
+        }
+        let slot = (self.read as usize) & self.ring.mask;
+        let l = f32::from_bits(self.ring.buf[slot][0].load(Ordering::Relaxed));
+        let r = f32::from_bits(self.ring.buf[slot][1].load(Ordering::Relaxed));
+        self.read = self.read.wrapping_add(1);
+        Some([l, r])
+    }
+
+    #[inline]
+    pub(super) fn skip_all(&mut self) {
+        self.read = self.write;
+    }
+
+    #[inline]
+    pub(super) fn commit(self) {
+        self.ring.read.store(self.read, Ordering::Release);
+    }
+}
+
 /// Control-thread written flags, mailboxes, stream configuration, and heap-boxed rings.
 #[repr(C, align(128))]
 pub(super) struct ControlShared {
@@ -577,7 +968,6 @@ pub(super) struct ControlShared {
     pub(super) alive: AtomicBool,
     pub(super) failed: AtomicBool,
     pub(super) is_silent: AtomicBool,
-    pub(super) clear_all_meters: AtomicBool,
     pub(super) clear_clips: AtomicBool,
     pub(super) release_all_requested: AtomicBool,
     pub(super) tap_enabled: AtomicBool,
@@ -604,14 +994,7 @@ pub(super) struct ControlShared {
     pub(super) transport_events: [AtomicU64; TRANSPORT_MAILBOXES],
     pub(super) transport_sequences: [AtomicU64; TRANSPORT_MAILBOXES],
     pub(super) transport_generations: [AtomicU64; TRANSPORT_MAILBOXES],
-    /// Packed live event mailboxes:
-    /// tag 1 = finite one-shot audition (`VoiceOrigin::Audition`)
-    /// tag 2 = live Jam/MIDI NoteOn (`VoiceOrigin::LiveHeld`, sustains until NoteOff)
-    /// tag 3 = live Jam/MIDI NoteOff
-    /// tag 4 = clear channel meters
-    /// tag 5 = transport intent
-    /// tag 6 = audition slot request (`VoiceOrigin::Preview`)
-    /// tag 7 = non-sustained live trigger (`VoiceOrigin::LiveOneShot`)
+    /// Packed live event mailboxes encoded/decoded via [`PackedRtEvent`].
     pub(super) events: [AtomicU64; MAILBOXES],
     pub(super) event_track_ids: [AtomicU64; MAILBOXES],
     pub(super) event_bindings: [AtomicU64; MAILBOXES],
@@ -626,9 +1009,6 @@ pub(super) struct ControlShared {
     pub(super) note_owned: Box<[[AtomicBool; 128]]>,
     pub(super) waveform: Box<[AtomicU32]>,
     pub(super) input_waveform: Box<[AtomicU32]>,
-    pub(super) audio_tap: Box<[[AtomicU32; 2]]>,
-    pub(super) capture_ring: Box<[[AtomicU32; 2]]>,
-    pub(super) monitor_ring: Box<[[AtomicU32; 2]]>,
     pub(super) live_param_ring: Box<[[AtomicU64; 3]]>,
     pub(super) project_slot: AtomicBoxSlot<ProjectPublication>,
     pub(super) audition_slot: AtomicBoxSlot<Option<AuditionRequest>>,
@@ -661,13 +1041,14 @@ pub(super) struct OutputTelemetryShared {
     pub(super) capture_end_step: AtomicU64,
 }
 
-/// Input audio-thread written status and live input metering.
+/// Input audio-thread written status, error code, and live input metering.
 #[repr(C, align(128))]
 pub(super) struct InputRtShared {
     pub(super) input_status: AtomicU8,
+    pub(super) input_error_code: AtomicU8,
     pub(super) input_monitoring_active: AtomicBool,
     pub(super) input_clipped: AtomicBool,
-    pub(super) input_clear_meters: AtomicBool,
+    pub(super) input_clear_clips: AtomicBool,
     pub(super) input_nonzero_seen: AtomicBool,
     pub(super) input_channels: AtomicU16,
     pub(super) input_sample_rate: AtomicU32,
@@ -678,23 +1059,12 @@ pub(super) struct InputRtShared {
     pub(super) input_frames_seen: AtomicU64,
 }
 
-/// Cache-line-isolated SPSC ring producer/consumer cursor pairs (tap, capture, monitor, live params).
+/// Cache-line-isolated SPSC stereo rings and live-parameter ring cursors.
 #[repr(C, align(128))]
 pub(super) struct SpscCursors {
-    pub(super) tap_write: AtomicU64,
-    pub(super) tap_dropped: AtomicU64,
-    _pad_tap_read: CacheLineAlign,
-    pub(super) tap_read: AtomicU64,
-    _pad_capture_write: CacheLineAlign,
-    pub(super) capture_write: AtomicU64,
-    pub(super) capture_dropped: AtomicU64,
-    pub(super) capture_frames_written: AtomicU64,
-    _pad_capture_read: CacheLineAlign,
-    pub(super) capture_read: AtomicU64,
-    _pad_monitor_write: CacheLineAlign,
-    pub(super) monitor_write: AtomicU64,
-    _pad_monitor_read: CacheLineAlign,
-    pub(super) monitor_read: AtomicU64,
+    pub(super) tap: StereoSpscRing,
+    pub(super) capture: StereoSpscRing,
+    pub(super) monitor: StereoSpscRing,
     _pad_live_param_write: CacheLineAlign,
     pub(super) live_param_write: AtomicU64,
     _pad_live_param_read: CacheLineAlign,
@@ -704,10 +1074,6 @@ pub(super) struct SpscCursors {
 /// Strictly off-RT synchronization state (NEVER touched from audio callback threads).
 #[repr(C, align(128))]
 pub(super) struct OffRtShared {
-    /// Off-RT-only diagnostic message (CPAL error callback or open/restart error).
-    pub(super) last_error: Mutex<Option<String>>,
-    /// Off-RT-only diagnostic message for the audio input stream.
-    pub(super) input_last_error: Mutex<Option<String>>,
     /// Off-RT-only mirror of `(sample_rate, [(device_id, tag)])` currently prepared for
     /// the live `MixerEngine`.
     pub(super) prepared_effects_state: Mutex<(u32, Vec<(u64, EffectKindTag)>)>,
@@ -729,6 +1095,7 @@ const _: () = {
     assert!(std::mem::align_of::<ControlShared>() >= CACHE_LINE_BYTES);
     assert!(std::mem::align_of::<OutputTelemetryShared>() >= CACHE_LINE_BYTES);
     assert!(std::mem::align_of::<InputRtShared>() >= CACHE_LINE_BYTES);
+    assert!(std::mem::align_of::<StereoSpscRing>() >= CACHE_LINE_BYTES);
     assert!(std::mem::align_of::<SpscCursors>() >= CACHE_LINE_BYTES);
     assert!(std::mem::align_of::<OffRtShared>() >= CACHE_LINE_BYTES);
 
@@ -756,16 +1123,8 @@ const _: () = {
 
     // Producer and consumer cursors of every SPSC ring must occupy distinct cache lines.
     assert!(
-        std::mem::offset_of!(SpscCursors, tap_write) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(SpscCursors, tap_read) / CACHE_LINE_BYTES
-    );
-    assert!(
-        std::mem::offset_of!(SpscCursors, capture_write) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(SpscCursors, capture_read) / CACHE_LINE_BYTES
-    );
-    assert!(
-        std::mem::offset_of!(SpscCursors, monitor_write) / CACHE_LINE_BYTES
-            != std::mem::offset_of!(SpscCursors, monitor_read) / CACHE_LINE_BYTES
+        std::mem::offset_of!(StereoSpscRing, write) / CACHE_LINE_BYTES
+            != std::mem::offset_of!(StereoSpscRing, read) / CACHE_LINE_BYTES
     );
     assert!(
         std::mem::offset_of!(SpscCursors, live_param_write) / CACHE_LINE_BYTES
@@ -806,18 +1165,6 @@ impl Shared {
             .map(|_| AtomicU32::new(0.0_f32.to_bits()))
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        let audio_tap = (0..AUDIO_TAP_CAPACITY)
-            .map(|_| [AtomicU32::new(0), AtomicU32::new(0)])
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let capture_ring = (0..AUDIO_CAPTURE_CAPACITY)
-            .map(|_| [AtomicU32::new(0), AtomicU32::new(0)])
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let monitor_ring = (0..AUDIO_MONITOR_CAPACITY)
-            .map(|_| [AtomicU32::new(0), AtomicU32::new(0)])
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
         let live_param_ring = (0..LIVE_PARAM_CAPACITY)
             .map(|_| [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)])
             .collect::<Vec<_>>()
@@ -829,7 +1176,6 @@ impl Shared {
                 alive: AtomicBool::new(true),
                 failed: AtomicBool::new(false),
                 is_silent: AtomicBool::new(false),
-                clear_all_meters: AtomicBool::new(false),
                 clear_clips: AtomicBool::new(false),
                 release_all_requested: AtomicBool::new(false),
                 tap_enabled: AtomicBool::new(false),
@@ -870,9 +1216,6 @@ impl Shared {
                 note_owned,
                 waveform,
                 input_waveform,
-                audio_tap,
-                capture_ring,
-                monitor_ring,
                 live_param_ring,
                 project_slot: AtomicBoxSlot::new(),
                 audition_slot: AtomicBoxSlot::new(),
@@ -880,7 +1223,7 @@ impl Shared {
             out: OutputTelemetryShared {
                 step_position: AtomicU64::new(0),
                 next_step: AtomicU64::new(0),
-                active_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
+                active_bpm_bits: AtomicU64::new(DEFAULT_BPM.to_bits()),
                 audition_generation: AtomicU64::new(0),
                 wave_write: AtomicUsize::new(0),
                 peak: AtomicU32::new(0.0_f32.to_bits()),
@@ -903,9 +1246,10 @@ impl Shared {
             },
             inp: InputRtShared {
                 input_status: AtomicU8::new(AudioInputStatus::Inactive as u8),
+                input_error_code: AtomicU8::new(AudioInputErrorCode::None as u8),
                 input_monitoring_active: AtomicBool::new(false),
                 input_clipped: AtomicBool::new(false),
-                input_clear_meters: AtomicBool::new(false),
+                input_clear_clips: AtomicBool::new(false),
                 input_nonzero_seen: AtomicBool::new(false),
                 input_channels: AtomicU16::new(0),
                 input_sample_rate: AtomicU32::new(0),
@@ -916,28 +1260,15 @@ impl Shared {
                 input_frames_seen: AtomicU64::new(0),
             },
             spsc: SpscCursors {
-                tap_write: AtomicU64::new(0),
-                tap_dropped: AtomicU64::new(0),
-                _pad_tap_read: CacheLineAlign,
-                tap_read: AtomicU64::new(0),
-                _pad_capture_write: CacheLineAlign,
-                capture_write: AtomicU64::new(0),
-                capture_dropped: AtomicU64::new(0),
-                capture_frames_written: AtomicU64::new(0),
-                _pad_capture_read: CacheLineAlign,
-                capture_read: AtomicU64::new(0),
-                _pad_monitor_write: CacheLineAlign,
-                monitor_write: AtomicU64::new(0),
-                _pad_monitor_read: CacheLineAlign,
-                monitor_read: AtomicU64::new(0),
+                tap: StereoSpscRing::new(AUDIO_TAP_CAPACITY),
+                capture: StereoSpscRing::new(AUDIO_CAPTURE_CAPACITY),
+                monitor: StereoSpscRing::new(AUDIO_MONITOR_CAPACITY),
                 _pad_live_param_write: CacheLineAlign,
                 live_param_write: AtomicU64::new(0),
                 _pad_live_param_read: CacheLineAlign,
                 live_param_read: AtomicU64::new(0),
             },
             off_rt: OffRtShared {
-                last_error: Mutex::new(None),
-                input_last_error: Mutex::new(None),
                 prepared_effects_state: Mutex::new((0, Vec::new())),
             },
         })
@@ -993,43 +1324,12 @@ impl Shared {
             .wrapping_add(1)
     }
 
-    /// Off-RT only: record or clear the human-readable stream/device diagnostic.
-    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
-    pub(super) fn set_last_error(&self, message: Option<String>) {
-        let mut guard = self
-            .off_rt
-            .last_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = message;
-    }
-
-    /// Off-RT only: clone the last recorded stream/device diagnostic, if any.
-    pub(super) fn last_error(&self) -> Option<String> {
-        self.off_rt
-            .last_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    /// Off-RT only: record or clear the human-readable audio input stream diagnostic.
-    pub(super) fn set_input_last_error(&self, message: Option<String>) {
-        let mut guard = self
-            .off_rt
-            .input_last_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = message;
-    }
-
-    /// Off-RT only: clone the last recorded audio input stream diagnostic, if any.
-    pub(super) fn input_last_error(&self) -> Option<String> {
-        self.off_rt
-            .input_last_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+    /// Lock-free read of the input callback's atomic error code message, if any.
+    #[inline]
+    pub(super) fn input_rt_error_message(&self) -> Option<String> {
+        AudioInputErrorCode::from_u8(self.inp.input_error_code.load(Ordering::Acquire))
+            .message()
+            .map(str::to_owned)
     }
 
     /// Lock-free atomic snapshot of live hardware audio input metering, monitoring,
@@ -1066,8 +1366,8 @@ impl Shared {
             capture_phase: CapturePhase::from_u8(self.ctrl.capture_phase.load(Ordering::Acquire)),
             capture_start_step: self.out.capture_start_step.load(Ordering::Acquire),
             capture_end_step: self.out.capture_end_step.load(Ordering::Acquire),
-            captured_frames: self.spsc.capture_frames_written.load(Ordering::Acquire),
-            dropped_frames: self.spsc.capture_dropped.load(Ordering::Relaxed),
+            captured_frames: self.spsc.capture.total_written.load(Ordering::Acquire),
+            dropped_frames: self.spsc.capture.dropped.load(Ordering::Relaxed),
         }
     }
 
@@ -1076,6 +1376,9 @@ impl Shared {
         self.inp
             .input_status
             .store(AudioInputStatus::Inactive as u8, Ordering::Release);
+        self.inp
+            .input_error_code
+            .store(AudioInputErrorCode::None as u8, Ordering::Release);
         self.inp.input_sample_rate.store(0, Ordering::Relaxed);
         self.inp.input_channels.store(0, Ordering::Relaxed);
         self.inp.input_buffer_frames.store(0, Ordering::Relaxed);
@@ -1089,6 +1392,7 @@ impl Shared {
             slot.store(0.0_f32.to_bits(), Ordering::Relaxed);
         }
         self.inp.input_clipped.store(false, Ordering::Relaxed);
+        self.inp.input_clear_clips.store(false, Ordering::Relaxed);
         self.inp.input_frames_seen.store(0, Ordering::Relaxed);
         self.inp.input_nonzero_seen.store(false, Ordering::Relaxed);
         self.inp.input_wave_write.store(0, Ordering::Release);
@@ -1208,7 +1512,6 @@ impl Shared {
         self.ctrl
             .release_all_requested
             .store(false, Ordering::Release);
-        self.ctrl.clear_all_meters.store(false, Ordering::Release);
         self.ctrl.clear_clips.store(false, Ordering::Release);
         for track in self.ctrl.note_owned.iter() {
             for owned in track {
@@ -1261,7 +1564,6 @@ impl Shared {
             .store(AudioErrorCode::None as u8, Ordering::Release);
         self.ctrl.playing.store(false, Ordering::Release);
         self.ctrl.alive.store(true, Ordering::Release);
-        self.set_last_error(None);
     }
 
     /// Off-RT helper: record the initial `(sample_rate, effect_specs)` installed by `Engine::new`.
@@ -1333,23 +1635,23 @@ impl Shared {
         .then(|| self.ctrl.input_track_ids[track].load(Ordering::Relaxed))
     }
 
-    pub(super) fn push_event_for_id(&self, packed: u64, track_id: u64) -> bool {
-        self.push_bound_event(packed, track_id, None)
+    pub(super) fn push_event_for_id(&self, event: PackedRtEvent, track_id: u64) -> bool {
+        self.push_bound_event(event, track_id, None)
     }
 
     pub(super) fn push_bound_event(
         &self,
-        packed: u64,
+        event: PackedRtEvent,
         track_id: u64,
         binding: Option<u64>,
     ) -> bool {
-        let packed = packed
+        let packed = event.encode()
             | if binding.is_some() {
                 EVENT_HAS_BINDING
             } else {
                 0
             };
-        if packed == 0 || !self.ctrl.alive.load(Ordering::Acquire) {
+        if !self.ctrl.alive.load(Ordering::Acquire) {
             return false;
         }
         for (index, slot) in self.ctrl.events.iter().enumerate() {
@@ -1408,7 +1710,7 @@ impl Shared {
                     Ordering::Relaxed,
                 );
                 self.ctrl.transport_pending.fetch_add(1, Ordering::AcqRel);
-                slot.store(5 | (pack_transport_intent(intent) << 3), Ordering::Release);
+                slot.store(PackedRtEvent::Transport(intent).encode(), Ordering::Release);
                 return true;
             }
         }

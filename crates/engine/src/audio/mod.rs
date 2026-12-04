@@ -20,15 +20,23 @@ pub use render::{
     RecordedWavStats, RenderChannelReport, RenderEffectReport, RenderReport, RenderSignalReport,
 };
 pub use runtime::{AudioDeviceChange, AudioRuntime, AudioTapHandle};
-pub use shared::{AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY};
+pub use shared::{AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY, SCOPE_SAMPLES};
 pub use voices::VoiceOrigin;
 
 use anyhow::{bail, ensure, Context, Result};
+pub(super) use cadence_core::dsp::step_seconds_at_bpm;
 use cadence_core::mixer::{ChannelRef, MAX_CHANNELS};
-use cadence_core::music::EndRule;
+use cadence_core::music::{EndRule, DEFAULT_BPM};
 use cadence_core::runtime::{AudioSnapshot, ChannelMeter, SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::{ScoreWindow, MAX_INSTRUMENTS};
+
+/// Digital full-scale clipping threshold (`> 1.0` linear, `0 dBFS`).
+pub const FLOAT_CLIP_THRESHOLD: f32 = 1.0;
+/// Shared peak-hold duration (`1.5 s`) across mixer strip, effect GR, and input meters.
+pub(crate) const PEAK_HOLD_SECONDS: f64 = 1.5;
+/// Velocity scale applied to live keyboard / pad notes (`0.90` leaves headroom for accents).
+pub(super) const LIVE_NOTE_VEL_SCALE: f32 = 0.90;
 
 /// Resolve the effective tempo in BPM at absolute transport step `abs_step`,
 /// using `ScoreWindow::bpm_at` for mapped slots and falling back to `score.bpm`.
@@ -43,14 +51,8 @@ pub(super) fn bpm_for_step(score: &ScoreWindow, abs_step: u64) -> f64 {
     } else if score.bpm.is_finite() && score.bpm >= 1.0 {
         score.bpm
     } else {
-        120.0
+        DEFAULT_BPM
     }
-}
-
-/// Duration in seconds of one 16th-note step at `bpm` BPM.
-#[inline]
-pub(super) fn step_seconds_for_bpm(bpm: f64) -> f64 {
-    60.0 / (bpm.max(1.0) * 4.0)
 }
 
 #[cfg(test)]

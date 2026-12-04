@@ -3,14 +3,30 @@ use super::engine::Engine;
 use super::shared::*;
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
-use cadence_core::dsp::{sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_core::dsp::{sanitize_sample, AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS};
 use cadence_core::mixer::{ChannelRef, EffectKind};
-use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry, SampleBank};
+use cadence_core::runtime::{
+    sort_sample_bank, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
+    MIN_AUDIO_SAMPLE_RATE,
+};
 use cadence_core::score::ScoreWindow;
+use cadence_core::store::write_atomic_file_with;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+
+/// Linear end-of-export fade duration (`5 ms`) applied before final `i16` quantization.
+const RENDER_END_FADE_MS: u64 = 5;
+/// Tail measurement window start offset before end of render (`500 ms`).
+const RENDER_TAIL_START_MS: u64 = 500;
+/// Tail measurement window end offset before end of render (`10 ms`, ahead of the `5 ms` fade).
+const RENDER_TAIL_END_MS: u64 = 10;
+
+#[inline]
+fn render_end_fade_frames(sample_rate: u32) -> u64 {
+    (u64::from(sample_rate) * RENDER_END_FADE_MS / 1_000).max(1)
+}
 
 /// Compile and render a unified [`cadence_core::graph::Project`] to a 16-bit PCM WAV file,
 /// returning pre-protection channel telemetry and PCM signal statistics.
@@ -349,8 +365,6 @@ pub fn render_schedule_report(
     })
 }
 
-static RENDER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 fn ensure_riff_wav_stereo_size(frames: u64, bits_per_sample: u16) -> Result<()> {
     let bytes_per_frame = u64::from(bits_per_sample / 8).saturating_mul(2);
     if frames.saturating_mul(bytes_per_frame) > u64::from(u32::MAX) - 64 {
@@ -359,21 +373,10 @@ fn ensure_riff_wav_stereo_size(frames: u64, bits_per_sample: u16) -> Result<()> 
     Ok(())
 }
 
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) {
-    if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_parent_dir(_dir: &Path) {}
-
 /// Single atomic stereo PCM WAV writer shared by offline schedule renders,
 /// live tap exports, and 24-bit audio input recordings: validates sample rate +
-/// 4 GiB RIFF limit, creates parent directories, streams into a unique sibling
-/// temp file, finalizes + fsyncs before atomic rename, and removes the temp file
-/// on any failure.
+/// 4 GiB RIFF limit and delegates temp-file creation, fsync, atomic rename, parent
+/// directory sync, and failure cleanup to [`write_atomic_file_with`].
 fn write_stereo_wav_atomic<T>(
     dest: &Path,
     sample_rate: u32,
@@ -382,85 +385,30 @@ fn write_stereo_wav_atomic<T>(
     write_samples: impl FnOnce(&mut hound::WavWriter<std::io::BufWriter<std::fs::File>>) -> Result<T>,
 ) -> Result<T> {
     ensure!(
-        (8_000..=192_000).contains(&sample_rate),
-        "WAV sample rate must be between 8000 and 192000 Hz"
+        (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate),
+        "WAV sample rate must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz"
     );
     ensure!(
         bits_per_sample == 16 || bits_per_sample == 24,
         "WAV bit depth must be 16 or 24 bits"
     );
     ensure_riff_wav_stereo_size(expected_frames, bits_per_sample)?;
-    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("Creating WAV directory {}", parent.display()))?;
-    }
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let name = dest
-        .file_name()
-        .context("WAV destination needs a filename")?
-        .to_string_lossy();
-    let temp = parent.join(format!(
-        ".{name}.{}.{}.wav.tmp",
-        std::process::id(),
-        RENDER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate,
         bits_per_sample,
         sample_format: hound::SampleFormat::Int,
     };
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .with_context(|| format!("creating {}", dest.display()))?;
-    let sync_handle = match file.try_clone() {
-        Ok(handle) => handle,
-        Err(err) => {
-            drop(file);
-            let _ = std::fs::remove_file(&temp);
-            return Err(err)
-                .with_context(|| format!("preparing sync handle for {}", dest.display()));
-        }
-    };
-    let mut writer = match hound::WavWriter::new(std::io::BufWriter::new(file), spec) {
-        Ok(writer) => writer,
-        Err(err) => {
-            drop(sync_handle);
-            let _ = std::fs::remove_file(&temp);
-            return Err(err).with_context(|| format!("creating {}", dest.display()));
-        }
-    };
-    match write_samples(&mut writer) {
-        Ok(value) => {
-            let commit = (|| -> Result<()> {
-                writer.finalize().context("finishing WAV file")?;
-                sync_handle
-                    .sync_all()
-                    .with_context(|| format!("syncing {}", dest.display()))?;
-                drop(sync_handle);
-                std::fs::rename(&temp, dest)
-                    .with_context(|| format!("saving {}", dest.display()))?;
-                sync_parent_dir(parent);
-                Ok(())
-            })();
-            if let Err(err) = commit {
-                let _ = std::fs::remove_file(&temp);
-                return Err(err);
-            }
-            Ok(value)
-        }
-        Err(err) => {
-            drop(writer);
-            drop(sync_handle);
-            let _ = std::fs::remove_file(&temp);
-            Err(err)
-        }
-    }
+    write_atomic_file_with(dest, |file| {
+        let handle = file
+            .try_clone()
+            .with_context(|| format!("preparing WAV writer handle for {}", dest.display()))?;
+        let mut writer = hound::WavWriter::new(std::io::BufWriter::new(handle), spec)
+            .with_context(|| format!("creating {}", dest.display()))?;
+        let value = write_samples(&mut writer)?;
+        writer.finalize().context("finishing WAV file")?;
+        Ok(value)
+    })
 }
 
 fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
@@ -491,18 +439,18 @@ fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
                 let rem = (in_count % win_len) as usize;
                 if full_cycles > 0 {
                     let cycle_sec: f64 = (0..len)
-                        .map(|slot| step_seconds_for_bpm(score.bpm_at(slot)))
+                        .map(|slot| step_seconds_at_bpm(score.bpm_at(slot)))
                         .sum();
                     secs += full_cycles as f64 * cycle_sec;
                 }
                 for i in 0..rem {
                     let slot = window.slot(in_start + i as u64).min(len - 1);
-                    secs += step_seconds_for_bpm(score.bpm_at(slot));
+                    secs += step_seconds_at_bpm(score.bpm_at(slot));
                 }
             } else {
                 for step in in_start..in_end {
                     let slot = window.slot(step).min(len - 1);
-                    secs += step_seconds_for_bpm(score.bpm_at(slot));
+                    secs += step_seconds_at_bpm(score.bpm_at(slot));
                 }
             }
         }
@@ -514,7 +462,7 @@ fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
         let in_end = until.min(len_u64);
         if from < in_end {
             for step in from..in_end {
-                secs += step_seconds_for_bpm(score.bpm_at(step as usize));
+                secs += step_seconds_at_bpm(score.bpm_at(step as usize));
             }
         }
         let after = until.saturating_sub(from.max(len_u64));
@@ -529,14 +477,14 @@ fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
     let mut secs = 0.0;
     if full_cycles > 0 {
         let cycle_sec: f64 = (0..len)
-            .map(|slot| step_seconds_for_bpm(score.bpm_at(slot)))
+            .map(|slot| step_seconds_at_bpm(score.bpm_at(slot)))
             .sum();
         secs += full_cycles as f64 * cycle_sec;
     }
     let start_slot = (from % len_u64) as usize;
     for i in 0..rem {
         let slot = (start_slot + i) % len;
-        secs += step_seconds_for_bpm(score.bpm_at(slot));
+        secs += step_seconds_at_bpm(score.bpm_at(slot));
     }
     secs
 }
@@ -557,8 +505,10 @@ fn validate_render_schedule(
         score.validate()?;
         ensure_sample_bank_ready(score, samples)?;
     }
-    if !(8_000..=192_000).contains(&sample_rate) {
-        bail!("WAV sample rate must be between 8000 and 192000 Hz");
+    if !(MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate) {
+        bail!(
+            "WAV sample rate must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz"
+        );
     }
     ensure!(steps > 0, "Render needs at least one step");
     let end = start_step
@@ -624,9 +574,10 @@ fn render_schedule_validated(
         engine.snap_controls_to_current_step();
     }
     let mut upcoming = schedule.iter().skip(1).peekable();
-    let fade_frames = (sample_rate as u64 / 200).max(1);
-    let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
-    let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
+    let fade_frames = render_end_fade_frames(sample_rate);
+    let tail_start_frame =
+        frames.saturating_sub(u64::from(sample_rate) * RENDER_TAIL_START_MS / 1_000);
+    let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) * RENDER_TAIL_END_MS / 1_000);
     let mut output = RenderSignalAccumulator::default();
     let mut tail = RenderSignalAccumulator::default();
     let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
@@ -706,7 +657,7 @@ pub fn write_stereo_wav_16bit(
 ) -> Result<RenderSignalReport> {
     let total = frames.len() as u64;
     let fade_frames = if apply_end_fade {
-        (sample_rate as u64 / 200).max(1)
+        render_end_fade_frames(sample_rate)
     } else {
         0
     };
@@ -807,7 +758,8 @@ pub fn finalize_recording_wav(
     };
 
     // Short 1.5 ms edge ramps eliminate start/stop clicks while keeping musical transients intact.
-    let ramp = ((f64::from(sample_rate) * 0.0015).round() as usize).min(processed.len() / 4);
+    let ramp = ((f64::from(sample_rate) * f64::from(BYPASS_FADE_MS) * 0.001).round() as usize)
+        .min(processed.len() / 4);
     if ramp > 0 {
         let len = processed.len();
         for i in 0..ramp {
