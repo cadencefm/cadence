@@ -255,44 +255,98 @@ pub fn populate_display_list_with_pointer(
     {
         dl.begin_overlay();
         if let Some(halo) = &view.radial {
-            let screen_anchor = match halo.anchor {
-                cadence_app::view::RadialAnchor::Cluster(_) => pointer
-                    .and_then(PointerController::radial_screen_override)
-                    .unwrap_or(starfield_xform.focus_screen_center),
-                cadence_app::view::RadialAnchor::Drawer => lens_anchor
-                    .or(drawer_anchor)
-                    .unwrap_or_else(|| body_rect.center()),
+            let moon_corner = if matches!(halo.anchor, cadence_app::view::RadialAnchor::Drawer) {
+                match view.lens.as_ref().and_then(|l| l.active_radial_target) {
+                    Some((canvas::lenses::LENS_HANDLE_CORNER_MOON, q)) => {
+                        cadence_app::view::prelude::MoonCorner::ALL
+                            .get(q as usize)
+                            .copied()
+                    }
+                    Some(_) => None,
+                    None => view.moons.focused,
+                }
+            } else {
+                None
             };
-            if lens_active && matches!(halo.anchor, cadence_app::view::RadialAnchor::Drawer) {
-                let safe_stage = canvas::lenses::lens_stage_rect(
-                    body_rect,
-                    view.arrangement_ribbon.visible,
-                    &ui,
-                )
-                .split_top(LENS_RADIAL_HEADER_H_PX)
-                .1
-                .inset(LENS_RADIAL_SAFE_INSET_PX, LENS_RADIAL_SAFE_INSET_PX);
+
+            if let Some(corner) = moon_corner {
+                let moon_card = match corner {
+                    cadence_app::view::prelude::MoonCorner::TopLeft => &view.moons.top_left,
+                    cadence_app::view::prelude::MoonCorner::TopRight => &view.moons.top_right,
+                    cadence_app::view::prelude::MoonCorner::BottomLeft => &view.moons.bottom_left,
+                    cadence_app::view::prelude::MoonCorner::BottomRight => &view.moons.bottom_right,
+                };
+                let sel_item_idx = moon_card
+                    .items
+                    .iter()
+                    .position(|it| it.selected)
+                    .unwrap_or(0);
+                let quadrant = corner.index() as u8;
+                let screen_anchor = dl
+                    .hits
+                    .find_region(hit::HitTarget::CornerMoon {
+                        quadrant,
+                        index: sel_item_idx,
+                    })
+                    .or_else(|| {
+                        dl.hits
+                            .find_region(hit::HitTarget::CornerMoon { quadrant, index: 0 })
+                    })
+                    .map(|r| r.shape.anchor_point())
+                    .unwrap_or_else(|| {
+                        canvas::corner_moons::corner_moon_rect(body_rect, corner, lens_active, &ui)
+                            .center()
+                    });
                 draw_radial_halo_with_tether(
                     dl,
                     halo,
                     screen_anchor,
-                    safe_stage,
+                    body_rect.inset(10.0, 10.0),
                     true,
                     bloom,
                     &ui,
                     &frame_theme,
                 );
             } else {
-                draw_radial_halo_with_tether(
-                    dl,
-                    halo,
-                    screen_anchor,
-                    workspace_area,
-                    false,
-                    bloom,
-                    &ui,
-                    &frame_theme,
-                );
+                let screen_anchor = match halo.anchor {
+                    cadence_app::view::RadialAnchor::Cluster(_) => pointer
+                        .and_then(PointerController::radial_screen_override)
+                        .unwrap_or(starfield_xform.focus_screen_center),
+                    cadence_app::view::RadialAnchor::Drawer => lens_anchor
+                        .or(drawer_anchor)
+                        .unwrap_or_else(|| body_rect.center()),
+                };
+                if lens_active && matches!(halo.anchor, cadence_app::view::RadialAnchor::Drawer) {
+                    let safe_stage = canvas::lenses::lens_stage_rect(
+                        body_rect,
+                        view.arrangement_ribbon.visible,
+                        &ui,
+                    )
+                    .split_top(LENS_RADIAL_HEADER_H_PX)
+                    .1
+                    .inset(LENS_RADIAL_SAFE_INSET_PX, LENS_RADIAL_SAFE_INSET_PX);
+                    draw_radial_halo_with_tether(
+                        dl,
+                        halo,
+                        screen_anchor,
+                        safe_stage,
+                        true,
+                        bloom,
+                        &ui,
+                        &frame_theme,
+                    );
+                } else {
+                    draw_radial_halo_with_tether(
+                        dl,
+                        halo,
+                        screen_anchor,
+                        workspace_area,
+                        false,
+                        bloom,
+                        &ui,
+                        &frame_theme,
+                    );
+                }
             }
         }
         if let Some(sheet) = &view.sheet {

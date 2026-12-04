@@ -2,7 +2,9 @@
 //! and live gesture overlay renderer consumed identically by `winit` window/device
 //! events and `--ctl pointer` / `cadence_pointer` requests against [`HitMap`].
 
-use crate::canvas::lenses::lens_stage_rect;
+use crate::canvas::lenses::{
+    full_stage_dsp_plot_rect, lens_stage_rect, master_soundstage_field_rect,
+};
 use crate::canvas::starfield::StarfieldTransform;
 use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::hit::{HitMap, HitShape, HitTarget};
@@ -724,21 +726,30 @@ impl PointerController {
             return PointerDispatchResult::empty(app, "noop", top_hit);
         }
 
-        // 1. Over a Radial Halo petal: scrub continuous/discrete parameter petal.
-        if let Some(HitTarget::RadialPetal(idx)) = top_hit {
-            if app.radial().is_some() {
-                let delta_norm = dy * 0.04;
-                let out = app.pointer_scrub_radial_petal(idx, delta_norm, mods.shift);
-                return PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "scrub_radial_petal",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
-            }
+        // 1. Over a Radial Halo petal or modal backdrop: scrub continuous/discrete parameter petal.
+        let radial_wheel_idx = match top_hit {
+            Some(HitTarget::RadialPetal(idx)) if app.radial().is_some() => Some(idx),
+            Some(HitTarget::ModalBackdrop) => app.radial().and_then(|rad| {
+                matches!(
+                    rad.petals.get(rad.selected).map(|p| &p.role),
+                    Some(PetalRole::Sculpt { .. })
+                )
+                .then_some(rad.selected)
+            }),
+            _ => None,
+        };
+        if let Some(sel_idx) = radial_wheel_idx {
+            let delta_norm = dy * 0.04;
+            let out = app.pointer_scrub_radial_petal(sel_idx, delta_norm, mods.shift);
+            return PointerDispatchResult {
+                outcome: out,
+                handled: true,
+                mutated: true,
+                redraw: true,
+                effect: "scrub_radial_petal",
+                target: top_hit,
+                cursor_grab_change: None,
+            };
         }
 
         // 2. Over an open Sheet modal: scroll rows cleanly.
@@ -2398,6 +2409,7 @@ impl PointerController {
             ) => {
                 if *role == BusRole::Master {
                     let idx = index as usize;
+                    let field = master_soundstage_field_rect(lens_body);
                     let (p_norm, g_norm) =
                         bus_strips.get(idx).map_or((*pan_norm, *gain_norm), |s| {
                             (
@@ -2410,8 +2422,8 @@ impl PointerController {
                             strip_index: Some(idx),
                             cur_pan_norm: p_norm,
                             cur_gain_norm: g_norm,
-                            field_w: (lens_body.w * 0.58).max(160.0),
-                            field_h: (lens_body.h * 0.72).max(120.0),
+                            field_w: field.w.max(120.0),
+                            field_h: field.h.max(120.0),
                         },
                         false,
                     ))
@@ -2501,19 +2513,35 @@ impl PointerController {
             ) => {
                 let idx = index as usize;
                 let (xn, yn) = initial_dsp_2d_base_norms(&dsp_view.plot, idx);
+                let has_gr = dsp_view.plot.show_gr_meter;
+                let plot = full_stage_dsp_plot_rect(
+                    lens_body,
+                    has_gr,
+                    !has_gr && dsp_view.plot.show_level_meter,
+                );
+                let plot_h = if matches!(lens.body, LensBodyView::Oscilloscope(_))
+                    && dsp_view.curve_samples.len() >= 2
+                    && plot.h >= 190.0
+                {
+                    (plot.h * 0.44 - 8.0).max(56.0)
+                } else {
+                    plot.h
+                };
                 Some((
                     ContinuousDragKind::Dsp2d {
                         handle_index: idx,
                         cur_x_norm: xn,
                         cur_y_norm: yn,
-                        plot_w: (lens_body.w * 0.62).max(120.0),
-                        plot_h: (lens_body.h - 64.0).max(80.0),
+                        plot_w: plot.w,
+                        plot_h,
                     },
                     false,
                 ))
             }
             (LensBodyView::AdsrCurve(cv), LENS_HANDLE_2D_POINT) => {
                 let idx = index as usize;
+                let has_lvl = cv.dsp.as_ref().is_some_and(|d| d.show_level_meter);
+                let plot = full_stage_dsp_plot_rect(lens_body, false, has_lvl);
                 if let Some(dsp) = &cv.dsp {
                     let (xn, yn) = initial_dsp_2d_base_norms(dsp, idx);
                     Some((
@@ -2521,8 +2549,8 @@ impl PointerController {
                             handle_index: idx,
                             cur_x_norm: xn,
                             cur_y_norm: yn,
-                            plot_w: (lens_body.w * 0.62).max(120.0),
-                            plot_h: (lens_body.h - 64.0).max(80.0),
+                            plot_w: plot.w,
+                            plot_h: plot.h,
                         },
                         false,
                     ))
@@ -2544,8 +2572,8 @@ impl PointerController {
                             point_index: idx,
                             cur_step_norm: sn,
                             cur_val_norm: vn,
-                            plot_w: (lens_body.w * 0.62).max(120.0),
-                            plot_h: (lens_body.h - 48.0).max(80.0),
+                            plot_w: plot.w,
+                            plot_h: plot.h,
                         },
                         false,
                     ))
