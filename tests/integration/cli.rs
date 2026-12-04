@@ -409,7 +409,7 @@ fn script_key_script_and_portable_cadpkg_bundle_roundtrip() {
     // 2. `--key-script` replays radial key chords + `expect` assertions.
     // On an empty project centered on `Section 1` (Score domain), `a -> l -> n` attaches a `Notes` node East!
     let key_jsonl = concat!(
-        r#"{"label":"Attach Notes East","keys":["a","l","n"],"expect":{"mode":"CLUSTER","dirty":true}}"#,
+        r#"{"label":"Attach Notes East","keys":["a","l","n"],"expect":{"mode":"MAP","dirty":true}}"#,
         "\n",
         r#"{"label":"Toggle Vamp via Transport radial","keys":["t","v"],"expect":{"vamp":true}}"#,
         "\n"

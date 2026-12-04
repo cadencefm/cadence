@@ -174,8 +174,47 @@ pub struct StarfieldState {
     pub tonnetz_octave: i8,
 }
 
+/// Select the canonical boot Hero node (`"Poly Filter"`, falling back to first `Filter`,
+/// first `Vco`/`Sampler`, then `start_section`) so `1.00×` boot frames the main constellation
+/// while `active_section` stays anchored on `project.start_section`.
+pub fn select_boot_hero(project: &Project, start_section: NodeId) -> NodeId {
+    if let Some(n) = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| n.name == "Poly Filter")
+    {
+        return n.id;
+    }
+    if let Some(n) = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| matches!(n.body, cadence_core::graph::NodeBody::Filter(_)))
+    {
+        return n.id;
+    }
+    if let Some(n) = project.graph.nodes().values().find(|n| {
+        matches!(
+            n.body,
+            cadence_core::graph::NodeBody::Vco(_) | cadence_core::graph::NodeBody::Sampler(_)
+        )
+    }) {
+        return n.id;
+    }
+    if project.graph.node(start_section).is_some() {
+        return start_section;
+    }
+    project
+        .graph
+        .master_bus_id()
+        .or_else(|| project.graph.nodes().keys().next().copied())
+        .unwrap_or(start_section)
+}
+
 impl StarfieldState {
     pub fn new(start_section: NodeId, project: &Project) -> Self {
+        let boot_hero = select_boot_hero(project, start_section);
         let root_pc = project.meta.scale.root_midi % 12;
         let is_minor =
             project.meta.scale.intervals.contains(&3) && !project.meta.scale.intervals.contains(&4);
@@ -184,10 +223,10 @@ impl StarfieldState {
         } else {
             TriadQuality::Major
         };
-        Self {
+        let mut state = Self {
             mode: WorkspaceMode::Map,
-            center_id: start_section,
-            focus_id: ClusterEndpoint::Node(start_section),
+            center_id: boot_hero,
+            focus_id: ClusterEndpoint::Node(boot_hero),
             cam_zoom: CAM_ZOOM_DEFAULT,
             pan_x: 0.0,
             pan_y: 0.0,
@@ -202,7 +241,10 @@ impl StarfieldState {
             pinned_params: Vec::new(),
             tonnetz_triad: Triad::new(root_pc, quality),
             tonnetz_octave: DEFAULT_TONNETZ_OCTAVE,
-        }
+        };
+        let layout = solve_starfield(project, start_section, &state);
+        state.center_camera_on(&layout, ClusterEndpoint::Node(boot_hero));
+        state
     }
 
     #[inline]

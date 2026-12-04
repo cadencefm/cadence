@@ -9,7 +9,12 @@ use super::{
 use crate::cluster::body_domain;
 use crate::leaf::dsp_eval::{build_dsp_plot_view, eval_primary_curve, DEFAULT_CURVE_PLOT_BINS};
 use crate::leaf::LeafController;
-use crate::lens::{lens_kind_for_body, LensKind};
+use crate::lens::{
+    build_compose_continuation_view, build_lens_flash_badges, collect_bus_inline_insert_ids,
+    collect_bus_mix_targets, collect_master_console_buses, collect_master_mix_targets,
+    expand_note_span_midi_pitches, find_focused_span_index, is_bus_aux_send_destination,
+    lens_kind_for_body, BusMixTarget, LensKind, MasterMixTarget,
+};
 use crate::score_walk::resolve_live_param_norm;
 use crate::App;
 use cadence_core::dsp::math::{db_to_lin, lin_to_db};
@@ -18,11 +23,11 @@ use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{
     BusRole, BusSpec, CurveClock, CurveDomain, InPort, MacroSpec, NodeBody, NodeId, ParamId,
     ParamTarget, PitchSpec, Project, ScaleSpec, SignalKind, TransformOp, TransposeMode,
-    TupletGroup, UpdatePolicy, ValueScale, WireId, WirePayload, TICKS_PER_STEP,
+    TupletGroup, UpdatePolicy, ValueScale, WireId, WirePayload, DEFAULT_DUR_TICKS, TICKS_PER_STEP,
 };
 use cadence_core::music::analyze_chord;
 use cadence_core::sampler::SampleLoopMode;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Controls hint rendered on `Master Out` inside the `SoundstageMacro` Lens.
@@ -35,8 +40,6 @@ const FALLBACK_SAMPLE_RATE_HZ: u32 = 48_000;
 const WAVEFORM_RULER_TICK_COUNT: usize = 5;
 /// Maximum preview events shown in the `TransformDiff` input -> output stream lens.
 const MAX_TRANSFORM_DIFF_PREVIEW_EVENTS: usize = 16;
-/// Maximum downstream hops searched when resolving inline post-bus FX inserts.
-const MAX_BUS_INSERT_CHAIN_HOPS: usize = 4;
 /// Default Master limiter ceiling readout when no explicit `Limiter` node is patched on Master.
 const DEFAULT_MASTER_CEILING_DB: f32 = -0.3;
 
@@ -53,6 +56,16 @@ pub fn meter_db_scale_ticks() -> [(&'static str, f32); 7] {
     ]
 }
 
+/// Lens-local `f`-Flash badge stamped directly over an interactive element inside `LensView`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LensFlashBadgeView {
+    pub tag: String,
+    pub target_kind: u16,
+    pub target_index: u32,
+    pub label: String,
+    pub prefix_matched: bool,
+}
+
 /// Top-level immutable Option A Graphic Lens projection (`WorkspaceView.lens`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LensView {
@@ -61,6 +74,8 @@ pub struct LensView {
     pub kind: LensKind,
     pub kind_label: String,
     pub subtitle: String,
+    pub active_radial_target: Option<(u16, u32)>,
+    pub flash_badges: Vec<LensFlashBadgeView>,
     pub body: LensBodyView,
 }
 
@@ -109,14 +124,51 @@ pub struct ConductorOrbitLensView {
     pub pin_count: usize,
 }
 
+/// Polar melodic continuation petal (`uiopymnbr`) projected inside [`ComposeContinuationView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposePetalView {
+    pub key: char,
+    pub angle_deg: f32,
+    pub label: &'static str,
+    pub degree_delta: Option<i16>,
+    pub preview_label: String,
+    pub target_pitches: Vec<u8>,
+}
+
+/// Note-head `COMPOSE` continuation radial (`a` inside `PhraseBloom`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposeContinuationView {
+    pub anchor_span_index: Option<usize>,
+    pub anchor_tick: u32,
+    pub anchor_midi: u8,
+    pub dur_ticks: u32,
+    pub dur_label: String,
+    pub dotted: bool,
+    pub petals: Vec<ComposePetalView>,
+}
+
+/// Sibling `Notes` ghost span overlaid softly behind the active `PhraseBloom` phrase (`b`/`B`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhraseGhostSpanView {
+    pub start_tick: u32,
+    pub dur_tick: u32,
+    pub midi_pitch: u8,
+    pub source_node: NodeId,
+    pub source_name: String,
+}
+
 /// One rational `960 PPQ` polyphonic note/chord/tuplet span inside `PhraseBloom`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhraseSpanView {
     pub start_tick: u32,
     pub dur_tick: u32,
+    pub slot_dur_tick: u32,
+    pub gate_dur_tick: u32,
+    pub gate_ratio: f32,
     pub step_index: u16,
     pub notes: Vec<PitchSpec>,
     pub midi_notes: Vec<u8>,
+    pub midi_pitches: Vec<u8>,
     pub chord_label: Option<String>,
     pub velocity: f32,
     pub probability: f32,
@@ -138,7 +190,13 @@ pub struct PhraseBloomLensView {
     pub grid_label: &'static str,
     pub cursor_midi: u8,
     pub cursor_note_name: String,
+    pub focused_span_index: Option<usize>,
     pub velocity_lane_focused: bool,
+    pub compose_mode: bool,
+    pub compose_radial: Option<ComposeContinuationView>,
+    pub tuplet_split_prompt: bool,
+    pub ghosts_visible: bool,
+    pub ghost_spans: Vec<PhraseGhostSpanView>,
     pub root_pitch_class: u8,
     pub scale_pitch_classes: [bool; 12],
     pub scale_label: String,
@@ -251,6 +309,19 @@ pub struct BusInsertBadgeView {
     pub domain: SignalKind,
     pub gr_db: f32,
     pub bypassed: bool,
+    pub selected: bool,
+}
+
+/// Glowing dashed Aux FX Send arc connecting a Group Bus Medallion to a Return Bus Medallion on `Master Out`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MasterAuxSendArcView {
+    pub wire_id: WireId,
+    pub from_bus_id: NodeId,
+    pub to_return_id: NodeId,
+    pub amount_norm: f32,
+    pub amount_label: String,
+    pub pre_fader: bool,
+    pub muted: bool,
 }
 
 /// Live upstream Group/Return bus strip projected inside the `Master Out` mixing lens.
@@ -305,6 +376,7 @@ pub struct MacroTargetView {
 }
 
 /// Option A `SoundstageMacro` Lens (`NodeBody::Bus`, `NodeBody::Macro`, `NodeBody::Split`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum SoundstageMacroLensView {
     Bus {
@@ -331,6 +403,8 @@ pub enum SoundstageMacroLensView {
         bus_strips: Vec<BusStripMixView>,
         feeders: Vec<BusFeederView>,
         inserts: Vec<BusInsertBadgeView>,
+        aux_send_arcs: Vec<MasterAuxSendArcView>,
+        bus_feeder_counts: BTreeMap<NodeId, usize>,
     },
     Macro {
         node_id: NodeId,
@@ -447,12 +521,22 @@ pub(super) fn build_lens_view(
         )?),
     };
 
+    let active_radial_target = app
+        .modals
+        .radial()
+        .is_some()
+        .then_some(app.lens.active_radial_target)
+        .flatten();
+    let flash_badges = build_lens_flash_badges(project, app.nav.active_section, &app.lens, node_id);
+
     Some(LensView {
         node_id,
         title: node.name.clone(),
         kind,
         kind_label: node.body.kind_label().to_string(),
         subtitle: kind.title().to_string(),
+        active_radial_target,
+        flash_badges,
         body,
     })
 }
@@ -724,24 +808,49 @@ fn build_phrase_bloom_lens(
 
     let total_ticks = ns.total_ticks(time_sig).max(TICKS_PER_STEP);
     let length_steps = ns.total_steps(time_sig).max(1);
+    let cursor_tick = app.lens.phrase_cursor_tick % total_ticks;
+    let focused_span_index = find_focused_span_index(ns, cursor_tick);
+    let grid_ticks = app.lens.phrase_grid_ticks.max(1);
+
     let spans = ns
         .events
         .iter()
-        .map(|ev| {
-            let midi_notes: Vec<u8> = ev
-                .notes
-                .iter()
-                .map(|p| resolve_pitch_to_midi(*p, &scale))
-                .collect();
-            let chord_label = (midi_notes.len() >= 2)
-                .then(|| analyze_chord(&midi_notes).map(cadence_core::music::ChordAnalysis::name))
+        .enumerate()
+        .map(|(idx, ev)| {
+            let midi_pitches = expand_note_span_midi_pitches(ev, &scale);
+            let midi_notes = midi_pitches.clone();
+            let chord_label = (midi_pitches.len() >= 2)
+                .then(|| analyze_chord(&midi_pitches).map(cadence_core::music::ChordAnalysis::name))
                 .flatten();
+            let next_start = ns
+                .events
+                .iter()
+                .skip(idx + 1)
+                .find_map(|nxt| (nxt.start_tick > ev.start_tick).then_some(nxt.start_tick))
+                .unwrap_or(total_ticks);
+            let next_gap = next_start.saturating_sub(ev.start_tick);
+            let natural_slot = if ev.dur_tick == DEFAULT_DUR_TICKS && next_gap >= TICKS_PER_STEP {
+                TICKS_PER_STEP
+            } else {
+                ev.dur_tick.max(next_gap.min(grid_ticks))
+            };
+            let slot_dur_tick = natural_slot.max(ev.dur_tick);
+            let gate_dur_tick = ev.dur_tick;
+            let gate_ratio = if ev.tie_next {
+                1.0
+            } else {
+                (gate_dur_tick as f32 / slot_dur_tick.max(1) as f32).clamp(0.05, 1.0)
+            };
             PhraseSpanView {
                 start_tick: ev.start_tick,
                 dur_tick: ev.dur_tick,
+                slot_dur_tick,
+                gate_dur_tick,
+                gate_ratio,
                 step_index: ev.step_index(),
                 notes: ev.notes.clone(),
                 midi_notes,
+                midi_pitches,
                 chord_label,
                 velocity: ev.velocity,
                 probability: ev.probability,
@@ -753,6 +862,51 @@ fn build_phrase_bloom_lens(
             }
         })
         .collect();
+
+    let compose_radial = app
+        .lens
+        .compose_mode
+        .then(|| build_compose_continuation_view(&app.lens, ns, &scale, total_ticks));
+
+    let mut ghost_spans = Vec::new();
+    if app.lens.phrase_ghosts_visible {
+        let mut sibling_ids: BTreeSet<NodeId> = project
+            .resolve_section(app.nav.active_section)
+            .map(|r| r.active_nodes)
+            .unwrap_or_default();
+        if sibling_ids.len() <= 1 {
+            for (&nid, n) in project.graph.nodes() {
+                if nid != node_id && matches!(n.body, NodeBody::Notes(_)) {
+                    sibling_ids.insert(nid);
+                }
+            }
+        }
+        for sib_id in sibling_ids {
+            if sib_id == node_id {
+                continue;
+            }
+            let Some(sib_node) = project.graph.node(sib_id) else {
+                continue;
+            };
+            let NodeBody::Notes(sib_ns) = &sib_node.body else {
+                continue;
+            };
+            for ev in &sib_ns.events {
+                if ev.start_tick >= total_ticks {
+                    continue;
+                }
+                for midi_pitch in expand_note_span_midi_pitches(ev, &scale) {
+                    ghost_spans.push(PhraseGhostSpanView {
+                        start_tick: ev.start_tick,
+                        dur_tick: ev.dur_tick.min(total_ticks.saturating_sub(ev.start_tick)),
+                        midi_pitch,
+                        source_node: sib_id,
+                        source_name: sib_node.name.clone(),
+                    });
+                }
+            }
+        }
+    }
 
     let root_pitch_class = scale.root_midi % 12;
     let mut scale_pitch_classes = [false; 12];
@@ -778,12 +932,18 @@ fn build_phrase_bloom_lens(
         node_id,
         length_bars: ns.length_bars,
         total_ticks,
-        cursor_tick: app.lens.phrase_cursor_tick % total_ticks,
+        cursor_tick,
         grid_ticks: app.lens.phrase_grid_ticks,
         grid_label: app.lens.phrase_grid_label(),
         cursor_midi: app.lens.phrase_cursor_midi,
         cursor_note_name: cadence_core::music::note_name(app.lens.phrase_cursor_midi),
+        focused_span_index,
         velocity_lane_focused: app.lens.phrase_velocity_lane,
+        compose_mode: app.lens.compose_mode,
+        compose_radial,
+        tuplet_split_prompt: app.lens.tuplet_split_prompt,
+        ghosts_visible: app.lens.phrase_ghosts_visible,
+        ghost_spans,
         root_pitch_class,
         scale_pitch_classes,
         scale_label,
@@ -804,7 +964,12 @@ fn build_waveform_slice_lens(
         return None;
     };
     let sample = app.doc.sample_buffer(node_id).map(|a| a.as_ref());
-    let win = app.leaf.compute_waveform_window(node_id, sample);
+    let win = app.leaf.compute_waveform_window_at(
+        node_id,
+        sample,
+        app.lens.waveform_zoom_power,
+        app.lens.waveform_pan,
+    );
     let total_frames = sample.map_or(sm.sample_end, |s| s.frames);
     let sample_rate = sample
         .map(|s| s.sample_rate.max(8_000))
@@ -1186,7 +1351,7 @@ fn build_soundstage_macro_lens(
                 BusRole::Group | BusRole::Return => GROUP_BUS_CONTROLS_HINT,
             };
 
-            let inserts = collect_bus_inserts(project, node_id, bus.role, telemetry);
+            let mut inserts = collect_bus_inserts(project, node_id, bus.role, telemetry);
             let (gr_db, gr_hold_db, ceiling_db) =
                 resolve_bus_dynamics_summary(project, node_id, &inserts, telemetry);
             let destination_label = if bus.role == BusRole::Master {
@@ -1197,21 +1362,47 @@ fn build_soundstage_macro_lens(
 
             let mut bus_strips: Vec<BusStripMixView> = Vec::new();
             let mut feeders: Vec<BusFeederView> = Vec::new();
-            let mut sends = collect_bus_sends(project, node_id, bus.role);
+            let mut sends =
+                collect_bus_sends(project, node_id, bus.role, &app.lens.pre_fader_sends);
+            let mut aux_send_arcs: Vec<MasterAuxSendArcView> = Vec::new();
+            let mut bus_feeder_counts: BTreeMap<NodeId, usize> = BTreeMap::new();
 
             let master_selected = if bus.role == BusRole::Master {
-                let upstream_buses: Vec<NodeId> = LeafController::ordered_buses(project)
+                let upstream_buses: Vec<NodeId> = collect_master_console_buses(project, node_id)
                     .into_iter()
+                    .filter(|&bid| bid != node_id)
+                    .collect();
+                let master_slots = collect_master_mix_targets(project, node_id);
+                let active_slot = (!master_slots.is_empty())
+                    .then(|| master_slots[app.lens.selected_send % master_slots.len()]);
+
+                for &(idx_or_m, ins_id) in inserts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i, b.node_id))
+                    .collect::<Vec<_>>()
+                    .iter()
+                {
+                    if matches!(
+                        active_slot,
+                        Some(MasterMixTarget::InlineInsert { bus_id, insert_id, .. })
+                            if bus_id == node_id && insert_id == ins_id
+                    ) {
+                        inserts[idx_or_m].selected = true;
+                    }
+                }
+
+                let return_set: BTreeSet<NodeId> = upstream_buses
+                    .iter()
+                    .copied()
                     .filter(|&bid| {
-                        bid != node_id
-                            && matches!(
-                                project.graph.node(bid).map(|n| &n.body),
-                                Some(NodeBody::Bus(b)) if b.role != BusRole::Master
-                            )
+                        matches!(
+                            project.graph.node(bid).map(|n| &n.body),
+                            Some(NodeBody::Bus(b)) if b.role == BusRole::Return
+                        )
                     })
                     .collect();
-                let total_slots = upstream_buses.len() + 1;
-                let sel_slot = app.lens.selected_send % total_slots.max(1);
+
                 for (idx, bid) in upstream_buses.into_iter().enumerate() {
                     let Some(bn) = project.graph.node(bid) else {
                         continue;
@@ -1219,6 +1410,18 @@ fn build_soundstage_macro_lens(
                     let NodeBody::Bus(bspec) = &bn.body else {
                         continue;
                     };
+                    let feeder_count = project
+                        .graph
+                        .wires()
+                        .values()
+                        .filter(|w| {
+                            w.to.0 == bid
+                                && matches!(w.to.1, InPort::AudioIn | InPort::MainIn)
+                                && project.graph.node(w.from.0).is_some()
+                        })
+                        .count();
+                    bus_feeder_counts.insert(bid, feeder_count);
+
                     let g_norm = resolve_node_param(bid, ParamId(0), CHANNEL_GAIN_UNITY_NORM);
                     let p_norm = resolve_node_param(bid, ParamId(1), 0.5);
                     let w_norm = resolve_node_param(bid, ParamId(2), 0.5);
@@ -1242,12 +1445,40 @@ fn build_soundstage_macro_lens(
                     };
                     let hold_l = bm.output_peak_hold[0].max(raw_l);
                     let hold_r = bm.output_peak_hold[1].max(raw_r);
-                    let strip_sends: Vec<(String, f32)> =
-                        collect_bus_sends(project, bid, bspec.role)
-                            .into_iter()
-                            .map(|s| (s.target_name, s.amount_norm))
-                            .collect();
-                    let strip_inserts = collect_bus_inserts(project, bid, bspec.role, telemetry);
+                    let bus_send_views =
+                        collect_bus_sends(project, bid, bspec.role, &app.lens.pre_fader_sends);
+                    for sv in &bus_send_views {
+                        if return_set.contains(&sv.target_node) {
+                            aux_send_arcs.push(MasterAuxSendArcView {
+                                wire_id: sv.wire_id,
+                                from_bus_id: bid,
+                                to_return_id: sv.target_node,
+                                amount_norm: sv.amount_norm,
+                                amount_label: sv.amount_label.clone(),
+                                pre_fader: !sv.post_fader,
+                                muted: sv.muted,
+                            });
+                        }
+                    }
+                    let strip_sends: Vec<(String, f32)> = bus_send_views
+                        .into_iter()
+                        .map(|s| (s.target_name, s.amount_norm))
+                        .collect();
+                    let mut strip_inserts =
+                        collect_bus_inserts(project, bid, bspec.role, telemetry);
+                    for ins in &mut strip_inserts {
+                        if matches!(
+                            active_slot,
+                            Some(MasterMixTarget::InlineInsert { bus_id, insert_id, .. })
+                                if bus_id == bid && insert_id == ins.node_id
+                        ) {
+                            ins.selected = true;
+                        }
+                    }
+                    let strip_selected = matches!(
+                        active_slot,
+                        Some(MasterMixTarget::UpstreamBus { strip_index, .. }) if strip_index == idx
+                    );
                     bus_strips.push(BusStripMixView {
                         node_id: bid,
                         name: bn.name.clone(),
@@ -1268,24 +1499,36 @@ fn build_soundstage_macro_lens(
                         clipped: bm.clipped,
                         send_levels: strip_sends,
                         inserts: strip_inserts,
-                        selected: idx == sel_slot,
+                        selected: strip_selected,
                     });
                 }
-                sel_slot >= bus_strips.len()
+                matches!(active_slot, Some(MasterMixTarget::MasterSelf { .. }))
             } else {
                 let mut raw_feeders = collect_bus_feeders(project, node_id, telemetry);
-                // Slot order matches Mixing Lens keyboard cycling: [Feeders..., BusSelf, AuxSends...].
-                let total_slots = raw_feeders.len() + 1 + sends.len();
-                let sel_slot = app.lens.selected_send % total_slots;
-                let bus_self_idx = raw_feeders.len();
-                for (idx, f) in raw_feeders.iter_mut().enumerate() {
-                    f.selected = idx == sel_slot;
+                bus_feeder_counts.insert(node_id, raw_feeders.len());
+                let slots = collect_bus_mix_targets(project, node_id);
+                let active_slot =
+                    (!slots.is_empty()).then(|| slots[app.lens.selected_send % slots.len()]);
+                for f in &mut raw_feeders {
+                    f.selected = matches!(
+                        active_slot,
+                        Some(BusMixTarget::Feeder { wire_id, .. }) if wire_id == f.wire_id
+                    );
                 }
-                for (idx, s) in sends.iter_mut().enumerate() {
-                    s.selected = bus_self_idx + 1 + idx == sel_slot;
+                for ins in &mut inserts {
+                    ins.selected = matches!(
+                        active_slot,
+                        Some(BusMixTarget::InlineInsert { insert_id, .. }) if insert_id == ins.node_id
+                    );
+                }
+                for s in &mut sends {
+                    s.selected = matches!(
+                        active_slot,
+                        Some(BusMixTarget::AuxSend { wire_id, .. }) if wire_id == s.wire_id
+                    );
                 }
                 feeders = raw_feeders;
-                sel_slot == bus_self_idx
+                matches!(active_slot, Some(BusMixTarget::BusSelf(_)))
             };
 
             let peak_l = meter_level_to_norm(meter.output_peak[0]);
@@ -1326,6 +1569,8 @@ fn build_soundstage_macro_lens(
                 bus_strips,
                 feeders,
                 inserts,
+                aux_send_arcs,
+                bus_feeder_counts,
             })
         }
         NodeBody::Macro(mac) => {
@@ -1448,83 +1693,66 @@ fn build_soundstage_macro_lens(
     }
 }
 
-fn collect_bus_sends(project: &Project, bus_id: NodeId, role: BusRole) -> Vec<BusSendView> {
-    project
+fn collect_bus_sends(
+    project: &Project,
+    bus_id: NodeId,
+    role: BusRole,
+    pre_fader_sends: &BTreeSet<WireId>,
+) -> Vec<BusSendView> {
+    let feeder_nodes: BTreeSet<NodeId> = project
         .graph
         .wires()
-        .iter()
-        .filter_map(|(&wid, w)| {
-            if w.from.0 != bus_id {
-                return None;
-            }
-            let target = project.graph.node(w.to.0)?;
-            let is_send = match role {
-                BusRole::Master => false,
-                BusRole::Return => matches!(
-                    &target.body,
-                    NodeBody::Bus(BusSpec {
-                        role: BusRole::Return,
-                        ..
-                    })
-                ),
-                BusRole::Group => matches!(
-                    &target.body,
-                    NodeBody::Reverb(_)
-                        | NodeBody::Delay(_)
-                        | NodeBody::Chorus(_)
-                        | NodeBody::Bus(BusSpec {
-                            role: BusRole::Return,
-                            ..
-                        })
-                ),
-            };
-            if !is_send {
-                return None;
-            }
-            let amount_norm = w.read_param_norm(ParamId(0)).unwrap_or(1.0);
-            let amount_label = w.param_spec(ParamId(0)).map_or_else(
-                || format!("{:.0}%", amount_norm * 100.0),
-                |s| s.format(amount_norm),
-            );
-            Some(BusSendView {
-                wire_id: wid,
-                target_node: w.to.0,
-                target_name: target.name.clone(),
-                target_kind: target.body.kind_label().to_string(),
-                amount_norm,
-                amount_label,
-                muted: w.muted,
-                post_fader: true,
-                selected: false,
-            })
+        .values()
+        .filter_map(|w| {
+            (w.to.0 == bus_id && matches!(w.to.1, InPort::AudioIn | InPort::MainIn))
+                .then_some(w.from.0)
         })
-        .collect()
-}
+        .collect();
 
-fn is_inline_insert_body(body: &NodeBody, role: BusRole) -> bool {
-    match role {
-        BusRole::Return => matches!(
-            body,
-            NodeBody::Reverb(_)
-                | NodeBody::Delay(_)
-                | NodeBody::Chorus(_)
-                | NodeBody::Eq(_)
-                | NodeBody::Compressor(_)
-                | NodeBody::Limiter(_)
-                | NodeBody::Drive(_)
-                | NodeBody::Filter(_)
-                | NodeBody::LoFi(_)
-        ),
-        BusRole::Group | BusRole::Master => matches!(
-            body,
-            NodeBody::Eq(_)
-                | NodeBody::Compressor(_)
-                | NodeBody::Limiter(_)
-                | NodeBody::Drive(_)
-                | NodeBody::Filter(_)
-                | NodeBody::LoFi(_)
-        ),
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (&wid, w) in project.graph.wires() {
+        let direct_from_bus = w.from.0 == bus_id;
+        let tapped_from_feeder = !direct_from_bus && feeder_nodes.contains(&w.from.0);
+        if !direct_from_bus && !tapped_from_feeder {
+            continue;
+        }
+        let Some(target) = project.graph.node(w.to.0) else {
+            continue;
+        };
+        let valid = if direct_from_bus {
+            is_bus_aux_send_destination(&target.body, role)
+        } else {
+            matches!(
+                &target.body,
+                NodeBody::Bus(BusSpec {
+                    role: BusRole::Return,
+                    ..
+                })
+            )
+        };
+        if !valid || !seen.insert(wid) {
+            continue;
+        }
+        let amount_norm = w.read_param_norm(ParamId(0)).unwrap_or(1.0);
+        let amount_label = w.param_spec(ParamId(0)).map_or_else(
+            || format!("{:.0}%", amount_norm * 100.0),
+            |s| s.format(amount_norm),
+        );
+        let is_pre = tapped_from_feeder || pre_fader_sends.contains(&wid);
+        out.push(BusSendView {
+            wire_id: wid,
+            target_node: w.to.0,
+            target_name: target.name.clone(),
+            target_kind: target.body.kind_label().to_string(),
+            amount_norm,
+            amount_label,
+            muted: w.muted,
+            post_fader: !is_pre,
+            selected: false,
+        });
     }
+    out
 }
 
 fn collect_bus_inserts(
@@ -1533,100 +1761,30 @@ fn collect_bus_inserts(
     role: BusRole,
     telemetry: &AudioTelemetry,
 ) -> Vec<BusInsertBadgeView> {
-    let mut inserts = Vec::new();
-    let mut visited = BTreeSet::new();
-    visited.insert(bus_id);
-
-    if role == BusRole::Master {
-        // Master bus inserts: upstream inline dynamics/EQ/drive nodes feeding Master that are fed by
-        // multiple sources (or directly precede Master as a mastering stage rather than one single Group bus).
-        for w in project.graph.wires().values() {
-            if w.muted || w.to.0 != bus_id || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
-                continue;
-            }
-            let src_id = w.from.0;
-            if !visited.insert(src_id) {
-                continue;
-            }
-            let Some(src) = project.graph.node(src_id) else {
-                continue;
-            };
-            if !is_inline_insert_body(&src.body, BusRole::Master) {
-                continue;
-            }
-            let bus_feeders = project
+    collect_bus_inline_insert_ids(project, bus_id, role)
+        .into_iter()
+        .filter_map(|ins_id| {
+            let n = project.graph.node(ins_id)?;
+            let gr_db = telemetry
+                .dynamics_meters
+                .get(&ins_id)
+                .map_or(0.0, |d| d.gain_reduction_db);
+            let wire_muted = project
                 .graph
                 .wires()
                 .values()
-                .filter(|iw| {
-                    !iw.muted
-                        && iw.to.0 == src_id
-                        && matches!(iw.to.1, InPort::AudioIn | InPort::MainIn)
-                        && matches!(
-                            project.graph.node(iw.from.0).map(|n| &n.body),
-                            Some(NodeBody::Bus(b)) if b.role != BusRole::Master
-                        )
-                })
-                .count();
-            if bus_feeders == 1 {
-                // Single-bus post-insert belongs on that specific Group/Return strip.
-                continue;
-            }
-            let gr_db = telemetry
-                .dynamics_meters
-                .get(&src_id)
-                .map_or(0.0, |d| d.gain_reduction_db);
-            inserts.push(BusInsertBadgeView {
-                node_id: src_id,
-                name: src.name.clone(),
-                kind_label: src.body.kind_label().to_string(),
-                domain: body_domain(&src.body),
+                .any(|w| w.to.0 == ins_id && w.muted);
+            Some(BusInsertBadgeView {
+                node_id: ins_id,
+                name: n.name.clone(),
+                kind_label: n.body.kind_label().to_string(),
+                domain: body_domain(&n.body),
                 gr_db,
-                bypassed: src.muted,
-            });
-        }
-        return inserts;
-    }
-
-    let mut frontier = vec![bus_id];
-    for _ in 0..MAX_BUS_INSERT_CHAIN_HOPS {
-        let mut next_frontier = Vec::new();
-        for cur in frontier {
-            for w in project.graph.wires().values() {
-                if w.from.0 != cur || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
-                    continue;
-                }
-                let dst_id = w.to.0;
-                if !visited.insert(dst_id) {
-                    continue;
-                }
-                let Some(dst) = project.graph.node(dst_id) else {
-                    continue;
-                };
-                if !is_inline_insert_body(&dst.body, role) {
-                    continue;
-                }
-                let gr_db = telemetry
-                    .dynamics_meters
-                    .get(&dst_id)
-                    .map_or(0.0, |d| d.gain_reduction_db);
-                inserts.push(BusInsertBadgeView {
-                    node_id: dst_id,
-                    name: dst.name.clone(),
-                    kind_label: dst.body.kind_label().to_string(),
-                    domain: body_domain(&dst.body),
-                    gr_db,
-                    bypassed: dst.muted || w.muted,
-                });
-                next_frontier.push(dst_id);
-            }
-        }
-        if next_frontier.is_empty() {
-            break;
-        }
-        frontier = next_frontier;
-    }
-    inserts
+                bypassed: n.muted || wire_muted,
+                selected: false,
+            })
+        })
+        .collect()
 }
 
 fn collect_bus_feeders(

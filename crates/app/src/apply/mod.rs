@@ -184,9 +184,9 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             app.config
                 .record_recent_project_canonical(report.bundle_dir.clone());
             app.status = Some(format!(
-                "Saved bundle {} ({} sample(s))",
+                "Saved bundle {} ({})",
                 report.bundle_dir.display(),
-                report.samples_copied
+                crate::sheet::pluralize(report.samples_copied, "sample", "samples")
             ));
         }
         Action::Load { path } => {

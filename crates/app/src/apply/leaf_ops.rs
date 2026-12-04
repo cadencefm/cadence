@@ -24,6 +24,7 @@ pub fn apply_leaf_or_live(app: &mut App, action: Action) -> Result<AppOutcome> {
         | Action::BindParamToMacro { .. }
         | Action::AttachModulator { .. }
         | Action::SetNote { .. }
+        | Action::SetNotesEvents { .. }
         | Action::DeleteNote { .. }
         | Action::SetNotePitch { .. }
         | Action::SetNoteParamLock { .. }
@@ -269,6 +270,28 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                     ns.events.push(note);
                     ns.events.sort_by_key(|ev| (ev.start_tick, ev.dur_tick));
                 }
+                Ok(())
+            })?;
+        }
+        Action::SetNotesEvents {
+            node,
+            mut events,
+            coalesce_step,
+        } => {
+            let coalesce = coalesce_step.map(|step| CoalesceKey::Note { node, step });
+            app.doc.commit("Set Phrase Events", coalesce, |p, _| {
+                let time_sig = p.meta.time_signature;
+                let Some(NodeBody::Notes(ns)) = p.graph.node_mut(node).map(|n| &mut n.body) else {
+                    bail!("Node {node} is not a Notes generator");
+                };
+                let max_tick = ns
+                    .total_ticks(time_sig)
+                    .max(cadence_core::graph::TICKS_PER_STEP);
+                for ev in &events {
+                    ev.validate(max_tick)?;
+                }
+                events.sort_by_key(|ev| (ev.start_tick, ev.dur_tick));
+                ns.events = events;
                 Ok(())
             })?;
         }

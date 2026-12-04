@@ -177,7 +177,7 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         ui_scale: app.config.clamped_ui_scale(),
         font_family: app.config.font_family,
         mode: app.starfield.mode,
-        mode_badge: app.mode_name(),
+        mode_badge: app.mode_badge(),
         status_banner: app.status.clone(),
         status_toast: app.status_toast().map(str::to_owned),
         show_key_hints: app.config.show_key_hints,
@@ -525,7 +525,11 @@ fn format_node_summary(
                 None => format!("▸ {op_expr}"),
             }
         }
-        NodeBody::Notes(ns) => format!("Notes · {} hits · {}b", ns.events.len(), ns.length_bars),
+        NodeBody::Notes(ns) => format!(
+            "Notes · {} · {}b",
+            crate::sheet::pluralize(ns.events.len(), "hit", "hits"),
+            ns.length_bars
+        ),
         NodeBody::Euclidean(eu) => {
             format!("Euclid · {}/{} · rot {}", eu.pulses, eu.steps, eu.rotate)
         }
@@ -540,7 +544,10 @@ fn format_node_summary(
                         && matches!(w.payload, WirePayload::Events(_))
                 })
                 .count();
-            format!("Split · {zones} zones")
+            format!(
+                "Split · {}",
+                crate::sheet::pluralize(zones, "zone", "zones")
+            )
         }
         _ => {
             if let Some(first) = params.first() {
@@ -653,7 +660,10 @@ fn build_cluster(
                     Some(GroupScope::Poly { voices, .. }) => format!("Poly({voices}) Group"),
                     Some(GroupScope::Visual) | None => "Visual Group".into(),
                 };
-                let summary_line = format!("{kind_label} · {member_count} nodes");
+                let summary_line = format!(
+                    "{kind_label} · {}",
+                    crate::sheet::pluralize(member_count, "node", "nodes")
+                );
                 let muted = group.is_some_and(|g| {
                     !g.members.is_empty()
                         && g.members

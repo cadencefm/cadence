@@ -5,8 +5,8 @@
 use cadence_app::commands::{self, ActiveSurface, CommandCategory, DockSurface};
 use cadence_app::view::{AudioTelemetry, LeafDrawerView, SheetBodyView};
 use cadence_app::{
-    Action, App, ConfirmAction, HostCommand, KeySequence, KeyStep, MemoryHostIo, MidiSource,
-    MidiTarget, MidiValueMode, ParamValueInput, SheetKind,
+    Action, App, ConfirmAction, HostCommand, KeySequence, KeyStep, LensKind, MemoryHostIo,
+    MidiSource, MidiTarget, MidiValueMode, ParamValueInput, SheetKind,
 };
 use cadence_core::graph::{
     ArpMode, AudioInSpec, BusRole, BusSpec, CurveSpec, EuclidSpec, EventRoute, InPort, MacroSpec,
@@ -209,7 +209,7 @@ fn keymap_hints_help_palette_execution_parity() {
 
     // 1. Cluster hints are non-empty and every single-key Cluster hint executes a real state transition.
     let cluster_view = app.workspace_view(&tel);
-    assert_eq!(cluster_view.mode_badge, "CLUSTER");
+    assert_eq!(cluster_view.mode_badge, "MAP");
     assert!(!cluster_view.footer_hints.is_empty());
 
     // Roam `h` moves focus West; `Enter` commits; `Backspace` pops history back to `filter_id`.
@@ -261,7 +261,7 @@ fn keymap_hints_help_palette_execution_parity() {
         ActiveSurface::Drawer(DockSurface::PianoRoll)
     );
     send_keys(&mut app, &["o"]);
-    assert_eq!(app.mode_name(), "CLUSTER");
+    assert_eq!(app.mode_name(), "MAP");
 
     // `gm` hands off straight to persistent `MacroStrip` Studio Dock (NOT a modal sheet!).
     send_keys(&mut app, &["g", "m"]);
@@ -278,13 +278,13 @@ fn keymap_hints_help_palette_execution_parity() {
         Some(LeafDrawerView::MacroStrip(_))
     ));
     send_keys(&mut app, &["o"]);
-    assert_eq!(app.mode_name(), "CLUSTER");
+    assert_eq!(app.mode_name(), "MAP");
 
     send_keys(&mut app, &[";"]);
     assert_eq!(app.mode_name(), "JAM");
     assert_eq!(commands::active_surface(&app), ActiveSurface::Jam);
     send_keys(&mut app, &[";"]);
-    assert_eq!(app.mode_name(), "CLUSTER");
+    assert_eq!(app.mode_name(), "MAP");
 
     // 2. `?` Help sheet starts ListFocused (`j/k` rows, `/` enters QueryFocused), contains zero Ex/Kit relics.
     send_keys(&mut app, &["?"]);
@@ -627,7 +627,10 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
         (
             DockSurface::ConsoleStrip,
             Box::new(|a| {
-                send_keys(a, &["g", "b"]);
+                if let Some(master) = a.project().graph.master_bus_id() {
+                    a.commit_center(master);
+                }
+                send_keys(a, &["o"]);
             }),
         ),
         (
@@ -688,7 +691,10 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
                     send_keys(&mut probe, &["o"]);
                 }
                 DockSurface::ConsoleStrip => {
-                    send_keys(&mut probe, &["g", "b"]);
+                    if let Some(master) = probe.project().graph.master_bus_id() {
+                        probe.commit_center(master);
+                    }
+                    send_keys(&mut probe, &["o"]);
                 }
                 DockSurface::MacroStrip => {
                     send_keys(&mut probe, &["g", "m"]);
@@ -796,7 +802,7 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
             "a" => assert!(probe.nav().pending_attach, "Chord 'a' must arm Attach mode"),
             "gb" => assert_eq!(
                 commands::active_surface(&probe),
-                ActiveSurface::Drawer(DockSurface::ConsoleStrip)
+                ActiveSurface::Lens(LensKind::SoundstageMacro)
             ),
             "gm" => assert_eq!(
                 commands::active_surface(&probe),

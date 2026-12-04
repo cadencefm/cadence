@@ -196,6 +196,21 @@ fn route_focused_corner_moon(
         app.starfield.cycle_moon(key.code == KeyCode::BackTab);
         return Some(app.empty_outcome());
     }
+    if key.plain_char() == Some('e') {
+        let rad = crate::radial::lens_menus::build_corner_moon_radial(
+            app.doc.project(),
+            app.nav.active_section,
+            app.transport.playing,
+            app.transport.vamp,
+            &app.starfield,
+            corner,
+            crate::view::RadialAnchor::Drawer,
+        );
+        app.lens.active_radial_target =
+            Some((crate::lens::LENS_HANDLE_CORNER_MOON, corner.index() as u32));
+        app.modals.open_radial(rad);
+        return Some(app.empty_outcome());
+    }
 
     match corner {
         MoonCorner::TopRight => {
@@ -248,9 +263,7 @@ fn route_focused_corner_moon(
                     })),
                     1 => {
                         if let Some(master) = app.doc.project().graph.master_bus_id() {
-                            app.starfield.clear_moon_focus();
-                            app.commit_center(master);
-                            app.dive_active_lens();
+                            app.dive_lens_to(master);
                         }
                         Some(app.empty_outcome())
                     }
@@ -322,9 +335,7 @@ fn route_focused_corner_moon(
                 }
                 KeyCode::Enter => {
                     let item = items[cur_idx];
-                    app.starfield.clear_moon_focus();
-                    app.commit_center(item.node_id);
-                    app.dive_active_lens();
+                    app.dive_lens_to(item.node_id);
                     Some(app.empty_outcome())
                 }
                 _ => None,
@@ -333,7 +344,7 @@ fn route_focused_corner_moon(
     }
 }
 
-fn execute_tonnetz_flip(app: &mut App, op: NeoRiemannianOp) -> AppOutcome {
+pub(crate) fn execute_tonnetz_flip(app: &mut App, op: NeoRiemannianOp) -> AppOutcome {
     let notes = apply_tonnetz_flip_to_state(&mut app.starfield, op);
     let label = app.starfield.tonnetz_triad.label();
     let op_code = match op {

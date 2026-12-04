@@ -286,7 +286,7 @@ pub fn build_sections_subring(
     }
     petals.push(RadialPetal {
         tag: PetalTag::Safe(SafeTag::B),
-        label: "Console Strip".into(),
+        label: "Master Mix".into(),
         role: PetalRole::Action(RadialEffect::OpenConsoleStrip),
     });
     petals.push(RadialPetal {

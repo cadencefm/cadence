@@ -996,16 +996,13 @@ fn all_option_a_lenses_phrase_bloom_waveform_z_soundstage_and_bode_spot() {
     let roundtrip = bode_norm_to_freq(bode_freq_to_norm(mid_hz));
     assert!((roundtrip - mid_hz).abs() < 0.01);
 
-    // 2. `PhraseBloom` (960 PPQ, /3 triplet, polyphonic chord `c`, tie `=`, P/L/R flip, velocity lane `v`).
+    // 2. `PhraseBloom` (960 PPQ, `/` rational tuplet split, `c` chord voicing, `=` span-merging tie, P/L/R flip, velocity lane `v`).
     app.commit_center(rig.notes);
     press_steps(&mut app, &["Enter"]);
     assert_eq!(app.lens().phrase_grid_ticks, TICKS_PER_STEP);
-    // Switch to triplet subdivision (`/3` -> `320` ticks = 960 / 3).
-    press_steps(&mut app, &["/", "3"]);
-    assert_eq!(app.lens().phrase_grid_ticks, TICKS_PER_BEAT / 3);
-    // Move pitch cursor up to E4 (64) and G4 (67), stack polyphonic C Major triad via `c`,
-    // flip triad with `P` (Parallel -> C Minor [60, 63, 67]), and toggle rational tie (`=`)!
-    press_steps(&mut app, &["k", "k", "k", "k", "c", "k", "k", "k", "c"]);
+    // `c` on C4 (60) in default C Minor scale builds a diatonic C Minor triad `[60, 63, 67]`;
+    // `P` flips to C Major `[60, 64, 67]`.
+    press_steps(&mut app, &["c"]);
     let chord_tones = match &app.project().graph.node(rig.notes).unwrap().body {
         NodeBody::Notes(ns) => ns.events[0].notes.clone(),
         _ => Vec::new(),
@@ -1014,10 +1011,10 @@ fn all_option_a_lenses_phrase_bloom_waveform_z_soundstage_and_bode_spot() {
         chord_tones,
         vec![
             PitchSpec::Midi(60),
-            PitchSpec::Midi(64),
+            PitchSpec::Midi(63),
             PitchSpec::Midi(67)
         ],
-        "`c` must stack polyphonic chord tones at cursor pitch"
+        "`c` must voice a diatonic triad in the active scale from the focused note"
     );
     press_steps(&mut app, &["P"]);
     let flipped_tones = match &app.project().graph.node(rig.notes).unwrap().body {
@@ -1028,24 +1025,34 @@ fn all_option_a_lenses_phrase_bloom_waveform_z_soundstage_and_bode_spot() {
         flipped_tones,
         vec![
             PitchSpec::Midi(60),
-            PitchSpec::Midi(63),
+            PitchSpec::Midi(64),
             PitchSpec::Midi(67)
         ],
-        "`P` inside PhraseBloom must perform Neo-Riemannian Parallel flip (C Maj -> C Min)"
+        "`P` inside PhraseBloom must perform Neo-Riemannian Parallel flip (C Min -> C Maj)"
     );
-    let tied_before = match &app.project().graph.node(rig.notes).unwrap().body {
-        NodeBody::Notes(ns) => ns.events[0].tie_next,
-        _ => false,
+    // `=` performs true span-merging tie, absorbing the next span's duration!
+    let (count_before, dur_before) = match &app.project().graph.node(rig.notes).unwrap().body {
+        NodeBody::Notes(ns) => (ns.events.len(), ns.events[0].dur_tick),
+        _ => (0, 0),
     };
     press_steps(&mut app, &["="]);
-    let tied_after = match &app.project().graph.node(rig.notes).unwrap().body {
-        NodeBody::Notes(ns) => ns.events[0].tie_next,
-        _ => false,
+    let (count_after, dur_after) = match &app.project().graph.node(rig.notes).unwrap().body {
+        NodeBody::Notes(ns) => (ns.events.len(), ns.events[0].dur_tick),
+        _ => (0, 0),
     };
-    assert_eq!(
-        tied_after, !tied_before,
-        "`=` must toggle rational tie_next"
+    assert_eq!(count_after, count_before - 1);
+    assert!(
+        dur_after > dur_before,
+        "`=` must absorb the next span's duration into the focused span"
     );
+    // `/` -> `3` subdivides the merged span into 3 rational triplet sub-spans!
+    press_steps(&mut app, &["/", "3"]);
+    assert_eq!(app.lens().phrase_grid_ticks, TICKS_PER_BEAT / 3);
+    let after_split_count = match &app.project().graph.node(rig.notes).unwrap().body {
+        NodeBody::Notes(ns) => ns.events.len(),
+        _ => 0,
+    };
+    assert_eq!(after_split_count, count_after + 2);
 
     // Toggle velocity lane (`v`) and nudge velocity up (`k`), then `Esc` exits velocity lane before popping Lens!
     press_steps(&mut app, &["v"]);
@@ -1459,4 +1466,278 @@ fn flash_case_insensitive_two_char_jam_split_chrome_toasts_and_7_stage_precedenc
     press_steps(&mut app, &["n"]);
     assert!(app.confirm().is_none());
     assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
+}
+
+#[test]
+fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
+    use cadence_app::{
+        ContextRadialTarget, LensBodyView, LensPointerOp, RadialActivateResult,
+        SoundstageMacroLensView, CHROME_SLOT_MODE, CHROME_SLOT_PLAY_STOP, LENS_HANDLE_BUS_INSERT,
+        LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CORNER_MOON,
+    };
+    use cadence_core::graph::demo::canonical_open_graph_project;
+
+    let project = canonical_open_graph_project();
+    let poly_filter = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| n.name == "Poly Filter")
+        .unwrap()
+        .id;
+    let synth_notes = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| matches!(n.body, NodeBody::Notes(_)))
+        .unwrap()
+        .id;
+    let synth_bus = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| n.name == "Synth Bus")
+        .unwrap()
+        .id;
+    let synth_duck = project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| n.name == "Synth Duck")
+        .unwrap()
+        .id;
+    let master = project.graph.master_bus_id().unwrap();
+    let start_sec = project.start_section;
+
+    let mut app = App::from_project(project, Arc::new(MemoryHostIo::default()));
+    let tel = AudioTelemetry::default();
+
+    // 1. Smart Boot Framing & Dynamic Mode Badges:
+    assert_eq!(app.nav().active_section, start_sec);
+    assert_eq!(app.starfield().center_id, poly_filter);
+    assert_eq!(app.nav().center_id, poly_filter);
+    assert_eq!(app.mode_name(), "MAP");
+    assert_eq!(app.workspace_view(&tel).mode_badge, "MAP");
+
+    press_steps(&mut app, &["l"]);
+    assert_eq!(app.workspace_view(&tel).mode_badge, "MAP · CURSOR");
+    press_steps(&mut app, &["Esc"]);
+    assert_eq!(app.workspace_view(&tel).mode_badge, "MAP");
+
+    // 2. `g b` dives directly to Master SoundstageMacro Lens (`LENS · MIX`) with `aux_send_arcs` & `bus_feeder_counts`.
+    press_steps(&mut app, &["g", "b"]);
+    assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
+    assert_eq!(
+        app.starfield().active_lens().map(|f| f.node_id),
+        Some(master)
+    );
+    let mix_vw = app.workspace_view(&tel);
+    assert_eq!(mix_vw.mode_badge, "LENS · MIX");
+    let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
+        aux_send_arcs,
+        bus_feeder_counts,
+        ..
+    })) = mix_vw.lens.as_ref().map(|l| &l.body)
+    else {
+        panic!("expected SoundstageMacro::Bus view");
+    };
+    assert!(
+        !aux_send_arcs.is_empty(),
+        "Master Out view must project glowing Aux Send arcs from Group to Return buses"
+    );
+    assert!(bus_feeder_counts.get(&synth_bus).copied().unwrap_or(0) >= 1);
+
+    // 3. Lens-local `f`-Flash: never opens Map `StarfieldFlash` radial, stamps `flash_badges`,
+    //    `1..4` focuses Corner Moons, and uppercase `Shift+tag` dives via `dive_lens_to`!
+    press_steps(&mut app, &["f"]);
+    assert!(app.lens().flash_open);
+    assert!(
+        app.radial().is_none(),
+        "`f` inside a Lens must NEVER open Map StarfieldFlash radial"
+    );
+    let flash_vw = app.workspace_view(&tel);
+    assert_eq!(flash_vw.mode_badge, "FLASH");
+    let badges = &flash_vw.lens.as_ref().unwrap().flash_badges;
+    assert!(!badges.is_empty());
+    assert!(badges
+        .iter()
+        .any(|b| b.target_kind == LENS_HANDLE_CORNER_MOON && b.tag == "1"));
+    let duck_badge = badges
+        .iter()
+        .find(|b| b.target_kind == LENS_HANDLE_BUS_INSERT && b.label == "Synth Duck")
+        .expect("Synth Duck inline insert badge present in Master f-Flash")
+        .tag
+        .clone();
+
+    // `1` inside Lens `f`-Flash focuses TL Corner Moon (`MOON · TL`), and `e` on Moon opens contextual Moon radial!
+    press_steps(&mut app, &["1"]);
+    assert!(!app.lens().flash_open);
+    assert_eq!(app.starfield().focused_moon, Some(MoonCorner::TopLeft));
+    assert_eq!(app.workspace_view(&tel).mode_badge, "MOON · TL");
+    press_steps(&mut app, &["e"]);
+    assert!(app.radial().is_some());
+    press_steps(&mut app, &["Esc", "Esc"]); // Close Moon radial, then clear Moon focus.
+    assert_eq!(app.starfield().focused_moon, None);
+    assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
+
+    // Re-open `f`-Flash and `Shift+tag` dive straight into `Synth Duck` inline insert FX Lens!
+    press_steps(&mut app, &["f"]);
+    let upper_tag = duck_badge.to_ascii_uppercase();
+    press_steps(&mut app, &[&upper_tag]);
+    assert_eq!(
+        app.starfield().active_lens().map(|f| f.node_id),
+        Some(synth_duck)
+    );
+    assert_eq!(app.starfield().lens_stack.len(), 2);
+    press_steps(&mut app, &["Backspace"]);
+    assert_eq!(
+        app.starfield().active_lens().map(|f| f.node_id),
+        Some(master)
+    );
+
+    // 4. Adaptive sub-ring radials, `RadialAnchor::Drawer`, `active_radial_target`, `"Root › SubRing"` breadcrumbs, and `z` Pin-in-Radial!
+    press_steps(&mut app, &["e"]);
+    let rad_vw = app.workspace_view(&tel);
+    assert_eq!(rad_vw.radial.as_ref().unwrap().anchor, RadialAnchor::Drawer);
+    assert_eq!(
+        rad_vw.lens.as_ref().unwrap().active_radial_target,
+        Some((LENS_HANDLE_BUS_STRIP, 0))
+    );
+    // Press `z` inside Sculpt Radial to pin active Gain parameter to Corner Moon!
+    let pins_before = app.starfield().pinned_params.len();
+    press_steps(&mut app, &["z"]);
+    assert_eq!(app.starfield().pinned_params.len(), pins_before + 1);
+    assert!(app.radial().is_some());
+    // Enter `[s] Sends ▸` sub-ring and verify `"<Root> › Sends"` breadcrumb!
+    press_steps(&mut app, &["s"]);
+    let sub_title = app
+        .workspace_view(&tel)
+        .radial
+        .as_ref()
+        .unwrap()
+        .title
+        .clone();
+    assert!(
+        sub_title.contains(" › Sends"),
+        "expected sub-ring breadcrumb title, got {sub_title:?}"
+    );
+    assert!(app.pointer_pop_or_close_radial()); // pops sub-ring
+    assert!(app.radial().is_some());
+    assert!(app.pointer_pop_or_close_radial()); // closes root ring
+    assert!(app.radial().is_none());
+    assert_eq!(app.lens().active_radial_target, None);
+
+    // 5. `PhraseBloom` `COMPOSE` Continuation Radial (`a` -> `uiopymnbr`, `1..4`, `.`, `Esc` -> `u` Undo) + degree punch/stack!
+    assert!(app.dive_lens_to(synth_notes));
+    assert_eq!(app.workspace_view(&tel).mode_badge, "LENS · PHRASE");
+    press_steps(&mut app, &["a"]);
+    assert!(app.lens().compose_mode);
+    let comp_vw = app.workspace_view(&tel);
+    assert_eq!(comp_vw.mode_badge, "LENS · COMPOSE");
+    let LensBodyView::PhraseBloom(pb) = &comp_vw.lens.as_ref().unwrap().body else {
+        panic!("expected PhraseBloom view");
+    };
+    let compose_rad = pb
+        .compose_radial
+        .as_ref()
+        .expect("compose radial projected");
+    assert_eq!(compose_rad.petals.len(), 9);
+
+    // Set dotted quarter (`4` + `.` = `1440t`) then eighth (`2`, `.` off = `480t`) and write `u` (`Step ↑`)!
+    let undo_before_compose = app.undo_depth();
+    press_steps(&mut app, &["4", "."]);
+    assert_eq!(app.lens().compose_effective_dur_ticks(), 1440);
+    press_steps(&mut app, &["2", "."]);
+    assert_eq!(app.lens().compose_effective_dur_ticks(), 480);
+    press_steps(&mut app, &["u"]);
+    assert!(
+        app.undo_depth() > undo_before_compose,
+        "`u` inside COMPOSE mode must write Step ↑ rather than undoing"
+    );
+    // `Esc` exits COMPOSE mode back to Browse mode where `u` executes Undo!
+    press_steps(&mut app, &["Esc"]);
+    assert!(!app.lens().compose_mode);
+    assert_eq!(app.workspace_view(&tel).mode_badge, "LENS · PHRASE");
+    let depth_before_undo = app.undo_depth();
+    press_steps(&mut app, &["u"]);
+    assert_eq!(app.undo_depth(), depth_before_undo - 1);
+
+    // Degree punch (`1`) and `Shift+3` (`#`) + `Shift+5` (`%`) + `Shift+7` (`&`) + `c` -> extended 9th chord + `P` flip!
+    app.lens_mut().phrase_cursor_tick = 0;
+    press_steps(&mut app, &["1", "#", "%", "&", "c"]);
+    let span0_label = match &app.workspace_view(&tel).lens.unwrap().body {
+        LensBodyView::PhraseBloom(pbv) => pbv.spans[0].chord_label.clone(),
+        _ => None,
+    };
+    assert!(
+        span0_label.is_some(),
+        "4+ note stacked chord must resolve extended chord_label"
+    );
+    press_steps(&mut app, &["P"]);
+
+    // Moon-inside-Lens `dive_lens_to` preserves full `lens_stack`!
+    press_steps(&mut app, &["Alt+3", "Enter"]);
+    assert!(
+        app.starfield().lens_stack.len() >= 3,
+        "diving from BL Auto-Follow Moon inside Lens must preserve lens_stack"
+    );
+
+    // 6. Pointer Controller API (`pointer_ops.rs`) + Undo coalescing!
+    let _ = app.pointer_click_chrome(CHROME_SLOT_MODE); // pops 1 lens frame
+    let _ = app.pointer_click_chrome(CHROME_SLOT_PLAY_STOP);
+    assert!(app.transport().playing);
+    let _ = app.pointer_click_chrome(CHROME_SLOT_PLAY_STOP);
+    assert!(!app.transport().playing);
+
+    // Open node context radial via pointer, scrub continuously in 1 coalesced Undo step!
+    let _ = app.pointer_open_context_radial(ContextRadialTarget::Node {
+        endpoint: ClusterEndpoint::Node(poly_filter),
+        anchor: [400.0, 300.0],
+    });
+    assert!(matches!(
+        app.pointer_activate_radial_petal(1),
+        RadialActivateResult::SelectedParam
+    ));
+    let undo_before_scrub = app.undo_depth();
+    app.begin_continuous_gesture();
+    let _ = app.pointer_scrub_radial_petal(1, 0.05, false);
+    let _ = app.pointer_scrub_radial_petal(1, 0.05, false);
+    let _ = app.pointer_scrub_radial_petal(1, 0.05, true);
+    app.end_continuous_gesture();
+    assert_eq!(
+        app.undo_depth(),
+        undo_before_scrub + 1,
+        "continuous radial pointer scrub must coalesce into one Undo entry"
+    );
+    assert!(app.pointer_pop_or_close_radial());
+
+    // `pointer_lens_action` Bode 2D drag coalesces cutoff + resonance into clean Undo state!
+    assert!(app.dive_lens_to(poly_filter));
+    assert_eq!(app.workspace_view(&tel).mode_badge, "LENS · BODE");
+    app.begin_continuous_gesture();
+    let _ = app.pointer_lens_action(LensPointerOp::Dsp2dDrag {
+        handle_index: 0,
+        x_norm: 0.42,
+        y_norm: 0.68,
+    });
+    let _ = app.pointer_lens_action(LensPointerOp::Dsp2dDrag {
+        handle_index: 0,
+        x_norm: 0.55,
+        y_norm: 0.72,
+    });
+    app.end_continuous_gesture();
+    assert!(
+        (app.read_param_norm(ParamTarget::node(poly_filter, ParamId(1)))
+            .unwrap()
+            - 0.55)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (app.read_param_norm(ParamTarget::node(poly_filter, ParamId(2)))
+            .unwrap()
+            - 0.72)
+            .abs()
+            < 1e-4
+    );
 }

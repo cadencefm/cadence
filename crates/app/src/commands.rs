@@ -1229,9 +1229,9 @@ pub const COMMANDS: &[CommandSpec] = &[
         title: "Open Console Strip Dock",
         category: CommandCategory::Surfaces,
         chord: "gb",
-        short_hint: "Console",
+        short_hint: "Master Mix",
         scope: "Global",
-        summary: "Open the persistent docked Bus Console meter & fader bridge",
+        summary: "Dive into the Master Soundstage confluence mixing console",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::OpenConsoleStrip)),
         show_in_help: true,
@@ -2695,8 +2695,9 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             app.empty_outcome()
         }
         UiCommand::OpenConsoleStrip => {
-            app.leaf.open_console_strip();
-            app.nav.focus_pane = FocusPane::Drawer;
+            if let Some(master) = app.doc.project().graph.master_bus_id() {
+                app.dive_lens_to(master);
+            }
             app.empty_outcome()
         }
         UiCommand::OpenMacroStrip => {

@@ -35,9 +35,23 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             app.empty_outcome()
         }
         RadialStepOutcome::Close => {
+            app.lens.active_radial_target = None;
             if is_press {
                 app.doc.break_coalesce();
             }
+            app.empty_outcome()
+        }
+        RadialStepOutcome::PinToMoon(target) => {
+            let pinned = app.starfield.toggle_pin_param(target);
+            app.set_status_toast(
+                if pinned {
+                    "Pinned parameter to Corner Moon"
+                } else {
+                    "Unpinned parameter from Corner Moon"
+                },
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            app.modals.open_radial(rad);
             app.empty_outcome()
         }
         RadialStepOutcome::ExpandFlashTwoHop => {
@@ -187,6 +201,7 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             app.empty_outcome()
         }
         RadialStepOutcome::ExecuteAction(effect) => {
+            app.lens.active_radial_target = None;
             if is_press {
                 app.doc.break_coalesce();
             }
@@ -217,8 +232,9 @@ fn execute_radial_effect(
             app.empty_outcome()
         }
         RadialEffect::OpenConsoleStrip => {
-            app.leaf.open_console_strip();
-            app.nav.focus_pane = FocusPane::Drawer;
+            if let Some(master) = app.doc.project().graph.master_bus_id() {
+                app.dive_lens_to(master);
+            }
             app.empty_outcome()
         }
         RadialEffect::OpenMacroStrip => {
@@ -484,8 +500,7 @@ fn execute_radial_effect(
             app.empty_outcome()
         }
         RadialEffect::OpenNodeLens(nid) => {
-            app.commit_center(nid);
-            app.dive_active_lens();
+            app.dive_lens_to(nid);
             app.empty_outcome()
         }
         RadialEffect::BeginRenameNode(nid) => {
@@ -773,6 +788,183 @@ fn execute_radial_effect(
         RadialEffect::TransportToggleRecord => {
             app.run_or_banner(Action::ToggleAudioRecord { armed: None })
         }
+        RadialEffect::ToggleNodeMute(node) => {
+            let muted = app.doc.project().graph.node(node).is_some_and(|n| n.muted);
+            app.run_or_banner(Action::SetNodeMute {
+                node,
+                muted: !muted,
+            })
+        }
+        RadialEffect::ToggleNodeSolo(node) => {
+            let solo = app.doc.project().graph.node(node).is_some_and(|n| n.solo);
+            app.run_or_banner(Action::SetNodeSolo { node, solo: !solo })
+        }
+        RadialEffect::ToggleWireMute(wire) => {
+            let Some(w) = app.doc.project().graph.wire(wire).copied() else {
+                return app.empty_outcome();
+            };
+            app.run_or_banner(Action::UpdateWire {
+                wire,
+                payload: w.payload,
+                muted: Some(!w.muted),
+            })
+        }
+        RadialEffect::ToggleSendPrePost { bus, wire } => {
+            execute_toggle_send_pre_post(app, bus, wire)
+        }
+        RadialEffect::CreateBusAuxSend { bus, return_bus } => {
+            execute_create_bus_aux_send(app, bus, return_bus)
+        }
+        RadialEffect::ClearAudioClips => app.run_or_banner(Action::ClearClips),
+        RadialEffect::AuditionSpecificNode(node) => {
+            let next = if app.transport.audition_node == Some(node) {
+                None
+            } else {
+                Some(node)
+            };
+            app.run_or_banner(Action::AuditionNode { node: next })
+        }
+        RadialEffect::SampleProcessOp { node, op } => app.run_or_banner(Action::ProcessSample {
+            node,
+            operation: op,
+        }),
+        RadialEffect::PhraseApplyVoicing { node, tick, op } => {
+            let scale = app
+                .doc
+                .project()
+                .resolve_section(app.nav.active_section)
+                .map(|r| r.scale)
+                .unwrap_or_else(|_| app.doc.project().meta.scale.clone());
+            let Some(NodeBody::Notes(ns)) = app.doc.project().graph.node(node).map(|n| &n.body)
+            else {
+                return app.empty_outcome();
+            };
+            let Some(act) = crate::lens::apply_phrase_voicing_op(
+                ns,
+                node,
+                tick,
+                app.lens.phrase_cursor_midi,
+                app.lens.phrase_grid_ticks,
+                &scale,
+                op,
+            ) else {
+                return app.empty_outcome();
+            };
+            app.run_or_banner(act)
+        }
+        RadialEffect::PhraseSplitTuplet {
+            node,
+            tick,
+            divisor,
+        } => {
+            let scale = app
+                .doc
+                .project()
+                .resolve_section(app.nav.active_section)
+                .map(|r| r.scale)
+                .unwrap_or_else(|_| app.doc.project().meta.scale.clone());
+            let time_sig = app
+                .doc
+                .project()
+                .resolve_section(app.nav.active_section)
+                .map_or(app.doc.project().meta.time_signature, |r| r.time_signature);
+            let Some(NodeBody::Notes(ns)) =
+                app.doc.project().graph.node(node).map(|n| n.body.clone())
+            else {
+                return app.empty_outcome();
+            };
+            let total_ticks = ns.total_ticks(time_sig);
+            app.lens.phrase_cursor_tick = tick;
+            match crate::lens::apply_phrase_tuplet_split(
+                &mut app.lens,
+                &ns,
+                node,
+                &scale,
+                total_ticks,
+                divisor,
+            ) {
+                crate::lens::LensKeyOutcome::DispatchAction(act) => app.run_or_banner(act),
+                crate::lens::LensKeyOutcome::StatusToast(msg) => {
+                    app.set_status_toast(msg, DEFAULT_TOAST_TTL_SECS);
+                    app.empty_outcome()
+                }
+                _ => app.empty_outcome(),
+            }
+        }
+        RadialEffect::PhraseTieMerge { node, tick } => {
+            let time_sig = app
+                .doc
+                .project()
+                .resolve_section(app.nav.active_section)
+                .map_or(app.doc.project().meta.time_signature, |r| r.time_signature);
+            let Some(NodeBody::Notes(ns)) =
+                app.doc.project().graph.node(node).map(|n| n.body.clone())
+            else {
+                return app.empty_outcome();
+            };
+            let total_ticks = ns.total_ticks(time_sig);
+            app.lens.phrase_cursor_tick = tick;
+            match crate::lens::apply_phrase_tie_merge(&mut app.lens, &ns, node, total_ticks) {
+                crate::lens::LensKeyOutcome::DispatchAction(act) => app.run_or_banner(act),
+                crate::lens::LensKeyOutcome::StatusToast(msg) => {
+                    app.set_status_toast(msg, DEFAULT_TOAST_TTL_SECS);
+                    app.empty_outcome()
+                }
+                _ => app.empty_outcome(),
+            }
+        }
+        RadialEffect::PhraseClearNote { node, tick } => {
+            let Some(NodeBody::Notes(ns)) = app.doc.project().graph.node(node).map(|n| &n.body)
+            else {
+                return app.empty_outcome();
+            };
+            if let Some(idx) = crate::lens::find_focused_span_index(ns, tick) {
+                let mut events = ns.events.clone();
+                events.remove(idx);
+                app.run_or_banner(Action::SetNotesEvents {
+                    node,
+                    events,
+                    coalesce_step: None,
+                })
+            } else {
+                app.empty_outcome()
+            }
+        }
+        RadialEffect::OrbitActivatePart { section, part } => {
+            execute_orbit_activate_part(app, section, part)
+        }
+        RadialEffect::OrbitSwapPart {
+            section,
+            old_part,
+            new_part,
+        } => {
+            let mut out = execute_orbit_remove_part(app, section, old_part);
+            out.merge(execute_orbit_activate_part(app, section, new_part));
+            out
+        }
+        RadialEffect::OrbitRemovePart { section, part } => {
+            execute_orbit_remove_part(app, section, part)
+        }
+        RadialEffect::OrbitSpawnPart {
+            section,
+            name,
+            body,
+        } => execute_orbit_spawn_part(app, section, name, body),
+        RadialEffect::SplitAddZoneTarget { split, target } => {
+            execute_split_add_zone_target(app, split, target)
+        }
+        RadialEffect::SplitSpawnPadZone { split, is_sampler } => {
+            execute_split_spawn_pad_zone(app, split, is_sampler)
+        }
+        RadialEffect::TonnetzFlip(op) => super::execute_tonnetz_flip(app, op),
+        RadialEffect::ClearMoonPins => {
+            app.starfield.pinned_params.clear();
+            app.set_status_toast(
+                "Cleared user-pinned Corner Moon parameters",
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            app.empty_outcome()
+        }
     }
 }
 
@@ -1042,6 +1234,296 @@ fn spawn_starter_rig(app: &mut App, hub: NodeId, rig: StarterRigKind) -> AppOutc
             let mut out = app.empty_outcome();
             out.created_node = Some(primary_node);
             out.non_param_mutation = true;
+            out
+        }
+        Err(e) => {
+            app.set_status_toast(format!("{e:#}"), DEFAULT_TOAST_TTL_SECS);
+            app.empty_outcome()
+        }
+    }
+}
+
+fn execute_toggle_send_pre_post(
+    app: &mut App,
+    bus_id: NodeId,
+    wire_id: cadence_core::graph::WireId,
+) -> AppOutcome {
+    let Some(w) = app.doc.project().graph.wire(wire_id).copied() else {
+        return app.empty_outcome();
+    };
+    let feeders: Vec<NodeId> = app
+        .doc
+        .project()
+        .graph
+        .wires()
+        .values()
+        .filter_map(|fw| {
+            (fw.to.0 == bus_id && matches!(fw.to.1, InPort::AudioIn | InPort::MainIn))
+                .then_some(fw.from.0)
+        })
+        .collect();
+
+    if w.from.0 != bus_id {
+        // Currently pre-fader (tapping upstream feeder directly) -> rewire back to post-fader (`bus_id -> Return`).
+        let mut actions = vec![Action::DisconnectWire { wire: wire_id }];
+        actions.push(Action::ConnectWire {
+            from: (bus_id, OutPort::Out),
+            to: w.to,
+            payload: w.payload,
+        });
+        app.lens.pre_fader_sends.remove(&wire_id);
+        let out = app.run_or_banner(Action::Transaction { actions });
+        app.set_status_toast("Aux Send: Post-Fader", DEFAULT_TOAST_TTL_SECS);
+        return out;
+    }
+
+    if feeders.len() == 1 && !app.lens.pre_fader_sends.contains(&wire_id) {
+        let feeder = feeders[0];
+        let actions = vec![
+            Action::DisconnectWire { wire: wire_id },
+            Action::ConnectWire {
+                from: (feeder, OutPort::Out),
+                to: w.to,
+                payload: w.payload,
+            },
+        ];
+        let out = app.run_or_banner(Action::Transaction { actions });
+        app.set_status_toast("Aux Send: Pre-Fader", DEFAULT_TOAST_TTL_SECS);
+        return out;
+    }
+
+    let now_pre = if app.lens.pre_fader_sends.remove(&wire_id) {
+        false
+    } else {
+        app.lens.pre_fader_sends.insert(wire_id);
+        true
+    };
+    app.set_status_toast(
+        if now_pre {
+            "Aux Send: Pre-Fader"
+        } else {
+            "Aux Send: Post-Fader"
+        },
+        DEFAULT_TOAST_TTL_SECS,
+    );
+    app.empty_outcome()
+}
+
+fn execute_create_bus_aux_send(
+    app: &mut App,
+    bus_id: NodeId,
+    return_bus: Option<NodeId>,
+) -> AppOutcome {
+    if let Some(ret_id) = return_bus {
+        return app.run_or_banner(Action::ConnectWire {
+            from: (bus_id, OutPort::Out),
+            to: (ret_id, InPort::AudioIn),
+            payload: WirePayload::Signal {
+                mode: cadence_core::graph::CombineMode::Add,
+                amount: 0.35,
+                range: None,
+                curve: cadence_core::graph::WireCurve::Linear,
+            },
+        });
+    }
+    let res = app.doc.commit("Create Aux Return Send", None, |p, _| {
+        let master = p
+            .graph
+            .master_bus_id()
+            .ok_or_else(|| anyhow::anyhow!("Project has no Master Bus"))?;
+        let ret = p.graph.insert_node(
+            "Aux Return",
+            NodeBody::Bus(BusSpec {
+                gain: 0.45,
+                ..BusSpec::aux_return()
+            }),
+        )?;
+        let rev = p.graph.insert_node(
+            "Aux Reverb",
+            NodeBody::Reverb(cadence_core::mixer::ReverbPatch::default()),
+        )?;
+        p.graph.connect_wire(
+            (ret, OutPort::Out),
+            (rev, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )?;
+        p.graph.connect_wire(
+            (rev, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )?;
+        let wid = p.graph.connect_wire(
+            (bus_id, OutPort::Out),
+            (ret, InPort::AudioIn),
+            WirePayload::Signal {
+                mode: cadence_core::graph::CombineMode::Add,
+                amount: 0.35,
+                range: None,
+                curve: cadence_core::graph::WireCurve::Linear,
+            },
+        )?;
+        Ok((ret, wid))
+    });
+    match res {
+        Ok((ret, wid)) => {
+            let mut out = app.empty_outcome();
+            out.created_node = Some(ret);
+            out.created_wire = Some(wid);
+            out.non_param_mutation = true;
+            app.set_status_toast("Created Aux Return + Reverb Send", DEFAULT_TOAST_TTL_SECS);
+            out
+        }
+        Err(e) => {
+            app.set_status_toast(format!("{e:#}"), DEFAULT_TOAST_TTL_SECS);
+            app.empty_outcome()
+        }
+    }
+}
+
+fn execute_orbit_activate_part(app: &mut App, section: NodeId, part: NodeId) -> AppOutcome {
+    if let Some(NodeBody::Section(sec)) = app.doc.project().graph.node(section).map(|n| &n.body) {
+        if sec
+            .deltas
+            .iter()
+            .any(|d| *d == SectionDelta::suppress(part))
+        {
+            return app.run_or_banner(Action::SetSectionDelta {
+                section,
+                delta: SectionDelta::suppress(part),
+                remove: true,
+            });
+        }
+    }
+    app.run_or_banner(Action::ConnectWire {
+        from: (section, OutPort::Activate),
+        to: (part, InPort::ScoreActivate),
+        payload: WirePayload::Activate,
+    })
+}
+
+fn execute_orbit_remove_part(app: &mut App, section: NodeId, part: NodeId) -> AppOutcome {
+    let direct_wire = app
+        .doc
+        .project()
+        .graph
+        .wires()
+        .iter()
+        .find_map(|(&wid, w)| {
+            (w.from == (section, OutPort::Activate) && w.to == (part, InPort::ScoreActivate))
+                .then_some(wid)
+        });
+    if let Some(wid) = direct_wire {
+        return app.run_or_banner(Action::DisconnectWire { wire: wid });
+    }
+    app.run_or_banner(Action::SetSectionDelta {
+        section,
+        delta: SectionDelta::suppress(part),
+        remove: false,
+    })
+}
+
+fn execute_orbit_spawn_part(
+    app: &mut App,
+    section: NodeId,
+    name: &'static str,
+    body: NodeBody,
+) -> AppOutcome {
+    let res = app.doc.commit("Spawn Section Part", None, |p, _| {
+        let pid = p.graph.insert_node(name, body)?;
+        p.graph.connect_wire(
+            (section, OutPort::Activate),
+            (pid, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )?;
+        Ok(pid)
+    });
+    match res {
+        Ok(pid) => {
+            let mut out = app.empty_outcome();
+            out.created_node = Some(pid);
+            out.non_param_mutation = true;
+            app.set_status_toast(
+                format!("Spawned & activated {name}"),
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            out
+        }
+        Err(e) => {
+            app.set_status_toast(format!("{e:#}"), DEFAULT_TOAST_TTL_SECS);
+            app.empty_outcome()
+        }
+    }
+}
+
+fn next_available_split_pad_midi(project: &cadence_core::graph::Project, split: NodeId) -> u8 {
+    let mut used = BTreeSet::new();
+    for w in project.graph.wires().values() {
+        if w.from.0 == split {
+            if let WirePayload::Events(r) = &w.payload {
+                for m in r.low_midi..=r.high_midi {
+                    used.insert(m);
+                }
+            }
+        }
+    }
+    (36u8..=84).find(|m| !used.contains(m)).unwrap_or(36)
+}
+
+fn execute_split_add_zone_target(app: &mut App, split: NodeId, target: NodeId) -> AppOutcome {
+    let midi = next_available_split_pad_midi(app.doc.project(), split);
+    app.run_or_banner(Action::ConnectWire {
+        from: (split, OutPort::Out),
+        to: (target, InPort::Events),
+        payload: WirePayload::Events(EventRoute::single_pad(midi)),
+    })
+}
+
+fn execute_split_spawn_pad_zone(app: &mut App, split: NodeId, is_sampler: bool) -> AppOutcome {
+    let midi = next_available_split_pad_midi(app.doc.project(), split);
+    let res = app.doc.commit("Spawn Split Pad Zone", None, |p, _| {
+        let sink = p
+            .graph
+            .nodes()
+            .values()
+            .find_map(|n| match &n.body {
+                NodeBody::Bus(b) if b.role == cadence_core::graph::BusRole::Group => Some(n.id),
+                _ => None,
+            })
+            .or_else(|| p.graph.master_bus_id())
+            .ok_or_else(|| anyhow::anyhow!("No audio destination bus found"))?;
+        let pad_id = if is_sampler {
+            p.graph
+                .insert_node("Pad Sampler", NodeBody::Sampler(SamplerModule::default()))?
+        } else {
+            p.graph
+                .insert_node("Pad Synth", NodeBody::Vco(VcoModule::default()))?
+        };
+        let wid = p.graph.connect_wire(
+            (split, OutPort::Out),
+            (pad_id, InPort::Events),
+            WirePayload::Events(EventRoute::single_pad(midi).with_root_override(Some(midi))),
+        )?;
+        p.graph.connect_wire(
+            (pad_id, OutPort::Out),
+            (sink, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )?;
+        Ok((pad_id, wid))
+    });
+    match res {
+        Ok((pad_id, wid)) => {
+            let mut out = app.empty_outcome();
+            out.created_node = Some(pad_id);
+            out.created_wire = Some(wid);
+            out.non_param_mutation = true;
+            app.set_status_toast(
+                format!(
+                    "Added {} zone ({})",
+                    if is_sampler { "Sampler" } else { "Synth" },
+                    cadence_core::music::note_name(midi)
+                ),
+                DEFAULT_TOAST_TTL_SECS,
+            );
             out
         }
         Err(e) => {

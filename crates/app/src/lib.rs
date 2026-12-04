@@ -14,6 +14,7 @@ pub mod leaf;
 pub mod lens;
 pub mod midi;
 pub mod modal;
+pub mod pointer_ops;
 pub mod radial;
 pub mod router;
 pub mod score_walk;
@@ -43,13 +44,28 @@ pub use keys::{
     KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep,
 };
 pub use leaf::{LeafController, LeafMode};
-pub use lens::{lens_kind_for_body, LensController, LensKind};
+pub use lens::{
+    lens_kind_for_body, LensController, LensKind, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
+    LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT,
+    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE, LENS_HANDLE_CORNER_MOON, LENS_HANDLE_EUCLID_STEP,
+    LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP, LENS_HANDLE_LOOP_REGION,
+    LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART,
+    LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR,
+    LENS_HANDLE_SLICE, LENS_HANDLE_ZERO_SNAP,
+};
 pub use midi::{
     FeedbackProtocol, MidiDispatchCtx, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
     MidiSource, MidiState, MidiTarget, MidiTransportAction, MidiValueMode, TransportLedKind,
     MAX_MIDI_PROFILE_BYTES,
 };
 pub use modal::{ActiveOverlay, ConfirmAction, ConfirmDialog, ModalStack};
+pub use pointer_ops::{
+    ContextRadialTarget, LensPointerOp, PointerNodeTarget, RadialActivateResult,
+    CHROME_SLOT_AUDIO_HEALTH, CHROME_SLOT_BREADCRUMB, CHROME_SLOT_CLEAR_CLIPS, CHROME_SLOT_FOLLOW,
+    CHROME_SLOT_KEY_SCALE, CHROME_SLOT_MODE, CHROME_SLOT_PLAY_STOP, CHROME_SLOT_RIBBON,
+    CHROME_SLOT_SECTION, CHROME_SLOT_TEMPO, CHROME_SLOT_TITLE, CHROME_SLOT_VAMP,
+    CHROME_SLOT_ZOOM_1X, CHROME_SLOT_ZOOM_FIT,
+};
 pub use radial::{
     PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal, RadialSession, SheetRequest,
     StarterRigKind, SubRingAttachTarget, SubRingKind, FLASH_SINGLE_CHAR_CAP, MAX_RADIAL_PETALS,
@@ -62,15 +78,18 @@ pub use sheet::{
     ActivePreviewKind, PreviewSession, SheetBody, SheetKind, SheetLayout, SheetSession,
 };
 pub use starfield::{
-    solve_starfield, solve_starfield_with_timeline, CausalRank, LensFrame, MoonCorner,
-    StarfieldBounds, StarfieldLayout, StarfieldNode, StarfieldState, StarfieldWire, WireRouteKind,
-    WorkspaceMode,
+    select_boot_hero, solve_starfield, solve_starfield_with_timeline, CausalRank, LensFrame,
+    MoonCorner, StarfieldBounds, StarfieldLayout, StarfieldNode, StarfieldState, StarfieldWire,
+    WireRouteKind, WorkspaceMode,
 };
 pub use view::{
     ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView, AudioTelemetry,
-    BusMeterTelemetry, ConfirmView, CornerMoonCardView, CornerMoonsView, DynamicsMeterTelemetry,
-    KeyHint, LeafDrawerView, LensBodyView, LensView, MoonControlView, StarfieldNodeView,
-    StarfieldView, StarfieldWireView, TonnetzMoonView, WorkspaceView,
+    BusFeederView, BusInsertBadgeView, BusMeterTelemetry, BusSendView, ComposeContinuationView,
+    ComposePetalView, ConductorOrbitLensView, ConfirmView, CornerMoonCardView, CornerMoonsView,
+    DynamicsMeterTelemetry, KeyHint, LeafDrawerView, LensBodyView, LensFlashBadgeView, LensView,
+    MasterAuxSendArcView, MoonControlView, PhraseBloomLensView, PhraseGhostSpanView,
+    PhraseSpanView, SoundstageMacroLensView, StarfieldNodeView, StarfieldView, StarfieldWireView,
+    TonnetzMoonView, WorkspaceView,
 };
 
 use anyhow::{bail, ensure, Result};
@@ -207,10 +226,13 @@ impl App {
     ) -> Self {
         let start = project.start_section;
         let starfield = StarfieldState::new(start, &project);
+        let mut nav = NavState::new(start);
+        nav.center_id = starfield.center_id;
+        nav.focus = starfield.focus_id;
         let midi = MidiState::from_config(&config, host_io.as_ref());
         let mut app = Self {
             doc: Document::new(project),
-            nav: NavState::new(start),
+            nav,
             starfield,
             lens: LensController::new(),
             modals: ModalStack::new(),
@@ -376,29 +398,46 @@ impl App {
         self.starfield.toggle_ephemeral_peek_group(group_id)
     }
 
-    /// Dive into the full-stage Option A Lens for the current active Hero `center_id`,
-    /// pushing exact `{ cam_zoom, pan_x, pan_y, center_id, focus_id }` onto `lens_stack`.
-    pub fn dive_active_lens(&mut self) -> bool {
-        let hero_id = self.starfield.center_id;
-        let Some(node) = self.doc.project().graph.node(hero_id) else {
+    /// Authoritative SPOT diving directly into `target_id`'s Option A Lens while preserving
+    /// `lens_stack` (including when diving from a Corner Moon or radial inside an active Lens!).
+    pub fn dive_lens_to(&mut self, target_id: NodeId) -> bool {
+        let Some(node) = self.doc.project().graph.node(target_id) else {
             return false;
         };
+        if self
+            .starfield
+            .active_lens()
+            .is_some_and(|f| f.node_id == target_id)
+        {
+            self.starfield.clear_moon_focus();
+            self.lens.clear_transient_overlays();
+            return true;
+        }
         let kind = lens_kind_for_body(&node.body);
+        let is_section = matches!(node.body, NodeBody::Section(_));
         let prev_center = self.starfield.center_id;
         let prev_focus = self.starfield.focus_id;
         self.starfield
-            .dive_lens(hero_id, kind, prev_center, prev_focus);
-        self.lens.on_enter_node(self.doc.project(), hero_id);
-        self.nav.center_id = hero_id;
-        self.nav.focus = ClusterEndpoint::Node(hero_id);
-        if matches!(node.body, NodeBody::Section(_)) {
-            self.nav.active_section = hero_id;
+            .dive_lens(target_id, kind, prev_center, prev_focus);
+        self.lens.on_enter_node(self.doc.project(), target_id);
+        self.nav.center_id = target_id;
+        self.nav.focus = ClusterEndpoint::Node(target_id);
+        if is_section {
+            self.nav.active_section = target_id;
         }
         true
     }
 
+    /// Dive into the full-stage Option A Lens for the current active Hero `center_id`,
+    /// pushing exact `{ cam_zoom, pan_x, pan_y, center_id, focus_id }` onto `lens_stack`.
+    pub fn dive_active_lens(&mut self) -> bool {
+        let hero_id = self.starfield.center_id;
+        self.dive_lens_to(hero_id)
+    }
+
     /// Pop the active Lens frame, restoring exact pre-dive `{ cam_zoom, pan_x, pan_y, center_id, focus_id }`.
     pub fn pop_lens(&mut self) -> bool {
+        self.lens.clear_transient_overlays();
         let Some(restored) = self.starfield.pop_lens() else {
             return false;
         };
@@ -619,6 +658,7 @@ impl App {
     #[inline]
     pub fn close_modal(&mut self) {
         let _ = self.rollback_preview_session();
+        self.lens.active_radial_target = None;
         self.modals.close();
     }
 
@@ -826,16 +866,74 @@ impl App {
         .ok()
     }
 
-    /// Canonical mode badge string (`CONFIRM`, `SHEET`, `RADIAL`, `JAM`, `LENS`, `DRAWER`, or `CLUSTER`).
+    /// Canonical machine/protocol mode name (`CONFIRM`, `SHEET`, `FLASH`, `RADIAL`, `JAM`, `LENS`, `DRAWER`, or `MAP`).
     pub fn mode_name(&self) -> &'static str {
         match self.modals.active() {
             Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
             Some(ActiveOverlay::Sheet(_)) => "SHEET",
+            Some(ActiveOverlay::Radial(r)) if matches!(r.kind, RadialKind::Flash { .. }) => "FLASH",
             Some(ActiveOverlay::Radial(_)) => "RADIAL",
             None if self.jam.is_open() => "JAM",
+            None if self.starfield.mode == WorkspaceMode::Lens && self.lens.flash_open => "FLASH",
             None if self.starfield.mode == WorkspaceMode::Lens => "LENS",
             None if self.leaf.is_open() && self.nav.focus_pane == FocusPane::Drawer => "DRAWER",
-            None => "CLUSTER",
+            None => "MAP",
+        }
+    }
+
+    /// Rich contextual Chrome Bar mode badge (`MAP`, `MAP · CURSOR`, `MOON · TL..BR`,
+    /// `LENS · MIX`, `LENS · PHRASE`, `LENS · COMPOSE`, `LENS · ORBIT`, `LENS · BODE`, `LENS · SLICE`,
+    /// `FLASH`, `RADIAL`, `JAM`, `SHEET`, `CONFIRM`).
+    pub fn mode_badge(&self) -> &'static str {
+        match self.modals.active() {
+            Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
+            Some(ActiveOverlay::Sheet(_)) => "SHEET",
+            Some(ActiveOverlay::Radial(r)) if matches!(r.kind, RadialKind::Flash { .. }) => "FLASH",
+            Some(ActiveOverlay::Radial(_)) => "RADIAL",
+            None if self.jam.is_open() => "JAM",
+            None if self.starfield.focused_moon.is_some() => match self.starfield.focused_moon {
+                Some(MoonCorner::TopLeft) => "MOON · TL",
+                Some(MoonCorner::TopRight) => "MOON · TR",
+                Some(MoonCorner::BottomLeft) => "MOON · BL",
+                Some(MoonCorner::BottomRight) => "MOON · BR",
+                None => "MAP",
+            },
+            None if self.starfield.mode == WorkspaceMode::Lens => {
+                if self.lens.flash_open {
+                    return "FLASH";
+                }
+                let Some(frame) = self.starfield.active_lens() else {
+                    return "LENS";
+                };
+                match frame.lens_kind {
+                    LensKind::PhraseBloom if self.lens.compose_mode => "LENS · COMPOSE",
+                    LensKind::PhraseBloom => "LENS · PHRASE",
+                    LensKind::SoundstageMacro => {
+                        match self
+                            .doc
+                            .project()
+                            .graph
+                            .node(frame.node_id)
+                            .map(|n| &n.body)
+                        {
+                            Some(NodeBody::Bus(_)) => "LENS · MIX",
+                            _ => "LENS",
+                        }
+                    }
+                    LensKind::ConductorOrbit => "LENS · ORBIT",
+                    LensKind::BodeEq => "LENS · BODE",
+                    LensKind::WaveformSlice => "LENS · SLICE",
+                    _ => "LENS",
+                }
+            }
+            None if self.leaf.is_open() && self.nav.focus_pane == FocusPane::Drawer => "DRAWER",
+            None => {
+                if self.starfield.focus_id != ClusterEndpoint::Node(self.starfield.center_id) {
+                    "MAP · CURSOR"
+                } else {
+                    "MAP"
+                }
+            }
         }
     }
 
@@ -1217,8 +1315,10 @@ impl App {
     }
 
     pub(crate) fn reset_transient_for_new_project(&mut self, start_section: NodeId) {
-        self.nav = NavState::new(start_section);
         self.starfield = StarfieldState::new(start_section, self.doc.project());
+        self.nav = NavState::new(start_section);
+        self.nav.center_id = self.starfield.center_id;
+        self.nav.focus = self.starfield.focus_id;
         self.lens = LensController::new();
         self.modals.close();
         self.leaf.close();

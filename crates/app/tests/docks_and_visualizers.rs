@@ -285,8 +285,10 @@ fn global_leader_passthrough_from_focused_docks() {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let mut app = App::with_host_io(io);
 
-    // Open ConsoleStrip (`gb`) so FocusPane::Drawer is active.
-    press_steps(&mut app, &["g", "b"]);
+    // Open ConsoleStrip (`o` on Master) so FocusPane::Drawer is active.
+    let master = app.project().graph.master_bus_id().unwrap();
+    app.commit_center(master);
+    press_steps(&mut app, &["o"]);
     assert!(matches!(
         app.workspace_view(&AudioTelemetry::default()).drawer,
         Some(LeafDrawerView::ConsoleStrip(_))

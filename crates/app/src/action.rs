@@ -285,6 +285,12 @@ pub enum Action {
         node: NodeId,
         note: NoteSpan,
     },
+    SetNotesEvents {
+        node: NodeId,
+        events: Vec<NoteSpan>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce_step: Option<u16>,
+    },
     DeleteNote {
         node: NodeId,
         step: u16,

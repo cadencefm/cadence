@@ -337,14 +337,25 @@ impl LeafController {
         node_id: NodeId,
         sample: Option<&SampleData>,
     ) -> WaveformWindow {
+        self.compute_waveform_window_at(node_id, sample, self.zoom_power, self.waveform_pan)
+    }
+
+    /// Compute zoomed waveform window for explicit `(zoom_power, waveform_pan)` view parameters.
+    pub fn compute_waveform_window_at(
+        &self,
+        node_id: NodeId,
+        sample: Option<&SampleData>,
+        zoom_power: u8,
+        waveform_pan: f32,
+    ) -> WaveformWindow {
         let Some(data) = sample.filter(|d| d.frames > 0) else {
             return WaveformWindow::default();
         };
         let sample_ptr = std::ptr::from_ref(data) as usize;
-        let div = 1_usize << self.zoom_power.min(6);
+        let div = 1_usize << zoom_power.min(6);
         let span = (data.frames / div).max(16).min(data.frames);
         let max_start = data.frames.saturating_sub(span);
-        let view_start = ((max_start as f32) * self.waveform_pan.clamp(0.0, 1.0)).round() as usize;
+        let view_start = ((max_start as f32) * waveform_pan.clamp(0.0, 1.0)).round() as usize;
         let view_end = view_start.saturating_add(span).min(data.frames);
 
         let overview_peaks = {
