@@ -1,14 +1,14 @@
 # Pure DSP Library, Compiled Backend IR, Studio Effects & Real-Time Audio Engine
 
-This specification defines Cadence's shared pure DSP core (`crates/core/src/dsp/`), the compiled backend IR (`crates/core/src/{rack, mixer}`) lowered from the authoring graph (`crates/core/src/graph/`), 1:1 open-graph voice lowering across 128 native audio channels and cross-instrument choking, all 8 native studio effects, nested bus routing with bounded single-path Plugin Delay Compensation (PDC), the 3-tier `UpdatePolicy` dispatch pipeline, unified `AuditionSession` and post-mute Cue/Preview bus routing, and the lock-free real-time execution contract (`crates/engine/src/`).
+This specification defines Cadence's shared pure DSP core (`crates/core/src/dsp/`), the compiled backend IR (`crates/core/src/{rack, mixer}`) lowered from the authoring graph (`crates/core/src/graph/`), 1:1 open-graph voice lowering across 128 native audio channels and cross-instrument choking, non-destructive startup PCM sample hydration, all 8 native studio effects, nested bus routing with bounded single-path Plugin Delay Compensation (PDC), continuous real-time mixer metering on stop with latched clip clearing, the 3-tier `UpdatePolicy` dispatch pipeline, unified `AuditionSession` and post-mute Cue/Preview bus routing, and the lock-free real-time execution contract (`crates/engine/src/`).
 
-> **Related specifications:** [Unified Graph Model](graph-model.md) · [Workspace & Interaction](workspace-and-interaction.md) · [Protocols & Persistence](protocols.md) · [Verification](../verification.md)
+> **Related specifications:** [Unified Graph Model](graph-model.md) · [Workspace & Interaction](workspace-and-interaction.md) · [Slug GPU Renderer](slug-gpu-renderer.md) · [Protocols & Persistence](protocols.md) · [Verification](../verification.md)
 
 ---
 
 ## 1. `cadence-core::dsp` — Single Mathematical Source of Truth
 
-All synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, spatial DSP, pan laws, fader tapers, and decibel math live in one pure, zero-allocation, zero-I/O library: `crates/core/src/dsp/`. Both `cadence-engine` (real-time and offline audio) and `cadence-app::view` (GPU visualizer plots and formatted readouts) call the exact same functions, eliminating DSP-vs-UI drift and duplicate math by construction.
+All synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, spatial DSP, pan laws, fader tapers, and decibel math live in one pure, zero-allocation, zero-I/O library: `crates/core/src/dsp/`. Both `cadence-engine` (real-time and offline audio) and `cadence-app::view` (interactive Option A Lens plots, `Filter` real modulation sweep corridors via `resolve_effective_param`, and formatted readouts) call the exact same functions, eliminating DSP-vs-UI drift and duplicate math by construction.
 
 | Module | Real-Time Processors | Shared Analytical / UI & Math SPOTs |
 | --- | --- | --- |
@@ -72,10 +72,11 @@ Every lowered voice zone contains `1..=MAX_MODULES_PER_ZONE` (`24`) modules term
 - Cycles and self-loops never deadlock: any back-edge with `from_slot >= to_slot` is marked `feedback: true` and reads `prev_slots[from_slot]` guarded via `voice_guard_f64`.
 - Continuous and cross-port modules outside `Poly` groups / voice chains execute as persistent stereo instances in Kahn topological order, honoring independent `PitchCv` vs. `TrigIn` vs. `Choke` port dispatches without clobbering sibling port state.
 
-**Universal Bounded Sample Decoding & RIFF Metadata (`crates/core/src/sampler.rs`):**
+**Universal Bounded Sample Decoding, RIFF Metadata & Non-Destructive Startup Hydration (`crates/core/src/sampler.rs`):**
 - Decodes PCM/Float WAV, Ogg-in-RIFF WAV, FLAC, Ogg Vorbis, MP3, AIFF, and WavPack `.wv` bounded by `MAX_SAMPLE_FILE_BYTES = 128 MiB`, `MAX_DECODED_SAMPLES = 33_554_432`, `MAX_CACHE_BYTES = 256 MiB`, `MAX_LIBRARY_ENTRIES = 25_000`, `MAX_LIBRARY_SCAN_ITEMS = 100_000`, `MAX_SAMPLE_SLICES = 64`, with precomputed `PEAK_BINS = 512`.
 - RIFF `smpl`, `inst`, `cue `, and `LIST(adtl)` chunks populate `SampleMetadata` accurately (including signed negative `fine_cents` via 1-semitone borrow + `2^32` fraction scaling and preserving absent `root_midi` when `!has_root`).
 - Collision-free `SampleBank` keying packs `(1 << 63) | ((inst_id & 0x7FFF_FFFF) << 32) | (zone_id << 16) | module_id`.
+- **Non-Destructive Startup PCM Hydration (`hydrate_loaded_samples`):** When opening a saved project or `.cadpkg` bundle, PCM buffers for referenced `NodeBody::Sampler` nodes hydrate directly into `doc.samples` without dispatching `Action::LoadSample` or `apply_sample_defaults`. All saved `SamplerModule` fields (`sample_start`, `sample_end`, `loop_mode`, `loop_start`, `loop_end`, `loop_xfade_ms`, `one_shot`, `root_midi`, `fine_cents`, and `slices`) remain completely intact (clamping strictly out-of-range frame boundaries only when an underlying file on disk has shortened), leaving `document.dirty() == false`, `revision` unchanged, and the Undo stack empty.
 
 ---
 
@@ -122,15 +123,19 @@ Each bus (`Audio`, `Group`, `Return`, `Master`) hosts up to `MAX_INSERTS = 4` in
 
 ---
 
-## 6. 32-Bit Float Signal Chain, Pan Laws, `+6 dB` Headroom & Unified Audition
+## 6. 32-Bit Float Signal Chain, Honest Continuous Stop Metering, Pan Laws & Unified Audition
 
-### 6.1 32-Bit Float Headroom & Clipping Semantics
+### 6.1 32-Bit Float Headroom, Continuous Stop Metering & Latched Clip Clearing
 
 - **Zero hidden Master soft-clipping:** All internal voices, buses, sends, returns, and Master inserts operate in unclipped 32-bit float.
 - **Strict final boundary clamping:** Clamping to `[-1.0, 1.0]` happens exclusively at the hardware DAC conversion boundary (`crates/engine/src/audio/runtime.rs`) and the 16-bit PCM WAV export boundary (`crates/engine/src/audio/render.rs`, with a `5 ms` linear tail fade-out).
-- **`hot` vs `clipped` (`MeterState::observe`):**
+- **Honest Continuous Real-Time Metering While Stopped:**
+  - The UI never synthesizes or fakes meter decay. When transport stops, the real-time audio callback keeps processing `MixerEngine` blocks and ballistic `PeakHold` / `MeterState` followers continuously across Master, Group, Return, and Audio channels.
+  - Active voice releases, `Reverb` FDN tails, `Delay` feedback echoes, `Resonator` modal decays, and live Jam/MIDI/Audition signals drain and meter truthfully down to `-inf dBFS` (`LIN_FLOOR_F32 = 1e-6`), and scope buffers settle smoothly to zero as real signal energy decays.
+- **`hot` vs. Latched `clipped` (`MeterState::observe`) & `Action::ClearClips`:**
   - **`hot`** latches on any channel (including Master) whenever `|input| > 1.0` or `|output| > 1.0` (informational float headroom).
   - **`clipped`** latches strictly when a non-finite (`NaN`/`±Inf`) sample occurs anywhere (including muted insert chains) OR Master post-insert post-fader output exceeds `1.0`.
+  - **`CLIP` Persistence & Explicit Reset:** Stopping playback never wipes a latched `clipped` flag. `clipped` (and latched peak-hold indicators) stay asserted until explicitly cleared via **`Action::ClearClips`** (triggered by double-Stop, `C`, clicking the `!CLIP` chrome badge, or `--ctl`/`mcp` action dispatch), which invokes `MixerEngine::clear_clips()` atomically on the audio engine.
 
 ### 6.2 Dual Pan Laws & `+6 dB` Console Fader SPOT (`crates/core/src/dsp/gain.rs`)
 
@@ -155,7 +160,7 @@ Each bus (`Audio`, `Group`, `Return`, `Master`) hosts up to `MAX_INSERTS = 4` in
 - **Dedicated Post-Mute Cue/Preview Bus:**
   - `VoiceOrigin::Preview` always sums post-Master-mute and post-Master-strip onto the dedicated **Cue/Preview bus**.
   - `VoiceOrigin::Audition` routes through the main mix when the target instrument/bus is audible, and automatically taps onto the post-mute **Cue/Preview bus** whenever `!mixer.is_instrument_audible(track_idx)` — guaranteeing that muting Master or a channel never silences node/pad audition while still feeding dry per-voice oscilloscopes.
-  - `silence_in_place()` zeroes both `waveform` and `track_waveform` scope rings so stopped/silenced audio never leaves frozen scope traces.
+  - On explicit hard reset (`silence_in_place()`), `waveform` and `track_waveform` scope rings zero cleanly so reset states never leave stale scope traces.
 
 ---
 
@@ -168,7 +173,7 @@ Each bus (`Audio`, `Group`, `Return`, `Master`) hosts up to `MAX_INSERTS = 4` in
 | **Zero RT locks, panics & false sharing** | No `Mutex`, `RwLock`, unbounded `mpsc`, `.unwrap()`, `.expect()`, or `panic!` on audio paths; `Shared` is partitioned into 5 `#[repr(C, align(128))]` ownership sub-structs | `ControlShared`, `OutputTelemetryShared`, `InputRtShared`, `SpscCursors`, `OffRtShared` with compile-time layout assertions and `Acquire`/`Release` atomics |
 | **Debug stack safety** | Large engine structs heap-boxed directly on the heap; verified under 512 KiB CoreAudio stack bounds (`RUST_MIN_STACK=524288 cargo test -p cadence-engine --lib`) | `Box<MixerEngine>` (boxed `channels`/`prev_channels`), `Box<MixerBlockScratch>` (`returns` sized to `MAX_RETURNS`), `Box<VoiceBlockOut>`, `Box<[Voice]>` (`VOICES = 256`, each owning `Box<ModularVoice>`), `Box<ActiveEffect>`, `Box<[Option<PendingSubEvent>]>`, `Box<[HeldNotes]>`, `Arc<Shared>` |
 | **Sub-step frame scheduler** | Zero-alloc pending sub-step queue firing at exact fractional sample frames | `SUB_EVENT_QUEUE = 256` slots, up to `MAX_INLINE_LOCKS = 16` inline `ParamLock`s (`MAX_VOICE_LOCKS = 32` per active `ModularVoice`) |
-| **Lock-free control mailboxes** | Bounded atomic slots bridging UI/MIDI/host to audio thread | `MAILBOXES = 64` real-time note/MIDI slots, `TRANSPORT_MAILBOXES = 16` transport intents (`TRANSPORT_STEP_MASK` = 40 bits), tear-free `pack_step_position` (`48-bit` step + `16-bit` frac) |
+| **Lock-free control mailboxes** | Bounded atomic slots bridging UI/MIDI/host to audio thread | `MAILBOXES = 64` real-time note/MIDI slots, `TRANSPORT_MAILBOXES = 16` transport intents (`TRANSPORT_STEP_MASK` = 40 bits, including `ClearClips` intent), tear-free `pack_step_position` (`48-bit` step + `16-bit` frac) |
 | **Per-step tempo map** | `Engine` resolves `bpm_for_step(score, abs_step)` from `ScoreWindow.step_bpm`, advancing scheduler, offline render, tempo-synced `Lfo`s, `Delay`, and `RhythmicFilter` in lockstep | `ScoreWindow.step_bpm: Vec<f64>`, atomic `active_bpm_bits` (`AudioRuntime::active_bpm()`) |
 | **SR-scaled control & telemetry cadence** | Power-of-two `control_stride_mask` cadences + click-free voice-steal fades | `CONTROL_TARGET_HZ = 750 Hz`, `METER_PUBLISH_TARGET_HZ = 187.5 Hz`, `WAVE_DOWNSAMPLE_TARGET_HZ = 1500 Hz`, `RACK_ACTIVITY_DECAY_MS = 180.0`, `STEAL_FADE_SLOTS = 8` (`2 ms` fadeout) |
 | **Lock-free audio input, recording & tap** | CPAL input and output callbacks communicate strictly via bounded lock-free SPSC rings | Stereo monitor ring (`Off`/`Auto`/`On`) with SR resampling; capture ring draining off-thread to 24-bit WAV (`±250 ms` latency trim); `AUDIO_TAP_CAPACITY = 1 << 18` (`262_144` stereo frames ≈ `5.46 s` @ 48 kHz) |

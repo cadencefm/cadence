@@ -1,204 +1,229 @@
-# Workspace Architecture, 4-Surface Interaction, Action Routing & GPU Presentation
+# Workspace Architecture, Derived Causal Starfield, Option A Lenses & Interaction
 
-This specification defines Cadence's headless controller (`crates/app`) and native GPU renderer (`crates/gui`): the Action-first declarative routing spine, the 4-Surface workspace law, the Compass Cluster and derived Score Ribbon, the `{h, j, k, l}`-free Radial-Chord grammar, the Jam performance overlay, Persistent Studio Docks, Floating Stage Glass sheets with the Modal Filter Law and `PreviewSession`, and the pure `wgpu` + `glyphon` GPU rendering architecture.
+This specification defines Cadence's headless controller (`crates/app`) and native interaction model: the unidirectional `WorkspaceView` projection, the **Stationary Derived 4-Quadrant Causal Starfield** with two-stage `focus_id` (Cursor) vs. `center_id` (Living Hero) navigation, strictly orthogonal **`Map | Lens`** modes with continuous zoom and `lens_stack` exact restore, the **Slim Floating Unrolled Arrangement Ribbon**, **4 Tucked/Auto-Ghosting Corner Moons**, **Full-Stage Option A Graphic Lenses** across every node kind, **Composable 4–8 Petal Sub-Ring Radials**, **First-Class `winit` Mouse & Trackpad UX**, zero-jitter fixed-width top chrome, Earned-Split Sheets, and the **5-Tab Keyboard-Native `FileHub`**.
 
-> **Related specifications:** [Unified Graph Model](graph-model.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md) · [Design Decisions](../design-decisions.md) · [Verification](../verification.md)
+> **Related specifications:** [Unified Graph Model](graph-model.md) · [Slug GPU Renderer](slug-gpu-renderer.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md) · [Design Decisions](../design-decisions.md) · [Verification](../verification.md)
 
 ---
 
-## 1. Unidirectional Presentation & Action-First Declarative Routing (`crates/app` -> `crates/gui`)
+## 1. Unidirectional Presentation & Action-First Routing Spine (`crates/app` -> `crates/gui`)
 
-`App::workspace_view(&self, telemetry: &AudioTelemetry) -> WorkspaceView` projects an immutable, serialization-free snapshot of the current frame. All domain values, dB/Hz/pan/note labels, meter normalizations, and display enums are computed in `crates/app::view` (composing `cadence_core::dsp::*`) and exported via `cadence_app::view::prelude`:
+`App::workspace_view(&self, telemetry: &AudioTelemetry) -> WorkspaceView` projects an immutable, serialization-free snapshot of the current frame. All domain values, dB/Hz/pan/note labels, meter normalizations, filter modulation sweep corridors (`resolve_effective_param`), and display enums are computed in `crates/app::view` (composing `cadence_core::dsp::*`) and exported via `cadence_app::view::prelude`:
 
 ```text
 WorkspaceView
-├── chrome: ChromeBarView           (title, dirty, Ctx › Hub › Cursor breadcrumb, echo bar,
-│                                    transport, bpm, meter, active section/pass, cord/yank,
-│                                    solo/record/MIDI badges, CPU, master L/R, footer_hints)
-├── ribbon: ScoreRibbonView         (unrolled ScoreTimeline spans, B1/B9 bar markers, loop/volta,
-│                                    playing vs focused context spans, cue, exact playhead)
-├── cluster: ClusterGraphView       (Hero Hub + windowed N/S/W/E Satellites, overflow pills,
-│                                    Bezier SmartWires, pulse orbs, inline Flash tags, ghosts)
-├── drawer: Option<LeafDrawerView>  (PianoRoll | EnsembleStave | Curve | Waveform | SplitStrip |
-│                                    DspVisualizer | ConsoleStrip | MacroStrip)
-├── jam_hud: Option<JamHudView>     (chromatic piano, scale degrees, octave, velocity/accent, target)
-├── radial: Option<RadialHaloView>  (focal anchor, title, SafeTag petals, bipolar gauges)
-├── sheet: Option<SheetView>        (dual-pane floating modal: FilterList | TaggedForm + LivePreview)
-└── confirm: Option<ConfirmView>    (dirty-state safety guard modal)
+├── chrome: ChromeBarView           (fixed-width slots: Map | Lens badge, Title + dirty, 001.1.1 playhead,
+│                                    BPM/meter/Key+Scale, active section/pass, 48k · 256 / !XRUN, CPU,
+│                                    -118.2 dB, StereoMeter, Mini Scope, !CLIP/HOT, status toast, footer_hints)
+├── mode: WorkspaceMode             (Map | Lens(LensFrame), backed by lens_stack: Vec<SavedLensContext>)
+├── starfield: StarfieldView        (derived causal 2D world layout, Living Hero center_id faceplate,
+│                                    focus_id cursor, cam_zoom, pan_x/pan_y, Bezier wires, Flash tags, ghosts)
+├── ribbon: Option<ArrangementRibbonView>
+│                                   (slim floating ~780 × 28 px unrolled timeline w/ 2 px rig density slivers)
+├── moons: CornerMoonsView          (TL Roadmap, TR Harmony & Groove, BL Pinned & Auto-Follow, BR Macros;
+│                                    auto-ghosting in Map, tucked ~0.75× scale in Lens)
+├── lens: Option<LensView>          (full-stage ~80% W × 73% H Option A graphic lens when mode == Lens)
+├── jam_hud: Option<JamHudView>     (chromatic & scale-degree performance strip targeting Poly / Split / DSP)
+├── radial: Option<RadialHaloView>  (composable 4–8 petal sub-ring halo, dynamic skrifa widths, moon tethers)
+├── sheet: Option<SheetView>        (Earned-Split SinglePane | SplitPane floating glass modal)
+└── confirm: Option<ConfirmView>    (dirty-state safety guard with Save & Continue [s] / Discard / Cancel)
 ```
 
-### 1.1 Action-First Single Routing Spine
-
-- **Two Clean Command Currencies:**
-  - **`Action`** (`crates/app/src/action.rs`, dispatched through `App::apply`): All musical domain, session, transport, and host mutations.
-  - **`UiCommand`:** Pure-UI focus, drawer, sheet, radial, and confirmation transitions.
-- **One Declarative Binding & Action Catalog (`crates/app`):** A single authoritative catalog derives all four surfaces automatically, guaranteeing parity by construction:
-  1. **Key Router (`crates/app/src/router/`):** Dispatches modal key events without duplicating binding tables.
-  2. **Typed `WorkspaceView.footer_hints`:** Projects exact context-sensitive hints for the active surface and sub-mode (`SculptRadial` vs. `ActionRadial`, `FilterList(ListFocused)` vs. `FilterList(QueryFocused)`, active Studio Dock, Cluster). `cadence-gui` contains **zero** hardcoded keybind or mode-hint prose.
-  3. **Categorized `?` Help Sheet:** Renders searchable bindings grouped by category directly from the catalog.
-  4. **Non-Ex Action Palette (`:` / `Ctrl+Shift+p`):** Lists ~65+ categorized typed actions (including `Quit`) with verified shortcut badges and zero Ex-command syntax (`:w`, `:undo`, etc. do not exist).
-- **Typed `ModalStack` & Encapsulated `App`:** `Radial`, `Sheet`, and `Confirm` overlays live inside one typed `ModalStack` with centralized `Ctrl`/`Alt` modifier guards at the `FilterList` input gate. `App` internals are `pub(crate)` behind explicit host setters.
-- **60 Hz View Caching & Input Coalescing:**
-  - `App` and `LeafController` cache `(revision, live_hash) -> ScoreTimeline`, `(revision, center, active_section) -> SolvedCluster`, and `(node_id, sample_ptr, view_start, view_end, bins) -> WaveformPeaks` so steady-state 60 Hz redraws perform zero redundant graph walks or PCM rescans.
-  - Consecutive queued `KeyEventKind::Repeat` events coalesce per frame with smooth hold acceleration (`1× -> 2× -> 4×`) and `1.5–2%` fine stepping on continuous linear/percent sliders, while undo coalescing breaks strictly on `KeyEventKind::Press`.
+### 1.1 Two Clean Command Currencies & Single Binding Catalog
+- **`Action`** (`crates/app/src/action.rs`, dispatched through `App::apply`): All musical domain, session, transport, clip-clear (`Action::ClearClips`), and host mutations.
+- **`UiCommand`:** Pure-UI focus, mode/zoom/pan, `lens_stack`, ribbon, corner-moon, radial, sheet, and confirmation transitions.
+- **Single Declarative Binding & Action Catalog:** One authoritative catalog in `crates/app` derives:
+  1. The modal keyboard router (`crates/app/src/router/`),
+  2. Context-sensitive `WorkspaceView.footer_hints` (`cadence-gui` contains zero hardcoded keybind or mode-hint prose),
+  3. The categorized, zero-ellipsis wrapped `?` Help Sheet, and
+  4. The 4-column Title-priority fuzzy **Non-Ex Action Palette (`:` / `Ctrl+Shift+p`)** with verified shortcut badges (zero Ex-command syntax).
+- **60 Hz View Caching & Input Coalescing:** `App` caches `(revision, live_hash) -> ScoreTimeline`, `(revision, fold_mask) -> StarfieldLayout`, and `(node_id, sample_ptr, view_start, view_end, bins) -> WaveformPeaks` so steady-state 60 Hz redraws perform zero redundant graph walks or PCM rescans. Held `KeyEventKind::Repeat` events coalesce per frame with smooth acceleration (`1× -> 2× -> 4×`), while undo coalescing breaks cleanly on `KeyEventKind::Press`.
 
 ---
 
-## 2. The 4-Surface Law
+## 2. Stationary Derived 4-Quadrant Causal Starfield (`crates/app/src/starfield/`)
 
-Every workflow in Cadence belongs to exactly one of four orthogonal visual surfaces:
+### 2.1 Purely Derived World-Space Topology (`world_x, world_y`)
+Every node's world coordinates `(world_x, world_y)` are computed deterministically from its topological causal rank and stable lane order — **zero persisted pixel coordinates and zero shadow layout state**. Any project (`--empty`, `.rbs` import, live `--ctl` or `cadence mcp` graph edit) lays out cleanly and overlap-free automatically:
 
-| Surface | Mental Model | Visual Form | Strict Input Law |
+- **North Horizon (Score Roadmap):** `Section` nodes lay out Left → Right along the top horizon, arching `VoltaPass` branches North and annotating `Segno`, `Coda`, `Fine`, `D.S.`, `D.C.`, `To Coda`, and `LoopBack` transitions cleanly with vector `IconId` markers.
+- **West → East Causal Signal Ranks (7 Ranks):**
+  - **Rank 0 (`Material`):** Vertical stack of root generators (`Notes`, `Euclidean`, `Curve`).
+  - **Rank 1 (`Algebra & Demux`):** `Transform` chains and `Split` key/velocity/choke demuxers.
+  - **Rank 2 (`Sources & Voices`):** Audio sources (`Vco`, `Sampler`, `Noise`, `AudioIn`) and `Poly` voice origins.
+  - **Rank 3 (`Primary Shaping`):** Primary `Filter` stages, flanked by **North Modulators** (`Lfo`, `Macro`) and **South Envelopes** (`Env`).
+  - **Rank 4 (`Post-Voice Tone & Dynamics`):** `Drive`, `LoFi`, `Resonator`, `Vca`, `Eq`, `Compressor`, `Limiter`, `Chorus`, `Delay`, `Reverb`.
+  - **Rank 5 (`Console Buses & Returns`):** `BusRole::Group` buses and **South `BusRole::Return` FX** buses.
+  - **Rank 6 (`Master Sink`):** The non-deletable `BusRole::Master` output sink.
+
+### 2.2 Rank-Aware Wire Routing, Broadcast Hygiene & Local Hero Breathing
+1. **Rank-Aware West Margin Routing:** Same-column `Rank 0` `Material` links route smoothly along the West margin by topological rank (`rank == 0`), avoiding cross-card tangles.
+2. **Large-Graph Broadcast Hygiene:** In dense graphs (`> 50` nodes), non-1-hop broadcast wires spanning `>= 3` causal ranks collapse automatically into subtle endpoint badges until hovered or focused, keeping the Starfield scannable while revealing full paths immediately on focus.
+3. **Local Hero Breathing at Projection:** To give the centered Living Hero generous interactive room without mutating world topology, the projector applies local breathing offsets around `center_id` — `±X` (`~28..74 px`, opening `>= 80 px` clickable Bezier wire corridors flanking the Hero) and `±Y` (`~26 px`) — while keeping `(world_x, world_y)` strictly invariant.
+4. **Ephemeral Group Fold/Peek Browsing:** Folding or peeking inside a `Visual` or `Poly` `Group` updates ephemeral view state only — it never dirties the document or pushes an Undo entry.
+
+### 2.3 Two-Stage Navigation: Cursor (`focus_id`) vs. Living Hero (`center_id`)
+Navigation strictly decouples **browsing (`focus_id`)** from **committing focus (`center_id`)**:
+- **`h / j / k / l` (and Arrow keys):** Moves **`focus_id` only** across the Starfield with **`0.0 px` camera motion** for all on-screen nodes, eliminating disorienting map jumps while inspecting neighbors.
+- **`[` / `]`:** Cycles `focus_id` strictly around `center_id`'s wired 1-hop neighborhood ring.
+- **`Esc`:** Snaps `focus_id` instantaneously back to `center_id` (when no modal/radial/lens consumes it).
+- **`Enter` (`focus_id != center_id`):** Promotes `focus_id -> center_id`, smoothly bringing it to Hero status while **preserving exact `cam_zoom`**. (`Shift+Enter` promotes and dives straight into its Option A `Lens`.)
+- **`Enter` (`focus_id == center_id`):** Dives into `WorkspaceMode::Lens` for the active Living Hero (pushing `SavedLensContext` onto `lens_stack`).
+- **`H / J / K / L`:** Direct 1-step Jump-and-Promote (moves `focus_id` and immediately promotes `center_id`).
+- **`f` Flash Teleport:** Stamps inline lowercase `SafeTag` pills on visible cards (`1`-char case-insensitive `SafeTag`s for the primary `~20` targets, extending cleanly into `2`-char lowercase sequences `sa`, `sb`, ... when more than `20` nodes are visible).
+
+---
+
+## 3. Strictly Orthogonal `Map | Lens` Modes, Continuous Zoom & `lens_stack`
+
+`WorkspaceMode::Map` and `WorkspaceMode::Lens(LensFrame)` are **strictly orthogonal**: zooming never implicitly flips modes, and `Lens` editing never mutates Starfield camera state.
+
+### 3.1 Continuous `Map` Zoom & Pan (`cam_zoom ∈ [0.35, 1.75]`)
+- **`0`:** Fit entire graph cleanly inside the viewport (`~0.52×` typical display zoom).
+- **`1`:** Snap to `1.00×` working zoom.
+- **`-` / `=`:** Geometric zoom step (`÷1.18` / `×1.18`).
+- **Scroll Wheel / Trackpad Pinch:** Cursor-anchored continuous zoom preserving the world point under the pointer.
+- **Empty-Sky Drag:** Free `(pan_x, pan_y)` translation; **`c`** or **`Home`** smoothly re-centers on `center_id`.
+- **Always-Live Hero Faceplate:** `center_id` renders its active Living Hero faceplate (title, live meter/activity, primary readout) across every zoom level.
+
+### 3.2 `lens_stack` Exact Dive & Restore
+- Entering a `Lens` pushes `SavedLensContext { cam_zoom, pan_x, pan_y, center_id, focus_id }` onto `lens_stack` and switches to `WorkspaceMode::Lens(LensFrame)`.
+- **`Backspace` / Mouse Back:** Pops `lens_stack` one frame at a time and restores exact `saved_zoom`, `saved_pan`, `center_id`, and `focus_id`. **Mouse Forward** re-enters popped history when unchanged.
+- **`g0` / `g1`:** Pop cleanly back to `WorkspaceMode::Map` before applying Fit (`0`) or `1.00×` (`1`) zoom.
+
+---
+
+## 4. Slim Floating Unrolled Arrangement Ribbon (`g r`)
+
+Toggled via `g -> r`, the **Slim Floating Arrangement Ribbon** (`~780 × 28 px`) floats centered directly below the slim top chrome bar — clear of the TL/TR Corner Moons and clear above the `Lens` stage (`y >= 96 px`):
+
+- **Proportional Unrolled Timeline:** Projects every unrolled `SectionSpan` emitted by `walk_score(&Project)` with exact proportional widths across mixed time signatures, pass superscripts (`¹`, `²`, `³`), BPM/meter/Capo delta badges, and nonlinear roadmap icons (`IconId::{Segno, Coda, Vamp, Loop}`).
+- **`2 px` Rig Density Slivers:** Renders stacked `2 px` domain-colored horizontal arrangement-density slivers inside each span showing which active rigs/parts play on that pass.
+- **Exact-Pass Vamp & Playhead:** Locks Vamp visual brackets to the exact active pass span and sweeps an emerald playhead strictly inside the playing span's visual bounds.
+- **Direct Interactive Controls:**
+  - **Hover:** Cross-illuminates that section's active rigs across the Starfield.
+  - **Click:** Seeks transport to that exact unrolled pass/bar.
+  - **`Alt+Click` / Right-Click:** Toggles exact-pass Vamp lock on that span.
+  - **Double-Click:** Dives directly into the `Conductor Orbit` Option A Lens for that `Section`.
+
+---
+
+## 5. Four Tucked / Auto-Ghosting Symmetrical Corner Moons (`Alt+1..4` / `Tab`)
+
+Four compact radial moon arcs anchor the viewport's four corners for peripheral orientation and instant live performance without consuming horizontal or bottom dock real estate:
+
+| Chord | Corner | Domain | Live Contents & Interactive Behavior |
 | --- | --- | --- | --- |
-| **1. Spatial Canvas (`Cluster` + `ScoreRibbon`)** | Primary workspace: topology, signal flow, roaming, song overview | Quiet `30 px` dot-matrix grid, `Ctx › Hub › Cursor` breadcrumb + echo bar, Hero Hub (`260×92 px`), compact Satellites (`204×52 px`), smooth `0.24` spring recenter | `hjkl` roam (frozen cluster), `HJKL`/`Enter` recenter, `Backspace` history back. `f`/`ff` stamps inline Flash `SafeTag` pills on cards (zero center occlusion). `a` reveals ghost attach slots strictly while armed. |
-| **2. Focal Radial (`Halo`)** | Transient, zero-context-loss verb & parameter sculpting around the focal object | Soft workspace scrim (`0.45`) + open framed center around Hub/focus (never covering title or readout) + collision-free ring of `{h,j,k,l}`-free `SafeTag` petals with bipolar center ticks | `SafeTag` switches petal or triggers verb, `h/l` rotates ring, `k/j` (`K/J` coarse) sculpts, `=` exact value, `W` bind modulation, `Backspace` reset (clears `Option` to `inherit` on `Section`), `Esc` close. Footer hints distinguish **Sculpt** vs. **Action** radials. |
-| **3. Persistent Studio Docks (`Drawer`)** | Live studio instruments & performance strips docked below the Cluster that stay open while roaming, playing, and sculpting | Auto-sized dock stacking cleanly above `;` Jam HUD:<br>• **`o` Node-Adaptive Leaf:** `PianoRoll`, `EnsembleStave`, `Curve`, `Waveform`, `SplitStrip` (on `Split`), and analytical `dsp::*` visualizers + isolated dry oscilloscope.<br>• **`gb` / `gm` Performance Docks:** persistent `ConsoleStrip` and persistent `MacroStrip`. | `Tab` toggles focus between Cluster and Dock. **Global leaders (`g`, `t`, `c`, `;`, `Space`, `:`/`Ctrl+Shift+p`, `?`) always pass through from non-text docks** (`gb -> gm -> ;` works directly without pressing `Tab` first). |
-| **4. Floating Stage Glass (`Sheet` + `Confirm`)** | Strictly for external collections, session/app config, action discovery, and safety confirmations | Centered `70% × 68%` dual-pane modal (`gs` Browser with `PreviewSession`, `go` File Hub, `g,` Settings, `gd` Devices, `:`/`Ctrl+Shift+p` Action Palette, `?` Help, `gt` Take Journal) + compact `Confirm` dirty-state guard | **Modal Filter Law:** Browsers & Reference (`gs`, `go`, `?`, `gt`) start **List-Focused** (`j/k` rows, `1..9`/`h/l` tabs, `/` filter). Action Palette (`:`/`Ctrl+Shift+p`) starts **Query-Focused** (`↑/↓`, `Ctrl+n/p`, `Ctrl+j/k`, `Tab` select rows). `AUDITION` badge renders strictly on `Browser`. |
+| **`Alt+1`** | **TL** | **Roadmap** | Active `Section` bar/beat progress arc, next nonlinear branch (`Volta` / `D.S.` / `D.C.` / `To Coda` / `Fine`), Vamp state, and live `Capo` offset. |
+| **`Alt+2`** | **TR** | **Harmony & Groove** | Live **Tonnetz Triad** readout (direct **`P` / `L` / `R`** Neo-Riemannian triad flips when focused), Mini-Orbit beat ring, and Pocket Swing indicator. |
+| **`Alt+3`** | **BL** | **Pinned & Auto-Follow (`z`)** | User-pinned parameters (`z`) plus contextually auto-followed DSP/Bus parameters. **Downstream Voice Auto-Follow:** Whenever a `Notes` or `Sampler` node is active inside `Phrase Bloom` or `Waveform` Lens, BL Auto-Follow deterministically surfaces that chain's **downstream voice `Filter`, amp `Env`, and `Group` `Bus`** for 1-click/scroll timbral sculpting without leaving the lens. |
+| **`Alt+4`** | **BR** | **Performance Macros (`gm`)** | Rotary `Macro` moons showing live modulation arcs and MIDI Learn state; pressing `Enter` dives into the `Macro` Topology Lens. |
+
+- **`Tab` / `Alt+1..4`:** Focuses or cycles across the four Corner Moons (`h/l` selects moon item, `k/j` or scroll wheel sculpts, `Esc` returns focus).
+- **Auto-Ghosting in `Map`:** Whenever `focus_id`'s projected Starfield card overlaps a Corner Moon arc, that moon smoothly ghosts (`alpha -> 0.14`) so map cards stay unobstructed.
+- **Tucked Scale in `Lens`:** In `WorkspaceMode::Lens`, all four Corner Moons render at tucked scale (`~0.75×` radius) with **`0.0 px` overlap** against the centered Option A Lens stage.
+- **Sky-Clamped Corner-Moon Radials:** Opening a radial from a Corner Moon clamps the halo cleanly inside the open sky and connects it to the moon with a subtle Bezier tether.
 
 ---
 
-## 3. Surface 1 — Spatial Canvas (`ScoreRibbon` + `Cluster`)
+## 6. Full-Stage Option A Graphic Lenses (`~80% W × 73% H`, Strict Input Firewall)
 
-### 3.1 Derived Score Ribbon
-- Renders the deterministic `ScoreTimeline` produced by `walk_score(&Project)` across the top of the workspace, displaying `start_bar` markers (`B1`, `B9`), proportional bar widths bounded cleanly within `track.right()`, volta pass labels (`1/2`, `2/2`), pickup overlaps, active `c` cue highlights, and `t -> v` Vamp lock state.
-- Visually distinguishes **playing** spans (emerald) from **focused context** spans (domain accent) and computes the playhead coordinate `ph_x` directly inside the active span's visual rectangle for exact synchronization across mixed time signatures.
+Pressing `Enter` on the Living Hero (or double-clicking any card) opens a centered full-stage **Option A Graphic Lens** (`~80% W × 73% H`) over the dimmed Starfield with **strict input isolation**: while `mode == WorkspaceMode::Lens`, Starfield pan and wheel-zoom are 100% blocked so every drag, wheel tick, and local key belongs exclusively to the active Lens (while Corner Moons remain accessible in the tucked margins).
 
-### 3.2 Compass Cluster Layout (`ClusterSolver`)
-Centers the active **Hero Hub (`260×92 px`)** on a quiet `30 px` dot-matrix grid with a `Ctx › Hub › Cursor` breadcrumb and echo bar, animating recentering smoothly (`0.24` spring) across four semantic compass sectors populated with compact **Satellites (`204×52 px`)**:
-- **North (`k`):** Context parents — active/containing `Section`s, `Δ` base section, or parent `Group`.
-- **West (`h`):** Upstream primary inputs (`Score` predecessors, `Events` sources, upstream `Audio` stages).
-- **East (`l`):** Downstream consumers (`Events` transforms, `Split` pad chains, triggered `Poly`/DSP rigs, `Bus`es, `Master`, or `Section` active generators).
-- **South (`j`):** Sidechain & cross-port inputs, `Control` modulators (`Macro`, `Curve`, `Lfo`, `Env`), and outgoing `Score` transitions.
+Every `NodeBody` variant in Cadence maps directly to a dedicated interactive Option A Graphic Lens:
 
-### 3.3 Windowed Sectors, Stability Invariants & Wire Hygiene
-1. **Windowed Sectors with Mathematical Corner-Collision Immunity:** Visible slot capacity is computed dynamically from the available `cluster_rect` (shrinking cleanly whenever a Studio Dock or Jam HUD opens). North and South rows stay strictly bounded inside `[west_col.right() + 24, east_col.left() - 24]`, making corner collisions impossible. Overflowing sectors render `▲ +N` / `▼ +M` / `◀ +N` / `▶ +M` pills and scroll their window smoothly so the focused card is always on screen.
-2. **Frozen Topology During Roam:** Moving `focus_id` with `h/j/k/l` never mutates `center_id`, `active_section`, or any card's anchor position. Context and neighborhood recompute strictly on commit (`Enter`, `H/J/K/L`, `f`/`ff` flash-jump, `g` jump, or click).
-3. **Canonical Sector Ordering:** Cards within each sector sort deterministically by `(KindRank, ScoreOrder, NodeId)`, indicating active section context with a `CTX` badge rather than reordering cards.
-4. **Inline `f`/`ff` Flash Tags & On-Demand `a` Ghosts:** Pressing `f` (`ff` for 2-hop outer neighborhood) stamps `SafeTag` pills directly on cards on the `BaseFloat` layer with zero center halo occlusion. Ghost attach slots render strictly while `a` is armed.
-5. **Wire Visual Hygiene:** Default neutral `Add +100%` audio/event pills stay hidden until focused (revealing `[w/i/x]` on focus); subtle dashed context/inheritance cords connect North `Group` and `Δ` `Section` cards; multi-wire anchors stagger cleanly along Hub edges; transport-synced pulse orbs animate strictly when `playing || audition_active`.
-
----
-
-## 4. Surface 2 — Focal Radial (`Halo`) & Keyboard Grammar
-
-### 4.1 `{h, j, k, l}`-Free Radial Invariant
-All radial petals and flash-jump pills draw from `SafeTag` (`a..g, i, m..z` — excluding `h, j, k, l`) plus explicit punctuation slots where mapped (such as `,` for Settings in `g`). Every halo renders over a soft `0.45` workspace scrim with an open framed center around the Hub/focus (never covering its title or readout), bipolar center ticks on bipolar scales, and dynamic Sculpt vs. Action footer hints:
-- **`h / l` (`Left / Right`):** Rotates selection counter-clockwise / clockwise around the ring.
-- **`k / j` (`Up / Down`, `K / J` coarse `5×`):** Adjusts the active `Sculpt` petal via `ValueScale` (coalesced into one undo entry per gesture).
-- **Petal tag letter:** Executes immediately on an `Action` petal (zero-latency 2-key chords like `g,`, `gd`, `tv`, `cd`), or switches petals without closing the halo on a `Sculpt` petal (`e -> c -> kkk -> r -> jj -> Esc`).
-
-### 4.2 Complete Keymap & Chord Table
-
-| Trigger | Scope | Action / Radial Petals |
+| `NodeBody` Kind(s) | Option A Graphic Lens | Interactive Visual Surface & Direct Controls |
 | --- | --- | --- |
-| `h j k l` / Arrows | Cluster / Dock | Roam cluster sectors (Cluster) or move step/pitch/point/pad cursor (Dock). |
-| `H J K L` | Cluster / Dock | Step into sector + immediately recenter (Cluster); coarse `5×` / octave step (Dock). |
-| `Enter` | Cluster / Dock | Recenter on neighbor; on Hub: unfold/fold `Group` (landing on entry `Split` when unfolding a kit) or toggle Node-Adaptive Leaf Dock; in Piano Roll: toggle note. |
-| `Backspace` | Cluster / Radial | Pop navigation history stack (Cluster); reset active petal to `default_norm` (clears `Option` override to `inherit` on `Section`). |
-| `Tab` | Workspace | Toggle focus between Cluster Graph and open Studio Dock (cycles target synth when Jam HUD is active). |
-| `Space` | Global | Stops active audition when auditioning; otherwise toggles Play / Pause transport (active across radials, docks, and sheets). |
-| **`;` / `Ctrl+Shift+j`** | Global | Toggle **Jam Performance HUD** (also reachable via `g -> p`). |
-| **`f` + `SafeTag`** | Cluster | **Flash Jump:** Stamps inline `SafeTag` pills on visible cards (`ff` expands to 2-hop outer neighborhood). |
-| **`e` -> Radial** | Node / Note / Slice | **Sculpt Radial Halo:** Blooms `ParamSpec` petals around the focused card, Piano Roll note, Curve point, or Sample slice. Inside ring: `=` exact value input (`"440Hz"`, `"-3dB"`), `Backspace` reset, **`W` (`Shift+W`)** Parameter Bind Radial (`[m]` Bind to `Macro`, `[c]` Attach `Curve`/`Lfo`, `[p]` Plug held Cord, `[i]` MIDI Learn). (`e -> b` on `Sampler` opens Sample Browser.) |
-| **`w` -> Radial** | Neighbor / Hub | On neighbor (`focus != center`): blooms **Wire Sculptor** at Bezier midpoint (`Signal` Amount/Mode/Curve/Range, `Events` `EventRoute` Key/Vel/Choke/Transpose/Root, or `Score` `Next`/`LoopBack`/`VoltaPass`/`Pickup`, plus `[x]` Unplug). On Hub: opens compatible node/port wire picker to connect an existing node. |
-| **`i` -> Radial** | Wire / Node | **Splice Inline:** Blooms domain-valid nodes (`Score`, `Events` incl. `Split` and all 16 `TransformOp`s, `Audio` incl. `AudioIn` and `BusRole::Return`), splits `A -> B` into `A -> New -> B`, centers `New`, and opens `e`. |
-| **`a` + `h/j/k/l`** | Cluster | **Attach Sector:** Reveals on-demand ghosts while armed; blooms domain-valid generators, `Split`, `Transform`s, modulators, DSP, or presets in that compass slot and connects `SmartWire` atomically. |
-| **`z` -> Radial** | Cluster | **Group Chord:** `[z]` Fold/Unfold `Group`, `[p]` Wrap into `Poly(8)` Group, `[g]` Wrap into `Visual` Group, `[a]` Toggle neighbor membership in Hub Group, `[n]` Pin parameter to Group macro ring, `[u]` Unwrap/dissolve Group container. |
-| **`g` -> Radial** | Global | **Go & Surfaces:** Section jumps + `[m]` **MacroStrip** persistent dock, `[b]` **ConsoleStrip** persistent dock, `[s]` **Sample & Preset Browser** Sheet, `[d]` **Audio & MIDI Devices** Sheet, `[o]` **Project File Hub** Sheet, **`[,]` App Settings** Sheet, `[t]` **Take Journal** Sheet, `[p]` **Jam Performance HUD**. |
-| **`c` -> Radial** | Global | **Cue Section:** Blooms unrolled `ScoreTimeline` section passes for quantized bar-boundary jump + `[x]` Clear Cue. |
-| **`t` -> Radial** | Global | **Transport:** `[p]` Play/Pause, `[v]` **Vamp** (loop current section), `[f]` Follow playhead, `[u]` **Audition** focused node/subgraph, `[r]` **Record / Arm Capture**, `[b]` BPM (`sculpt`), `[s]` Global Swing (`sculpt`). |
-| `m` / `s` | Focused Node | Toggle Mute/Bypass (`m`) or Solo (`s`) on focused node. |
-| `y` / `p` | Global Register | **Share Cord:** `y` grabs live output cord; `p` plugs `SmartWire` into focused target/parameter. |
-| `Y` / `P` | Global Register | **Clone & Attach:** `Y` yanks node/group blueprint; `P` duplicates an independent copy and wires it onto focused target. |
-| `x` / `X` | Wire / Node | `x`: Unplug active `center <-> focus` wire. `X`: Dissolve focused node and heal upstream -> downstream wires (non-healing `DeleteNode` removes node + incident wires cleanly via Action Palette/host). |
-| `u` / `U` | Global | Undo / Redo. |
-| **`:` / `Ctrl+Shift+p`** | Global | Open **Non-Ex Action Palette** (Query-Focused fuzzy launcher for ~65+ actions incl. `Quit`). |
-| **`?`** | Global | Open **Categorized Help & Keymap Reference** Sheet (List-Focused + `/`). |
+| **`Section`** | **Conductor Orbit** | Circular orchestration wheel displaying active/inherited/suppressed parts (`resolve_section_orchestration`), `+ Add`, `- Suppress`, `Swap`, `MuteOverride`, `PhaseOffset`, `Transpose`, `Pin`, `Capo`, and nonlinear `Segno`/`Coda`/`Fine`/`D.S.`/`D.C.` roadmap transitions. |
+| **`Notes`** | **960 PPQ Phrase Bloom** | Exact rational `960 PPQ` pitch × tick canvas with meter-derived bar lengths, `/2`/`/3`/`/4`/`/5` tuplet brackets, ties (`=`), polyphonic chords (`1..=8` tones) with live chord-name analysis, `VEL` velocity lane, ghost references, per-note `e` radial, and BL Auto-Follow downstream voice controls. |
+| **`Sampler`** | **Waveform & Slice** | Stereo `PEAK_BINS` waveform with horizontal zoom/pan, overview minimap, beat/time ruler, live voice playheads, transient & grid slice markers (`dsp::slice::*`), **`Z` (`Shift+Z`) Zero-Snap** toggle (+ clickable pill + `e` radial), undoable destructive buffer ops (`Trim`, `Normalize`, `Reverse`, `FadeIn`/`FadeOut`), and BL Auto-Follow downstream controls. |
+| **`Filter`, `Eq`** | **2D Bode & Spectrum** | Analytical `cadence_core::dsp` frequency-magnitude curve (`filter_mix_magnitude_db`, `eq_response_db`), real modulation sweep corridor computed from incoming `Control` wires via `resolve_effective_param`, and 2D draggable Cutoff/Resonance/HPF/Shelf/Peak handles. |
+| **`Env`, `Curve`** | **Breakpoint & ADSR** | Interactive stage/breakpoint canvas with draggable time/level handles, `SegmentShape` (`Hold`/`Linear`/`Smooth`/`Exp`) sculpting, `CurveClock`/`CurveDomain` badges, and live envelope cursor. |
+| **`Vco`, `Noise`, `AudioIn`** | **Oscilloscope & Unison / Input Stage** | Isolated dry rising zero-crossing trigger-locked `Oscilloscope` (`< 1e-4` silence floor) paired with interactive 2D Unison Detune/Spread pad (`Vco`), White/Pink + HPF/LPF contour (`Noise`), or live hardware input meter & latency trim (`AudioIn`). |
+| **`Lfo`** | **LFO Waveform & Phase** | Live tempo-synced or free-Hz waveform cycle plot with phase cursor, bipolar/unipolar range guides, and connected modulation target list. |
+| **`Drive`, `Compressor`, `Limiter`, `LoFi`, `Vca`** | **1:1 Transfer Curve & Dynamics / VCA** | Exact `cadence_core::dsp` 1:1 input-vs-output transfer curve (`drive_transfer_sample`, `soft_knee_gr_db_f64`, `lofi_transfer_sample`), live `GrMeter` gain-reduction bar, threshold/knee/ceiling/bit-rate/VCA bias handles. |
+| **`Reverb`, `Delay`, `Chorus`, `Resonator`** | **Space / Tap / Mod / Modal Field** | Analytical RT60 & HF-damping decay field (`Reverb`), tempo/stereo/ping-pong tap constellation (`Delay`), quadrature BBD modulation field (`Chorus`), and 32-mode damped frequency/decay spectrum (`Resonator`). |
+| **`Split`, `Euclidean`** | **Polyrhythm & Zone Matrix** | Interactive `EventRoute` pad/key/velocity/choke zone grid with hit LEDs and single-key pad audition (`Split`), or circular Bjorklund step polygon with rotation & pulse handles (`Euclidean`). |
+| **`Transform`** | **Live Input → Output Diff** | Side-by-side incoming vs. transformed rational event stream visualization showing pitch, timing, velocity, and probability diffs live as operator parameters change. |
+| **`Bus` (`Group`/`Return`/`Master`), `Macro`** | **Soundstage Console & Macro Topology** | Stereo pan/width soundstage field, insert strip, honest continuous `StereoMeter` (`hot` / latched `!CLIP` + `ClearClips`), and send/return routes (`Bus`); or multi-target fan-out attenuverter/curve topology (`Macro`). |
 
 ---
 
-## 5. Jam Performance Overlay (`JamHudView`)
+## 7. Composable 4–8 Petal Sub-Ring Radials & Strict Key Dispatch Precedence
 
-Toggled via `;`, `g -> p`, or `Ctrl+Shift+j`, the **Jam HUD** docks a compact translucent performance strip along the bottom edge (below any active Studio Dock) while keeping the Cluster Graph, live oscilloscopes, and meters visible:
+### 7.1 Composable Sub-Ring Radial Laws
+- **4–8 Petal Maximum per Ring:** Every radial menu caps visible petals at `4–8` items by composing clean sub-rings (`Transform >`, `Sections >`, `[r] Score Jump >` strictly on `Score` wires, starter rigs on `--empty` graphs, full module creation including `Env` and `Noise`).
+- **Dynamic `skrifa`-Measured Widths:** Petal pill widths derive directly from `skrifa` monospace glyph advances — zero truncated or ellipsized petal labels.
+- **`{h, j, k, l}`-Free `SafeTag` Invariant:** All petals use `SafeTag` (`a..g, i, m..z`) plus explicit punctuation slots (e.g., `,` for Settings). `h/l` rotates around the ring; `k/j` (`K/J` coarse `5×`) sculpts; `=` enters exact value input (`"440Hz"`, `"-3dB"`); `Backspace` resets to `default_norm` (or `inherit` on `Section` overrides); `W` (`Shift+W`) opens the Parameter Bind sub-ring (`[m]` Bind to `Macro`, `[c]` Attach `Curve`/`Lfo`, `[p]` Plug held Cord, `[i]` MIDI Learn).
+- **Decoupled `e` Sculpt vs. `x` Node Ops:**
+  - **`e` (Sculpt Radial):** Contains strictly non-destructive parameter and content sculpting (never node deletion).
+  - **`x` (Node Ops Radial):** Contains destructive/structural node operations — **`xx`** Dissolve (removes node and heals upstream → downstream wires), **`xd`** Delete (removes node and incident wires cleanly), **`xr`** Rename, plus **`xw`** Unplug active wire.
+- **`z` Global Pin & Group Leader:** `z` stays reserved globally as the **Pin & Group Leader** (pinning parameters to the BL Corner Moon, folding/unfolding/wrapping/unwrapping `Group`s), while Sampler Zero-Snap binds cleanly to **`Z` (`Shift+Z`)**, its clickable lens pill, and the Sampler `e` radial.
 
-- **Target Resolution:** Routes live notes into the focused `Poly` / `Split` / DSP node (or downstream synth of the focused `Events` chain); `Tab` / `Shift+Tab` cycles playable targets.
-- **Chromatic & Scale-Degree Keybeds:** Bottom & Home rows (`z s x d c v g b h n j m ,`) play a 13-key chromatic octave tracking exact `KeyEventKind::Release` for polyphonic gates; Number row (`1..8`) plays diatonic scale degrees (or triads/7ths via `Chord Latch` on `/`, `0`, `Ctrl+c`, `Alt+c`) in the active `Section`'s `ScaleSpec`.
-- **Expressive Modifiers:** `<` / `>` shifts octave (`C0..C7`), `-` / `=` steps velocity (`10%..100%`), `Shift` or `'` fires full **Accent** velocity (`1.0`).
-- **Live Capture:** When `Record` (`t -> r`) is armed during playback, Jam and hardware MIDI notes capture with sub-step `micro` offset and gate duration directly into the focused `Notes` node (or spawn and attach one automatically).
+### 7.2 Strict Key Dispatch Precedence
+Every keyboard event dispatches top-to-bottom through one strict priority gate — the first active layer that handles or owns the key consumes it:
 
----
-
-## 6. Surface 3 — Persistent Studio Docks (`Drawer`)
-
-Persistent Studio Docks remain docked below the Cluster (and cleanly above the `;` Jam HUD), letting producers roam, play, and sculpt without losing live visual instrumentation.
-
-- **Global-Leader Pass-Through Law:** `Tab` toggles focus between Cluster and Dock. Global leaders (`g`, `t`, `c`, `;`, `Space`, `:` / `Ctrl+Shift+p`, `?`) **always pass through** from non-text docks so fluid transitions like `gb -> gm -> ;` execute directly without pressing `Tab` first.
-
-### 6.1 Node-Adaptive Leaf Docks (`o` / `Enter` on Hub)
-1. **`PianoRollCanvas` (`Notes`, `Euclidean`) & `EnsembleStave` (`Section`):**
-   - Step × pitch grid with scale-row shading, horizontal scrolling, `VEL` velocity lane, real meter bars, gate width bars, ratchet subdivisions (`2×..8×`), probability badges, Ghost Reference dots, and Note Radial (`e`).
-   - Centered on a `Section`, renders the **Ensemble Phrase Stave** with dynamic lane height and synchronized playhead.
-2. **`CurveCanvas` (`Curve`, `Env`):**
-   - Interactive breakpoint editor (`h/l` point, `k/j` value, `e` Breakpoint Radial for `Value` and `SegmentShape`).
-3. **`WaveformCanvas` (`Sampler` & Recorded Takes):**
-   - Stereo `PEAK_BINS` waveform with horizontal pan/zoom, overview minimap, time/beat ruler, live voice playheads, live recording monitor, transient/grid slices (`dsp::slice::*`), undoable destructive buffer ops (`Trim`, `Normalize`, `Reverse`, `FadeIn`/`FadeOut`), and Region/Slice Radial (`e`).
-4. **`SplitStrip` (`o` on `NodeBody::Split`):**
-   - Projects outgoing `WirePayload::Events(EventRoute)` zone wires as an interactive pad/split strip displaying target pad name, key range (`C1`, `C2..B3`), velocity window, choke group badge (`C1..C8`), live hit LEDs, and instant single-key pad audition + `e` / `w` route sculpting.
-5. **Adaptive DSP Visualizers (All DSP & Synth Nodes):**
-   - Renders exact analytical plots and live scopes backed directly by `cadence_core::dsp::*` composing shared studio widgets: `Filter`/`Eq` frequency response (`ResponsePlot`), `Drive`/`LoFi` transfer curves, `Compressor`/`Limiter` transfer + `GrMeter`, `Resonator` 32-mode spectrum, `Vco`/`Noise`/`Chorus`/`Delay`/`Reverb` plots, plus an isolated dry per-voice `Oscilloscope` (`< 1e-4` silence floor + rising zero-crossing trigger lock).
-
-### 6.2 Song-Wide Performance Docks (`gb` & `gm`)
-6. **`ConsoleStrip` (`g -> b`):**
-   - Persistent horizontal console bridge projecting all `NodeBody::Bus` nodes with fader, Pan, Width, input/output `StereoMeter` (`PeakHold`, `hot`/`clipped`), and Compressor/Limiter `GrMeter` bars (`h/l` bus select, `k/j` fader nudge).
-7. **`MacroStrip` (`g -> m`):**
-   - Persistent multi-macro performance strip projecting all `NodeBody::Macro` nodes with live modulated target summaries, direct `k/j` sculpting, `e` fine/exact editing, and 1-key MIDI Learn while remaining visible beneath the live Cluster.
+1. **`Confirm` / Active `TextInput`** (dirty confirm `[s]`/`[d]`/`Esc`, exact-value input, rename box, filter query box)
+2. **Active `Radial`** (`SafeTag` petals, `h/l` rotate, `k/j` sculpt, `Esc` pop sub-ring / close)
+3. **Active `Sheet`** (`Modal Filter Law`, `Tab`/`Shift+Tab` sheet tabs, `Esc` exit filter / close)
+4. **Active `Lens` Local Keys** (e.g., `Phrase Bloom` tuplet/tie/chord editing, `Sampler` `Shift+Z` Zero-Snap, `Conductor Orbit` deltas; never leaks pan/zoom to Map)
+5. **Corner Moon Focus (`Alt+1..4` / `Tab`)** (e.g., TR Tonnetz `P`/`L`/`R` flips, BL/BR value sculpting)
+6. **Global Chord Leaders (`g`, `z`, `f`, `;`, `Space`, `:`, `?`)** (`Space` stops active audition or toggles Play/Pause; `g0`/`g1` pop back to `Map` before zooming; `g r` toggles Ribbon; `gP` opens Song Properties; `gm`/`gs`/`gd`/`go`/`g,`/`gt` open targets; `C` clears latched clips)
+7. **`Map` Mode Keys** (`hjkl` stationary cursor, `[`/`]` 1-hop ring, `Enter`/`Shift+Enter` promote/dive, `HJKL` jump-promote, `0`/`1`/`-`/`=` zoom, `c`/`Home` center, `a`/`i`/`w`/`e`/`x`/`y`/`p`/`Y`/`P`/`m`/`s`/`u`/`U`)
 
 ---
 
-## 7. Surface 4 — Floating Stage Glass (`Sheet` + `Confirm`) & Modal Filter Law
+## 8. First-Class `winit` Mouse & Trackpad Engine
 
-Floating Stage Glass (`70% × 68%`, capped at `980 × 620 px`, centered over a dimmed backdrop while playback continues) serves strictly for external collections, session/app config, action discovery, and dirty-state safety confirmations:
+`src/host/gui.rs` translates `winit` mouse and trackpad gestures into typed **`PointerEvent`**s (`Move`, `Down`, `Up`, `Wheel`, `Pinch`) hit-tested against the renderer's co-emitted **`HitMap`** (`crates/gui/src/hit.rs`) in strict z-order:
+`Confirm > Radial > Sheet > Corner Moons & Ribbon > Active Lens > Starfield Cards & Ports > Bezier Wires > Empty Sky`.
 
-- **Sheets:**
-  - `gs` **Sample & Sub-Graph Preset Browser** (`FilterList` + waveform/RIFF metadata or subgraph topology preview + **`PreviewSession`**).
-  - `go` **Project File Hub** (`FilterList` + native OS file dialogs via `rfd` for Open, Save, Save Bundle, Export WAV/Stems, and External Import).
-  - `g,` **App Settings** (`TaggedForm` backed by `ValueScale`, including `SegmentedChoice` supporting >3 options, Sample/Preset directories, theme/bloom, and project defaults).
-  - `gd` **Audio & MIDI Devices** (`TaggedForm` backed by live CPAL `AudioInventory` output/input pickers, hardware MIDI port pickers, MIDI mapping table with delete, live MIDI Event Monitor, and `-12 dBFS` test tone).
-  - `:` / `Ctrl+Shift+p` **Non-Ex Action Palette** (`FilterList` of ~65+ categorized typed actions including `Quit`, with shortcut badges derived from the single routing catalog).
-  - `?` **Categorized Help & Keymap Reference** (`FilterList` derived from the single routing catalog).
-  - `gt` **Take Journal** (`FilterList` to inspect, replay, and render `.take.jsonl` session recordings).
-- **`Confirm` Guard:** Compact centered confirmation modal triggered before destructive actions (`Quit`, `New`, `Open`, `Import`) whenever `document.dirty() == true`.
-
-### 7.1 Modal Filter Law (`FilterList`)
-- **Browsers & Reference (`gs`, `go`, `?`, `gt`)** start **List-Focused**: `j/k` navigates rows, `1..9` / `h/l` switches category tabs, `/` enters live fuzzy filter mode, and `Esc` exits filter mode back to list focus before dismissing the sheet.
-- **Action Palette (`:` / `Ctrl+Shift+p`)** starts **Query-Focused** for instant fuzzy launch: typing filters immediately while `Up/Down`, `Ctrl+n/p`, `Ctrl+j/k`, and `Tab` move row selection without leaving the query box; `Esc` drops to list-browse (or closes when the query is empty).
-- **Modifier Guard:** Centralized `Ctrl`/`Alt` modifier checks at the `FilterList` gate prevent control chords from inserting characters into the filter input.
-
-### 7.2 `PreviewSession` (Non-Destructive Live Preview + Zero-Trace `Esc` Rollback)
-- Inside `gs` **Sample & Sub-Graph Preset Browser**, moving the cursor previews samples (through the dedicated Cue/Preview bus) or temporarily auditions subgraph presets in context via `PreviewSession`.
-- Pressing `Enter` commits the selection cleanly as a single undoable `Action`; pressing **`Esc` performs a zero-trace rollback** restoring the exact prior graph, selection, and undo stack with zero residual side effects.
-- The `AUDITION` status badge renders **strictly** on the `Browser` sheet.
+| Gesture | Context | Action |
+| --- | --- | --- |
+| **Left-Click** | Starfield Card | Promotes clicked card to `center_id` (preserving `cam_zoom`). |
+| **`Shift+Click`** | Starfield Card | Moves `focus_id` cursor only (`0.0 px` camera motion). |
+| **Double-Click** | Starfield Card / Ribbon Span | Dives directly into the node's Option A Graphic `Lens` (pushing `lens_stack`). |
+| **Left-Drag** | Empty Sky (`Map` only) | Free continuous `(pan_x, pan_y)` translation (blocked in `Lens` mode). |
+| **Scroll Wheel / Pinch** | Empty Sky (`Map`) / Control / Lens | Cursor-anchored continuous zoom in `Map`; fine parameter scrub on hovered Corner Moon / Radial / Slider; horizontal/vertical scroll or zoom inside active `Lens`. |
+| **Right-Click** | Card / Wire / Corner Moon / Sky | Opens the contextual Composable Radial at the pointer. |
+| **Right-Hold + Flick (`> 38 px`)** | Anywhere | **Marking-Menu Flick:** Dragging past `38 px` toward a petal direction highlights and commits that radial action on button release in one fluid gesture. |
+| **Pointer-Locked Drag Scrub** | Any Knob / Fader / Petal / Moon / 2D Handle | Engages `CursorGrabMode::Locked` (falling back to `Confined`) for infinite continuous drag scrubbing with **`Shift` = `0.2×` fine precision** and single-entry undo coalescing on release. |
+| **Mouse Back / Forward** | Global | Pops (`Backspace`) or re-enters `lens_stack` navigation history. |
+| **Wire Hover & Click (`<= 9 px`)** | Bezier `SmartWire` (`HitShape::QuadBezier`) | Highlights signal path and opens Wire Sculptor (`w`) or toggles mute/unplug cleanly. |
+| **Magnetic Drag-to-Patch** | Card Port Dot or `Shift+Drag` Card → Card | Draws a live patch cable with a **`+18 px` magnetic snap halo** onto domain-valid target ports, connecting a `SmartWire` atomically (undoable via `u`). |
 
 ---
 
-## 8. GPU Rendering Architecture (`crates/gui`)
+## 9. Zero-Jitter Top Chrome, Jam HUD, Earned-Split Sheets & 5-Tab `FileHub`
 
-### 8.1 Strict Presentation Crate Boundary
-- **`cadence-gui` has zero dependency on `cadence-core`.** All view models, pre-formatted dB/Hz/pan/note strings, normalized meter levels, analytical plot samples, and pure display enums cross the boundary strictly through `cadence_app::view::prelude`.
+### 9.1 Zero-Jitter Fixed-Width Top Chrome & Jam HUD (`;`)
+- **Fixed-Width Zero-Jitter Slots:** Every live readout in the slim top chrome bar occupies a deterministic `skrifa`-measured slot so rapidly changing numbers never shift neighboring items:
+  - `Map | Lens` mode pill
+  - `Title` + dirty indicator (`*`) — no `[rN]` revision badge in chrome
+  - `001.1.1` bar.beat.sub playhead + BPM + meter + active Key/Scale
+  - Audio status pill (`48k · 256`, switching to high-contrast `!XRUN` on buffer underrun)
+  - Fixed-width `CPU 100%` readout, fixed-width `-118.2 dB` level readout, `StereoMeter`, Mini Scope, and reserved `!CLIP` / `HOT` slot (clicking `!CLIP`, pressing `C`, or double-Stop dispatches `Action::ClearClips`)
+  - Transient status toasts auto-expire cleanly without shifting chrome geometry
+- **Jam Performance HUD (`;` / `Ctrl+Shift+j`):** Compact translucent bottom performance strip supporting `GroupScope::Poly` synths, **`NodeBody::Split` drum kits**, and DSP chains (`Tab`/`Shift+Tab` cycles targets), featuring a 13-key chromatic keybed (`z s x d c v g b h n j m ,`), scale-degree number keys (`1..8`) with **inline `[key]` Chord/Scale degree hints**, `<`/`>` octave shift, `-`/`=` velocity, `Shift`/`'` accent, and live `Record` capture into rational `960 PPQ` `Notes` nodes.
 
-### 8.2 3-Layer `DisplayList` & Scoped Clipping (`crates/gui/src/display.rs`)
-- **Three Ordered Painter Layers (`Base -> BaseFloat -> Overlay`):**
-  1. **`Base`:** Workspace background, dot-matrix grid, Bezier wires, node cards, Score Ribbon, Studio Docks, Jam HUD, and base `glyphon` text.
-  2. **`BaseFloat`:** Floating inline wire pills, `f`/`ff` Flash `SafeTag` badges, overflow pills, and port labels drawn cleanly above base text with optional selective bloom.
-  3. **`Overlay`:** Soft workspace scrim, Focal Radial Halo, Floating Stage Glass `Sheet`, and `Confirm` modal rendered crisp and bloom-free above the scrim.
-- **Scoped Scissor Clipping (`DisplayList::with_clip`):** `push_clip` and `pop_clip` are strictly private; every clipped region uses `DisplayList::with_clip(rect, |dl| ...)`, guaranteeing balanced clip stacks (`clip_depth() == 1` asserted at `begin_overlay()` and frame end) alongside 0/1-sample curve guards.
+### 9.2 Earned-Split Floating Stage Glass Sheets & Modal Filter Law
+Floating Stage Glass sheets choose strictly between **`SheetLayout::SinglePane`** (focused full-width lists and forms) and **`SheetLayout::SplitPane`** (earned strictly where a rich live preview or diagnostic inspector adds value). All form sheets compute dynamic `label_w` (`156–240 px`) via `skrifa` and unify tab switching on **`Tab` / `Shift+Tab`** (plus `1..9`):
 
-### 8.3 Lightweight 3-Pipeline `wgpu` + `glyphon` Engine (`crates/gui/src/gpu/`)
-1. **Half-Resolution Selective Bloom (`bloom.wgsl`):** Optional half-res **`Rgba8Unorm`** selective emissive + 2-pass separable Gaussian bloom encoding linear emissive radiance `[0.0, 2.0]` scaled by `0.5` (`4 B/px`, zero full-resolution offscreen targets), controlled by `theme.glow.bloom_strength`.
-2. **Direct Single-Pass Geometry (`sdf_quad.wgsl`, `scope.wgsl`):** Anti-aliased rounded/bordered/gradient SDF `QuadInstance`s and `CurveVertex` strokes/fills rendered directly onto the swapchain surface.
-3. **Additive Bloom Composite + Hermetic HiDPI Text (`glyphon`):** Hardware-additive bloom composite, embedded `JetBrains Mono` Regular (400) + Bold (700) with programming ligatures disabled (`calt`/`liga`/`clig`/`dlig` off), zero OS font fallback, generation-swept `TextBufferCache`, and bloom-free `Overlay` pass.
+| Sheet | Shortcut | Layout | Key Features & Modal Filter Law |
+| --- | --- | --- | --- |
+| **App Settings** | `g,` | `SinglePane` | `[1] Theme & UI` (inline Theme color swatches, `UI Scale` `85%..150%`, Font selector `JetBrains Mono` / `Intel One Mono`), `[2] Audio`, `[3] MIDI`, `[4] Defaults` (`D4 (62)` root display, multi-row Sample/Preset directory lists). |
+| **Song Properties** | `gP` | `SinglePane` | Project title, default BPM, `TimeSignature`, root Key/Scale, global swing, `EndRule`, and entry `start_section`. |
+| **Action Palette** | `:` / `Ctrl+Shift+p` | `SinglePane` | **Query-Focused** 4-column launcher with Title-priority fuzzy ranking across all typed actions and verified shortcut badges (`↑/↓`, `Ctrl+n/p`, `Ctrl+j/k` move selection). |
+| **Help & Keymap** | `?` | `SinglePane` | **List-Focused** categorized binding reference derived from the single routing catalog with zero-ellipsis line wrapping. |
+| **Sample & Preset Browser** | `gs` | `SplitPane` | **List-Focused** browser + right-pane waveform/RIFF or sub-graph topology preview, built-in synthetic Factory Sub-Graph Presets, and **`PreviewSession`** (`LIVE PREVIEW` banner rendered strictly on Browser; `Enter` commits as one undoable `Action`, `Esc` performs zero-trace rollback). |
+| **Audio & MIDI Devices** | `gd` | `SplitPane` | Left-pane CPAL `AudioInventory` & hardware MIDI pickers (`AudioDiag`, `-12 dBFS` test tone) + right-pane live `MidiMonitor` stream & mapping table. |
+| **Take Journal** | `gt` | `SplitPane` | **List-Focused** `.take.jsonl` session list + right-pane timeline highlights, replay, and offline WAV render actions. |
+| **5-Tab `FileHub`** | `go` | `SplitPane` | **Keyboard-native 5-tab file manager** (`Recent`, `Projects`, `Save & Bundle`, `Export WAV/Stems`, `Import External`) backed by `HostIo::read_dir` (directory navigation, fuzzy filter, right-pane project/bundle/WAV metadata summary), with **`[F]`** strictly opt-in for the native OS file dialog. |
 
-### 8.4 Semantic Polarity-Aware `&Theme` & Shared Studio Widgets (`crates/gui/src/{theme.rs, widgets/}`)
-- **Zero hardcoded RGBA/hex literals outside `crates/gui/src/theme.rs`** (`CadenceDark`, `MidnightNeon`, `StudioLight`).
-- **Semantic Polarity-Aware Helpers:** `tint_surface`, `pill_colors`, `row_colors`, `focus_ring`, `scrim`, and `grid_line` produce consistent, legible contrast across both dark and light themes.
-- **Reusable Studio Widgets:** `StereoMeter` (single unified dB threshold scale), `GrMeter`, `Oscilloscope` (`< 1e-4` silence floor + rising zero-crossing trigger lock), `ResponsePlot`, and `ControlRow` are composed uniformly across docks, DSP visualizers, and sheets.
+- **Dirty-State `Confirm` Guard:** Triggered before destructive transitions (`Quit`, `New`, `Open`, `Import`) whenever `document.dirty() == true`, offering **`Save & Continue [s]`**, `Discard`, and `Cancel` (`Esc`).
+
+---
+
+## 10. GPU Presentation Engine (`crates/gui`)
+
+Cadence renders `WorkspaceView` onto Metal, Vulkan, DX12, or WebGPU through its textureless `skrifa` + `slug.wgsl` + `sdf_quad.wgsl` + `scope.wgsl` + `bloom.wgsl` pipeline, interleaving quads, anti-aliased curves, analytic vector text (`DrawCmd::Glyphs`), and vector micro-icons (`IconId`) in single-pass painter's order alongside a co-emitted `HitMap`. See **[Slug GPU Renderer](slug-gpu-renderer.md)** for the full byte-level GPU, typography, shader, and hit-testing contract.
