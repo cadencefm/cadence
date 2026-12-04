@@ -24,6 +24,52 @@ const DEFAULT_ROOT_MIDI_NOTE: f32 = 62.0;
 const MAX_SONG_SWING_PERCENT: f32 = 50.0;
 const PERCENT_SCALE: f32 = 100.0;
 
+const fn default_bpm_scale() -> ValueScale {
+    ValueScale::Linear {
+        min: MIN_DEFAULT_BPM as f32,
+        max: MAX_DEFAULT_BPM as f32,
+        step: 1.0,
+        unit: "BPM",
+    }
+}
+
+const fn midi_root_scale(min_root: u8, max_root: u8) -> ValueScale {
+    ValueScale::Linear {
+        min: min_root as f32,
+        max: max_root as f32,
+        step: 1.0,
+        unit: "",
+    }
+}
+
+fn named_scale_options_and_index(scale_id: &str) -> (Vec<String>, usize) {
+    let opts = NAMED_SCALES.iter().map(|s| s.label.to_string()).collect();
+    let sel = NAMED_SCALES
+        .iter()
+        .position(|s| s.id == scale_id)
+        .unwrap_or(1);
+    (opts, sel)
+}
+
+fn build_port_options(
+    default_label: &str,
+    ports: impl IntoIterator<Item = String>,
+    saved: Option<&str>,
+) -> (Vec<String>, usize) {
+    let mut opts = vec![default_label.to_string()];
+    opts.extend(ports);
+    let trimmed = saved.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(s) = trimmed {
+        if !opts.iter().any(|o| o == s) {
+            opts.push(s.to_string());
+        }
+    }
+    let sel = trimmed
+        .and_then(|s| opts.iter().position(|o| o == s))
+        .unwrap_or(0);
+    (opts, sel)
+}
+
 /// Build `g -> ,` App Settings Sheet (`[1] Theme & UI`, `[2] Audio I/O`, `[3] MIDI`, `[4] Defaults`).
 pub fn build_settings_sheet(
     tab: usize,
@@ -62,12 +108,7 @@ pub fn build_settings_sheet(
 
 /// Build `g -> P` Single-Pane Song Properties Sheet for project metadata & conductor defaults.
 pub fn build_song_properties_sheet(project: &Project) -> SheetSession {
-    let bpm_scale = ValueScale::Linear {
-        min: MIN_DEFAULT_BPM as f32,
-        max: MAX_DEFAULT_BPM as f32,
-        step: 1.0,
-        unit: "BPM",
-    };
+    let bpm_scale = default_bpm_scale();
 
     let mut ts_opts: Vec<String> = TimeSignature::PRESETS.iter().map(|ts| ts.label()).collect();
     let cur_ts_label = project.meta.time_signature.label();
@@ -80,19 +121,9 @@ pub fn build_song_properties_sheet(project: &Project) -> SheetSession {
 
     let min_root = project.meta.scale.root_midi.min(MIN_DEFAULT_ROOT_MIDI);
     let max_root = project.meta.scale.root_midi.max(MAX_DEFAULT_ROOT_MIDI);
-    let root_scale = ValueScale::Linear {
-        min: f32::from(min_root),
-        max: f32::from(max_root),
-        step: 1.0,
-        unit: "",
-    };
+    let root_scale = midi_root_scale(min_root, max_root);
 
-    let scale_opts: Vec<String> = NAMED_SCALES.iter().map(|s| s.label.to_string()).collect();
-    let cur_scale_id = project.meta.scale.id();
-    let scale_sel = NAMED_SCALES
-        .iter()
-        .position(|s| s.id == cur_scale_id)
-        .unwrap_or(1);
+    let (scale_opts, scale_sel) = named_scale_options_and_index(project.meta.scale.id());
 
     let swing_scale = ValueScale::Linear {
         min: 0.0,
@@ -334,23 +365,11 @@ fn format_sample_rate_pill(sr: u32) -> String {
 
 fn build_audio_io_rows(config: &UserConfig, io: &dyn HostIo) -> Vec<FormRow> {
     let inv = io.audio_inventory();
-    let mut out_opts = vec!["System Default".to_string()];
-    out_opts.extend(inv.outputs.iter().map(|d| d.name.clone()));
-    if let Some(saved) = config
-        .audio_output_device
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !out_opts.iter().any(|o| o == saved) {
-            out_opts.push(saved.to_string());
-        }
-    }
-    let out_sel = config
-        .audio_output_device
-        .as_ref()
-        .and_then(|n| out_opts.iter().position(|o| o == n))
-        .unwrap_or(0);
+    let (out_opts, out_sel) = build_port_options(
+        "System Default",
+        inv.outputs.iter().map(|d| d.name.clone()),
+        config.audio_output_device.as_deref(),
+    );
 
     let mut sr_opts = vec!["Auto".to_string()];
     sr_opts.extend(
@@ -381,23 +400,11 @@ fn build_audio_io_rows(config: &UserConfig, io: &dyn HostIo) -> Vec<FormRow> {
         })
         .unwrap_or(0);
 
-    let mut in_opts = vec!["Inactive".to_string()];
-    in_opts.extend(inv.inputs.iter().map(|d| d.name.clone()));
-    if let Some(saved) = config
-        .audio_input_device
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !in_opts.iter().any(|o| o == saved) {
-            in_opts.push(saved.to_string());
-        }
-    }
-    let in_sel = config
-        .audio_input_device
-        .as_ref()
-        .and_then(|n| in_opts.iter().position(|o| o == n))
-        .unwrap_or(0);
+    let (in_opts, in_sel) = build_port_options(
+        "Inactive",
+        inv.inputs.iter().map(|d| d.name.clone()),
+        config.audio_input_device.as_deref(),
+    );
 
     let mode_sel = match config.audio_input_mode {
         AudioInputMode::Stereo => 0,
@@ -498,43 +505,16 @@ fn build_midi_rows(
     project: &Project,
     io: &dyn HostIo,
 ) -> Vec<FormRow> {
-    let mut midi_in_opts = vec!["Auto / Any".to_string()];
-    midi_in_opts.extend(io.midi_input_ports());
-    if let Some(saved) = config
-        .midi_in_port
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !midi_in_opts.iter().any(|o| o == saved) {
-            midi_in_opts.push(saved.to_string());
-        }
-    }
-    let midi_in_sel = config
-        .midi_in_port
-        .as_deref()
-        .map(str::trim)
-        .and_then(|s| midi_in_opts.iter().position(|o| o == s))
-        .unwrap_or(0);
-
-    let mut midi_out_opts = vec!["Auto / Any".to_string()];
-    midi_out_opts.extend(io.midi_output_ports());
-    if let Some(saved) = config
-        .midi_out_port
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !midi_out_opts.iter().any(|o| o == saved) {
-            midi_out_opts.push(saved.to_string());
-        }
-    }
-    let midi_out_sel = config
-        .midi_out_port
-        .as_deref()
-        .map(str::trim)
-        .and_then(|s| midi_out_opts.iter().position(|o| o == s))
-        .unwrap_or(0);
+    let (midi_in_opts, midi_in_sel) = build_port_options(
+        "Auto / Any",
+        io.midi_input_ports(),
+        config.midi_in_port.as_deref(),
+    );
+    let (midi_out_opts, midi_out_sel) = build_port_options(
+        "Auto / Any",
+        io.midi_output_ports(),
+        config.midi_out_port.as_deref(),
+    );
 
     let profiles = ["generic", "standard_cc", "minilab3_daw"];
     let prof_sel = profiles
@@ -638,23 +618,9 @@ fn build_midi_rows(
 }
 
 fn build_defaults_rows(config: &UserConfig) -> Vec<FormRow> {
-    let bpm_scale = ValueScale::Linear {
-        min: MIN_DEFAULT_BPM as f32,
-        max: MAX_DEFAULT_BPM as f32,
-        step: 1.0,
-        unit: "BPM",
-    };
-    let root_scale = ValueScale::Linear {
-        min: f32::from(MIN_DEFAULT_ROOT_MIDI),
-        max: f32::from(MAX_DEFAULT_ROOT_MIDI),
-        step: 1.0,
-        unit: "",
-    };
-    let scale_opts: Vec<String> = NAMED_SCALES.iter().map(|s| s.label.to_string()).collect();
-    let scale_sel = NAMED_SCALES
-        .iter()
-        .position(|s| s.id == config.default_scale)
-        .unwrap_or(1);
+    let bpm_scale = default_bpm_scale();
+    let root_scale = midi_root_scale(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);
+    let (scale_opts, scale_sel) = named_scale_options_and_index(&config.default_scale);
 
     let mut rows = vec![
         FormRow {

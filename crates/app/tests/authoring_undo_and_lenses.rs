@@ -1,10 +1,10 @@
 //! Integration tests for graph topology authoring (`a` Attach, `i` Splice <-> `X` Dissolve,
-//! `y/p` Share Cord vs `Y/P` Clone Blueprint), coalesced `u`/`U` undo/redo, and adaptive
-//! Leaf Drawers (`PianoRoll`, `EnsembleStave`, `Curve` + DSP transfer curves, `Waveform`, `ConsoleStrip`).
+//! `y/p` Share Cord vs `Y/P` Clone Blueprint), coalesced `u`/`U` undo/redo, and Full-Stage
+//! Lenses (`PhraseBloom`, `ConductorOrbit`, `AdsrCurve`, `BodeEq`, `WaveformSlice`, `SoundstageMacro`).
 
 use cadence_app::{
     Action, App, AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry, KeySequence,
-    LeafDrawerView, LeafMode, MemoryHostIo,
+    LensBodyView, MemoryHostIo, SoundstageMacroLensView,
 };
 use cadence_core::dsp::{compute_waveform_peaks_window, eq_response_db, filter_mix_magnitude_db};
 use cadence_core::graph::{
@@ -49,7 +49,6 @@ fn synthetic_transient_sample() -> Arc<SampleData> {
     let sr = 48_000u32;
     let frames = 4_800usize;
     let mut mono = vec![0.0f32; frames];
-    // Four sharp drum-like transients spaced every 1,200 frames, with leading/trailing silence.
     for hit in [400usize, 1500, 2600, 3700] {
         for i in 0..220 {
             let env = (1.0 - i as f32 / 220.0).powi(2);
@@ -85,7 +84,7 @@ fn attach_sector_splice_inline_and_dissolve_heal_roundtrip() {
         "Attached VCO wired straight into Master"
     );
 
-    // Center VCO, focus Master in East sector, press `i -> f` to Splice a Filter inline!
+    // Center VCO, focus Master, press `i -> f` to Splice a Filter inline!
     app.commit_center(vco_id);
     app.set_focus(ClusterEndpoint::Node(master));
     press_steps(&mut app, &["i", "f"]);
@@ -236,7 +235,8 @@ fn share_cord_yank_plug_versus_clone_blueprint_attach() {
     let mut app = App::from_project(proj, io);
     let nodes_before = app.project().graph.nodes().len();
 
-    // 1. `y` on LFO -> `p` on Filter B shares the SAME LFO node (zero node duplication!).
+    // 1. `y` on LFO -> `p` on Filter B shares the SAME LFO node (zero node duplication!)
+    //    and projects `shared_consumer_count` on shared Material nodes.
     app.commit_center(f1);
     app.set_focus(ClusterEndpoint::Node(lfo));
     press_steps(&mut app, &["y"]);
@@ -292,9 +292,9 @@ fn share_cord_yank_plug_versus_clone_blueprint_attach() {
 }
 
 #[test]
-fn piano_roll_note_sculpt_ghost_hits_and_section_ensemble_stave() {
+fn phrase_bloom_note_sculpt_ghost_hits_and_conductor_orbit_lens() {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
-    let mut proj = Project::new("Leaves");
+    let mut proj = Project::new("Phrase & Orbit Lenses");
     let sec = proj.start_section;
     let mut sibling_spec = NotesSpec::default();
     sibling_spec.events.push(
@@ -321,10 +321,9 @@ fn piano_roll_note_sculpt_ghost_hits_and_section_ensemble_stave() {
     }
 
     let mut app = App::from_project(proj, io);
-    // Center `lead_notes`, open PianoRoll (`o`), toggle a note at step 0 (`Enter`), then sculpt via `e`!
+    // Center `lead_notes`, dive into PhraseBloom (`o`), toggle a note at step 0 (`Enter`), then sculpt via `e`!
     app.commit_center(lead_notes);
     press_steps(&mut app, &["o", "Enter"]);
-    // Sculpt Velocity (`v` -> `k`), Ratchet (`r` -> `k`), Gate (`g` -> `k`), Slide (`s` -> `k`) in Articulation sub-ring!
     press_steps(
         &mut app,
         &[
@@ -341,25 +340,26 @@ fn piano_roll_note_sculpt_ghost_hits_and_section_ensemble_stave() {
     assert!(ev.slide, "Note Radial toggled Slide");
 
     let view = app.workspace_view(&AudioTelemetry::default());
-    let Some(LeafDrawerView::PianoRoll(pr)) = view.drawer else {
-        panic!("expected PianoRoll drawer view");
+    let Some(LensBodyView::PhraseBloom(pb)) = view.lens.map(|l| l.body) else {
+        panic!("expected PhraseBloom lens view");
     };
     assert!(
-        pr.ghost_steps.iter().any(|&(step, _)| step == 4),
-        "PianoRoll renders ghost reference hits from sibling generator in active_section"
+        pb.ghost_steps.iter().any(|&(step, _)| step == 4),
+        "PhraseBloom renders ghost reference hits from sibling generator in active_section"
     );
 
-    // Center `sec` while drawer stays open -> projects `EnsembleStave`!
-    app.commit_center(sec);
+    // Pop PhraseBloom (`o`) and dive `sec` into `ConductorOrbit`!
+    press_steps(&mut app, &["o"]);
+    app.dive_lens_to(sec);
     let sec_view = app.workspace_view(&AudioTelemetry::default());
-    let Some(LeafDrawerView::EnsembleStave(stave)) = sec_view.drawer else {
-        panic!("expected EnsembleStave on Section hub");
+    let Some(LensBodyView::ConductorOrbit(orbit)) = sec_view.lens.map(|l| l.body) else {
+        panic!("expected ConductorOrbit lens on Section");
     };
-    assert_eq!(stave.lanes.len(), 2);
+    assert_eq!(orbit.parts.len(), 2);
 }
 
 #[test]
-fn curve_drawer_breakpoints_and_authoritative_dsp_transfer_curves() {
+fn adsr_curve_lens_breakpoints_and_authoritative_dsp_transfer_curves() {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let mut proj = Project::new("Transfer Curves");
     let curve_id = proj
@@ -394,27 +394,32 @@ fn curve_drawer_breakpoints_and_authoritative_dsp_transfer_curves() {
         NodeBody::Curve(c) => c.points.len(),
         _ => 0,
     };
-    assert_eq!(pts_after, pts_before + 1, "Enter inserts Curve breakpoint");
+    assert_eq!(
+        pts_after,
+        pts_before + 1,
+        "Enter inserts Curve breakpoint in AdsrCurve lens"
+    );
     press_steps(&mut app, &["e", "v", "k", "Esc"]);
 
     // Verify Filter, EQ, Env, and Drive project authoritative `cadence_core::dsp::*` transfer curves!
     for nid in [filter_id, eq_id, env_id, drive_id] {
-        app.commit_center(nid);
+        app.dive_lens_to(nid);
         let vw = app.workspace_view(&AudioTelemetry::default());
-        let Some(LeafDrawerView::Curve(cv)) = vw.drawer else {
-            panic!("expected Curve transfer drawer for node {nid}");
+        let samples = match vw.lens.expect("active lens").body {
+            LensBodyView::BodeEq(dv)
+            | LensBodyView::TransferGr(dv)
+            | LensBodyView::Oscilloscope(dv)
+            | LensBodyView::SpaceTapModal(dv) => dv.curve_samples,
+            LensBodyView::AdsrCurve(ac) => ac.curve_samples,
+            other => panic!("unexpected lens body for {nid}: {other:?}"),
         };
         assert!(
-            cv.curve_samples.len() >= 64,
+            samples.len() >= 64,
             "DSP transfer curve populated for {nid}"
         );
-        assert!(cv
-            .curve_samples
-            .iter()
-            .all(|&[x, y]| x.is_finite() && y.is_finite()));
+        assert!(samples.iter().all(|&[x, y]| x.is_finite() && y.is_finite()));
     }
 
-    // Spot-check Filter midpoint against `cadence_core::dsp::filter_mix_magnitude_db` & EQ against `eq_response_db`.
     let NodeBody::Filter(fm) = &app.project().graph.node(filter_id).unwrap().body else {
         unreachable!()
     };
@@ -428,7 +433,7 @@ fn curve_drawer_breakpoints_and_authoritative_dsp_transfer_curves() {
 }
 
 #[test]
-fn waveform_drawer_slicing_and_undoable_destructive_buffer_ops() {
+fn waveform_slice_lens_slicing_and_undoable_destructive_buffer_ops() {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     io.insert_sample(
         "/virtual/samples/transients.wav",
@@ -452,12 +457,14 @@ fn waveform_drawer_slicing_and_undoable_destructive_buffer_ops() {
 
     app.commit_center(sampler_id);
     press_steps(&mut app, &["o"]);
-    assert_eq!(
-        app.leaf().active_mode(app.project(), app.nav().center_id),
-        Some(LeafMode::Waveform(sampler_id))
-    );
+    assert!(matches!(
+        app.workspace_view(&AudioTelemetry::default())
+            .lens
+            .map(|l| l.body),
+        Some(LensBodyView::WaveformSlice(_))
+    ));
 
-    // `s` runs `dsp::slice::detect_transient_slices`; `e -> e -> j` narrows region end; `N` normalizes; `T` trims!
+    // `s` runs `dsp::slice::detect_transient_slices`; `e -> r -> n -> J` narrows region end; `N` normalizes; `T` trims!
     press_steps(&mut app, &["s"]);
     let slices_detected = match &app.project().graph.node(sampler_id).unwrap().body {
         NodeBody::Sampler(sm) => sm.slices.len(),
@@ -491,7 +498,7 @@ fn waveform_drawer_slicing_and_undoable_destructive_buffer_ops() {
 }
 
 #[test]
-fn console_strip_bus_fader_mute_solo_and_meter_telemetry() {
+fn soundstage_bus_fader_mute_solo_and_meter_telemetry() {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let mut app = App::with_host_io(io);
     let master = app.project().graph.master_bus_id().unwrap();
@@ -499,10 +506,8 @@ fn console_strip_bus_fader_mute_solo_and_meter_telemetry() {
         .read_param_norm(ParamTarget::node(master, ParamId(0)))
         .unwrap();
 
-    // `g -> b` dives directly to Master SoundstageMacro Lens; `Esc` pops back, and `o` on Master opens ConsoleStrip dock!
-    press_steps(&mut app, &["g", "b", "k", "m", "Esc"]);
-    app.commit_center(master);
-    press_steps(&mut app, &["o"]);
+    // `g -> b` dives directly to Master SoundstageMacro Lens!
+    press_steps(&mut app, &["g", "b", "k", "m"]);
     let gain_after = app
         .read_param_norm(ParamTarget::node(master, ParamId(0)))
         .unwrap();
@@ -529,31 +534,36 @@ fn console_strip_bus_fader_mute_solo_and_meter_telemetry() {
     );
 
     let vw = app.workspace_view(&telemetry);
-    let Some(LeafDrawerView::ConsoleStrip(cs)) = vw.drawer else {
-        panic!("expected ConsoleStrip view");
+    let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
+        gr_db,
+        stereo_correlation,
+        ..
+    })) = vw.lens.map(|l| l.body)
+    else {
+        panic!("expected SoundstageMacro::Bus view");
     };
-    let master_strip = cs.strips.iter().find(|s| s.node_id == master).unwrap();
-    assert!((master_strip.output_peak[0] - 0.72).abs() < 1e-5);
-    assert!((master_strip.gr_db - 3.5).abs() < 1e-5);
+    assert!((gr_db - 3.5).abs() < 1e-5);
+    assert!((stereo_correlation - 1.0).abs() < 1e-5);
 
-    // Live modulation SPOT on `ConsoleStrip`: `Action::LiveValue` on Master gain projects into `BusStripView.gain_norm`!
+    // Live modulation SPOT on `SoundstageMacro::Bus`: `Action::LiveValue` on Master gain projects into `gain_norm`!
     app.apply(Action::LiveValue {
         target: ParamTarget::node(master, ParamId(0)),
         norm: 0.95,
     })
     .unwrap();
     let live_vw = app.workspace_view(&telemetry);
-    let Some(LeafDrawerView::ConsoleStrip(live_cs)) = live_vw.drawer else {
-        panic!("expected ConsoleStrip view");
+    let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus { gain_norm, .. })) =
+        live_vw.lens.map(|l| l.body)
+    else {
+        panic!("expected SoundstageMacro::Bus view");
     };
-    let live_master = live_cs.strips.iter().find(|s| s.node_id == master).unwrap();
-    assert!((live_master.gain_norm - 0.95).abs() < 1e-5);
+    assert!((gain_norm - 0.95).abs() < 1e-5);
 }
 
 #[test]
-fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_curve_mod() {
+fn element_radials_track_polyphonic_note_pitch_sorted_curve_points_and_live_curve_mod() {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
-    let mut proj = Project::new("Leaf Multi-Nudge");
+    let mut proj = Project::new("Element Multi-Nudge");
     let mut ns = NotesSpec::default();
     ns.events.push(
         NoteSpan::at_step(0, PitchSpec::Midi(60))
@@ -599,10 +609,11 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
 
     let mut app = App::from_project(proj, io);
 
-    // 1. Polyphonic step 0: focus Midi(60), open Pitch & Mode sub-ring (`m`), nudge Octave (`o`) UP twice (`k`, `k`)!
-    app.commit_center(notes_id);
-    app.set_leaf_cursor(0, 60);
-    press_steps(&mut app, &["o", "e", "m", "o", "k", "k", "Esc", "Esc"]);
+    // 1. Polyphonic step 0 inside PhraseBloom: focus Midi(60), open Pitch & Mode sub-ring (`m`), nudge Octave (`o`) UP twice (`k`, `k`)!
+    app.dive_lens_to(notes_id);
+    app.lens_mut().phrase_cursor_tick = 0;
+    app.lens_mut().phrase_cursor_midi = 60;
+    press_steps(&mut app, &["e", "m", "o", "k", "k", "Esc", "Esc"]);
     let NodeBody::Notes(after_ns) = &app.project().graph.node(notes_id).unwrap().body else {
         unreachable!()
     };
@@ -617,13 +628,13 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
     );
 
     // 2. Curve point #0 (`step_pos = 1.0`, `value = 0.2`) nudged past `3.0` (`p -> K -> K`) then `v -> k`!
-    app.commit_center(curve_id);
-    app.set_leaf_selected_point(0);
+    app.dive_lens_to(curve_id);
+    app.lens_mut().selected_breakpoint = 0;
     press_steps(&mut app, &["e", "p", "K", "K", "v", "k", "Esc"]);
     assert_eq!(
-        app.leaf().selected_point,
+        app.lens().selected_breakpoint,
         1,
-        "Selected curve point index followed breakpoint across sort"
+        "Selected curve breakpoint index followed breakpoint across sort"
     );
     let NodeBody::Curve(after_c) = &app.project().graph.node(curve_id).unwrap().body else {
         unreachable!()
@@ -634,20 +645,28 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
         after_c.points
     );
 
-    // 3. Live modulation SPOT on `CurveDrawerView`: `LiveValue` on Filter cutoff updates `curve_samples`!
-    app.commit_center(filter_id);
-    let base_curve = match app.workspace_view(&AudioTelemetry::default()).drawer {
-        Some(LeafDrawerView::Curve(cv)) => cv.curve_samples,
-        _ => panic!("expected Filter CurveDrawerView"),
+    // 3. Live modulation SPOT on `BodeEq`: `LiveValue` on Filter cutoff updates `curve_samples`!
+    app.dive_lens_to(filter_id);
+    let base_curve = match app
+        .workspace_view(&AudioTelemetry::default())
+        .lens
+        .map(|l| l.body)
+    {
+        Some(LensBodyView::BodeEq(dv)) => dv.curve_samples,
+        _ => panic!("expected Filter BodeEq LensBodyView"),
     };
     app.apply(Action::LiveValue {
         target: ParamTarget::node(filter_id, ParamId(1)),
         norm: 0.05,
     })
     .unwrap();
-    let mod_curve = match app.workspace_view(&AudioTelemetry::default()).drawer {
-        Some(LeafDrawerView::Curve(cv)) => cv.curve_samples,
-        _ => panic!("expected Filter CurveDrawerView"),
+    let mod_curve = match app
+        .workspace_view(&AudioTelemetry::default())
+        .lens
+        .map(|l| l.body)
+    {
+        Some(LensBodyView::BodeEq(dv)) => dv.curve_samples,
+        _ => panic!("expected Filter BodeEq LensBodyView"),
     };
     assert_ne!(
         base_curve, mod_curve,

@@ -1,6 +1,6 @@
-//! Domain-decomposed [`Action`] execution (`session`, `meta`, `topology`, and `leaf_ops`).
+//! Domain-decomposed [`Action`] execution (`session`, `meta`, `topology`, and `content_ops`).
 
-pub mod leaf_ops;
+pub mod content_ops;
 pub mod live_ops;
 
 use crate::action::{Action, AppOutcome, HostCommand, StateReport};
@@ -8,6 +8,7 @@ use crate::authoring::{extract_subgraph_from_ref, infer_best_connection};
 use crate::document::CoalesceKey;
 use crate::App;
 use anyhow::{bail, ensure, Context, Result};
+use cadence_core::filter_patterns::{FilterGrooveCatalog, MAX_FILTER_GROOVES_BYTES};
 use cadence_core::graph::{
     serialize_project_json, InPort, NodeBody, OutPort, Project, ProjectMeta, ScaleSpec,
     WirePayload, MAX_PROJECT_BYTES,
@@ -26,7 +27,9 @@ pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
         | Action::SaveBundle { .. }
         | Action::Load { .. }
         | Action::Export { .. }
-        | Action::ImportExternal { .. } => apply_session(app, action)?,
+        | Action::ImportExternal { .. }
+        | Action::LoadGrooveBank { .. }
+        | Action::ReloadGrooveBank => apply_session(app, action)?,
 
         Action::SetTitle { .. }
         | Action::SetTempo { .. }
@@ -56,13 +59,13 @@ pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
         | Action::ToggleGroupFold { .. }
         | Action::PinGroupMacro { .. } => apply_topology(app, action)?,
 
-        other => leaf_ops::apply_leaf_or_live(app, other)?,
+        other => content_ops::apply_content_or_live(app, other)?,
     };
 
     // Fast path: single-parameter mutations never alter graph topology, so skip
-    // full-graph `nav`/`authoring`/`midi` pruning scans when `mutated_param` is set.
+    // full-graph `nav`/`starfield`/`authoring`/`midi` pruning scans when `mutated_param` is set.
     if out.mutated_param.is_none() {
-        app.nav.sanitize(app.doc.project());
+        app.sanitize_nav();
         app.authoring.sanitize(app.doc.project());
         if app.midi.prune_deleted_targets(app.doc.project()) {
             app.config.midi_mappings = app.midi.bindings.clone();
@@ -154,6 +157,9 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             app.doc.mark_saved(Some(dst.clone()));
             app.config.record_recent_project_canonical(dst.clone());
             app.status = Some(format!("Saved {}", dst.display()));
+            if let Some(pending) = app.pending_confirm_action.take() {
+                out.merge(app.execute_confirm_action(pending));
+            }
         }
         Action::SaveBundle { dir } => {
             let asset_base = app
@@ -188,6 +194,9 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
                 report.bundle_dir.display(),
                 crate::sheet::pluralize(report.samples_copied, "sample", "samples")
             ));
+            if let Some(pending) = app.pending_confirm_action.take() {
+                out.merge(app.execute_confirm_action(pending));
+            }
         }
         Action::Load { path } => {
             let (proj, resolved_project_path) = app.host_io.load_project_or_bundle(&path)?;
@@ -211,6 +220,34 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             out.samples_changed = true;
             out.commands
                 .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
+        }
+        Action::LoadGrooveBank { path } => {
+            let bytes = app
+                .host_io
+                .read_bounded(&path, MAX_FILTER_GROOVES_BYTES)
+                .with_context(|| format!("Failed to read groove bank {}", path.display()))?;
+            let catalog = FilterGrooveCatalog::parse_bytes(&bytes)
+                .with_context(|| format!("Invalid groove bank {}", path.display()))?
+                .with_source_path(path.clone());
+            let count = catalog.len();
+            app.filter_grooves = catalog;
+            app.doc.bump_revision();
+            app.status = Some(format!(
+                "Loaded groove bank {} ({})",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string()),
+                crate::sheet::pluralize(count, "groove", "grooves")
+            ));
+        }
+        Action::ReloadGrooveBank => {
+            app.reload_filter_grooves();
+            let count = app.filter_grooves.len();
+            app.doc.bump_revision();
+            app.status = Some(format!(
+                "Reloaded groove bank ({})",
+                crate::sheet::pluralize(count, "groove", "grooves")
+            ));
         }
         _ => unreachable!(),
     }

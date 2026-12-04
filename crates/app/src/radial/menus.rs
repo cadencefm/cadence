@@ -1,16 +1,17 @@
-//! Cluster-level Sculpt radials (`e` on Node & Folded Group `macro_pins`),
-//! `f`/`ff` Flash Jump, and `W` Parameter Bind Radial.
+//! Graph-level Sculpt radials (`e` on Node & Folded Group `macro_pins`),
+//! `f`/`ff` Starfield Flash Jump, and `W` Parameter Bind Radial.
 
 use super::{
     cap_petals_with_overflow, PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal,
     RadialSession, SculptSubject, SculptTarget, SheetRequest, SubRingKind, FLASH_SINGLE_CHAR_CAP,
     FLASH_TWO_CHAR_PREFIXES,
 };
-use crate::cluster::{ClusterSolver, SolvedCluster};
+use crate::nav::primary_group_member;
 use crate::starfield::StarfieldLayout;
 use cadence_core::graph::{
-    BusRole, ClusterEndpoint, CurveSpec, GroupId, MacroSpec, NodeBody, NodeId, OutPort, ParamId,
-    ParamTarget, PitchSpec, Project, SafeTag, SafeTagAllocator, SectionDelta, ValueScale, WireId,
+    effective_cluster_node, BusRole, ClusterEndpoint, CurveSpec, GroupId, MacroSpec, NodeBody,
+    NodeId, OutPort, ParamId, ParamTarget, PitchSpec, Project, SafeTag, SafeTagAllocator,
+    SectionDelta, ValueScale, WireId,
 };
 use cadence_core::music::TimeSignature;
 use cadence_core::rack::LfoModule;
@@ -102,67 +103,43 @@ fn allocate_flash_petals(
     (petals, pairs)
 }
 
-/// Build `f` (1-hop) or `ff` (2-hop outer neighborhood) Flash Jump radial.
-pub fn build_flash_radial(
-    project: &Project,
-    cluster: &SolvedCluster,
-    two_hop: bool,
-) -> RadialSession {
-    let mut endpoints: Vec<ClusterEndpoint> = cluster
-        .all_cards()
-        .into_iter()
-        .filter(|c| c.endpoint != cluster.hub.endpoint)
-        .map(|c| c.endpoint)
-        .collect();
-    if two_hop {
-        for ep in ClusterSolver::outer_ring_endpoints(project, cluster) {
-            if !endpoints.contains(&ep) {
-                endpoints.push(ep);
-            }
-        }
-    }
-
-    let (petals, pairs) = allocate_flash_petals(project, endpoints, two_hop);
-    let title = if two_hop {
-        "Flash Jump (2-Hop)".to_string()
-    } else {
-        "Flash Jump (ff = 2-Hop)".to_string()
-    };
-    let mut session = RadialSession::new(
-        RadialKind::Flash { two_hop },
-        title,
-        crate::view::RadialAnchor::Cluster(cluster.hub.rect.center()),
-        petals,
-    );
-    session.flash_pairs = pairs;
-    session
-}
-
-/// Build Starfield-wide `f` Flash Jump radial prioritizing 1-hop cluster neighbors
-/// for 1-char lowercase tags and extending into 2-char lowercase prefixes (`sa`, `sb`, …)
-/// beyond 20 visible nodes.
+/// Build Starfield-wide `f` Flash Jump radial prioritizing 1-hop neighbors around `center_id`
+/// for 1-char lowercase tags, expanding 2-hop graph neighbors on `ff`, and extending into 2-char
+/// lowercase prefixes (`sa`, `sb`, …) beyond 20 visible nodes.
 pub fn build_starfield_flash_radial(
     project: &Project,
-    cluster: &SolvedCluster,
     layout: &StarfieldLayout,
+    center_id: NodeId,
     two_hop: bool,
 ) -> RadialSession {
-    let mut endpoints: Vec<ClusterEndpoint> = cluster
-        .all_cards()
+    let center_ep = effective_cluster_node(&project.graph, center_id, Some(center_id));
+    let mut endpoints: Vec<ClusterEndpoint> = layout
+        .one_hop_ring(center_ep)
         .into_iter()
-        .filter(|c| c.endpoint != cluster.hub.endpoint)
-        .map(|c| c.endpoint)
+        .filter(|&ep| ep != center_ep)
         .collect();
     if two_hop {
-        for ep in ClusterSolver::outer_ring_endpoints(project, cluster) {
-            if !endpoints.contains(&ep) {
-                endpoints.push(ep);
+        let one_hop_snapshot = endpoints.clone();
+        for wire in project.graph.wires().values() {
+            let from_ep = effective_cluster_node(&project.graph, wire.from.0, Some(center_id));
+            let to_ep = effective_cluster_node(&project.graph, wire.to.0, Some(center_id));
+            if one_hop_snapshot.contains(&from_ep)
+                && to_ep != center_ep
+                && !endpoints.contains(&to_ep)
+            {
+                endpoints.push(to_ep);
+            }
+            if one_hop_snapshot.contains(&to_ep)
+                && from_ep != center_ep
+                && !endpoints.contains(&from_ep)
+            {
+                endpoints.push(from_ep);
             }
         }
     }
     for node in &layout.nodes {
         let ep = node.endpoint;
-        if ep != cluster.hub.endpoint && !endpoints.contains(&ep) {
+        if ep != center_ep && !endpoints.contains(&ep) {
             endpoints.push(ep);
         }
     }
@@ -172,12 +149,12 @@ pub fn build_starfield_flash_radial(
     } else {
         "Flash Jump (ff = Expand)".to_string()
     };
-    let mut session = RadialSession::new(
-        RadialKind::Flash { two_hop },
-        title,
-        crate::view::RadialAnchor::Cluster(cluster.hub.rect.center()),
-        petals,
-    );
+    let anchor = layout
+        .node_for(center_ep)
+        .map_or(crate::view::RadialAnchor::Cluster([0.0, 0.0]), |n| {
+            crate::view::RadialAnchor::Cluster(n.projected_rect().center())
+        });
+    let mut session = RadialSession::new(RadialKind::Flash { two_hop }, title, anchor, petals);
     session.flash_pairs = pairs;
     session
 }
@@ -284,6 +261,34 @@ pub fn build_node_sculpt_radial(
         );
     }
 
+    if let NodeBody::Filter(flt) = &node.body {
+        if flt.env_amount.abs() > 1e-4 {
+            if let Some(tag) = alloc.allocate_preferred(Some(SafeTag::F), "Fork Groove") {
+                let insert_idx = petals.len().min(super::MAX_RADIAL_PETALS.saturating_sub(2));
+                petals.insert(
+                    insert_idx,
+                    RadialPetal {
+                        tag: PetalTag::Safe(tag),
+                        label: "Fork Groove to Node".into(),
+                        role: PetalRole::Action(RadialEffect::ForkFilterGroove {
+                            filter_node: node_id,
+                        }),
+                    },
+                );
+            }
+        }
+    }
+
+    if matches!(node.body, NodeBody::Transform(_) | NodeBody::Euclidean(_)) {
+        if let Some(tag) = alloc.allocate_preferred(Some(SafeTag::Z), "Freeze to Notes") {
+            petals.push(RadialPetal {
+                tag: PetalTag::Safe(tag),
+                label: "Freeze to Notes".into(),
+                role: PetalRole::Action(RadialEffect::FreezeNode(node_id)),
+            });
+        }
+    }
+
     if super::lens_menus::node_has_incoming_modulators(project, node_id) {
         let insert_idx = petals.len().min(super::MAX_RADIAL_PETALS.saturating_sub(1));
         let mod_tag = alloc
@@ -363,6 +368,22 @@ pub fn build_node_ops_radial(
         label: "Rename Node".into(),
         role: PetalRole::Action(RadialEffect::BeginRenameNode(node_id)),
     });
+    if matches!(node.body, NodeBody::Filter(_)) {
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(SafeTag::F),
+            label: "Fork Groove to Node".into(),
+            role: PetalRole::Action(RadialEffect::ForkFilterGroove {
+                filter_node: node_id,
+            }),
+        });
+    }
+    if matches!(node.body, NodeBody::Transform(_) | NodeBody::Euclidean(_)) {
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(SafeTag::Z),
+            label: "Freeze to Notes".into(),
+            role: PetalRole::Action(RadialEffect::FreezeNode(node_id)),
+        });
+    }
     if let Some(wid) = focused_wire {
         petals.push(RadialPetal {
             tag: PetalTag::Safe(SafeTag::W),
@@ -485,7 +506,7 @@ pub fn build_folded_group_sculpt_radial(
     }
 
     if petals.is_empty() {
-        if let Some(primary) = ClusterSolver::primary_group_member(&project.graph, group_id) {
+        if let Some(primary) = primary_group_member(&project.graph, group_id) {
             if let Some(node) = project.graph.node(primary) {
                 for spec in node.body.param_specs().iter().take(8) {
                     let Some(t) = alloc.allocate_preferred(Some(spec.tag), spec.name) else {
@@ -1018,24 +1039,10 @@ fn describe_param_target(
     project: &Project,
     target: ParamTarget,
 ) -> Option<(String, ValueScale, f32)> {
-    match target {
-        ParamTarget::Node { node, param } => {
-            let n = project.graph.node(node)?;
-            let spec = n.body.param_spec(param)?;
-            Some((
-                format!("{} {}", n.name, spec.name),
-                spec.scale,
-                spec.default_norm,
-            ))
-        }
-        ParamTarget::Wire { wire, param } => {
-            let w = project.graph.wire(wire)?;
-            let spec = w.param_spec(param)?;
-            Some((
-                format!("Wire {wire} {}", spec.name),
-                spec.scale,
-                spec.default_norm,
-            ))
-        }
-    }
+    let (owner, param_name, spec) = crate::param_ops::describe_param_target_parts(project, target)?;
+    Some((
+        format!("{owner} {param_name}"),
+        spec.scale,
+        spec.default_norm,
+    ))
 }

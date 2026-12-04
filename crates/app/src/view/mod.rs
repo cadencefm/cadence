@@ -18,7 +18,7 @@ pub use lens::{
 pub use starfield::{
     param_value_carries_label, ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView,
     CornerMoonCardView, CornerMoonsView, MoonControlView, StarfieldNodeView, StarfieldView,
-    StarfieldWireView, TonnetzMoonView,
+    StarfieldWireView, TonnetzMoonView, TransportMoonView,
 };
 
 /// Pure display-only enums and UI constants re-exported for `cadence-gui` so
@@ -27,11 +27,14 @@ pub mod prelude {
     pub use crate::lens::{
         LensKind, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION,
         LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE,
-        LENS_HANDLE_CORNER_MOON, LENS_HANDLE_EUCLID_STEP, LENS_HANDLE_FADER,
-        LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP, LENS_HANDLE_LOOP_REGION,
-        LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART,
-        LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW,
-        LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_ZERO_SNAP,
+        LENS_HANDLE_CORNER_MOON, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_EUCLID_STEP,
+        LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP,
+        LENS_HANDLE_LOOP_REGION, LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT,
+        LENS_HANDLE_NOTE_GATE, LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY,
+        LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_PHRASE_COMPOSE,
+        LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE, LENS_HANDLE_SCULPT,
+        LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_TUPLET_BACKDROP,
+        LENS_HANDLE_TUPLET_OPTION, LENS_HANDLE_ZERO_SNAP,
     };
     pub use crate::sheet::SheetLayout;
     pub use crate::starfield::{CausalRank, MoonCorner, WireRouteKind, WorkspaceMode};
@@ -42,21 +45,24 @@ pub mod prelude {
     pub use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
     pub use cadence_core::graph::{
         BusRole, ChordVoicing, ClusterEndpoint, NodeId, PortCoercion, SafeTag, SegmentShape,
-        SignalKind,
+        SignalKind, MIN_DUR_TICKS,
     };
+    pub use cadence_core::music::TimeSignature;
     pub use cadence_core::runtime::{AudioInputStatus, CapturePhase, MidiMessage};
     pub use cadence_core::sampler::SampleLoopMode;
 }
 
-use crate::cluster::LayoutRect;
-use crate::keys::CompassDir;
 use crate::sheet::SheetLayout;
 use cadence_core::config::{FontFamily, ThemeId, TopBarMeterMode};
-use cadence_core::graph::{
-    BusRole, ChordVoicing, ClusterEndpoint, GroupId, NodeId, ParamId, PitchSpec, PortCoercion,
-    SafeTag, SegmentShape, SignalKind, WireId,
+use cadence_core::graph::{ChordVoicing, GroupId, NodeId, ParamId, SafeTag, SegmentShape, WireId};
+use cadence_core::mixer::{
+    ChorusPatch, CompressorPatch, DelayPatch, EqPatch, LimiterPatch, ReverbPatch,
 };
 use cadence_core::music::TimeSignature;
+use cadence_core::rack::{
+    DriveModule, EnvModule, FilterModule, LfoModule, LoFiModule, NoiseModule, ResonatorModule,
+    VcoModule,
+};
 use cadence_core::runtime::{AudioHealth, AudioInputTelemetry};
 use cadence_core::sampler::SampleLoopMode;
 use std::collections::BTreeMap;
@@ -155,13 +161,10 @@ pub struct WorkspaceView {
     pub show_key_hints: bool,
     pub footer_hints: Vec<KeyHint>,
     pub chrome: ChromeBarView,
-    pub ribbon: ScoreRibbonView,
     pub arrangement_ribbon: ArrangementRibbonView,
     pub starfield: StarfieldView,
     pub moons: CornerMoonsView,
     pub lens: Option<LensView>,
-    pub cluster: ClusterGraphView,
-    pub drawer: Option<LeafDrawerView>,
     pub jam_hud: Option<JamHudView>,
     pub radial: Option<RadialHaloView>,
     pub sheet: Option<SheetView>,
@@ -202,38 +205,7 @@ pub struct ChromeBarView {
     pub master_waveform: Vec<f32>,
 }
 
-/// One unrolled section block in [`ScoreRibbonView`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct RibbonSpanView {
-    pub section_id: NodeId,
-    pub name: String,
-    pub pass_label: Option<String>,
-    pub start_bar: u32,
-    pub bars: u16,
-    pub width_fraction: f32,
-    pub pickup_steps: i8,
-    pub has_loop_back: bool,
-    pub is_active: bool,
-    pub is_focused_context: bool,
-    pub is_cued: bool,
-    pub is_vamped: bool,
-    /// Exact local playhead progress `[0.0, 1.0)` inside this span when active (exact on mixed meters).
-    pub playhead_local_fraction: Option<f32>,
-}
-
-/// Derived deterministic Score Ribbon across the top of the workspace.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ScoreRibbonView {
-    pub spans: Vec<RibbonSpanView>,
-    pub total_bars: u32,
-    pub total_steps: u64,
-    pub playhead_fraction: f32,
-    pub playing: bool,
-    pub cued_section: Option<(NodeId, Option<u8>)>,
-    pub vamp_enabled: bool,
-}
-
-/// Compact read-only parameter summary chip rendered on a [`ClusterCardView`].
+/// Compact read-only parameter summary chip rendered on a [`StarfieldNodeView`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamChipView {
     pub param_id: ParamId,
@@ -246,162 +218,7 @@ pub struct ParamChipView {
     pub modulated: bool,
 }
 
-/// Node or folded-group card inside [`ClusterGraphView`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClusterCardView {
-    pub endpoint: ClusterEndpoint,
-    pub sector: Option<CompassDir>,
-    pub rect: LayoutRect,
-    pub title: String,
-    pub kind_label: String,
-    /// Curated single-line summary (inline algebraic transform chain, resolved section metrics, or primary param).
-    pub summary_line: String,
-    pub domain: SignalKind,
-    pub muted: bool,
-    pub solo: bool,
-    pub group_badge: Option<String>,
-    pub is_hub: bool,
-    pub is_focused: bool,
-    pub is_active_context: bool,
-    pub is_cord_source: bool,
-    pub is_yank_source: bool,
-    pub flash_tag: Option<SafeTag>,
-    pub params: Vec<ParamChipView>,
-    pub activity: f32,
-}
-
-/// Bezier `SmartWire` curve rendered across spacious `>= 100 px` corridors.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SmartWireView {
-    pub wire_ids: Vec<WireId>,
-    pub primary_wire: WireId,
-    pub from: ClusterEndpoint,
-    pub to: ClusterEndpoint,
-    pub sector: CompassDir,
-    pub domain: SignalKind,
-    pub coercion: Option<PortCoercion>,
-    pub p0: [f32; 2],
-    pub ctrl1: [f32; 2],
-    pub ctrl2: [f32; 2],
-    pub p3: [f32; 2],
-    pub midpoint: [f32; 2],
-    pub corridor_px: f32,
-    pub modifier_pill: Option<String>,
-    pub muted: bool,
-    pub is_focused: bool,
-    pub is_context_cord: bool,
-    pub pulse: f32,
-}
-
-/// Ghost sector attachment slot (`a` + `h/j/k/l`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct GhostSlotView {
-    pub dir: CompassDir,
-    pub rect: LayoutRect,
-    pub label: String,
-    pub armed: bool,
-}
-
-/// Primary Compass Cluster canvas view (`ClusterGraphView`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClusterGraphView {
-    pub hub: ClusterCardView,
-    pub north: Vec<ClusterCardView>,
-    pub west: Vec<ClusterCardView>,
-    pub east: Vec<ClusterCardView>,
-    pub south: Vec<ClusterCardView>,
-    pub wires: Vec<SmartWireView>,
-    pub ghosts: Vec<GhostSlotView>,
-    pub drawer_has_focus: bool,
-    pub breadcrumb_ctx: String,
-    pub breadcrumb_hub: String,
-    pub breadcrumb_cursor: Option<String>,
-    pub hub_kind_badge: String,
-    pub flash_active: bool,
-    pub flash_two_hop: bool,
-    pub flash_outer: Vec<(SafeTag, String)>,
-    pub transport_active: bool,
-    pub beat_phase: f32,
-}
-
-/// Note cell inside `PianoRollView`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NoteCellView {
-    pub step: u16,
-    pub micro: i8,
-    pub midi_pitch: u8,
-    pub pitch: PitchSpec,
-    pub gate: f32,
-    pub velocity: f32,
-    pub probability: f32,
-    pub ratchet: u8,
-    pub slide: bool,
-}
-
-/// Step × pitch Piano Roll drawer view (`Notes` & `Euclidean`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct PianoRollView {
-    pub node_id: NodeId,
-    pub title: String,
-    pub length_steps: u16,
-    pub step_div: u8,
-    pub beats_per_bar: u8,
-    pub cursor_step: u16,
-    pub cursor_midi: u8,
-    pub cursor_note_name: String,
-    pub root_pitch_class: u8,
-    pub scale_pitch_classes: [bool; 12],
-    pub scale_label: String,
-    pub pitch_labels: Arc<Vec<String>>,
-    pub notes: Vec<NoteCellView>,
-    pub ghost_steps: Vec<(u16, NodeId)>,
-    pub playhead_step: Option<f32>,
-}
-
-impl PianoRollView {
-    /// Pre-formatted note name for any MIDI pitch `0..=127`.
-    #[inline]
-    pub fn pitch_label(&self, midi: u8) -> &str {
-        self.pitch_labels
-            .get(usize::from(midi))
-            .map_or("", String::as_str)
-    }
-
-    /// True when `midi` belongs to the active section's scale.
-    #[inline]
-    pub fn is_in_scale(&self, midi: u8) -> bool {
-        self.scale_pitch_classes[usize::from(midi % 12)]
-    }
-
-    /// True when `midi` is the tonic/root pitch class of the active section's scale.
-    #[inline]
-    pub fn is_scale_root(&self, midi: u8) -> bool {
-        (midi % 12) == (self.root_pitch_class % 12)
-    }
-}
-
-/// One generator row in `EnsembleStaveView`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StaveLaneView {
-    pub node_id: NodeId,
-    pub name: String,
-    pub length_steps: u16,
-    pub active_steps: Vec<u16>,
-    pub selected: bool,
-}
-
-/// Section-level synchronized multi-generator Ensemble Phrase Stave.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EnsembleStaveView {
-    pub section_id: NodeId,
-    pub section_name: String,
-    pub cursor_step: u16,
-    pub cursor_lane: usize,
-    pub playhead_step: Option<f32>,
-    pub lanes: Vec<StaveLaneView>,
-}
-
-/// Breakpoint handle in `CurveDrawerView`.
+/// Breakpoint handle in [`AdsrCurveLensView`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurvePointView {
     pub index: usize,
@@ -411,7 +228,7 @@ pub struct CurvePointView {
     pub selected: bool,
 }
 
-/// Semantic category of an analytical DSP/synth plot rendered in `dsp_plots.rs`.
+/// Semantic category of an analytical DSP/synth plot rendered in `DspPlotView`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DspPlotKind {
     Eq,
@@ -432,31 +249,86 @@ pub enum DspPlotKind {
 }
 
 impl DspPlotKind {
-    /// Authoritative `(x_param_index, y_param_index)` mapping for interactive 2D/1D DSP plot handles.
-    ///
-    /// For `Eq` (`0: HPF Hz`, `1: Low dB`, `2: Mid dB`, `3: Mid Freq Hz`, `4: Mid Q`, `5: High dB`):
-    /// - Handle `0` (`HPF`): `(Some(0), None)` (horizontal `HPF Hz`)
-    /// - Handle `1` (`Low Shelf`): `(None, Some(1))` (vertical `Low Gain dB`)
-    /// - Handle `2` (`Mid Peak`): `(Some(3), Some(2))` (`Mid Freq Hz` on X, `Mid Gain dB` on Y)
-    /// - Handle `3` (`High Shelf`): `(None, Some(5))` (vertical `High Gain dB`)
+    /// Authoritative `(x_param_index, y_param_index)` mapping for interactive 2D/1D DSP plot handles,
+    /// derived directly from each [`cadence_core::graph`] module's `PARAM_*` slot constants.
     #[inline]
     pub const fn drag_param_indices(
         self,
         handle_index: usize,
     ) -> Option<(Option<usize>, Option<usize>)> {
         match self {
-            Self::Filter => Some((Some(1), Some(2))),
+            Self::Filter => Some((
+                Some(FilterModule::PARAM_CUTOFF.0 as usize),
+                Some(FilterModule::PARAM_RESONANCE.0 as usize),
+            )),
             Self::Eq => match handle_index {
-                0 => Some((Some(0), None)),
-                1 => Some((None, Some(1))),
-                2 => Some((Some(3), Some(2))),
-                3 => Some((None, Some(5))),
+                0 => Some((Some(EqPatch::PARAM_HPF.0 as usize), None)),
+                1 => Some((None, Some(EqPatch::PARAM_LOW.0 as usize))),
+                2 => Some((
+                    Some(EqPatch::PARAM_MID_FREQ.0 as usize),
+                    Some(EqPatch::PARAM_MID.0 as usize),
+                )),
+                3 => Some((None, Some(EqPatch::PARAM_HIGH.0 as usize))),
                 _ => None,
             },
-            Self::Drive => Some((Some(1), Some(5))),
-            Self::Compressor => Some((Some(0), Some(1))),
-            Self::Limiter => Some((Some(1), Some(0))),
-            _ => Some((Some(0), Some(1))),
+            Self::Drive => Some((
+                Some(DriveModule::PARAM_DRIVE.0 as usize),
+                Some(DriveModule::PARAM_MIX.0 as usize),
+            )),
+            Self::Compressor => Some((
+                Some(CompressorPatch::PARAM_THRESHOLD.0 as usize),
+                Some(CompressorPatch::PARAM_RATIO.0 as usize),
+            )),
+            Self::Limiter => Some((
+                Some(LimiterPatch::PARAM_INPUT_DRIVE.0 as usize),
+                Some(LimiterPatch::PARAM_CEILING.0 as usize),
+            )),
+            Self::Delay => Some((
+                Some(DelayPatch::PARAM_TIME.0 as usize),
+                Some(DelayPatch::PARAM_FEEDBACK.0 as usize),
+            )),
+            Self::Reverb => Some((
+                Some(ReverbPatch::PARAM_PREDELAY.0 as usize),
+                Some(ReverbPatch::PARAM_DECAY.0 as usize),
+            )),
+            Self::Chorus => Some((
+                Some(ChorusPatch::PARAM_RATE.0 as usize),
+                Some(ChorusPatch::PARAM_DEPTH.0 as usize),
+            )),
+            Self::LoFi => Some((
+                Some(LoFiModule::PARAM_BITS.0 as usize),
+                Some(LoFiModule::PARAM_CLOCK.0 as usize),
+            )),
+            Self::Vco => Some((
+                Some(VcoModule::PARAM_PULSE_WIDTH.0 as usize),
+                Some(VcoModule::PARAM_LEVEL.0 as usize),
+            )),
+            Self::Resonator => Some((
+                Some(ResonatorModule::PARAM_STRUCTURE.0 as usize),
+                Some(ResonatorModule::PARAM_BRIGHTNESS.0 as usize),
+            )),
+            Self::Noise => match handle_index {
+                0 => Some((
+                    Some(NoiseModule::PARAM_HIGHPASS.0 as usize),
+                    Some(NoiseModule::PARAM_LEVEL.0 as usize),
+                )),
+                _ => Some((
+                    Some(NoiseModule::PARAM_LOWPASS.0 as usize),
+                    Some(NoiseModule::PARAM_LEVEL.0 as usize),
+                )),
+            },
+            Self::Env => match handle_index {
+                0 => Some((Some(EnvModule::PARAM_ATTACK.0 as usize), None)),
+                _ => Some((
+                    Some(EnvModule::PARAM_DECAY.0 as usize),
+                    Some(EnvModule::PARAM_SUSTAIN.0 as usize),
+                )),
+            },
+            Self::Lfo => Some((
+                Some(LfoModule::PARAM_RATE.0 as usize),
+                Some(LfoModule::PARAM_SHAPE.0 as usize),
+            )),
+            Self::Generic => Some((Some(0), Some(1))),
         }
     }
 }
@@ -507,56 +379,13 @@ pub struct DspPlotView {
     pub show_level_meter: bool,
 }
 
-/// Breakpoint & analytical `cadence_core::dsp::*` transfer curve drawer view.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CurveDrawerView {
-    pub node_id: NodeId,
-    pub title: String,
-    pub length_steps: u16,
-    pub domain_label: String,
-    pub curve_samples: Vec<[f32; 2]>,
-    pub live_waveform: Vec<f32>,
-    pub audition_active: bool,
-    pub points: Vec<CurvePointView>,
-    pub selected_point: usize,
-    pub dsp: Option<DspPlotView>,
-}
-
-/// Slice marker inside `WaveformDrawerView`.
+/// Slice marker inside [`WaveformSliceLensView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SliceMarkerView {
     pub index: usize,
     pub frame: usize,
     pub label: Option<String>,
     pub selected: bool,
-}
-
-/// `Sampler` stereo waveform & slice editor drawer view.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WaveformDrawerView {
-    pub node_id: NodeId,
-    pub title: String,
-    pub sample_label: Option<String>,
-    pub sample_rate: u32,
-    pub total_frames: usize,
-    pub view_start: usize,
-    pub view_end: usize,
-    pub peaks: Vec<(f32, f32)>,
-    pub overview_peaks: Vec<(f32, f32)>,
-    pub ruler_ticks: Vec<(f32, String)>,
-    pub sample_start: usize,
-    pub sample_end: usize,
-    pub loop_mode: SampleLoopMode,
-    pub loop_start: usize,
-    pub loop_end: usize,
-    pub root_midi: u8,
-    pub root_note_name: String,
-    pub slices: Vec<SliceMarkerView>,
-    pub playheads: Vec<usize>,
-    pub input_active: bool,
-    pub record_armed: bool,
-    pub input_peak_norm: [f32; 2],
-    pub input_waveform: Vec<f32>,
 }
 
 /// One outgoing `WirePayload::Events(EventRoute)` pad/zone route on a `NodeBody::Split`.
@@ -578,83 +407,6 @@ pub struct SplitZoneView {
     pub muted: bool,
     pub activity: f32,
     pub selected: bool,
-}
-
-/// Adaptive zone/pad strip dock for `NodeBody::Split` (`o` on `Split`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SplitStripView {
-    pub split_id: NodeId,
-    pub title: String,
-    pub zones: Vec<SplitZoneView>,
-    pub selected_zone: usize,
-}
-
-/// One console bus strip inside `ConsoleStripView`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BusStripView {
-    pub node_id: NodeId,
-    pub name: String,
-    pub role: BusRole,
-    pub gain_norm: f32,
-    pub gain_label: String,
-    pub pan_norm: f32,
-    pub width_norm: f32,
-    pub muted: bool,
-    pub solo: bool,
-    pub selected: bool,
-    pub input_peak: [f32; 2],
-    pub input_peak_norm: [f32; 2],
-    pub input_peak_hold_norm: [f32; 2],
-    pub output_peak: [f32; 2],
-    pub output_peak_norm: [f32; 2],
-    pub peak_hold: [f32; 2],
-    pub peak_hold_norm: [f32; 2],
-    pub hot: bool,
-    pub clipped: bool,
-    pub gr_db: f32,
-    pub gr_hold_db: f32,
-}
-
-/// Horizontal Console Meter/Fader Strip drawer view (`g -> b`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConsoleStripView {
-    pub strips: Vec<BusStripView>,
-    pub selected_bus: usize,
-}
-
-/// One macro performance card inside `MacroStripView`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MacroStripItemView {
-    pub node_id: NodeId,
-    pub name: String,
-    pub base_norm: f32,
-    pub effective_norm: f32,
-    pub default_norm: f32,
-    pub bipolar: bool,
-    pub modulated: bool,
-    pub value_label: String,
-    pub target_count: usize,
-    pub target_summaries: Vec<String>,
-    pub selected: bool,
-}
-
-/// Persistent multi-macro performance dock (`g -> m`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct MacroStripView {
-    pub macros: Vec<MacroStripItemView>,
-    pub selected_macro: usize,
-}
-
-/// Docked in-context Leaf Drawer (`LeafDrawerView`).
-#[derive(Clone, Debug, PartialEq)]
-pub enum LeafDrawerView {
-    PianoRoll(PianoRollView),
-    EnsembleStave(EnsembleStaveView),
-    Curve(CurveDrawerView),
-    Waveform(WaveformDrawerView),
-    SplitStrip(SplitStripView),
-    ConsoleStrip(ConsoleStripView),
-    MacroStrip(MacroStripView),
 }
 
 /// Translucent bottom Jam Performance Overlay (`JamHudView`).
@@ -690,9 +442,9 @@ pub struct RadialPetalView {
 /// Spatial origin of a [`RadialHaloView`] overlay.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RadialAnchor {
-    /// Logical cluster-space coordinates `[x, y]` mapped through the cluster viewport transform.
+    /// Logical Starfield world coordinates `[x, y]` mapped through the Starfield viewport transform.
     Cluster([f32; 2]),
-    /// Centered inside the docked bottom Leaf Drawer pane.
+    /// Centered over the active Lens stage or modal overlay.
     Drawer,
 }
 
@@ -798,6 +550,7 @@ pub struct AudioDiagCard {
     pub out_peak_norm: [f32; 2],
     pub out_peak_db: [String; 2],
     pub out_hot: [bool; 2],
+    pub out_clipped: bool,
     pub in_peak: [f32; 2],
     pub in_peak_norm: [f32; 2],
     pub in_peak_db: [String; 2],

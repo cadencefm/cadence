@@ -1,34 +1,36 @@
-//! Strict 7-stage modal keyboard priority router:
+//! Strict 6-stage modal keyboard priority router:
 //! `Confirm / InlineText -> Radial -> Sheet -> Active Lens -> Corner Moons (Alt+1..4 / Tab) -> Global Leaders -> Map`
 //! backed by the single declarative [`crate::commands`] registry.
 
-pub mod leaf_jam_exec;
+pub mod lens_jam_exec;
 pub mod radial_exec;
 pub mod sheet_exec;
 
-use crate::action::{Action, AppOutcome, ParamValueInput};
-use crate::apply::leaf_ops;
-use crate::cluster::{ClusterSolver, FocusPane};
-use crate::commands::{self, CommandIntent, UiCommand};
+use crate::action::{Action, AppOutcome};
+use crate::commands;
 use crate::keys::{
     normalize_shifted_key, DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
 };
 use crate::lens::BUS_PARAM_GAIN;
 use crate::modal::ActiveOverlay;
-use crate::radial::{read_sculpt_norm, topology_menus, SculptTarget, SheetRequest};
+use crate::nav::primary_group_member;
+use crate::param_ops::nudge_param_action;
+use crate::radial::{topology_menus, SheetRequest};
 use crate::starfield::ribbon_moons::{
     resolve_bl_moon_targets, resolve_br_moon_targets, MoonParamTarget,
 };
-use crate::starfield::{apply_tonnetz_flip_to_state, MoonCorner, WorkspaceMode};
+use crate::starfield::{
+    apply_tonnetz_flip_to_state, solve_starfield_with_timeline, MoonCorner, WorkspaceMode,
+};
 use crate::{App, DEFAULT_TOAST_TTL_SECS};
-use cadence_core::graph::{ClusterEndpoint, GroupId, ParamTarget};
+use cadence_core::graph::{effective_cluster_node, ClusterEndpoint, GroupId, ParamTarget};
 use cadence_core::music::NeoRiemannianOp;
 
 pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
     let raw = decoded.event;
     if raw.kind == KeyEventKind::Release {
         return if app.jam.is_open() {
-            leaf_jam_exec::route_jam(app, raw, decoded.sustain)
+            lens_jam_exec::route_jam(app, raw, decoded.sustain)
         } else {
             app.empty_outcome()
         };
@@ -77,13 +79,25 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
     if app.nav.pending_attach {
         app.nav.pending_attach = false;
         if let Some(dir) = key.compass_roam() {
-            let solved =
-                ClusterSolver::solve(app.doc.project(), app.nav.center_id, app.nav.active_section);
+            let timeline = app.cached_timeline();
+            let layout = solve_starfield_with_timeline(
+                app.doc.project(),
+                app.nav.active_section,
+                &app.starfield,
+                &timeline,
+            );
+            let center_ep =
+                effective_cluster_node(&app.doc.project().graph, app.nav.center_id, None);
+            let anchor = layout
+                .node_for(center_ep)
+                .map_or(crate::view::RadialAnchor::Cluster([0.0, 0.0]), |n| {
+                    crate::view::RadialAnchor::Cluster(n.projected_rect().port_anchor(dir))
+                });
             if let Some(rad) = topology_menus::build_attach_sector_radial(
                 app.doc.project(),
                 app.nav.center_id,
                 dir,
-                crate::view::RadialAnchor::Cluster(solved.hub.rect.port_anchor(dir)),
+                anchor,
             ) {
                 app.modals.open_radial(rad);
             }
@@ -93,7 +107,7 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
 
     // Interactive Jam Keyboard HUD (`;`).
     if app.jam.is_open() {
-        let out = leaf_jam_exec::route_jam(app, key, decoded.sustain);
+        let out = lens_jam_exec::route_jam(app, key, decoded.sustain);
         if !out.commands.is_empty() || !app.jam.is_open() {
             return out;
         }
@@ -104,7 +118,7 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
 
     // Explicit `Alt+1..4` focuses Corner Moons from either Lens or Map; while a Moon is explicitly
     // focused it handles Moon navigation/Tonnetz/sculpt until `Esc` returns focus.
-    if let Some(corner) = alt_moon_shortcut(key) {
+    if let Some(corner) = commands::alt_moon_shortcut(key) {
         app.starfield.focus_moon(corner);
         return app.empty_outcome();
     }
@@ -114,9 +128,9 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
         }
     }
 
-    // Stage 4: Active Option A Graphic Lens (strict input firewall against background Map).
+    // Stage 4: Active Full-Stage Graphic Lens (strict input firewall against background Map).
     if app.starfield.mode == WorkspaceMode::Lens {
-        if let Some(out) = leaf_jam_exec::route_lens(app, key) {
+        if let Some(out) = lens_jam_exec::route_lens(app, key) {
             return out;
         }
         // Only explicit passthrough keys reach Corner Moons (`Tab`/`BackTab`) or Global Leaders;
@@ -125,61 +139,22 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
             app.starfield.cycle_moon(key.code == KeyCode::BackTab);
             return app.empty_outcome();
         }
-        if let Some(intent) = lookup_global_leader(key) {
+        if let Some(intent) = commands::lookup_global_leader(key) {
             return commands::execute_command_intent(app, intent);
         }
         return app.empty_outcome();
     }
 
-    // Legacy Leaf Drawer bridge (only active when explicitly opened via `o` / `g b` / `g m`).
-    if app.leaf.is_open() && app.nav.focus_pane == FocusPane::Drawer {
-        if let Some(out) = leaf_jam_exec::route_leaf(app, key) {
-            return out;
-        }
-    }
-
-    // Stage 6: Global Leaders (take precedence cleanly over Map bindings).
-    if let Some(intent) = lookup_global_leader(key) {
+    // Stage 5: Global Leaders (take precedence cleanly over Map bindings).
+    if let Some(intent) = commands::lookup_global_leader(key) {
         return commands::execute_command_intent(app, intent);
     }
 
-    // Stage 7: Stationary Starfield Map mode.
+    // Stage 6: Stationary Starfield Map mode.
     if let Some(intent) = commands::lookup_cluster_command(key) {
         return commands::execute_command_intent(app, intent);
     }
     app.empty_outcome()
-}
-
-fn alt_moon_shortcut(key: KeyEvent) -> Option<MoonCorner> {
-    if !key.modifiers.contains(KeyModifiers::ALT) {
-        return None;
-    }
-    match key.code {
-        KeyCode::Char('1') => Some(MoonCorner::TopLeft),
-        KeyCode::Char('2') => Some(MoonCorner::TopRight),
-        KeyCode::Char('3') => Some(MoonCorner::BottomLeft),
-        KeyCode::Char('4') => Some(MoonCorner::BottomRight),
-        _ => None,
-    }
-}
-
-fn lookup_global_leader(key: KeyEvent) -> Option<CommandIntent> {
-    match key.plain_char() {
-        Some('g') => Some(CommandIntent::Ui(UiCommand::OpenGoRadial)),
-        Some('f') => Some(CommandIntent::Ui(UiCommand::OpenFlashRadial)),
-        Some('z') => Some(CommandIntent::Ui(UiCommand::OpenGroupRadial)),
-        Some('t') => Some(CommandIntent::Ui(UiCommand::OpenTransportRadial)),
-        Some('c') => Some(CommandIntent::Ui(UiCommand::OpenCueRadial)),
-        Some(';') => Some(CommandIntent::Ui(UiCommand::ToggleJamHud)),
-        Some(':') => Some(CommandIntent::Ui(UiCommand::OpenSheet(
-            SheetRequest::CommandPalette,
-        ))),
-        Some('?') => Some(CommandIntent::Ui(UiCommand::OpenSheet(SheetRequest::Help))),
-        Some('u') => Some(CommandIntent::Action(Action::Undo)),
-        Some('U') => Some(CommandIntent::Action(Action::Redo)),
-        Some('C') => Some(CommandIntent::Ui(UiCommand::ClearClips)),
-        _ => None,
-    }
 }
 
 fn route_focused_corner_moon(
@@ -369,32 +344,26 @@ fn collect_moon_param_targets(app: &App, corner: MoonCorner) -> Vec<MoonParamTar
 }
 
 fn nudge_moon_param(app: &mut App, target: ParamTarget, steps: i32, coarse: bool) -> AppOutcome {
-    if let Ok(spec) = leaf_ops::resolve_param_spec(app.doc.project(), target) {
-        let cur = read_sculpt_norm(app.doc.project(), SculptTarget::Param(target), spec.scale)
-            .unwrap_or(spec.default_norm);
-        let next = spec.scale.nudge(cur, steps, coarse);
-        return app.run_or_banner(Action::SetParam {
-            target,
-            value: ParamValueInput::Norm(next),
-        });
+    match nudge_param_action(app.doc.project(), target, steps, coarse) {
+        Some(action) => app.run_or_banner(action),
+        None => app.empty_outcome(),
     }
-    app.empty_outcome()
 }
 
 fn route_confirm(app: &mut App, key: KeyEvent) -> AppOutcome {
-    let Some(dialog) = app.modals.take_confirm() else {
+    let Some(dialog) = app.modals.confirm().cloned() else {
         return app.empty_outcome();
     };
     match key.code {
-        KeyCode::Enter | KeyCode::Char('y' | 'Y') => app.execute_confirm_action(dialog.action),
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+            let _ = app.modals.take_confirm();
+            app.execute_confirm_action(dialog.action)
+        }
         KeyCode::Char('s' | 'S') if dialog.save_and_continue_label.is_some() => {
             sheet_exec::confirm_save_and_continue(app, dialog.action)
         }
-        KeyCode::Esc | KeyCode::Char('n' | 'N') => app.empty_outcome(),
-        _ => {
-            app.modals.open_confirm(dialog);
-            app.empty_outcome()
-        }
+        KeyCode::Esc | KeyCode::Char('n' | 'N') => app.confirm_cancel(),
+        _ => app.empty_outcome(),
     }
 }
 
@@ -408,9 +377,7 @@ pub(crate) fn commit_cluster_endpoint(app: &mut App, endpoint: ClusterEndpoint) 
             let is_folded = app.doc.project().graph.group(gid).is_some_and(|g| g.folded);
             if is_folded {
                 let out = app.run_or_banner(Action::ToggleGroupFold { group: gid });
-                if let Some(primary) =
-                    ClusterSolver::primary_group_member(&app.doc.project().graph, gid)
-                {
+                if let Some(primary) = primary_group_member(&app.doc.project().graph, gid) {
                     app.commit_center(primary);
                 }
                 out

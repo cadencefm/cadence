@@ -219,6 +219,39 @@ impl Document {
         tok
     }
 
+    /// Advance the document revision without altering `state_token` or `dirty()`
+    /// (used when reloading external session banks such as `FilterGrooveCatalog`).
+    #[inline]
+    pub fn bump_revision(&mut self) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        self.revision
+    }
+
+    #[inline]
+    fn should_coalesce(&self, coalesce: Option<CoalesceKey>) -> bool {
+        !self.undo_stack.is_empty()
+            && ((self.gesture_active && self.gesture_has_snapshot)
+                || (coalesce.is_some() && coalesce == self.active_coalesce))
+    }
+
+    fn push_undo_entry(
+        &mut self,
+        project: Arc<Project>,
+        samples: BTreeMap<NodeId, Arc<SampleData>>,
+        label: &'static str,
+        token: u64,
+    ) {
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(HistoryEntry {
+            project,
+            samples,
+            label,
+            token,
+        });
+    }
+
     /// Replace the entire document cleanly (for New, Load, or external import), clearing history.
     pub fn replace_clean(
         &mut self,
@@ -253,14 +286,7 @@ impl Document {
         coalesce: Option<CoalesceKey>,
         mutate: impl FnOnce(&mut Project) -> Result<bool>,
     ) -> Result<bool> {
-        let in_gesture =
-            self.gesture_active && self.gesture_has_snapshot && !self.undo_stack.is_empty();
-        let should_coalesce = in_gesture
-            || (coalesce.is_some()
-                && coalesce == self.active_coalesce
-                && !self.undo_stack.is_empty());
-
-        if should_coalesce {
+        if self.should_coalesce(coalesce) {
             let changed = mutate(Arc::make_mut(&mut self.project))?;
             if !changed {
                 return Ok(false);
@@ -285,15 +311,9 @@ impl Document {
             return Ok(false);
         }
 
-        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
-            self.undo_stack.pop_front();
-        }
-        self.undo_stack.push_back(HistoryEntry {
-            project: prev_project,
-            samples: self.samples.clone(),
-            label,
-            token: self.state_token,
-        });
+        let samples_snapshot = self.samples.clone();
+        let prev_token = self.state_token;
+        self.push_undo_entry(prev_project, samples_snapshot, label, prev_token);
         if self.gesture_active {
             self.gesture_has_snapshot = true;
         }
@@ -327,23 +347,11 @@ impl Document {
             return Ok(out);
         }
 
-        let in_gesture =
-            self.gesture_active && self.gesture_has_snapshot && !self.undo_stack.is_empty();
-        let should_coalesce = in_gesture
-            || (coalesce.is_some()
-                && coalesce == self.active_coalesce
-                && !self.undo_stack.is_empty());
-
-        if !should_coalesce {
-            if self.undo_stack.len() >= MAX_UNDO_HISTORY {
-                self.undo_stack.pop_front();
-            }
-            self.undo_stack.push_back(HistoryEntry {
-                project: Arc::clone(&self.project),
-                samples: self.samples.clone(),
-                label,
-                token: self.state_token,
-            });
+        if !self.should_coalesce(coalesce) {
+            let prev_project = Arc::clone(&self.project);
+            let samples_snapshot = self.samples.clone();
+            let prev_token = self.state_token;
+            self.push_undo_entry(prev_project, samples_snapshot, label, prev_token);
             if self.gesture_active {
                 self.gesture_has_snapshot = true;
             }
@@ -394,15 +402,8 @@ impl Document {
         let next_token = next.token;
         let cur = std::mem::replace(&mut self.project, next.project);
         let cur_samples = std::mem::replace(&mut self.samples, next.samples);
-        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
-            self.undo_stack.pop_front();
-        }
-        self.undo_stack.push_back(HistoryEntry {
-            project: cur,
-            samples: cur_samples,
-            label,
-            token: self.state_token,
-        });
+        let prev_token = self.state_token;
+        self.push_undo_entry(cur, cur_samples, label, prev_token);
         self.state_token = next_token;
         self.end_gesture_session();
         self.revision = self.revision.saturating_add(1);

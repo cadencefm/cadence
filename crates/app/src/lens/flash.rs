@@ -2,27 +2,25 @@
 //! view badge projection, and instant jump/dive dispatch with zero leakage to Map mode.
 
 use super::{
-    collect_bus_mix_targets, collect_master_mix_targets, expand_note_span_midi_pitches,
-    lens_kind_for_body, BusMixTarget, LensController, LensKeyOutcome, LensKind, MasterMixTarget,
-    LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CORNER_MOON,
-    LENS_HANDLE_EUCLID_STEP, LENS_HANDLE_FILTER_MODE, LENS_HANDLE_LOOP_REGION,
-    LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART,
-    LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR,
-    LENS_HANDLE_SLICE, LENS_HANDLE_ZERO_SNAP, MASTER_INSERT_HANDLE_STRIDE,
+    activate_orbit_part_action, collect_bus_mix_targets, collect_master_mix_targets,
+    expand_note_span_midi_pitches, lens_kind_for_body, ordered_split_zones,
+    resolve_bus_destination_node, resolve_section_orbit_parts, BusMixTarget, LensController,
+    LensKeyOutcome, LensKind, MasterMixTarget, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
+    LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT,
+    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CORNER_MOON, LENS_HANDLE_EUCLID_STEP,
+    LENS_HANDLE_FILTER_MODE, LENS_HANDLE_LOOP_REGION, LENS_HANDLE_MACRO_TARGET,
+    LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY,
+    LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE,
+    LENS_HANDLE_ZERO_SNAP, MASTER_INSERT_HANDLE_STRIDE,
 };
 use crate::action::Action;
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
-use crate::leaf::LeafController;
 use crate::radial::{FLASH_SINGLE_CHAR_CAP, FLASH_TWO_CHAR_PREFIXES};
 use crate::starfield::MoonCorner;
 use crate::view::LensFlashBadgeView;
-use cadence_core::graph::{
-    BusRole, InPort, NodeBody, NodeId, Project, SafeTag, SafeTagAllocator, SectionDelta,
-};
+use cadence_core::graph::{BusRole, NodeBody, NodeId, Project, SafeTag, SafeTagAllocator};
 use cadence_core::music::{analyze_chord, note_name};
 use cadence_core::sampler::SampleLoopMode;
-use std::collections::BTreeSet;
 
 /// Action executed when selecting a Lens-Local `f`-Flash target.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +88,7 @@ pub enum LensFlashAction {
     FocusCornerMoon(MoonCorner),
 }
 
-/// Discovered interactive element inside the active Option A Lens with deterministic Flash tag.
+/// Discovered interactive element inside the active Graphic Lens with deterministic Flash tag.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LensFlashTarget {
     pub tag: String,
@@ -230,7 +228,6 @@ pub fn collect_lens_flash_targets(
                 let slots = collect_bus_mix_targets(project, node_id);
                 let mut feeder_ord = 0u32;
                 let mut send_ord = 0u32;
-                let mut last_insert = None;
                 for (slot_index, slot) in slots.into_iter().enumerate() {
                     match slot {
                         BusMixTarget::Feeder { source_node, .. } => {
@@ -261,7 +258,6 @@ pub fn collect_lens_flash_targets(
                             ));
                         }
                         BusMixTarget::InlineInsert { insert_id, index } => {
-                            last_insert = Some(insert_id);
                             let name = project
                                 .graph
                                 .node(insert_id)
@@ -294,23 +290,7 @@ pub fn collect_lens_flash_targets(
                         }
                     }
                 }
-                let tail_id = last_insert.unwrap_or(node_id);
-                let dest_bus = project
-                    .graph
-                    .wires()
-                    .values()
-                    .find_map(|w| {
-                        (!w.muted
-                            && w.from.0 == tail_id
-                            && matches!(w.to.1, InPort::AudioIn | InPort::MainIn)
-                            && matches!(
-                                project.graph.node(w.to.0).map(|n| &n.body),
-                                Some(NodeBody::Bus(_))
-                            ))
-                        .then_some(w.to.0)
-                    })
-                    .or_else(|| project.graph.master_bus_id());
-                if let Some(dest_id) = dest_bus.filter(|&d| d != node_id) {
+                if let Some(dest_id) = resolve_bus_destination_node(project, node_id) {
                     let dname = project
                         .graph
                         .node(dest_id)
@@ -324,7 +304,7 @@ pub fn collect_lens_flash_targets(
                 }
             }
             NodeBody::Split(_) => {
-                for (idx, wid) in LeafController::ordered_split_zones(project, node_id)
+                for (idx, wid) in ordered_split_zones(project, node_id)
                     .into_iter()
                     .enumerate()
                 {
@@ -402,20 +382,9 @@ pub fn collect_lens_flash_targets(
             }
         }
         LensKind::ConductorOrbit => {
-            if let NodeBody::Section(sec) = &node.body {
-                let resolved = project.resolve_section_orchestration(node_id).ok();
-                let suppressed: BTreeSet<NodeId> = sec
-                    .deltas
-                    .iter()
-                    .filter_map(|d| match *d {
-                        SectionDelta::Suppress { node } => Some(node),
-                        _ => None,
-                    })
-                    .collect();
-                let mut all_ids: BTreeSet<NodeId> =
-                    resolved.map(|r| r.active_nodes).unwrap_or_default();
-                all_ids.extend(suppressed);
-                for (idx, &pid) in all_ids.iter().enumerate() {
+            if matches!(&node.body, NodeBody::Section(_)) {
+                let orbit = resolve_section_orbit_parts(project, node_id);
+                for (idx, pid) in orbit.orbit_part_ids.into_iter().enumerate() {
                     let name = project
                         .graph
                         .node(pid)
@@ -430,29 +399,20 @@ pub fn collect_lens_flash_targets(
                         },
                     ));
                 }
-                let mut sb_idx = 0u32;
-                for (&nid, n) in project.graph.nodes() {
-                    if all_ids.contains(&nid) {
-                        continue;
-                    }
-                    if matches!(
-                        n.body,
-                        NodeBody::Notes(_)
-                            | NodeBody::Euclidean(_)
-                            | NodeBody::Transform(_)
-                            | NodeBody::Curve(_)
-                    ) {
-                        raw.push((
-                            LENS_HANDLE_ORBIT_STANDBY,
-                            sb_idx,
-                            format!("+ {}", n.name),
-                            LensFlashAction::ActivateStandbyPart {
-                                section_id: node_id,
-                                part_node: nid,
-                            },
-                        ));
-                        sb_idx += 1;
-                    }
+                for (sb_idx, nid) in orbit.standby_ids.into_iter().enumerate() {
+                    let name = project
+                        .graph
+                        .node(nid)
+                        .map_or_else(|| format!("Part {nid}"), |n| n.name.clone());
+                    raw.push((
+                        LENS_HANDLE_ORBIT_STANDBY,
+                        sb_idx as u32,
+                        format!("+ {name}"),
+                        LensFlashAction::ActivateStandbyPart {
+                            section_id: node_id,
+                            part_node: nid,
+                        },
+                    ));
                 }
             }
         }
@@ -622,7 +582,7 @@ pub fn build_lens_flash_badges(
         .collect()
 }
 
-/// Handle a key event while `lens.flash_open` is active inside an Option A Lens.
+/// Handle a key event while `lens.flash_open` is active inside a Graphic Lens.
 pub fn handle_lens_flash_key(
     lens: &mut LensController,
     key: KeyEvent,
@@ -754,25 +714,9 @@ fn execute_flash_target(
             if dive {
                 return LensKeyOutcome::DiveLens(part_node);
             }
-            // Activate standby part in the section via `Activate` wire or removing `Suppress` delta!
-            if let Some(NodeBody::Section(sec)) = project.graph.node(section_id).map(|n| &n.body) {
-                if sec
-                    .deltas
-                    .iter()
-                    .any(|d| *d == SectionDelta::suppress(part_node))
-                {
-                    return LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
-                        section: section_id,
-                        delta: SectionDelta::suppress(part_node),
-                        remove: true,
-                    });
-                }
-            }
-            LensKeyOutcome::DispatchAction(Action::ConnectWire {
-                from: (section_id, cadence_core::graph::OutPort::Activate),
-                to: (part_node, InPort::ScoreActivate),
-                payload: cadence_core::graph::WirePayload::Activate,
-            })
+            LensKeyOutcome::DispatchAction(activate_orbit_part_action(
+                project, section_id, part_node,
+            ))
         }
         LensFlashAction::SelectWaveformSlice { slice_index } => {
             lens.selected_slice = slice_index;

@@ -4,12 +4,13 @@ use super::{
     cap_petals_with_overflow, PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal,
     RadialSession, SculptTarget, SheetRequest, SubRingKind,
 };
-use crate::cluster::ClusterSolver;
+use crate::nav::primary_group_member;
+use crate::param_ops::{PROJECT_BPM_DEFAULT_NORM, PROJECT_BPM_SCALE, PROJECT_SWING_SCALE};
 use crate::score_walk::walk_score;
 use crate::TransportState;
 use cadence_core::graph::{
     ClusterEndpoint, GroupId, GroupScope, NodeBody, NodeId, ParamId, ParamTarget, Project, SafeTag,
-    SafeTagAllocator, ValueScale,
+    SafeTagAllocator, ValueScale, MAX_POLY_VOICES_PER_GROUP,
 };
 
 fn pill(on: bool) -> &'static str {
@@ -85,7 +86,7 @@ pub fn build_group_radial(
             {
                 Some(nid)
             }
-            _ => ClusterSolver::primary_group_member(&project.graph, gid),
+            _ => primary_group_member(&project.graph, gid),
         };
         if let Some(nid) = target_node {
             let pid = last_sculpted_param
@@ -173,11 +174,11 @@ pub fn build_poly_settings_subring(
                 target: SculptTarget::PolyVoices(group),
                 scale: ValueScale::Linear {
                     min: 1.0,
-                    max: 16.0,
+                    max: f32::from(MAX_POLY_VOICES_PER_GROUP),
                     step: 1.0,
                     unit: "v",
                 },
-                default_norm: 7.0 / 15.0,
+                default_norm: 7.0 / f32::from(MAX_POLY_VOICES_PER_GROUP - 1),
                 modulatable: false,
             },
         },
@@ -370,13 +371,8 @@ pub fn build_transport_radial(
             label: "BPM".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::ProjectBpm,
-                scale: ValueScale::Linear {
-                    min: 20.0,
-                    max: 300.0,
-                    step: 0.5,
-                    unit: "BPM",
-                },
-                default_norm: 100.0 / 280.0,
+                scale: PROJECT_BPM_SCALE,
+                default_norm: PROJECT_BPM_DEFAULT_NORM,
                 modulatable: false,
             },
         },
@@ -385,12 +381,7 @@ pub fn build_transport_radial(
             label: "Global Swing".into(),
             role: PetalRole::Sculpt {
                 target: SculptTarget::ProjectSwing,
-                scale: ValueScale::Linear {
-                    min: 0.0,
-                    max: 0.5,
-                    step: 0.01,
-                    unit: "",
-                },
+                scale: PROJECT_SWING_SCALE,
                 default_norm: 0.0,
                 modulatable: false,
             },

@@ -1,19 +1,17 @@
 //! `{h, j, k, l}`-free Radial-Chord engine (`RadialSession`, `PetalTag`, `SculptTarget`,
 //! and `RadialStepOutcome`).
 
+pub mod element_menus;
 pub mod global_menus;
-pub mod leaf_menus;
 pub mod lens_menus;
 pub mod menus;
 pub mod topology_menus;
 
 use crate::document::CoalesceKey;
 use crate::keys::{CompassDir, KeyCode, KeyEvent, KeyModifiers};
-use anyhow::Result;
 use cadence_core::graph::{
-    ClusterEndpoint, GroupId, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamId, ParamTarget,
-    PitchSpec, Project, SafeTag, ScoreEdge, ScoreTransition, SectionDelta, ValueScale, WireId,
-    WirePayload,
+    ClusterEndpoint, GroupId, GroupScope, NodeBody, NodeId, ParamId, ParamTarget, PitchSpec,
+    SafeTag, ScoreTransition, ValueScale, WireId,
 };
 
 /// Maximum petals shown simultaneously on any radial ring (enforces composable 4–8 petal sub-rings).
@@ -65,7 +63,7 @@ impl PetalTag {
 pub enum StarterRigKind {
     SynthVoice,
     SamplerVoice,
-    DrumKit,
+    PercussionKit,
 }
 
 /// Target context for composable `Transform >` / `Audio >` splice & attach sub-rings.
@@ -519,6 +517,10 @@ pub enum RadialEffect {
     },
     TonnetzFlip(cadence_core::music::NeoRiemannianOp),
     ClearMoonPins,
+    ForkFilterGroove {
+        filter_node: NodeId,
+    },
+    FreezeNode(NodeId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1171,191 +1173,4 @@ pub fn cap_petals_with_overflow(
     petals
 }
 
-pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueScale) -> Result<f32> {
-    let norm = match target {
-        SculptTarget::Param(ParamTarget::Node { node, param }) => {
-            if let Some(n) = project.graph.node(node) {
-                if let NodeBody::Section(sec) = &n.body {
-                    if let Ok(resolved) = project.resolve_section(node) {
-                        sec.read_resolved_param_norm(param, &resolved)
-                            .unwrap_or(0.0)
-                    } else {
-                        n.body.read_param_norm(param).unwrap_or(0.0)
-                    }
-                } else {
-                    n.body.read_param_norm(param).unwrap_or(0.0)
-                }
-            } else {
-                0.0
-            }
-        }
-        SculptTarget::Param(ParamTarget::Wire { wire, param }) => project
-            .graph
-            .wire(wire)
-            .and_then(|w| w.read_param_norm(param))
-            .unwrap_or(0.0),
-        SculptTarget::Note {
-            node,
-            step,
-            pitch,
-            field,
-        } => leaf_menus::read_note_sculpt_norm(project, node, step, pitch, field, scale),
-        SculptTarget::NoteLock {
-            node,
-            step,
-            pitch,
-            target: lock_target,
-        } => project
-            .graph
-            .node(node)
-            .and_then(|n| match &n.body {
-                NodeBody::Notes(ns) => ns
-                    .events
-                    .iter()
-                    .find(|ev| ev.step_index() == step && ev.primary_pitch() == pitch)
-                    .or_else(|| ns.events.iter().find(|ev| ev.step_index() == step))
-                    .and_then(|ev| {
-                        ev.locks
-                            .iter()
-                            .find_map(|&(t, v)| (t == lock_target).then_some(v))
-                    }),
-                _ => None,
-            })
-            .unwrap_or(0.0),
-        SculptTarget::CurvePoint { node, index, field } => {
-            leaf_menus::read_curve_point_sculpt_norm(project, node, index, field, scale)
-        }
-        SculptTarget::Slice {
-            node,
-            slice_index,
-            field,
-        } => leaf_menus::read_slice_sculpt_norm(project, node, slice_index, field, scale),
-        SculptTarget::SectionLoop(section) => {
-            let idx = project
-                .graph
-                .wires()
-                .values()
-                .find_map(|w| {
-                    if !w.muted
-                        && w.from == (section, OutPort::Out)
-                        && w.to == (section, InPort::ScoreIn)
-                    {
-                        if let WirePayload::Score(ScoreEdge {
-                            transition: ScoreTransition::LoopBack { repeats },
-                            ..
-                        }) = w.payload
-                        {
-                            return Some(usize::from(repeats).clamp(1, 15));
-                        }
-                    }
-                    None
-                })
-                .unwrap_or(0);
-            scale.normalize(idx as f32)
-        }
-        SculptTarget::SectionKeyRoot(section) => {
-            let pc = project
-                .resolve_section(section)
-                .map_or(project.meta.scale.root_midi % 12, |r| {
-                    r.scale.root_midi % 12
-                });
-            scale.normalize(f32::from(pc))
-        }
-        SculptTarget::SectionScale(section) => {
-            let sc = project
-                .resolve_section(section)
-                .map_or_else(|_| project.meta.scale.clone(), |r| r.scale);
-            let idx = cadence_core::music::NAMED_SCALES
-                .iter()
-                .position(|ns| ns.intervals == sc.intervals.as_slice())
-                .unwrap_or(0);
-            scale.normalize(idx as f32)
-        }
-        SculptTarget::SectionMeter(section) => {
-            let ts = project
-                .resolve_section(section)
-                .map_or(project.meta.time_signature, |r| r.time_signature);
-            let idx = menus::METER_PRESETS
-                .iter()
-                .position(|&m| m == ts)
-                .unwrap_or(2);
-            scale.normalize(idx as f32)
-        }
-        SculptTarget::SectionPin {
-            section,
-            target: pin_target,
-        } => project
-            .graph
-            .node(section)
-            .and_then(|n| match &n.body {
-                NodeBody::Section(sec) => sec.deltas.iter().rev().find_map(|d| match *d {
-                    SectionDelta::Pin { target: t, norm } if t == pin_target => Some(norm),
-                    _ => None,
-                }),
-                _ => None,
-            })
-            .or_else(|| {
-                project
-                    .resolve_section(section)
-                    .ok()
-                    .and_then(|r| r.pins.get(&pin_target).copied())
-            })
-            .unwrap_or(0.0),
-        SculptTarget::PolyVoices(gid) => {
-            let voices = match project.graph.group(gid).map(|g| &g.scope) {
-                Some(GroupScope::Poly { voices, .. }) => f32::from((*voices).clamp(1, 16)),
-                _ => 8.0,
-            };
-            scale.normalize(voices)
-        }
-        SculptTarget::PolyLegato(gid) => {
-            let leg = match project.graph.group(gid).map(|g| &g.scope) {
-                Some(GroupScope::Poly { legato, .. }) => f32::from(u8::from(*legato)),
-                _ => 0.0,
-            };
-            scale.normalize(leg)
-        }
-        SculptTarget::PolyGlide(gid) => {
-            let glide = match project.graph.group(gid).map(|g| &g.scope) {
-                Some(GroupScope::Poly { glide_ms, .. }) => *glide_ms,
-                _ => 0.0,
-            };
-            scale.normalize(glide)
-        }
-        SculptTarget::MasterLimiterCeiling(master_id) => {
-            let lim_norm = crate::lens::collect_bus_inline_insert_ids(
-                project,
-                master_id,
-                cadence_core::graph::BusRole::Master,
-            )
-            .into_iter()
-            .find_map(|ins_id| {
-                let n = project.graph.node(ins_id)?;
-                matches!(n.body, NodeBody::Limiter(_))
-                    .then(|| n.body.read_param_norm(ParamId(0)))
-                    .flatten()
-            })
-            .unwrap_or(17.7 / 17.9);
-            lim_norm
-        }
-        SculptTarget::SectionPartTranspose { section, part } => {
-            let semi = project
-                .resolve_section_orchestration(section)
-                .ok()
-                .and_then(|r| r.transposes.get(&part).copied())
-                .unwrap_or(0);
-            scale.normalize(f32::from(semi))
-        }
-        SculptTarget::SectionPartPhase { section, part } => {
-            let ph = project
-                .resolve_section_orchestration(section)
-                .ok()
-                .and_then(|r| r.phase_offsets.get(&part).copied())
-                .unwrap_or(0);
-            scale.normalize(f32::from(ph))
-        }
-        SculptTarget::ProjectBpm => scale.normalize(project.meta.bpm as f32),
-        SculptTarget::ProjectSwing => scale.normalize(project.meta.swing),
-    };
-    Ok(norm.clamp(0.0, 1.0))
-}
+pub use crate::param_ops::read_sculpt_norm;

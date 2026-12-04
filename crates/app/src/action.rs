@@ -149,6 +149,10 @@ pub enum Action {
     ImportExternal {
         path: PathBuf,
     },
+    LoadGrooveBank {
+        path: PathBuf,
+    },
+    ReloadGrooveBank,
 
     // 2. Project metadata
     SetTitle {
@@ -204,6 +208,12 @@ pub enum Action {
         preset: SubgraphPreset,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attach_to: Option<(NodeId, InPort)>,
+    },
+    ForkFilterGroove {
+        filter_node: NodeId,
+    },
+    FreezeNode {
+        node: NodeId,
     },
     SetNodeMute {
         node: NodeId,

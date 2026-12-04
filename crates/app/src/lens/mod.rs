@@ -1,6 +1,8 @@
-//! Full-Stage Option A Graphic Lenses covering all 25 [`cadence_core::graph::NodeBody`] kinds
-//! with strict input isolation so background Map pan/zoom/roam keys never bleed through.
+//! Full-Stage Graphic Lenses covering all 25 [`cadence_core::graph::NodeBody`] kinds
+//! with strict input isolation, cached waveform peak windows, and unified Bus / Section Orbit
+//! target discovery.
 
+pub mod dsp_eval;
 pub mod flash;
 pub mod input;
 pub mod phrase_ops;
@@ -13,11 +15,16 @@ pub use phrase_ops::{
     find_focused_span_index, PhraseVoicingOp, COMPOSE_PETAL_SPECS,
 };
 
+use crate::action::Action;
+use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::{
-    BusRole, BusSpec, InPort, NodeBody, NodeId, OutPort, ParamId, Project, WireId, TICKS_PER_BEAT,
-    TICKS_PER_STEP,
+    BusRole, BusSpec, InPort, NodeBody, NodeId, OutPort, ParamId, Project, ResolvedSection,
+    SectionDelta, WireId, WirePayload, TICKS_PER_BEAT, TICKS_PER_STEP,
+    WIRE_PARAM_AMOUNT as CORE_WIRE_PARAM_AMOUNT,
 };
+use cadence_core::sampler::{SampleData, PEAK_BINS};
 use serde::{Deserialize, Serialize};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 
 /// Typed interactive Lens hit/focus target kind identifiers shared across controller, Flash, Radials, and GUI.
@@ -44,18 +51,37 @@ pub const LENS_HANDLE_BUS_DESTINATION: u16 = 19;
 pub const LENS_HANDLE_LOOP_REGION: u16 = 20;
 pub const LENS_HANDLE_CORNER_MOON: u16 = 21;
 
-/// Canonical `BusSpec` Gain parameter slot (`ParamId(0)`, console dB taper).
-pub const BUS_PARAM_GAIN: ParamId = ParamId(0);
-/// Canonical `BusSpec` Pan parameter slot (`ParamId(1)`, bipolar stereo balance).
-pub const BUS_PARAM_PAN: ParamId = ParamId(1);
-/// Canonical `BusSpec` Width parameter slot (`ParamId(2)`, `0.0..=2.0x` stereo width).
-pub const BUS_PARAM_WIDTH: ParamId = ParamId(2);
-/// Canonical `SmartWire` signal amount / trim parameter slot (`ParamId(0)`).
-pub const WIRE_PARAM_AMOUNT: ParamId = ParamId(0);
+/// Lens header `[e] Sculpt` capsule button.
+pub const LENS_HANDLE_SCULPT: u16 = 100;
+/// `PhraseBloom` note right-edge gate resize zone (`gate_rect` right handle).
+pub const LENS_HANDLE_NOTE_GATE: u16 = 101;
+/// `WaveformSlice` toolbar `"Loop Off / Loop Fwd / Loop PingPong"` mode cycle pill.
+pub const LENS_HANDLE_SAMPLER_LOOP_MODE: u16 = 102;
+/// `PhraseBloom` toolbar `[B] Ghosts: ON/OFF` toggle pill.
+pub const LENS_HANDLE_PHRASE_GHOSTS: u16 = 103;
+/// `PhraseBloom` toolbar `[a] Compose` / `[Esc] Exit Compose` toggle pill.
+pub const LENS_HANDLE_PHRASE_COMPOSE: u16 = 104;
+/// `AdsrCurve` (`Curve`) top-bar breakpoint selector pill (selects without arming 2D drag).
+pub const LENS_HANDLE_CURVE_POINT_PILL: u16 = 105;
+/// `PhraseBloom` `/` Tuplet Subdivision Prompt option capsule (`index = 2..=5` or `0` for `Esc`).
+pub const LENS_HANDLE_TUPLET_OPTION: u16 = 106;
+/// `PhraseBloom` `/` Tuplet Subdivision Prompt bar backdrop (prevents click-through to piano roll).
+pub const LENS_HANDLE_TUPLET_BACKDROP: u16 = 107;
+
+/// Canonical `BusSpec` Gain parameter slot (`BusSpec::PARAM_GAIN`).
+pub const BUS_PARAM_GAIN: ParamId = BusSpec::PARAM_GAIN;
+/// Canonical `BusSpec` Pan parameter slot (`BusSpec::PARAM_PAN`).
+pub const BUS_PARAM_PAN: ParamId = BusSpec::PARAM_PAN;
+/// Canonical `BusSpec` Width parameter slot (`BusSpec::PARAM_WIDTH`).
+pub const BUS_PARAM_WIDTH: ParamId = BusSpec::PARAM_WIDTH;
+/// Canonical `SmartWire` signal amount / trim parameter slot (`WIRE_PARAM_AMOUNT`).
+pub const WIRE_PARAM_AMOUNT: ParamId = CORE_WIRE_PARAM_AMOUNT;
 /// Maximum upstream hops traversed when discovering console buses feeding `Master Out`.
 const MAX_BUS_TRAVERSAL_HOPS: usize = 32;
 /// Maximum downstream hops searched when resolving inline post-bus FX inserts.
 pub const MAX_BUS_INSERT_CHAIN_HOPS: usize = 4;
+/// Maximum downstream hops walked when locating a `Group`/`Return` Bus's destination Bus.
+const MAX_BUS_DESTINATION_HOPS: usize = 8;
 /// Stride multiplier packing `(strip_index * 8 + insert_index)` into `LENS_HANDLE_BUS_INSERT` on `Master`.
 pub const MASTER_INSERT_HANDLE_STRIDE: usize = 8;
 
@@ -90,7 +116,35 @@ pub const WAVEFORM_TRANSIENT_MAX_SLICES: usize = 16;
 /// Default grid slice divisions for `WaveformSlice` grid slice (`S`).
 pub const WAVEFORM_GRID_SLICE_DIVISIONS: usize = 8;
 
-/// Exhaustive Option A Graphic Lens taxonomy covering every [`NodeBody`] variant.
+/// Cached zoomed waveform window and full-sample overview peaks returned by
+/// [`LensController::compute_waveform_window_at`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaveformWindow {
+    pub view_start: usize,
+    pub view_end: usize,
+    pub peaks: Vec<(f32, f32)>,
+    pub overview_peaks: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, Debug)]
+struct WaveformPeaksCache {
+    node_id: NodeId,
+    sample_ptr: usize,
+    sample_frames: usize,
+    view_start: usize,
+    view_end: usize,
+    peaks: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, Debug)]
+struct OverviewPeaksCache {
+    node_id: NodeId,
+    sample_ptr: usize,
+    sample_frames: usize,
+    peaks: Vec<(f32, f32)>,
+}
+
+/// Exhaustive Graphic Lens taxonomy covering every [`NodeBody`] variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LensKind {
@@ -143,7 +197,7 @@ impl LensKind {
     }
 }
 
-/// Authoritative SPOT mapping every one of the 25 [`NodeBody`] variants to its Option A [`LensKind`].
+/// Authoritative SPOT mapping every one of the 25 [`NodeBody`] variants to its [`LensKind`].
 #[inline]
 pub const fn lens_kind_for_body(body: &NodeBody) -> LensKind {
     match body {
@@ -167,7 +221,8 @@ pub const fn lens_kind_for_body(body: &NodeBody) -> LensKind {
     }
 }
 
-/// Interactive per-lens cursor, selection, subdivision, Flash, COMPOSE, and radial-anchor state.
+/// Interactive per-lens cursor, selection, subdivision, Flash, COMPOSE, radial-anchor,
+/// and 60 Hz waveform peak cache state.
 #[derive(Clone, Debug)]
 pub struct LensController {
     /// Rational 960 PPQ horizontal cursor position inside `PhraseBloom`.
@@ -210,7 +265,7 @@ pub struct LensController {
     pub orbit_selected_part: usize,
     /// Selected breakpoint index inside `AdsrCurve` (`Curve`).
     pub selected_breakpoint: usize,
-    /// Selected parameter index across DSP/Synth/Transform lenses.
+    /// Selected parameter index across DSP/Synth/Transform/Polyrhythm lenses.
     pub selected_param: usize,
     /// Selected zone index inside `SoundstageMacro` (`Split`).
     pub selected_zone: usize,
@@ -218,6 +273,9 @@ pub struct LensController {
     pub selected_send: usize,
     /// Explicit pre-fader flags toggled on Aux FX Send wires when no single upstream feeder is rewired.
     pub pre_fader_sends: BTreeSet<WireId>,
+    peaks_cache: RefCell<Option<WaveformPeaksCache>>,
+    overview_cache: RefCell<Option<OverviewPeaksCache>>,
+    waveform_cache_recomputes: Cell<u64>,
 }
 
 impl Default for LensController {
@@ -253,7 +311,16 @@ impl LensController {
             selected_zone: 0,
             selected_send: 0,
             pre_fader_sends: BTreeSet::new(),
+            peaks_cache: RefCell::new(None),
+            overview_cache: RefCell::new(None),
+            waveform_cache_recomputes: Cell::new(0),
         }
+    }
+
+    /// Number of full-window PCM peak recomputations performed (for cache verification).
+    #[inline]
+    pub fn waveform_cache_recomputes(&self) -> u64 {
+        self.waveform_cache_recomputes.get()
     }
 
     /// Clear transient Lens overlays (`f`-Flash, `/` tuplet prompt, and radial target anchor).
@@ -289,7 +356,7 @@ impl LensController {
         }
     }
 
-    /// Reset transient per-lens selection cursors cleanly when entering a node's Option A Lens.
+    /// Reset transient per-lens selection cursors cleanly when entering a node's Graphic Lens.
     pub fn on_enter_node(&mut self, project: &Project, node_id: NodeId) {
         self.selected_param = 0;
         self.selected_breakpoint = 0;
@@ -318,6 +385,113 @@ impl LensController {
     pub fn pan_waveform(&mut self, delta: f32) {
         if delta.is_finite() {
             self.waveform_pan = (self.waveform_pan + delta).clamp(0.0, 1.0);
+        }
+    }
+
+    /// Compute zoomed waveform window `(view_start, view_end, peaks, overview_peaks)`
+    /// using an interior cache keyed by `(node_id, sample_ptr, sample_frames, view_start, view_end)`
+    /// so steady-state 60 Hz redraws perform zero full-PCM recomputation.
+    pub fn compute_waveform_window(
+        &self,
+        node_id: NodeId,
+        sample: Option<&SampleData>,
+    ) -> WaveformWindow {
+        self.compute_waveform_window_at(
+            node_id,
+            sample,
+            self.waveform_zoom_power,
+            self.waveform_pan,
+        )
+    }
+
+    /// Compute zoomed waveform window for explicit `(zoom_power, waveform_pan)` view parameters.
+    pub fn compute_waveform_window_at(
+        &self,
+        node_id: NodeId,
+        sample: Option<&SampleData>,
+        zoom_power: u8,
+        waveform_pan: f32,
+    ) -> WaveformWindow {
+        let Some(data) = sample.filter(|d| d.frames > 0) else {
+            return WaveformWindow::default();
+        };
+        let sample_ptr = std::ptr::from_ref(data) as usize;
+        let div = 1_usize << zoom_power.min(WAVEFORM_MAX_ZOOM_POWER);
+        let span = (data.frames / div).max(16).min(data.frames);
+        let max_start = data.frames.saturating_sub(span);
+        let view_start = ((max_start as f32) * waveform_pan.clamp(0.0, 1.0)).round() as usize;
+        let view_end = view_start.saturating_add(span).min(data.frames);
+
+        let overview_peaks = {
+            let mut ov = self.overview_cache.borrow_mut();
+            if let Some(hit) = ov.as_ref().filter(|c| {
+                c.node_id == node_id && c.sample_ptr == sample_ptr && c.sample_frames == data.frames
+            }) {
+                hit.peaks.clone()
+            } else {
+                let peaks = if !data.peaks.is_empty() {
+                    data.peaks.to_vec()
+                } else {
+                    compute_waveform_peaks_window(
+                        &data.left,
+                        data.right.as_deref(),
+                        0,
+                        data.frames,
+                        PEAK_BINS,
+                    )
+                };
+                *ov = Some(OverviewPeaksCache {
+                    node_id,
+                    sample_ptr,
+                    sample_frames: data.frames,
+                    peaks: peaks.clone(),
+                });
+                peaks
+            }
+        };
+
+        let window_peaks = {
+            let mut cache = self.peaks_cache.borrow_mut();
+            if let Some(hit) = cache.as_ref().filter(|c| {
+                c.node_id == node_id
+                    && c.sample_ptr == sample_ptr
+                    && c.sample_frames == data.frames
+                    && c.view_start == view_start
+                    && c.view_end == view_end
+            }) {
+                hit.peaks.clone()
+            } else {
+                self.waveform_cache_recomputes
+                    .set(self.waveform_cache_recomputes.get().saturating_add(1));
+                let peaks =
+                    if view_start == 0 && view_end == data.frames && !overview_peaks.is_empty() {
+                        overview_peaks.clone()
+                    } else {
+                        compute_waveform_peaks_window(
+                            &data.left,
+                            data.right.as_deref(),
+                            view_start,
+                            view_end,
+                            PEAK_BINS,
+                        )
+                    };
+                *cache = Some(WaveformPeaksCache {
+                    node_id,
+                    sample_ptr,
+                    sample_frames: data.frames,
+                    view_start,
+                    view_end,
+                    peaks: peaks.clone(),
+                });
+                peaks
+            }
+        };
+
+        WaveformWindow {
+            view_start,
+            view_end,
+            peaks: window_peaks,
+            overview_peaks,
         }
     }
 
@@ -359,6 +533,198 @@ impl LensController {
             _ => "/4 16th",
         }
     }
+}
+
+/// Return outgoing `Split` zone wires sorted by `(low_midi, high_midi, wire_id)`.
+pub fn ordered_split_zones(project: &Project, split_id: NodeId) -> Vec<WireId> {
+    let mut zones: Vec<(u8, u8, WireId)> = project
+        .graph
+        .wires()
+        .iter()
+        .filter_map(|(&wid, w)| {
+            if w.from.0 != split_id {
+                return None;
+            }
+            let WirePayload::Events(route) = &w.payload else {
+                return None;
+            };
+            Some((route.low_midi, route.high_midi, wid))
+        })
+        .collect();
+    zones.sort_by_key(|&(lo, hi, wid)| (lo, hi, wid));
+    zones.into_iter().map(|(_, _, wid)| wid).collect()
+}
+
+/// Collect sibling `Notes` and `Euclidean` active hits in `active_section` for `PolyrhythmMatrix` ghost markers.
+pub fn ghost_reference_hits(
+    project: &Project,
+    active_section: NodeId,
+    current_node: NodeId,
+    length_steps: u16,
+) -> Vec<(u16, NodeId)> {
+    let mut ghosts = Vec::new();
+    let Ok(resolved) = project.resolve_section(active_section) else {
+        return ghosts;
+    };
+    for sib in resolved.active_nodes {
+        if sib == current_node {
+            continue;
+        }
+        match project.graph.node(sib).map(|n| &n.body) {
+            Some(NodeBody::Notes(ns)) => {
+                for ev in &ns.events {
+                    let st = ev.step_index();
+                    if st < length_steps {
+                        ghosts.push((st, sib));
+                    }
+                }
+            }
+            Some(NodeBody::Euclidean(eu)) => {
+                for st in 0..length_steps {
+                    if eu.hit(i64::from(st)) {
+                        ghosts.push((st, sib));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ghosts
+}
+
+/// Authoritative Section Orbit active / suppressed / standby part discovery shared across
+/// `ConductorOrbit` keyboard, Flash, Radial, Pointer, and View projection.
+#[derive(Clone, Debug, Default)]
+pub struct SectionOrbitParts {
+    /// Ordered ring part IDs (`active_nodes ∪ suppressed_ids`).
+    pub orbit_part_ids: Vec<NodeId>,
+    /// Nodes locally suppressed via `SectionDelta::Suppress` on this section.
+    pub suppressed_ids: BTreeSet<NodeId>,
+    /// Unactivated project Material parts (`Notes`, `Euclidean`, `Transform`, `Curve`) not in `orbit_part_ids`.
+    pub standby_ids: Vec<NodeId>,
+    /// Resolved section orchestration (when valid).
+    pub resolved: Option<ResolvedSection>,
+}
+
+/// Discover ordered Orbit Ring parts (`active ∪ suppressed`) and Standby parts for `section_id`.
+pub fn resolve_section_orbit_parts(project: &Project, section_id: NodeId) -> SectionOrbitParts {
+    let resolved = project.resolve_section_orchestration(section_id).ok();
+    let suppressed_ids: BTreeSet<NodeId> = match project.graph.node(section_id).map(|n| &n.body) {
+        Some(NodeBody::Section(sec)) => sec
+            .deltas
+            .iter()
+            .filter_map(|d| match *d {
+                SectionDelta::Suppress { node } => Some(node),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+
+    let mut orbit_set: BTreeSet<NodeId> = resolved
+        .as_ref()
+        .map(|r| r.active_nodes.clone())
+        .unwrap_or_default();
+    orbit_set.extend(&suppressed_ids);
+    let orbit_part_ids: Vec<NodeId> = orbit_set.iter().copied().collect();
+
+    let mut standby_ids = Vec::new();
+    for (&nid, n) in project.graph.nodes() {
+        if orbit_set.contains(&nid) {
+            continue;
+        }
+        if matches!(
+            n.body,
+            NodeBody::Notes(_)
+                | NodeBody::Euclidean(_)
+                | NodeBody::Transform(_)
+                | NodeBody::Curve(_)
+        ) {
+            standby_ids.push(nid);
+        }
+    }
+
+    SectionOrbitParts {
+        orbit_part_ids,
+        suppressed_ids,
+        standby_ids,
+        resolved,
+    }
+}
+
+/// Build the canonical [`Action`] activating `part` inside `section` (clearing any local
+/// `SectionDelta::Suppress` override when present, otherwise connecting `Section.Activate -> Part.ScoreActivate`).
+pub fn activate_orbit_part_action(project: &Project, section: NodeId, part: NodeId) -> Action {
+    if let Some(NodeBody::Section(sec)) = project.graph.node(section).map(|n| &n.body) {
+        if sec
+            .deltas
+            .iter()
+            .any(|d| *d == SectionDelta::suppress(part))
+        {
+            return Action::SetSectionDelta {
+                section,
+                delta: SectionDelta::suppress(part),
+                remove: true,
+            };
+        }
+    }
+    Action::ConnectWire {
+        from: (section, OutPort::Activate),
+        to: (part, InPort::ScoreActivate),
+        payload: WirePayload::Activate,
+    }
+}
+
+/// Walk downstream from `bus_id` (across up to 8 inline post-bus FX insert hops) to locate its
+/// actual destination `Bus` (`Group`, `Return`, or `Master`), falling back to `master_bus_id()`.
+pub fn resolve_bus_destination_node(project: &Project, bus_id: NodeId) -> Option<NodeId> {
+    let graph = &project.graph;
+    let role = match graph.node(bus_id).map(|n| &n.body) {
+        Some(NodeBody::Bus(b)) => b.role,
+        _ => return None,
+    };
+    if role == BusRole::Master {
+        return None;
+    }
+
+    let inserts = collect_bus_inline_insert_ids(project, bus_id, role);
+    let start = inserts.last().copied().unwrap_or(bus_id);
+    let mut visited = BTreeSet::from([bus_id, start]);
+    let mut frontier = vec![start];
+
+    for _ in 0..MAX_BUS_DESTINATION_HOPS {
+        let mut next = Vec::new();
+        for cur in frontier {
+            for w in graph.wires().values() {
+                if w.muted
+                    || w.from != (cur, OutPort::Out)
+                    || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn)
+                {
+                    continue;
+                }
+                let dst_id = w.to.0;
+                if dst_id == bus_id {
+                    continue;
+                }
+                if let Some(NodeBody::Bus(dst_bus)) = graph.node(dst_id).map(|n| &n.body) {
+                    // Skip Return Bus aux sends when tracing primary post-fader audio destination on a Group Bus.
+                    if cur == bus_id && role == BusRole::Group && dst_bus.role == BusRole::Return {
+                        continue;
+                    }
+                    return Some(dst_id);
+                }
+                if visited.insert(dst_id) {
+                    next.push(dst_id);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+
+    graph.master_bus_id().filter(|&m| m != bus_id)
 }
 
 /// True when the project contains at least one sibling `Notes` node distinct from `node_id`.

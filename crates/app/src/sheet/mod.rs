@@ -797,6 +797,119 @@ impl SheetSession {
         }
         SheetStepOutcome::Consumed
     }
+
+    /// Direct O(1) pointer tab selection (`tab_index`).
+    pub fn select_tab_direct(&mut self, tab_index: usize) -> SheetStepOutcome {
+        if self.tabs.len() > 1 {
+            if tab_index < self.tabs.len() && tab_index != self.active_tab {
+                return SheetStepOutcome::SwitchTab(tab_index);
+            }
+            return SheetStepOutcome::Consumed;
+        }
+        self.select_scope_direct(tab_index)
+    }
+
+    /// Direct O(1) pointer scope filter pill selection (`scope_index`).
+    pub fn select_scope_direct(&mut self, scope_index: usize) -> SheetStepOutcome {
+        let sync_tab = self.tabs.is_empty();
+        if let SheetBody::FilterList {
+            scopes,
+            active_scope,
+            selected,
+            query_focused,
+            ..
+        } = &mut self.body
+        {
+            if scope_index < scopes.len() && scope_index != *active_scope {
+                *query_focused = false;
+                *active_scope = scope_index;
+                if sync_tab {
+                    self.active_tab = scope_index;
+                }
+                *selected = 0;
+            }
+        }
+        SheetStepOutcome::Consumed
+    }
+
+    /// Direct O(1) pointer focus on the search query input.
+    pub fn focus_search_direct(&mut self) -> SheetStepOutcome {
+        if let SheetBody::FilterList { query_focused, .. } = &mut self.body {
+            *query_focused = true;
+        }
+        SheetStepOutcome::Consumed
+    }
+
+    /// Direct O(1) pointer toggle of Browser auto-audition (`Ctrl+A`).
+    pub fn toggle_auto_audition_direct(&mut self) -> SheetStepOutcome {
+        if !matches!(self.kind, SheetKind::Browser { .. }) {
+            return SheetStepOutcome::Consumed;
+        }
+        self.auto_audition = !self.auto_audition;
+        if self.auto_audition {
+            self.preview_selected_item()
+        } else {
+            SheetStepOutcome::StopPreview
+        }
+    }
+
+    /// Direct O(1) pointer selection or activation of `row_index` in a `FilterList` sheet.
+    pub fn click_filter_row_direct(
+        &mut self,
+        row_index: usize,
+        activate: bool,
+    ) -> SheetStepOutcome {
+        let count = self.filtered_items().len();
+        if count == 0 {
+            return SheetStepOutcome::Consumed;
+        }
+        let target = row_index.min(count - 1);
+        let already_selected = match &mut self.body {
+            SheetBody::FilterList { selected, .. } => {
+                let was = *selected == target;
+                *selected = target;
+                was
+            }
+            _ => false,
+        };
+        if activate || already_selected {
+            if let Some(item) = self.selected_filter_item() {
+                if let FilterItemPayload::Directory(dir) = &item.payload {
+                    return SheetStepOutcome::BrowseDir(dir.clone());
+                }
+                return SheetStepOutcome::ActivateItem(item.payload.clone());
+            }
+            return SheetStepOutcome::Consumed;
+        }
+        if self.auto_audition && matches!(self.kind, SheetKind::Browser { .. }) {
+            return self.preview_selected_item();
+        }
+        SheetStepOutcome::Consumed
+    }
+
+    /// Direct O(1) pointer click/cycle on `row_index` in a `TaggedForm` sheet.
+    pub fn click_form_row_direct(
+        &mut self,
+        row_index: usize,
+        delta: Option<i32>,
+    ) -> SheetStepOutcome {
+        let SheetBody::TaggedForm {
+            rows,
+            focused,
+            text_edit,
+        } = &mut self.body
+        else {
+            return SheetStepOutcome::Consumed;
+        };
+        let Some(row) = rows.get_mut(row_index) else {
+            return SheetStepOutcome::Consumed;
+        };
+        *focused = row_index;
+        match delta {
+            Some(d) => step_form_row(row, d, text_edit),
+            None => activate_form_row(row, text_edit),
+        }
+    }
 }
 
 fn step_form_row(

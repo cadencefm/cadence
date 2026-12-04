@@ -1,10 +1,10 @@
 //! Typed modal overlay stack (`ModalStack`, `ActiveOverlay`, `ConfirmDialog`)
-//! guaranteeing at most one active top overlay (making split-brain radial + sheet
-//! states unrepresentable at compile time).
+//! guaranteeing at most one active top overlay while preserving any underlying
+//! `SheetSession` across a temporary dirty-state `ConfirmDialog`.
 
 use crate::radial::RadialSession;
 use crate::sheet::SheetSession;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Destructive session operation guarded by [`ConfirmDialog`] when `App::dirty()` is true.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,8 +16,35 @@ pub enum ConfirmAction {
     LoadTake { path: PathBuf },
 }
 
+/// Typed pointer button identifiers for [`ConfirmDialog`] actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConfirmButton {
+    Cancel,
+    Accept,
+    SaveAndContinue,
+}
+
+impl ConfirmButton {
+    /// Map legacy `HitTarget::ConfirmAction(u8)` indices (`0` = Cancel, `1` = Accept, `2` = Save & Continue).
+    #[inline]
+    pub const fn from_hit_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::Cancel),
+            1 => Some(Self::Accept),
+            2 => Some(Self::SaveAndContinue),
+            _ => None,
+        }
+    }
+}
+
 /// Button label shown on dirty-state confirmation modals offering an atomic save before continuing.
 pub const SAVE_AND_CONTINUE_LABEL: &str = "Save & Continue [s]";
+
+fn display_file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
 
 /// Compact dirty-state safety guard modal payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,9 +75,7 @@ impl ConfirmDialog {
                 "Unsaved Changes".into(),
                 format!(
                     "Open '{}' and discard unsaved project changes?",
-                    path.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string())
+                    display_file_name(path)
                 ),
                 "Open [y / Enter]".into(),
             ),
@@ -58,9 +83,7 @@ impl ConfirmDialog {
                 "Unsaved Changes".into(),
                 format!(
                     "Import '{}' and discard unsaved project changes?",
-                    path.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string())
+                    display_file_name(path)
                 ),
                 "Import [y / Enter]".into(),
             ),
@@ -68,9 +91,7 @@ impl ConfirmDialog {
                 "Unsaved Changes".into(),
                 format!(
                     "Load take '{}' and discard unsaved project changes?",
-                    path.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string())
+                    display_file_name(path)
                 ),
                 "Load Take [y / Enter]".into(),
             ),
@@ -98,12 +119,18 @@ pub enum ActiveOverlay {
 #[derive(Clone, Debug, Default)]
 pub struct ModalStack {
     active: Option<ActiveOverlay>,
+    /// Underlying `SheetSession` (e.g. `FileHub` or `TakeJournal`) suspended while
+    /// a dirty-state `ConfirmDialog` is active so cancelling returns cleanly to the sheet.
+    suspended_sheet: Option<SheetSession>,
 }
 
 impl ModalStack {
     #[inline]
     pub const fn new() -> Self {
-        Self { active: None }
+        Self {
+            active: None,
+            suspended_sheet: None,
+        }
     }
 
     #[inline]
@@ -155,17 +182,29 @@ impl ModalStack {
 
     #[inline]
     pub fn open_radial(&mut self, radial: RadialSession) {
+        self.suspended_sheet = None;
         self.active = Some(ActiveOverlay::Radial(radial));
     }
 
     #[inline]
     pub fn open_sheet(&mut self, sheet: SheetSession) {
+        self.suspended_sheet = None;
         self.active = Some(ActiveOverlay::Sheet(sheet));
     }
 
+    /// Open a [`ConfirmDialog`], suspending any currently open [`SheetSession`] so
+    /// [`Self::cancel_confirm`] restores it if the user cancels.
     #[inline]
     pub fn open_confirm(&mut self, dialog: ConfirmDialog) {
+        if let Some(ActiveOverlay::Sheet(s)) = self.active.take() {
+            self.suspended_sheet = Some(s);
+        }
         self.active = Some(ActiveOverlay::Confirm(dialog));
+    }
+
+    #[inline]
+    pub fn discard_suspended_sheet(&mut self) {
+        self.suspended_sheet = None;
     }
 
     #[inline]
@@ -190,10 +229,29 @@ impl ModalStack {
         }
     }
 
+    /// Accept/consume the active [`ConfirmDialog`] and discard any suspended sheet.
     #[inline]
     pub fn take_confirm(&mut self) -> Option<ConfirmDialog> {
         match self.active.take() {
-            Some(ActiveOverlay::Confirm(c)) => Some(c),
+            Some(ActiveOverlay::Confirm(c)) => {
+                self.suspended_sheet = None;
+                Some(c)
+            }
+            other => {
+                self.active = other;
+                None
+            }
+        }
+    }
+
+    /// Cancel the active [`ConfirmDialog`] and restore any suspended [`SheetSession`].
+    #[inline]
+    pub fn cancel_confirm(&mut self) -> Option<ConfirmDialog> {
+        match self.active.take() {
+            Some(ActiveOverlay::Confirm(c)) => {
+                self.active = self.suspended_sheet.take().map(ActiveOverlay::Sheet);
+                Some(c)
+            }
             other => {
                 self.active = other;
                 None
@@ -203,6 +261,7 @@ impl ModalStack {
 
     #[inline]
     pub fn close(&mut self) -> Option<ActiveOverlay> {
+        self.suspended_sheet = None;
         self.active.take()
     }
 

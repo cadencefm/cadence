@@ -1,4 +1,4 @@
-//! Strict Option A Lens keyboard handlers with complete input firewall against background Map pan/zoom/roam.
+//! Full-Stage Graphic Lens keyboard handlers with complete input firewall against background Map pan/zoom/roam.
 
 use super::flash::handle_lens_flash_key;
 use super::phrase_ops::{
@@ -8,31 +8,31 @@ use super::phrase_ops::{
     transpose_focused_phrase_span,
 };
 use super::{
-    collect_bus_mix_targets, collect_master_mix_targets, lens_kind_for_body, BusMixTarget,
-    LensController, LensKind, MasterMixTarget, BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH,
-    LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT,
-    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART, LENS_HANDLE_PAD_ZONE,
-    LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, MASTER_INSERT_HANDLE_STRIDE,
-    PHRASE_VELOCITY_COARSE_STEP, PHRASE_VELOCITY_STEP, WAVEFORM_GRID_SLICE_DIVISIONS,
-    WAVEFORM_MAX_ZOOM_POWER, WAVEFORM_PAN_STEP, WAVEFORM_TRANSIENT_MAX_SLICES,
-    WAVEFORM_TRANSIENT_MIN_GAP_MS, WAVEFORM_TRANSIENT_SENSITIVITY, WIRE_PARAM_AMOUNT,
+    collect_bus_mix_targets, collect_master_mix_targets, lens_kind_for_body, ordered_split_zones,
+    resolve_section_orbit_parts, BusMixTarget, LensController, LensKind, MasterMixTarget,
+    BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
+    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_NOTE_EVENT,
+    LENS_HANDLE_ORBIT_PART, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR,
+    LENS_HANDLE_SLICE, MASTER_INSERT_HANDLE_STRIDE, PHRASE_VELOCITY_COARSE_STEP,
+    PHRASE_VELOCITY_STEP, WAVEFORM_GRID_SLICE_DIVISIONS, WAVEFORM_MAX_ZOOM_POWER,
+    WAVEFORM_PAN_STEP, WAVEFORM_TRANSIENT_MAX_SLICES, WAVEFORM_TRANSIENT_MIN_GAP_MS,
+    WAVEFORM_TRANSIENT_SENSITIVITY, WIRE_PARAM_AMOUNT,
 };
 use crate::action::{Action, SampleBufferOp};
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
-use crate::leaf::LeafController;
+use crate::param_ops::DEFAULT_CURVE_EXP_K;
 use crate::starfield::MoonCorner;
 use cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS;
 use cadence_core::graph::{
-    BusRole, CurvePoint, NodeBody, NodeId, NoteSpan, ParamId, ParamTarget, PitchSpec, Project,
-    SectionDelta, SegmentShape, TupletGroup, WireId, TICKS_PER_BEAT, TICKS_PER_STEP,
+    BusRole, CurvePoint, EuclidSpec, NodeBody, NodeId, NoteSpan, ParamId, ParamTarget, PitchSpec,
+    Project, SectionDelta, SegmentShape, TupletGroup, WireId, SECTION_TRANSPOSE_MAX,
+    SECTION_TRANSPOSE_MIN, TICKS_PER_BEAT, TICKS_PER_STEP,
 };
 use cadence_core::music::NeoRiemannianOp;
-use std::collections::BTreeSet;
 
 /// Canonical Euclidean parameter IDs matching `EuclidSpec` (`Pulses`, `Steps`, `Rotate`).
-const EUCLID_PARAM_PULSES: ParamId = ParamId(0);
-const EUCLID_PARAM_STEPS: ParamId = ParamId(1);
-const EUCLID_PARAM_ROTATE: ParamId = ParamId(2);
+const EUCLID_PARAM_STEPS: ParamId = EuclidSpec::PARAM_STEPS;
+const EUCLID_PARAM_ROTATE: ParamId = EuclidSpec::PARAM_ROTATE;
 
 /// Default fallback sample frame length when inspecting an unloaded Sampler lens.
 const DEFAULT_UNLOADED_SAMPLE_FRAMES: usize = 48_000;
@@ -169,7 +169,7 @@ pub fn is_lens_global_passthrough(key: KeyEvent) -> bool {
         )
 }
 
-/// Route a single [`KeyEvent`] through the active Option A Graphic Lens.
+/// Route a single [`KeyEvent`] through the active Graphic Lens.
 ///
 /// Enforces the strict Lens Input Firewall: any Map navigation, Flash (`f`), zoom (`0`, `1`, `-`, `=`),
 /// or pan (`Home`, `hjkl`, `HJKL`, arrows, `[`, `]`) key not explicitly delegated to global
@@ -240,6 +240,10 @@ pub fn handle_lens_key(
         lens.clear_transient_overlays();
         return LensKeyOutcome::PopLens;
     }
+    if key.plain_char() == Some('o') && !(kind == LensKind::PhraseBloom && lens.compose_mode) {
+        lens.clear_transient_overlays();
+        return LensKeyOutcome::PopLens;
+    }
 
     match kind {
         LensKind::ConductorOrbit => handle_conductor_orbit(lens, key, project, node_id),
@@ -251,7 +255,7 @@ pub fn handle_lens_key(
             node_id,
             sample_frames.unwrap_or(DEFAULT_UNLOADED_SAMPLE_FRAMES),
         ),
-        LensKind::PolyrhythmMatrix => handle_polyrhythm_matrix(key, project, node_id),
+        LensKind::PolyrhythmMatrix => handle_polyrhythm_matrix(lens, key, project, node_id),
         LensKind::AdsrCurve => handle_adsr_or_curve(lens, key, project, node_id),
         LensKind::SoundstageMacro => handle_soundstage_macro(lens, key, project, node_id),
         LensKind::BodeEq
@@ -262,32 +266,15 @@ pub fn handle_lens_key(
     }
 }
 
-fn collect_orbit_part_ids(project: &Project, section_id: NodeId) -> Vec<NodeId> {
-    let resolved = project.resolve_section_orchestration(section_id).ok();
-    let suppressed: BTreeSet<NodeId> = match project.graph.node(section_id).map(|n| &n.body) {
-        Some(NodeBody::Section(sec)) => sec
-            .deltas
-            .iter()
-            .filter_map(|d| match *d {
-                SectionDelta::Suppress { node } => Some(node),
-                _ => None,
-            })
-            .collect(),
-        _ => BTreeSet::new(),
-    };
-    let mut all_ids: BTreeSet<NodeId> = resolved.map(|r| r.active_nodes).unwrap_or_default();
-    all_ids.extend(suppressed);
-    all_ids.into_iter().collect()
-}
-
 fn handle_conductor_orbit(
     lens: &mut LensController,
     key: KeyEvent,
     project: &Project,
     section_id: NodeId,
 ) -> LensKeyOutcome {
-    let resolved = project.resolve_section_orchestration(section_id).ok();
-    let parts = collect_orbit_part_ids(project, section_id);
+    let orbit = resolve_section_orbit_parts(project, section_id);
+    let resolved = orbit.resolved;
+    let parts = orbit.orbit_part_ids;
     if !parts.is_empty() {
         lens.orbit_selected_part = lens.orbit_selected_part.min(parts.len() - 1);
     } else {
@@ -364,7 +351,11 @@ fn handle_conductor_orbit(
                 .unwrap_or(0);
             LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
                 section: section_id,
-                delta: SectionDelta::transpose(target_node, cur.saturating_add(1).clamp(-24, 24)),
+                delta: SectionDelta::transpose(
+                    target_node,
+                    cur.saturating_add(1)
+                        .clamp(SECTION_TRANSPOSE_MIN, SECTION_TRANSPOSE_MAX),
+                ),
                 remove: false,
             })
         }
@@ -376,7 +367,11 @@ fn handle_conductor_orbit(
                 .unwrap_or(0);
             LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
                 section: section_id,
-                delta: SectionDelta::transpose(target_node, cur.saturating_sub(1).clamp(-24, 24)),
+                delta: SectionDelta::transpose(
+                    target_node,
+                    cur.saturating_sub(1)
+                        .clamp(SECTION_TRANSPOSE_MIN, SECTION_TRANSPOSE_MAX),
+                ),
                 remove: false,
             })
         }
@@ -822,12 +817,38 @@ fn handle_waveform_slice(
     }
 }
 
-fn handle_polyrhythm_matrix(key: KeyEvent, project: &Project, node_id: NodeId) -> LensKeyOutcome {
-    let Some(NodeBody::Euclidean(_)) = project.graph.node(node_id).map(|n| &n.body) else {
+fn handle_polyrhythm_matrix(
+    lens: &mut LensController,
+    key: KeyEvent,
+    project: &Project,
+    node_id: NodeId,
+) -> LensKeyOutcome {
+    let Some(node) = project.graph.node(node_id) else {
         return LensKeyOutcome::Consumed;
     };
+    let NodeBody::Euclidean(_) = &node.body else {
+        return LensKeyOutcome::Consumed;
+    };
+    let specs = node.body.param_specs();
+    let sel_idx = if specs.is_empty() {
+        0
+    } else {
+        lens.selected_param = lens.selected_param.min(specs.len() - 1);
+        lens.selected_param
+    };
+    let selected_pid = specs
+        .get(sel_idx)
+        .map_or(EuclidSpec::PARAM_PULSES, |s| s.id);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match (key.code, shift) {
+        (KeyCode::Char('['), _) if !specs.is_empty() => {
+            lens.selected_param = (sel_idx + specs.len() - 1) % specs.len();
+            LensKeyOutcome::Consumed
+        }
+        (KeyCode::Char(']'), _) if !specs.is_empty() => {
+            lens.selected_param = (sel_idx + 1) % specs.len();
+            LensKeyOutcome::Consumed
+        }
         (KeyCode::Char('h'), _) | (KeyCode::Left, false) => LensKeyOutcome::NudgeParam {
             target: ParamTarget::node(node_id, EUCLID_PARAM_ROTATE),
             steps: -1,
@@ -839,14 +860,24 @@ fn handle_polyrhythm_matrix(key: KeyEvent, project: &Project, node_id: NodeId) -
             coarse: false,
         },
         (KeyCode::Char('k'), _) | (KeyCode::Up, false) => LensKeyOutcome::NudgeParam {
-            target: ParamTarget::node(node_id, EUCLID_PARAM_PULSES),
+            target: ParamTarget::node(node_id, selected_pid),
             steps: 1,
             coarse: false,
         },
         (KeyCode::Char('j'), _) | (KeyCode::Down, false) => LensKeyOutcome::NudgeParam {
-            target: ParamTarget::node(node_id, EUCLID_PARAM_PULSES),
+            target: ParamTarget::node(node_id, selected_pid),
             steps: -1,
             coarse: false,
+        },
+        (KeyCode::Char('K'), _) | (KeyCode::Up, true) => LensKeyOutcome::NudgeParam {
+            target: ParamTarget::node(node_id, selected_pid),
+            steps: 1,
+            coarse: true,
+        },
+        (KeyCode::Char('J'), _) | (KeyCode::Down, true) => LensKeyOutcome::NudgeParam {
+            target: ParamTarget::node(node_id, selected_pid),
+            steps: -1,
+            coarse: true,
         },
         (KeyCode::Char('H'), _) | (KeyCode::Left, true) => LensKeyOutcome::NudgeParam {
             target: ParamTarget::node(node_id, EUCLID_PARAM_STEPS),
@@ -860,7 +891,7 @@ fn handle_polyrhythm_matrix(key: KeyEvent, project: &Project, node_id: NodeId) -
         },
         (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt {
             node: node_id,
-            radial_target: Some((LENS_HANDLE_PARAM_ROW, 0)),
+            radial_target: Some((LENS_HANDLE_PARAM_ROW, sel_idx as u32)),
         },
         _ => LensKeyOutcome::Consumed,
     }
@@ -946,7 +977,7 @@ fn handle_adsr_or_curve(
                 pt.shape = match pt.shape {
                     SegmentShape::Hold => SegmentShape::Linear,
                     SegmentShape::Linear => SegmentShape::Smooth,
-                    SegmentShape::Smooth => SegmentShape::Exp(2.5),
+                    SegmentShape::Smooth => SegmentShape::Exp(DEFAULT_CURVE_EXP_K),
                     SegmentShape::Exp(_) => SegmentShape::Hold,
                 };
                 LensKeyOutcome::DispatchAction(Action::SetCurvePoint {
@@ -1014,7 +1045,7 @@ fn handle_split_soundstage(
     if key.plain_char() == Some('a') {
         return LensKeyOutcome::OpenSplitAddZoneRadial { split_id: node_id };
     }
-    let zones = LeafController::ordered_split_zones(project, node_id);
+    let zones = ordered_split_zones(project, node_id);
     if zones.is_empty() {
         return if key.plain_char() == Some('e') {
             LensKeyOutcome::OpenNodeSculpt {

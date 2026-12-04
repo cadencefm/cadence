@@ -1,4 +1,4 @@
-//! Leaf-drawer & Lens Sculpt radials (`e` on `NoteSpan`, `CurvePoint`, and `Sampler` Slice)
+//! Element-level Lens Sculpt radials (`e` on `NoteSpan`, `CurvePoint`, and `Sampler` Slice)
 //! with composable `<= 8`-petal sub-rings plus normalized value readers.
 
 use super::{
@@ -639,7 +639,7 @@ pub fn build_sampler_buffer_ops_subring(
     RadialSession::new(RadialKind::SubRing, "Buffer Ops", anchor, petals)
 }
 
-pub(super) fn read_note_sculpt_norm(
+pub(crate) fn read_note_sculpt_norm(
     project: &Project,
     node: NodeId,
     step: u16,
@@ -719,7 +719,7 @@ pub(super) fn read_note_sculpt_norm(
     scale.normalize(native)
 }
 
-pub(super) fn read_curve_point_sculpt_norm(
+pub(crate) fn read_curve_point_sculpt_norm(
     project: &Project,
     node: NodeId,
     index: usize,
@@ -745,7 +745,7 @@ pub(super) fn read_curve_point_sculpt_norm(
     scale.normalize(native)
 }
 
-pub(super) fn read_slice_sculpt_norm(
+pub(crate) fn read_slice_sculpt_norm(
     project: &Project,
     node: NodeId,
     slice_index: Option<usize>,

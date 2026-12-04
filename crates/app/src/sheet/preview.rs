@@ -6,8 +6,9 @@
 //! browsing/auditioning samples or hot-swapping subgraph presets leaves zero trace on
 //! `Esc` rollback and commits as a single clean undo step on `Enter`.
 
-use crate::cluster::NavState;
 use crate::document::Document;
+use crate::nav::NavState;
+use crate::starfield::StarfieldState;
 use cadence_core::graph::{ClusterEndpoint, NodeId};
 use std::path::PathBuf;
 
@@ -67,24 +68,35 @@ impl PreviewSession {
         self.active = None;
     }
 
-    /// Restore `doc` and `nav` back to the captured baseline while keeping this session open
-    /// (used before hot-swapping to another preset, switching browser tabs, or committing on `Enter`).
-    pub fn restore_baseline(&mut self, doc: &mut Document, nav: &mut NavState) {
+    /// Restore `doc`, `nav`, and `starfield` back to the captured baseline while keeping this
+    /// session open (used before hot-swapping to another preset, switching browser tabs, or
+    /// committing on `Enter`).
+    pub fn restore_baseline(
+        &mut self,
+        doc: &mut Document,
+        nav: &mut NavState,
+        starfield: &mut StarfieldState,
+    ) {
         *doc = self.baseline_doc.clone();
         nav.center_id = self.baseline_center;
         nav.focus = self.baseline_focus;
         nav.active_section = self.baseline_section;
         nav.view_cache.clear();
+        starfield.promote_center(self.baseline_center);
+        starfield.focus_id = self.baseline_focus;
         self.active = None;
     }
 
     /// Consume this session on `Esc`, restoring the exact pre-browser `Document` (project,
-    /// sample buffers, undo/redo stacks, revision, and dirty state) and `NavState` with zero trace.
-    pub fn rollback(self, doc: &mut Document, nav: &mut NavState) {
+    /// sample buffers, undo/redo stacks, revision, and dirty state), `NavState`, and
+    /// `StarfieldState` with zero trace.
+    pub fn rollback(self, doc: &mut Document, nav: &mut NavState, starfield: &mut StarfieldState) {
         *doc = self.baseline_doc;
         nav.center_id = self.baseline_center;
         nav.focus = self.baseline_focus;
         nav.active_section = self.baseline_section;
         nav.view_cache.clear();
+        starfield.promote_center(self.baseline_center);
+        starfield.focus_id = self.baseline_focus;
     }
 }

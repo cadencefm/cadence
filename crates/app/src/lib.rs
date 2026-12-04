@@ -1,20 +1,21 @@
-//! Headless Cluster-Radial-Sheet session controller (`App`) and unidirectional
+//! Headless Starfield-Lens-Radial-Sheet session controller (`App`) and unidirectional
 //! `WorkspaceView` presentation projector for Cadence.
 
 pub mod action;
 pub mod apply;
 pub mod authoring;
-pub mod cluster;
 pub mod commands;
 pub mod document;
 pub mod host_io;
 pub mod jam;
 pub mod keys;
-pub mod leaf;
 pub mod lens;
 pub mod midi;
 pub mod modal;
+pub mod nav;
+pub mod param_ops;
 pub mod pointer_ops;
+pub mod presets;
 pub mod radial;
 pub mod router;
 pub mod score_walk;
@@ -27,11 +28,7 @@ pub use action::{
     ParamValueInput, SampleBufferOp, StateReport, SubgraphRef,
 };
 pub use authoring::AuthoringRegisters;
-pub use cluster::{
-    ClusterSolver, FocusPane, LayoutRect, NavState, SolvedCard, SolvedCluster, SolvedGhostSlot,
-    SolvedWire,
-};
-pub use commands::{ActiveSurface, CommandCategory, CommandIntent, DockSurface, UiCommand};
+pub use commands::{ActiveSurface, CommandCategory, CommandIntent, UiCommand};
 pub use document::{CoalesceKey, Document, MAX_UNDO_HISTORY};
 pub use host_io::{
     is_subgraph_preset_file, AssetRootKind, BundleReport, CoreHostIo, GraphBundleReport, HostIo,
@@ -43,22 +40,25 @@ pub use keys::{
     format_key_stroke, normalize_shifted_key, parse_key_stroke, CompassDir, DecodedKey, KeyCode,
     KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep,
 };
-pub use leaf::{LeafController, LeafMode};
 pub use lens::{
     lens_kind_for_body, LensController, LensKind, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
     LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT,
-    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE, LENS_HANDLE_CORNER_MOON, LENS_HANDLE_EUCLID_STEP,
-    LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP, LENS_HANDLE_LOOP_REGION,
-    LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART,
-    LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR,
-    LENS_HANDLE_SLICE, LENS_HANDLE_ZERO_SNAP,
+    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE, LENS_HANDLE_CORNER_MOON,
+    LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_EUCLID_STEP, LENS_HANDLE_FADER,
+    LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP, LENS_HANDLE_LOOP_REGION,
+    LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_NOTE_GATE,
+    LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW,
+    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
+    LENS_HANDLE_SCULPT, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_TUPLET_BACKDROP,
+    LENS_HANDLE_TUPLET_OPTION, LENS_HANDLE_ZERO_SNAP,
 };
 pub use midi::{
     FeedbackProtocol, MidiDispatchCtx, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
     MidiSource, MidiState, MidiTarget, MidiTransportAction, MidiValueMode, TransportLedKind,
     MAX_MIDI_PROFILE_BYTES,
 };
-pub use modal::{ActiveOverlay, ConfirmAction, ConfirmDialog, ModalStack};
+pub use modal::{ActiveOverlay, ConfirmAction, ConfirmButton, ConfirmDialog, ModalStack};
+pub use nav::{LayoutRect, NavState};
 pub use pointer_ops::{
     ContextRadialTarget, LensPointerOp, PointerNodeTarget, RadialActivateResult,
     CHROME_SLOT_AUDIO_HEALTH, CHROME_SLOT_BREADCRUMB, CHROME_SLOT_CLEAR_CLIPS, CHROME_SLOT_FOLLOW,
@@ -66,6 +66,7 @@ pub use pointer_ops::{
     CHROME_SLOT_SECTION, CHROME_SLOT_TEMPO, CHROME_SLOT_TITLE, CHROME_SLOT_VAMP,
     CHROME_SLOT_ZOOM_1X, CHROME_SLOT_ZOOM_FIT,
 };
+pub use presets::{factory_subgraph_presets, insert_starter_rig_into_project, starter_rig_label};
 pub use radial::{
     PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal, RadialSession, SheetRequest,
     StarterRigKind, SubRingAttachTarget, SubRingKind, FLASH_SINGLE_CHAR_CAP, MAX_RADIAL_PETALS,
@@ -83,18 +84,24 @@ pub use starfield::{
     WireRouteKind, WorkspaceMode,
 };
 pub use view::{
-    ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView, AudioTelemetry,
-    BusFeederView, BusInsertBadgeView, BusMeterTelemetry, BusSendView, ComposeContinuationView,
-    ComposePetalView, ConductorOrbitLensView, ConfirmView, CornerMoonCardView, CornerMoonsView,
-    DynamicsMeterTelemetry, KeyHint, LeafDrawerView, LensBodyView, LensFlashBadgeView, LensView,
+    AdsrCurveLensView, ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView,
+    AudioTelemetry, BusFeederView, BusInsertBadgeView, BusMeterTelemetry, BusSendView,
+    BusStripMixView, ComposeContinuationView, ComposePetalView, ConductorOrbitLensView,
+    ConfirmView, CornerMoonCardView, CornerMoonsView, DspPlotKind, DspPlotView,
+    DynamicsMeterTelemetry, KeyHint, LensBodyView, LensFlashBadgeView, LensView,
     MasterAuxSendArcView, MoonControlView, PhraseBloomLensView, PhraseGhostSpanView,
-    PhraseSpanView, SoundstageMacroLensView, StarfieldNodeView, StarfieldView, StarfieldWireView,
-    TonnetzMoonView, WorkspaceView,
+    PhraseSpanView, PolyrhythmMatrixLensView, SoundstageMacroLensView, StarfieldNodeView,
+    StarfieldView, StarfieldWireView, TonnetzMoonView, TransformDiffLensView, TransportMoonView,
+    WaveformSliceLensView, WorkspaceView,
 };
 
 use anyhow::{bail, ensure, Result};
 use cadence_core::config::UserConfig;
-use cadence_core::eval::{compile_audition_plan, compile_graph_project_with_live, AuditionPlan};
+use cadence_core::eval::{
+    compile_audition_plan_in, compile_execution_plan_with_context, AuditionPlan, CompileContext,
+    ExecutionPlan,
+};
+use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::graph::{
     ClusterEndpoint, GroupId, NodeBody, NodeId, ParamTarget, Project, WireId,
 };
@@ -176,22 +183,23 @@ pub struct TransportState {
 /// Top-level headless Cadence session controller.
 ///
 /// Composes focused single-responsibility controllers (`Document`, `NavState`,
-/// `ModalStack`, `LeafController`, `JamController`, `AuthoringRegisters`,
-/// `TransportState`, `AuditionSession`, and `MidiState`) with zero shadow fields
-/// duplicating [`cadence_core::graph::ProjectGraph`] state. All internal fields are
-/// `pub(crate)` behind invariant-preserving host getters and setters.
+/// `StarfieldState`, `LensController`, `ModalStack`, `JamController`,
+/// `AuthoringRegisters`, `TransportState`, `AuditionSession`, `FilterGrooveCatalog`,
+/// and `MidiState`) with zero shadow fields duplicating [`cadence_core::graph::ProjectGraph`]
+/// state. All internal fields are `pub(crate)` behind invariant-preserving host getters and setters.
 pub struct App {
     pub(crate) doc: Document,
     pub(crate) nav: NavState,
     pub(crate) starfield: StarfieldState,
     pub(crate) lens: LensController,
     pub(crate) modals: ModalStack,
-    pub(crate) leaf: LeafController,
     pub(crate) jam: JamController,
     pub(crate) authoring: AuthoringRegisters,
     pub(crate) transport: TransportState,
     pub(crate) audition: AuditionSession,
     pub(crate) preview: Option<PreviewSession>,
+    pub(crate) pending_confirm_action: Option<ConfirmAction>,
+    pub(crate) filter_grooves: FilterGrooveCatalog,
     pub(crate) midi: MidiState,
     pub(crate) live_values: BTreeMap<ParamTarget, f32>,
     pub(crate) config: UserConfig,
@@ -230,18 +238,20 @@ impl App {
         nav.center_id = starfield.center_id;
         nav.focus = starfield.focus_id;
         let midi = MidiState::from_config(&config, host_io.as_ref());
+        let filter_grooves = host_io.discover_filter_grooves(&[], None, &config);
         let mut app = Self {
             doc: Document::new(project),
             nav,
             starfield,
             lens: LensController::new(),
             modals: ModalStack::new(),
-            leaf: LeafController::new(),
             jam: JamController::new(),
             authoring: AuthoringRegisters::default(),
             transport: TransportState::default(),
             audition: AuditionSession::default(),
             preview: None,
+            pending_confirm_action: None,
+            filter_grooves,
             midi,
             live_values: BTreeMap::new(),
             config,
@@ -328,6 +338,25 @@ impl App {
     }
 
     #[inline]
+    pub const fn filter_grooves(&self) -> &FilterGrooveCatalog {
+        &self.filter_grooves
+    }
+
+    #[inline]
+    pub(crate) fn reload_filter_grooves(&mut self) {
+        self.filter_grooves =
+            self.host_io
+                .discover_filter_grooves(&[], self.doc.project_path(), &self.config);
+    }
+
+    #[inline]
+    pub(crate) fn cached_timeline(&self) -> Arc<ScoreTimeline> {
+        self.nav
+            .view_cache
+            .timeline(self.doc.project(), self.doc.revision(), &self.live_values)
+    }
+
+    #[inline]
     pub const fn workspace_mode(&self) -> WorkspaceMode {
         self.starfield.mode
     }
@@ -398,8 +427,8 @@ impl App {
         self.starfield.toggle_ephemeral_peek_group(group_id)
     }
 
-    /// Authoritative SPOT diving directly into `target_id`'s Option A Lens while preserving
-    /// `lens_stack` (including when diving from a Corner Moon or radial inside an active Lens!).
+    /// Authoritative SPOT diving directly into `target_id`'s Full-Stage Lens while preserving
+    /// `lens_stack` (including when diving from a Corner Moon or radial inside an active Lens).
     pub fn dive_lens_to(&mut self, target_id: NodeId) -> bool {
         let Some(node) = self.doc.project().graph.node(target_id) else {
             return false;
@@ -428,7 +457,7 @@ impl App {
         true
     }
 
-    /// Dive into the full-stage Option A Lens for the current active Hero `center_id`,
+    /// Dive into the Full-Stage Lens for the current active Hero `center_id`,
     /// pushing exact `{ cam_zoom, pan_x, pan_y, center_id, focus_id }` onto `lens_stack`.
     pub fn dive_active_lens(&mut self) -> bool {
         let hero_id = self.starfield.center_id;
@@ -450,6 +479,17 @@ impl App {
         true
     }
 
+    /// Pop all active Lens frames back to `Map` mode while keeping `nav` and `starfield` synchronized.
+    pub fn pop_all_lenses_to_map(&mut self) -> bool {
+        let Some(restored) = self.starfield.pop_all_to_map() else {
+            return false;
+        };
+        self.nav.center_id = restored.center_id;
+        self.nav.focus = restored.focus_id;
+        self.lens.clear_transient_overlays();
+        true
+    }
+
     #[inline]
     pub const fn modals(&self) -> &ModalStack {
         &self.modals
@@ -468,11 +508,6 @@ impl App {
     #[inline]
     pub fn confirm(&self) -> Option<&ConfirmDialog> {
         self.modals.confirm()
-    }
-
-    #[inline]
-    pub const fn leaf(&self) -> &LeafController {
-        &self.leaf
     }
 
     #[inline]
@@ -584,6 +619,7 @@ impl App {
     #[inline]
     pub fn set_config(&mut self, config: UserConfig) {
         self.config = config;
+        self.reload_filter_grooves();
     }
 
     #[inline]
@@ -615,6 +651,7 @@ impl App {
     #[inline]
     pub fn set_project_path(&mut self, path: Option<PathBuf>) {
         self.doc.set_project_path(path);
+        self.reload_filter_grooves();
     }
 
     #[inline]
@@ -662,42 +699,31 @@ impl App {
     #[inline]
     pub fn close_modal(&mut self) {
         let _ = self.rollback_preview_session();
+        self.pending_confirm_action = None;
         self.lens.active_radial_target = None;
         self.modals.close();
     }
 
+    /// Cancel an open [`ConfirmDialog`], restoring any underlying [`SheetSession`] suspended when
+    /// the confirmation opened (e.g. `FileHub` or `TakeJournal`).
+    pub fn confirm_cancel(&mut self) -> AppOutcome {
+        self.pending_confirm_action = None;
+        self.modals.cancel_confirm();
+        self.empty_outcome()
+    }
+
     /// Roll back any active `gs` Browser [`PreviewSession`] with zero trace, restoring
-    /// the exact pre-browser document/nav state and stopping active audition.
+    /// the exact pre-browser document/nav/starfield state and stopping active audition.
     pub(crate) fn rollback_preview_session(&mut self) -> AppOutcome {
         let had_audition = self.audition.is_active();
         if let Some(session) = self.preview.take() {
-            session.rollback(&mut self.doc, &mut self.nav);
-            self.starfield.center_id = self.nav.center_id;
-            self.starfield.focus_id = self.nav.focus;
-            self.starfield.sanitize(self.doc.project());
+            session.rollback(&mut self.doc, &mut self.nav, &mut self.starfield);
         }
         if had_audition {
             self.stop_audition()
         } else {
             self.empty_outcome()
         }
-    }
-
-    #[inline]
-    pub fn open_hub_drawer(&mut self) {
-        self.leaf.open_for_hub();
-        self.nav.focus_pane = FocusPane::Drawer;
-    }
-
-    #[inline]
-    pub fn set_leaf_cursor(&mut self, step: u16, midi: u8) {
-        self.leaf.cursor_step = step;
-        self.leaf.cursor_midi = midi;
-    }
-
-    #[inline]
-    pub fn set_leaf_selected_point(&mut self, index: usize) {
-        self.leaf.selected_point = index;
     }
 
     #[inline]
@@ -718,11 +744,7 @@ impl App {
         self.transport.step = step;
         self.transport.step_fraction = step_fraction;
         if self.transport.playing {
-            let timeline = self.nav.view_cache.timeline(
-                self.doc.project(),
-                self.doc.revision(),
-                &self.live_values,
-            );
+            let timeline = self.cached_timeline();
             if let Some(span) = timeline.span_at_step(step) {
                 self.nav.active_section = span.section_id;
             }
@@ -845,28 +867,46 @@ impl App {
             take.end_step,
             final_state.live_values.clone(),
         );
-        self.status = Some(format!("Loaded take '{title}' ({event_count} events)"));
+        self.status = Some(format!(
+            "Loaded take '{title}' ({})",
+            sheet::pluralize(event_count, "event", "events")
+        ));
         let mut out = self.empty_outcome();
         out.samples_changed = true;
         out.non_param_mutation = true;
         Ok(out)
     }
 
-    /// Compile the current [`Project`] (including live performance overrides) into an executable [`ScoreWindow`].
+    /// Compile the current [`Project`] (including live performance overrides and session
+    /// [`FilterGrooveCatalog`]) into an executable [`ScoreWindow`].
     #[inline]
     pub fn compile_score(&self) -> Result<ScoreWindow> {
-        compile_graph_project_with_live(self.doc.project(), Some(&self.live_values))
+        Ok(self.compile_execution_plan(48_000)?.score)
+    }
+
+    /// Compile the current [`Project`] (including live performance overrides and session
+    /// [`FilterGrooveCatalog`]) into a full [`ExecutionPlan`] at `sample_rate` Hz.
+    #[inline]
+    pub fn compile_execution_plan(&self, sample_rate: u32) -> Result<ExecutionPlan> {
+        let ctx = CompileContext::with_filter_grooves(&self.filter_grooves);
+        compile_execution_plan_with_context(
+            self.doc.project(),
+            Some(&self.live_values),
+            sample_rate,
+            &ctx,
+        )
     }
 
     /// Compile the active isolated [`AuditionPlan`] when `transport.audition_node` is armed.
     pub fn compile_active_audition(&self) -> Result<Option<AuditionPlan>> {
+        let ctx = CompileContext::with_filter_grooves(&self.filter_grooves);
         self.transport
             .audition_node
-            .map(|nid| compile_audition_plan(self.doc.project(), nid))
+            .map(|nid| compile_audition_plan_in(self.doc.project(), nid, &ctx))
             .transpose()
     }
 
-    /// Commit `node_id` as the Cluster Hub / Starfield Hero (`center_id`), preserving `cam_zoom`
+    /// Commit `node_id` as the Starfield Hero (`center_id`), preserving `cam_zoom`
     /// and updating `active_section` when committing onto a `Section`.
     #[inline]
     pub fn commit_center(&mut self, node_id: NodeId) {
@@ -874,18 +914,85 @@ impl App {
         self.starfield.promote_center(node_id);
     }
 
-    /// Read a base `[0.0, 1.0]` normalized parameter value from the graph.
+    /// Read a base `[0.0, 1.0]` normalized parameter value from the graph (including Section inheritance).
+    #[inline]
     pub fn read_param_norm(&self, target: ParamTarget) -> Option<f32> {
-        let spec = apply::leaf_ops::resolve_param_spec(self.doc.project(), target).ok()?;
-        radial::read_sculpt_norm(
-            self.doc.project(),
-            radial::SculptTarget::Param(target),
-            spec.scale,
-        )
-        .ok()
+        param_ops::read_param_norm(self.doc.project(), target)
     }
 
-    /// Canonical machine/protocol mode name (`CONFIRM`, `SHEET`, `FLASH`, `RADIAL`, `JAM`, `LENS`, `DRAWER`, or `MAP`).
+    /// Shared SPOT helper deleting or dissolving `nid` while popping any active Lens on `nid`.
+    pub(crate) fn delete_or_dissolve_node(&mut self, nid: NodeId, dissolve: bool) -> AppOutcome {
+        if self
+            .starfield
+            .active_lens()
+            .is_some_and(|f| f.node_id == nid)
+        {
+            self.pop_lens();
+        }
+        let action = if dissolve {
+            Action::DissolveNode { node: nid }
+        } else {
+            Action::DeleteNode { node: nid }
+        };
+        self.run_or_banner(action)
+    }
+
+    /// Shared SPOT helper toggling isolated node audition on the focused endpoint / Hero.
+    pub(crate) fn toggle_focused_audition(&mut self) -> AppOutcome {
+        let next = if self.transport.audition_node.is_some() {
+            None
+        } else {
+            resolve_endpoint_audition_target(self.doc.project(), self.nav.focus)
+                .or(Some(self.nav.center_id))
+        };
+        self.run_or_banner(Action::AuditionNode { node: next })
+    }
+
+    /// Shared SPOT helper toggling `Group` fold state and stepping focus/Hero out of newly folded groups.
+    pub(crate) fn toggle_group_fold_and_step_out(&mut self, gid: GroupId) -> AppOutcome {
+        let out = self.run_or_banner(Action::ToggleGroupFold { group: gid });
+        let is_folded = self
+            .doc
+            .project()
+            .graph
+            .group(gid)
+            .is_some_and(|g| g.folded);
+        if is_folded {
+            let center_inside = self
+                .doc
+                .project()
+                .graph
+                .group(gid)
+                .is_some_and(|g| g.members.contains(&self.starfield.center_id));
+            if center_inside {
+                self.pop_all_lenses_to_map();
+                let fallback = if self
+                    .doc
+                    .project()
+                    .graph
+                    .node(self.nav.active_section)
+                    .is_some()
+                {
+                    self.nav.active_section
+                } else {
+                    self.doc
+                        .project()
+                        .graph
+                        .master_bus_id()
+                        .unwrap_or(self.doc.project().start_section)
+                };
+                self.commit_center(fallback);
+            }
+            self.set_focus(ClusterEndpoint::FoldedGroup(gid));
+        } else if self.nav.focus == ClusterEndpoint::FoldedGroup(gid) {
+            if let Some(m) = nav::primary_group_member(&self.doc.project().graph, gid) {
+                self.set_focus(ClusterEndpoint::Node(m));
+            }
+        }
+        out
+    }
+
+    /// Canonical machine/protocol mode name (`CONFIRM`, `SHEET`, `FLASH`, `RADIAL`, `JAM`, `LENS`, or `MAP`).
     pub fn mode_name(&self) -> &'static str {
         match self.modals.active() {
             Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
@@ -895,7 +1002,6 @@ impl App {
             None if self.jam.is_open() => "JAM",
             None if self.starfield.mode == WorkspaceMode::Lens && self.lens.flash_open => "FLASH",
             None if self.starfield.mode == WorkspaceMode::Lens => "LENS",
-            None if self.leaf.is_open() && self.nav.focus_pane == FocusPane::Drawer => "DRAWER",
             None => "MAP",
         }
     }
@@ -945,7 +1051,6 @@ impl App {
                     _ => "LENS",
                 }
             }
-            None if self.leaf.is_open() && self.nav.focus_pane == FocusPane::Drawer => "DRAWER",
             None => {
                 if self.starfield.focus_id != ClusterEndpoint::Node(self.starfield.center_id) {
                     "MAP · CURSOR"
@@ -1029,20 +1134,10 @@ impl App {
                     }));
                 }
                 midi::ResolvedMidiEvent::NudgeParam { target, delta } => {
-                    if let Ok(spec) =
-                        apply::leaf_ops::resolve_param_spec(self.doc.project(), target)
+                    if let Some(action) =
+                        param_ops::nudge_param_action(self.doc.project(), target, delta, false)
                     {
-                        let cur = radial::read_sculpt_norm(
-                            self.doc.project(),
-                            radial::SculptTarget::Param(target),
-                            spec.scale,
-                        )
-                        .unwrap_or(spec.default_norm);
-                        let next = spec.scale.nudge(cur, delta, false);
-                        out.merge(self.run_or_banner(Action::SetParam {
-                            target,
-                            value: ParamValueInput::Norm(next),
-                        }));
+                        out.merge(self.run_or_banner(action));
                     }
                 }
                 midi::ResolvedMidiEvent::SetNodeMute { node, muted } => {
@@ -1078,16 +1173,10 @@ impl App {
                         out.merge(self.run_or_banner(Action::ToggleAudioRecord { armed: None }));
                     }
                     MidiTransportAction::ToggleAudition => {
-                        let next = if self.transport.audition_node.is_some() {
-                            None
-                        } else {
-                            resolve_endpoint_audition_target(self.doc.project(), self.nav.focus)
-                                .or(Some(self.nav.center_id))
-                        };
-                        out.merge(self.run_or_banner(Action::AuditionNode { node: next }));
+                        out.merge(self.toggle_focused_audition());
                     }
                     MidiTransportAction::CueSection(idx) => {
-                        let tl = walk_score_with_live(self.doc.project(), Some(&self.live_values));
+                        let tl = self.cached_timeline();
                         if let Some(sp) = tl.spans.get(usize::from(idx)) {
                             out.merge(self.run_or_banner(Action::CueSection {
                                 section: Some(sp.section_id),
@@ -1101,7 +1190,7 @@ impl App {
                     note,
                     velocity,
                 } => {
-                    out.merge(router::leaf_jam_exec::route_midi_note(
+                    out.merge(router::lens_jam_exec::route_midi_note(
                         self,
                         channel,
                         note,
@@ -1109,7 +1198,7 @@ impl App {
                     ));
                 }
                 midi::ResolvedMidiEvent::LiveNoteOff { channel, note } => {
-                    out.merge(router::leaf_jam_exec::route_midi_note(
+                    out.merge(router::lens_jam_exec::route_midi_note(
                         self, channel, note, None,
                     ));
                 }
@@ -1120,7 +1209,7 @@ impl App {
 
     /// Compute the semantic bi-directional hardware [`MidiFeedback`] state for the active controller profile.
     pub fn midi_feedback_frame(&self) -> Vec<MidiFeedback> {
-        let timeline = walk_score_with_live(self.doc.project(), Some(&self.live_values));
+        let timeline = self.cached_timeline();
         let mut held_notes: Vec<u8> = self
             .jam
             .held
@@ -1172,7 +1261,7 @@ impl App {
 
     /// Advance the headless transport clock by a musical duration (`"2 bars"`, `"4 beats"`, `"16 steps"`).
     pub fn advance(&mut self, duration_text: &str) -> Result<u64> {
-        let tl = walk_score_with_live(self.doc.project(), Some(&self.live_values));
+        let tl = self.cached_timeline();
         let prev_step = self.transport.step;
         let delta = if self.transport.vamp {
             let ts = tl
@@ -1340,14 +1429,15 @@ impl App {
         self.nav.focus = self.starfield.focus_id;
         self.lens = LensController::new();
         self.modals.close();
-        self.leaf.close();
         self.jam.open = false;
         self.jam.held.clear();
         self.live_values.clear();
         self.transport = TransportState::default();
         self.audition = AuditionSession::default();
         self.preview = None;
+        self.pending_confirm_action = None;
         self.toast = None;
+        self.reload_filter_grooves();
     }
 
     pub(crate) fn empty_outcome(&self) -> AppOutcome {
