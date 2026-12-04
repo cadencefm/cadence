@@ -2,21 +2,29 @@
 //! and live gesture overlay renderer consumed identically by `winit` window/device
 //! events and `--ctl pointer` / `cadence_pointer` requests against [`HitMap`].
 
-use crate::canvas::lenses::{
-    full_stage_dsp_plot_rect, lens_stage_rect, master_soundstage_field_rect,
+use crate::canvas::lenses::geometry::{
+    curve_value_to_norm, lens_header_and_body_rects, master_soundstage_field_rect,
+    resolve_curve_max_steps, workspace_lens_stage_rect, BusHubArcLayout, DspStageLayout,
+    PhraseBloomLayout, WaveformSliceLayout, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE,
+    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
+    LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION, MAX_MIDI_PITCH,
+    MIN_NOTE_VELOCITY, PHRASE_MIN_GATE_TICKS,
 };
 use crate::canvas::starfield::StarfieldTransform;
 use crate::display::{DisplayList, QuadStyle, Rect};
-use crate::hit::{HitMap, HitShape, HitTarget};
+use crate::hit::{eval_quad_bezier, HitMap, HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::Theme;
-use crate::widgets::jam_hud::JAM_HUD_H;
 use crate::widgets::sheet::{
     CONFIRM_HIT_SAVE_AND_CONTINUE, SHEET_HIT_AUDITION_TOGGLE, SHEET_HIT_CARD, SHEET_HIT_CLOSE,
     SHEET_HIT_FILTER_ROW, SHEET_HIT_FORM_ROW, SHEET_HIT_SCOPE_TAB, SHEET_HIT_SEARCH, SHEET_HIT_TAB,
 };
 use cadence_app::keys::{CompassDir, KeyCode, KeyEvent, KeyModifiers};
-use cadence_app::starfield::CAM_ZOOM_STEP_FACTOR;
+use cadence_app::lens::WAVEFORM_MAX_ZOOM_POWER;
+pub use cadence_app::starfield::{
+    CAM_ZOOM_MAX as POINTER_CAM_ZOOM_MAX, CAM_ZOOM_MIN as POINTER_CAM_ZOOM_MIN,
+    CAM_ZOOM_STEP_FACTOR,
+};
 use cadence_app::view::prelude::{
     BusRole, ClusterEndpoint, NodeId, SampleLoopMode, WorkspaceMode, LENS_HANDLE_2D_POINT,
     LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_FADER,
@@ -24,11 +32,11 @@ use cadence_app::view::prelude::{
     LENS_HANDLE_SLICE,
 };
 use cadence_app::view::{
-    AudioTelemetry, ComposeContinuationView, DspPlotView, LensBodyView, PhraseBloomLensView,
-    SheetBodyView, SoundstageMacroLensView, WaveformSliceLensView, WorkspaceView,
+    AudioTelemetry, ComposeContinuationView, DspPlotView, LensBodyView, SheetBodyView,
+    SoundstageMacroLensView, WaveformSliceLensView, WorkspaceView,
 };
 use cadence_app::{
-    App, AppOutcome, ContextRadialTarget, LensPointerOp, PetalRole, RadialActivateResult,
+    Action, App, AppOutcome, ContextRadialTarget, LensPointerOp, PetalRole, RadialActivateResult,
     RadialEffect,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -57,10 +65,6 @@ pub const RADIAL_SCULPT_SCRUB_PX: f32 = 160.0;
 pub const WHEEL_PIXEL_PER_LINE: f32 = 36.0;
 /// Maximum wheel step clamp per event (`±6.0` steps).
 pub const MAX_WHEEL_STEPS: f32 = 6.0;
-/// Minimum pointer-driven Starfield camera zoom (`0.35×`).
-pub const POINTER_CAM_ZOOM_MIN: f32 = 0.35;
-/// Maximum pointer-driven Starfield camera zoom (`1.75×`).
-pub const POINTER_CAM_ZOOM_MAX: f32 = 1.75;
 /// Number of intermediate steps synthesized for atomic `SyntheticPointerGesture::Drag` requests.
 const SYNTHETIC_DRAG_SUBSTEPS: usize = 4;
 /// Dash count for the `38 px` Marking-Menu Flick threshold ring.
@@ -69,34 +73,30 @@ const FLICK_RING_DASH_COUNT: usize = 32;
 const FLICK_RING_DASH_DUTY: f32 = 0.54;
 /// Polyline sample count for the live quadratic Bezier drag-to-patch cord preview.
 const PATCH_CORD_BEZIER_STEPS: usize = 24;
-/// Lens header height matching `canvas/lenses.rs`.
-const LENS_HEADER_H_PX: f32 = 44.0;
-/// Lens body padding matching `canvas/lenses.rs`.
-const LENS_BODY_PAD_PX: f32 = 14.0;
-/// PhraseBloom toolbar height matching `canvas/lenses.rs`.
-const PHRASE_TOOLBAR_H_PX: f32 = 28.0;
-/// PhraseBloom left pitch gutter width matching `canvas/lenses.rs`.
-const PHRASE_GUTTER_W_PX: f32 = 54.0;
-/// PhraseBloom top ghost rail height matching `canvas/lenses.rs`.
-const PHRASE_GHOST_RAIL_H_PX: f32 = 16.0;
-/// PhraseBloom velocity lane height fraction matching `canvas/lenses.rs`.
-const PHRASE_VEL_LANE_FRAC: f32 = 0.21;
-/// PhraseBloom visible semitone span matching `canvas/lenses.rs`.
-const PHRASE_VISIBLE_SEMITONES: usize = 20;
-/// PhraseBloom right-edge note gate resize handle width (`8.0 px`).
-const PHRASE_GATE_HANDLE_W_PX: f32 = 8.0;
-/// Compose continuation radial orbit radius at `1.0×` UI scale (`96.0 px`).
-const COMPOSE_RADIAL_RADIUS_PX: f32 = 96.0;
-/// Compose continuation petal hit half-width (`46.0 px`).
-const COMPOSE_PETAL_HALF_W_PX: f32 = 46.0;
-/// Compose continuation petal hit half-height (`18.0 px`).
-const COMPOSE_PETAL_HALF_H_PX: f32 = 18.0;
-/// WaveformSlice toolbar + minimap + ruler top chrome height (`30 + 38 + 20 = 88 px`).
-const WAVEFORM_TOP_CHROME_H_PX: f32 = 88.0;
-/// WaveformSlice boundary grab tolerance (`10.0 px`).
-const WAVEFORM_MARKER_GRAB_TOL_PX: f32 = 10.0;
 /// Parameter row 1D drag pixels per discrete nudge step (`7.0 px`).
 const PARAM_ROW_PIXELS_PER_STEP: f32 = 7.0;
+/// Normalized scrub step per wheel line over a Radial Halo parameter petal.
+const RADIAL_WHEEL_STEP_NORM: f32 = 0.04;
+/// Horizontal pan step per wheel line inside `WaveformSlice`.
+const WAVEFORM_WHEEL_PAN_STEP: f32 = 0.08;
+/// Minimum per-event trackpad pinch zoom factor clamp.
+const PINCH_MIN_FACTOR: f32 = 0.5;
+/// Maximum per-event trackpad pinch zoom factor clamp.
+const PINCH_MAX_FACTOR: f32 = 2.0;
+/// Horizontal-to-vertical contribution weight during Radial Halo 1D parameter scrubbing.
+const RADIAL_SCULPT_HORIZ_WEIGHT: f32 = 0.65;
+/// Additional damping factor when `Shift` is held during Radial Halo parameter scrubbing.
+const RADIAL_SCULPT_SHIFT_DAMP: f32 = 0.8;
+/// Maximum discrete parameter nudges dispatched in a single pointer motion event.
+const MAX_PARAM_ROW_STEPS_PER_EVENT: u32 = 8;
+/// Toast time-to-live (`seconds`) for interactive Lens toolbar toggles.
+const LENS_TOGGLE_TOAST_TTL_SECS: f32 = 2.2;
+/// `SAMPLER_SPECS` parameter index for `Loop XFade` (`0..100 ms`).
+const SAMPLER_LOOP_XFADE_SPEC_INDEX: usize = 8;
+/// Maximum `Loop XFade` range in milliseconds (`100.0 ms`).
+const SAMPLER_LOOP_XFADE_MAX_MS: f32 = 100.0;
+/// Default `Loop XFade` fallback in milliseconds (`4.0 ms`).
+const DEFAULT_SAMPLER_LOOP_XFADE_MS: f32 = 4.0;
 
 /// Mouse button normalized across `winit` and `--ctl pointer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,11 +549,8 @@ impl PointerController {
                     let mut pts = Vec::with_capacity(PATCH_CORD_BEZIER_STEPS + 1);
                     for i in 0..=PATCH_CORD_BEZIER_STEPS {
                         let t = i as f32 / PATCH_CORD_BEZIER_STEPS as f32;
-                        let u = 1.0 - t;
-                        pts.push((
-                            u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
-                            u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
-                        ));
+                        let [qx, qy] = eval_quad_bezier(p0, p1, p2, t);
+                        pts.push((qx, qy));
                     }
                     dl.polyline(&pts, 5.2, col.with_alpha(0.24), 0.0, None);
                     dl.polyline(
@@ -739,7 +736,7 @@ impl PointerController {
             _ => None,
         };
         if let Some(sel_idx) = radial_wheel_idx {
-            let delta_norm = dy * 0.04;
+            let delta_norm = dy * RADIAL_WHEEL_STEP_NORM;
             let out = app.pointer_scrub_radial_petal(sel_idx, delta_norm, mods.shift);
             return PointerDispatchResult {
                 outcome: out,
@@ -780,7 +777,7 @@ impl PointerController {
             return PointerDispatchResult::empty(app, "noop", top_hit);
         }
 
-        // 4. Inside an active Option A Lens: route Soundstage Width & Waveform Zoom/Pan,
+        // 4. Inside an active Lens: route Soundstage Width & Waveform Zoom/Pan,
         //    and firewall background Map camera zoom!
         if app.workspace_mode() == WorkspaceMode::Lens {
             if let Some(lens) = &view.lens {
@@ -841,7 +838,7 @@ impl PointerController {
             return PointerDispatchResult::empty(app, "lens_firewalled", top_hit);
         }
 
-        // 5. Map mode: cursor-anchored continuous zoom (`0.35×..1.75×`) keeping world point stationary!
+        // 5. Map mode: cursor-anchored continuous zoom (`CAM_ZOOM_MIN..CAM_ZOOM_MAX`) keeping world point stationary!
         let factor = CAM_ZOOM_STEP_FACTOR.powf(dy);
         self.zoom_map_at_cursor(pos, factor, app, view, hits, viewport, top_hit)
     }
@@ -890,7 +887,7 @@ impl PointerController {
             }
             return PointerDispatchResult::empty(app, "lens_firewalled", top_hit);
         }
-        let factor = (1.0 + delta as f32).clamp(0.5, 2.0);
+        let factor = (1.0 + delta as f32).clamp(PINCH_MIN_FACTOR, PINCH_MAX_FACTOR);
         self.zoom_map_at_cursor(pos, factor, app, view, hits, viewport, top_hit)
     }
 
@@ -1351,9 +1348,29 @@ impl PointerController {
                 let corner = moon_corner_from_quadrant(quadrant);
                 Some(ContextRadialTarget::CornerMoon(corner))
             }
-            Some(HitTarget::LensHandle { kind, index }) => {
-                Some(ContextRadialTarget::LensHandle { kind, index })
-            }
+            Some(HitTarget::LensHandle { kind, index }) => match kind {
+                LENS_HANDLE_NOTE_GATE => Some(ContextRadialTarget::LensHandle {
+                    kind: LENS_HANDLE_NOTE_EVENT,
+                    index,
+                }),
+                LENS_HANDLE_CURVE_POINT_PILL => Some(ContextRadialTarget::LensHandle {
+                    kind: LENS_HANDLE_2D_POINT,
+                    index,
+                }),
+                LENS_HANDLE_SAMPLER_LOOP_MODE => Some(ContextRadialTarget::LensHandle {
+                    kind: LENS_HANDLE_LOOP_REGION,
+                    index,
+                }),
+                LENS_HANDLE_SCULPT
+                | LENS_HANDLE_PHRASE_GHOSTS
+                | LENS_HANDLE_PHRASE_COMPOSE
+                | LENS_HANDLE_TUPLET_OPTION
+                | LENS_HANDLE_TUPLET_BACKDROP => Some(ContextRadialTarget::Node {
+                    endpoint: ClusterEndpoint::Node(app.starfield().center_id),
+                    anchor: pos,
+                }),
+                _ => Some(ContextRadialTarget::LensHandle { kind, index }),
+            },
             Some(HitTarget::LensStage) => Some(ContextRadialTarget::Node {
                 endpoint: ClusterEndpoint::Node(app.starfield().center_id),
                 anchor: pos,
@@ -1454,9 +1471,7 @@ impl PointerController {
             // -----------------------------------------------------------------
             Some(HitTarget::RadialPetal(idx)) => {
                 if app.radial().is_none() {
-                    if let Some(out) =
-                        self.try_click_compose_petal(pos, Some(idx), app, view, viewport)
-                    {
+                    if let Some(out) = self.try_click_compose_petal(idx, app, view) {
                         return out;
                     }
                     return PointerDispatchResult::empty(app, "noop", top_hit);
@@ -1761,7 +1776,7 @@ impl PointerController {
             }
 
             // -----------------------------------------------------------------
-            // 4. Option A Graphic Lens Handles & Stage
+            // 4. Graphic Lens Handles & Stage
             // -----------------------------------------------------------------
             Some(HitTarget::LensHandle { kind, index }) => self.handle_lens_handle_down(
                 pos, kind, index, is_dbl, mods, app, view, top_region, viewport,
@@ -2089,7 +2104,10 @@ impl PointerController {
                 match &mut drag.kind {
                     ContinuousDragKind::MapPan => {
                         drag.started_gesture = false;
-                        let zoom = app.starfield().cam_zoom.clamp(POINTER_CAM_ZOOM_MIN, 2.20);
+                        let zoom = app
+                            .starfield()
+                            .cam_zoom
+                            .clamp(POINTER_CAM_ZOOM_MIN, POINTER_CAM_ZOOM_MAX);
                         app.starfield_mut().pan_by(-dx / zoom, -dy / zoom);
                         effect = "map_pan";
                     }
@@ -2098,10 +2116,16 @@ impl PointerController {
                             app.begin_continuous_gesture();
                             drag.started_gesture = true;
                         }
-                        let raw_delta = (-dy + dx * 0.65) / RADIAL_SCULPT_SCRUB_PX;
+                        let raw_delta =
+                            (-dy + dx * RADIAL_SCULPT_HORIZ_WEIGHT) / RADIAL_SCULPT_SCRUB_PX;
                         out = app.pointer_scrub_radial_petal(
                             *petal_idx,
-                            raw_delta * if mods.shift { 0.8 } else { 1.0 },
+                            raw_delta
+                                * if mods.shift {
+                                    RADIAL_SCULPT_SHIFT_DAMP
+                                } else {
+                                    1.0
+                                },
                             mods.shift,
                         );
                         effect = "scrub_radial_petal";
@@ -2248,8 +2272,9 @@ impl PointerController {
                                     ((raw_tick + g / 2) / g) * g
                                 };
                                 let d_semi = (-rel_y / row_h.max(4.0)).round() as i16;
-                                let next_midi =
-                                    (i16::from(*init_midi) + d_semi).clamp(0, 127) as u8;
+                                let next_midi = (i16::from(*init_midi) + d_semi)
+                                    .clamp(0, i16::from(MAX_MIDI_PITCH))
+                                    as u8;
                                 out = app.pointer_lens_action(LensPointerOp::PhraseNoteDrag {
                                     span_index: *span_index,
                                     start_tick: Some(next_tick),
@@ -2266,12 +2291,13 @@ impl PointerController {
                             } => {
                                 let rel_x = (pos[0] - origin_pos[0]) * prec;
                                 let raw_ddur = (rel_x / grid_w.max(40.0)) * (*total_ticks as f32);
-                                let raw_dur =
-                                    (*init_dur_tick as f32 + raw_ddur).max(15.0).round() as u32;
+                                let raw_dur = (*init_dur_tick as f32 + raw_ddur)
+                                    .max(PHRASE_MIN_GATE_TICKS as f32)
+                                    .round() as u32;
                                 let next_dur = if mods.shift {
                                     raw_dur
                                 } else {
-                                    let g = ((*grid_ticks) / 2).max(15);
+                                    let g = ((*grid_ticks) / 2).max(PHRASE_MIN_GATE_TICKS);
                                     ((raw_dur + g / 2) / g).max(1) * g
                                 };
                                 out = app.pointer_lens_action(LensPointerOp::PhraseNoteDrag {
@@ -2283,8 +2309,8 @@ impl PointerController {
                                 });
                             }
                             PhraseDragKind::Velocity { cur_vel, lane_h } => {
-                                *cur_vel =
-                                    (*cur_vel - (dy * prec) / lane_h.max(40.0)).clamp(0.05, 1.0);
+                                *cur_vel = (*cur_vel - (dy * prec) / lane_h.max(40.0))
+                                    .clamp(MIN_NOTE_VELOCITY, 1.0);
                                 out = app.pointer_lens_action(LensPointerOp::PhraseNoteDrag {
                                     span_index: *span_index,
                                     start_tick: None,
@@ -2311,7 +2337,7 @@ impl PointerController {
                             } else {
                                 KeyCode::Down
                             };
-                            for _ in 0..steps.unsigned_abs().min(8) {
+                            for _ in 0..steps.unsigned_abs().min(MAX_PARAM_ROW_STEPS_PER_EVENT) {
                                 out.merge(app.handle_key(KeyEvent::new(code, KeyModifiers::NONE)));
                             }
                         }
@@ -2349,8 +2375,179 @@ impl PointerController {
         viewport: Rect,
     ) -> PointerDispatchResult {
         let top_hit = Some(HitTarget::LensHandle { kind, index });
+
+        // 1. GUI-local immediate Lens toolbar/prompt capsule actions (never arm coordinate drags).
+        match kind {
+            LENS_HANDLE_SCULPT => {
+                let out = app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+                return PointerDispatchResult {
+                    outcome: out,
+                    handled: true,
+                    mutated: true,
+                    redraw: true,
+                    effect: "open_context_radial",
+                    target: top_hit,
+                    cursor_grab_change: None,
+                };
+            }
+            LENS_HANDLE_PHRASE_GHOSTS => {
+                let next = !app.lens().phrase_ghosts_visible;
+                app.lens_mut().phrase_ghosts_visible = next;
+                app.set_status_toast(
+                    if next {
+                        "Phrase ghosts: ON"
+                    } else {
+                        "Phrase ghosts: OFF"
+                    },
+                    LENS_TOGGLE_TOAST_TTL_SECS,
+                );
+                return PointerDispatchResult {
+                    outcome: AppOutcome {
+                        revision: app.revision(),
+                        dirty: app.dirty(),
+                        ..AppOutcome::default()
+                    },
+                    handled: true,
+                    mutated: true,
+                    redraw: true,
+                    effect: "toggle_phrase_ghosts",
+                    target: top_hit,
+                    cursor_grab_change: None,
+                };
+            }
+            LENS_HANDLE_PHRASE_COMPOSE => {
+                let code = if app.lens().compose_mode {
+                    KeyCode::Esc
+                } else {
+                    KeyCode::Char('a')
+                };
+                let out = app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+                return PointerDispatchResult {
+                    outcome: out,
+                    handled: true,
+                    mutated: true,
+                    redraw: true,
+                    effect: "toggle_phrase_compose",
+                    target: top_hit,
+                    cursor_grab_change: None,
+                };
+            }
+            LENS_HANDLE_TUPLET_OPTION => {
+                let code = match index {
+                    2 => KeyCode::Char('2'),
+                    3 => KeyCode::Char('3'),
+                    4 => KeyCode::Char('4'),
+                    5 => KeyCode::Char('5'),
+                    _ => KeyCode::Esc,
+                };
+                let out = app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+                return PointerDispatchResult {
+                    outcome: out,
+                    handled: true,
+                    mutated: true,
+                    redraw: true,
+                    effect: "click_tuplet_option",
+                    target: top_hit,
+                    cursor_grab_change: None,
+                };
+            }
+            LENS_HANDLE_TUPLET_BACKDROP => {
+                return PointerDispatchResult {
+                    outcome: AppOutcome {
+                        revision: app.revision(),
+                        dirty: app.dirty(),
+                        ..AppOutcome::default()
+                    },
+                    handled: true,
+                    mutated: false,
+                    redraw: false,
+                    effect: "tuplet_prompt_backdrop",
+                    target: top_hit,
+                    cursor_grab_change: None,
+                };
+            }
+            LENS_HANDLE_SAMPLER_LOOP_MODE => {
+                if let Some(LensBodyView::WaveformSlice(wv)) = view.lens.as_ref().map(|l| &l.body) {
+                    let next_mode = match wv.loop_mode {
+                        SampleLoopMode::Off => SampleLoopMode::Forward,
+                        SampleLoopMode::Forward => SampleLoopMode::PingPong,
+                        SampleLoopMode::PingPong => SampleLoopMode::Off,
+                    };
+                    let xfade_ms = app
+                        .project()
+                        .graph
+                        .node(wv.node_id)
+                        .and_then(|n| {
+                            n.body
+                                .param_specs()
+                                .get(SAMPLER_LOOP_XFADE_SPEC_INDEX)
+                                .and_then(|s| n.body.read_param_norm(s.id))
+                        })
+                        .map_or(DEFAULT_SAMPLER_LOOP_XFADE_MS, |norm| {
+                            norm.clamp(0.0, 1.0) * SAMPLER_LOOP_XFADE_MAX_MS
+                        });
+                    let fallback_end = wv.sample_end.max(wv.total_frames);
+                    let loop_end = if wv.loop_end <= wv.loop_start && fallback_end > wv.loop_start {
+                        fallback_end
+                    } else {
+                        wv.loop_end
+                    };
+                    let out = app
+                        .apply(Action::SetSamplerRegion {
+                            node: wv.node_id,
+                            sample_start: wv.sample_start,
+                            sample_end: wv.sample_end,
+                            loop_mode: next_mode,
+                            loop_start: wv.loop_start,
+                            loop_end,
+                            loop_xfade_ms: xfade_ms,
+                        })
+                        .unwrap_or_else(|_| AppOutcome {
+                            revision: app.revision(),
+                            dirty: app.dirty(),
+                            ..AppOutcome::default()
+                        });
+                    return PointerDispatchResult {
+                        outcome: out,
+                        handled: true,
+                        mutated: true,
+                        redraw: true,
+                        effect: "cycle_sampler_loop_mode",
+                        target: top_hit,
+                        cursor_grab_change: None,
+                    };
+                }
+            }
+            LENS_HANDLE_CURVE_POINT_PILL => {
+                let out = app.pointer_lens_action(LensPointerOp::ClickHandle {
+                    kind: LENS_HANDLE_2D_POINT,
+                    index,
+                    double_click: is_dbl,
+                });
+                return PointerDispatchResult {
+                    outcome: out,
+                    handled: true,
+                    mutated: true,
+                    redraw: true,
+                    effect: if is_dbl {
+                        "dblclick_lens_handle"
+                    } else {
+                        "click_lens_handle"
+                    },
+                    target: top_hit,
+                    cursor_grab_change: None,
+                };
+            }
+            _ => {}
+        }
+
+        let app_kind = if kind == LENS_HANDLE_NOTE_GATE {
+            LENS_HANDLE_NOTE_EVENT
+        } else {
+            kind
+        };
         let out = app.pointer_lens_action(LensPointerOp::ClickHandle {
-            kind,
+            kind: app_kind,
             index,
             double_click: is_dbl,
         });
@@ -2386,15 +2583,14 @@ impl PointerController {
             };
         };
 
-        let stage = compute_lens_stage(view, viewport);
-        let lens_body = stage
-            .split_top(LENS_HEADER_H_PX)
-            .1
-            .inset(LENS_BODY_PAD_PX, LENS_BODY_PAD_PX);
+        let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
+        let stage = workspace_lens_stage_rect(view, viewport, &ui);
+        let (_, lens_body) = lens_header_and_body_rects(stage);
         let region_rect = top_region.and_then(|r| match r.shape {
             HitShape::Rect(rc) => Some(rc),
             _ => None,
         });
+        let hit_is_circle = top_region.is_some_and(|r| matches!(r.shape, HitShape::Circle { .. }));
 
         let drag_setup: Option<(ContinuousDragKind, bool)> = match (&lens.body, kind) {
             (
@@ -2403,10 +2599,15 @@ impl PointerController {
                     pan_norm,
                     gain_norm,
                     bus_strips,
+                    inserts,
                     ..
                 }),
-                LENS_HANDLE_2D_POINT,
-            ) => {
+                LENS_HANDLE_2D_POINT | LENS_HANDLE_BUS_STRIP,
+            ) if kind == LENS_HANDLE_2D_POINT
+                || (*role == BusRole::Master
+                    && (index as usize) < bus_strips.len()
+                    && hit_is_circle) =>
+            {
                 if *role == BusRole::Master {
                     let idx = index as usize;
                     let field = master_soundstage_field_rect(lens_body);
@@ -2428,13 +2629,15 @@ impl PointerController {
                         false,
                     ))
                 } else {
+                    let (field_w, field_h) =
+                        BusHubArcLayout::compute(lens_body, inserts.len()).drag_spans();
                     Some((
                         ContinuousDragKind::SoundstageOrb {
                             strip_index: None,
                             cur_pan_norm: *pan_norm,
                             cur_gain_norm: *gain_norm,
-                            field_w: (lens_body.w * 0.30).max(120.0),
-                            field_h: (lens_body.h * 0.32).max(80.0),
+                            field_w,
+                            field_h,
                         },
                         false,
                     ))
@@ -2467,7 +2670,7 @@ impl PointerController {
                     _ => *gain_norm,
                 };
                 let horiz = matches!(kind, LENS_HANDLE_SEND_BAR | LENS_HANDLE_BUS_FEEDER)
-                    .then(|| region_rect.map_or(180.0, |r| r.w));
+                    .then(|| region_rect.map_or(FADER_VERTICAL_SENSITIVITY_PX, |r| r.w));
                 let lock_1d = matches!(kind, LENS_HANDLE_FADER | LENS_HANDLE_BUS_CORE);
                 Some((
                     ContinuousDragKind::BusFader {
@@ -2491,49 +2694,36 @@ impl PointerController {
                 },
                 true,
             )),
-            (LensBodyView::BodeEq(dsp_view), LENS_HANDLE_2D_POINT) => {
-                let idx = index as usize;
-                let (xn, yn) = initial_dsp_2d_base_norms(&dsp_view.plot, idx);
-                Some((
-                    ContinuousDragKind::Dsp2d {
-                        handle_index: idx,
-                        cur_x_norm: xn,
-                        cur_y_norm: yn,
-                        plot_w: (lens_body.w - 54.0).max(120.0),
-                        plot_h: (lens_body.h - 68.0).max(80.0),
-                    },
-                    false,
-                ))
-            }
             (
-                LensBodyView::TransferGr(dsp_view)
+                LensBodyView::BodeEq(dsp_view)
+                | LensBodyView::TransferGr(dsp_view)
                 | LensBodyView::SpaceTapModal(dsp_view)
                 | LensBodyView::Oscilloscope(dsp_view),
                 LENS_HANDLE_2D_POINT,
             ) => {
                 let idx = index as usize;
                 let (xn, yn) = initial_dsp_2d_base_norms(&dsp_view.plot, idx);
-                let has_gr = dsp_view.plot.show_gr_meter;
-                let plot = full_stage_dsp_plot_rect(
+                let has_gr =
+                    matches!(lens.body, LensBodyView::TransferGr(_)) && dsp_view.plot.show_gr_meter;
+                let dsp_layout = DspStageLayout::compute(
                     lens_body,
                     has_gr,
                     !has_gr && dsp_view.plot.show_level_meter,
                 );
-                let plot_h = if matches!(lens.body, LensBodyView::Oscilloscope(_))
-                    && dsp_view.curve_samples.len() >= 2
-                    && plot.h >= 190.0
-                {
-                    (plot.h * 0.44 - 8.0).max(56.0)
+                let plot_rect = if matches!(lens.body, LensBodyView::Oscilloscope(_)) {
+                    let (scope_r, contour_r) =
+                        dsp_layout.oscilloscope_split_rects(dsp_view.curve_samples.len() >= 2);
+                    contour_r.unwrap_or(scope_r)
                 } else {
-                    plot.h
+                    dsp_layout.plot
                 };
                 Some((
                     ContinuousDragKind::Dsp2d {
                         handle_index: idx,
                         cur_x_norm: xn,
                         cur_y_norm: yn,
-                        plot_w: plot.w,
-                        plot_h,
+                        plot_w: plot_rect.w,
+                        plot_h: plot_rect.h,
                     },
                     false,
                 ))
@@ -2541,7 +2731,7 @@ impl PointerController {
             (LensBodyView::AdsrCurve(cv), LENS_HANDLE_2D_POINT) => {
                 let idx = index as usize;
                 let has_lvl = cv.dsp.as_ref().is_some_and(|d| d.show_level_meter);
-                let plot = full_stage_dsp_plot_rect(lens_body, false, has_lvl);
+                let plot = DspStageLayout::compute(lens_body, false, has_lvl).plot;
                 if let Some(dsp) = &cv.dsp {
                     let (xn, yn) = initial_dsp_2d_base_norms(dsp, idx);
                     Some((
@@ -2555,16 +2745,12 @@ impl PointerController {
                         false,
                     ))
                 } else {
-                    let max_step = cv
-                        .points
-                        .iter()
-                        .map(|p| p.step_pos)
-                        .fold(16.0_f32, f32::max)
-                        .max(1.0);
+                    let max_step = resolve_curve_max_steps(cv, Some(&view.starfield.nodes));
+                    let domain_lbl = cv.domain_label.as_deref();
                     let (sn, vn) = cv.points.get(idx).map_or((0.5, 0.5), |pt| {
                         (
                             (pt.step_pos / max_step).clamp(0.0, 1.0),
-                            pt.value.clamp(0.0, 1.0),
+                            curve_value_to_norm(pt.value, domain_lbl),
                         )
                     });
                     Some((
@@ -2579,13 +2765,14 @@ impl PointerController {
                     ))
                 }
             }
-            (LensBodyView::WaveformSlice(wv), LENS_HANDLE_SLICE | LENS_HANDLE_LOOP_REGION) => {
-                let wave_inner = waveform_inner_rect(lens_body);
+            (LensBodyView::WaveformSlice(wv), LENS_HANDLE_SLICE) => {
+                let wave_inner =
+                    WaveformSliceLayout::compute(lens_body, wv.view_start, wv.view_end).inner;
                 Some((
                     ContinuousDragKind::SamplerMarker {
-                        slice_index: (kind == LENS_HANDLE_SLICE).then_some(index as usize),
-                        is_end: kind == LENS_HANDLE_LOOP_REGION && index > 0,
-                        is_loop: kind == LENS_HANDLE_LOOP_REGION,
+                        slice_index: Some(index as usize),
+                        is_end: false,
+                        is_loop: false,
                         wave_rect: wave_inner,
                         view_start: wv.view_start,
                         view_end: wv.view_end,
@@ -2593,23 +2780,21 @@ impl PointerController {
                     false,
                 ))
             }
-            (LensBodyView::PhraseBloom(pv), LENS_HANDLE_NOTE_EVENT) => {
+            (LensBodyView::PhraseBloom(pv), LENS_HANDLE_NOTE_EVENT | LENS_HANDLE_NOTE_GATE) => {
                 let idx = index as usize;
                 pv.spans.get(idx).map(|sp| {
-                    let (pitch_grid, vel_area, _, _) = phrase_bloom_geometry(lens_body, pv);
-                    let nr =
-                        region_rect.unwrap_or(Rect::new(pos[0] - 8.0, pos[1] - 6.0, 24.0, 14.0));
-                    let gate_zone = pos[0] >= nr.right() - PHRASE_GATE_HANDLE_W_PX.min(nr.w * 0.35);
+                    let layout = PhraseBloomLayout::compute(lens_body, pv);
+                    let span_geom = layout.span_geometry(sp);
                     let mode = if mods.alt {
                         PhraseDragKind::Velocity {
                             cur_vel: sp.velocity,
-                            lane_h: vel_area.h.max(60.0),
+                            lane_h: layout.vel_inner.h.max(40.0),
                         }
-                    } else if gate_zone {
+                    } else if kind == LENS_HANDLE_NOTE_GATE {
                         PhraseDragKind::GateRight {
-                            init_dur_tick: sp.dur_tick,
-                            grid_w: pitch_grid.w,
-                            total_ticks: pv.total_ticks.max(1),
+                            init_dur_tick: span_geom.eff_gate_ticks,
+                            grid_w: layout.pitch_grid.w,
+                            total_ticks: layout.total_ticks,
                             grid_ticks: pv.grid_ticks.max(1),
                         }
                     } else {
@@ -2622,9 +2807,9 @@ impl PointerController {
                         PhraseDragKind::Move2d {
                             init_start_tick: sp.start_tick,
                             init_midi: base_midi,
-                            row_h: (nr.h + 2.0).max(8.0),
-                            grid_w: pitch_grid.w,
-                            total_ticks: pv.total_ticks.max(1),
+                            row_h: layout.row_h.max(8.0),
+                            grid_w: layout.pitch_grid.w,
+                            total_ticks: layout.total_ticks,
                             grid_ticks: pv.grid_ticks.max(1),
                         }
                     };
@@ -2684,63 +2869,25 @@ impl PointerController {
         let Some(lens) = &view.lens else {
             return PointerDispatchResult::empty(app, "lens_firewalled", top_hit);
         };
-        let stage = compute_lens_stage(view, viewport);
-
-        // Top-right `[e] Sculpt` capsule button inside Lens header bar.
-        if pos[1] >= stage.y
-            && pos[1] <= stage.y + LENS_HEADER_H_PX
-            && pos[0] >= stage.right() - 112.0
-            && pos[0] <= stage.right() - 8.0
-        {
-            let out = app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-            return PointerDispatchResult {
-                outcome: out,
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "open_context_radial",
-                target: top_hit,
-                cursor_grab_change: None,
-            };
-        }
-
-        let lens_body = stage
-            .split_top(LENS_HEADER_H_PX)
-            .1
-            .inset(LENS_BODY_PAD_PX, LENS_BODY_PAD_PX);
+        let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
+        let stage = workspace_lens_stage_rect(view, viewport, &ui);
+        let (_, lens_body) = lens_header_and_body_rects(stage);
 
         match &lens.body {
             LensBodyView::PhraseBloom(pv) => {
-                // 1. Check `COMPOSE` continuation petals (`uiopymnbr`) first when compose mode is active!
-                if let Some(res) = self.try_click_compose_petal(pos, None, app, view, viewport) {
-                    return res;
-                }
+                let layout = PhraseBloomLayout::compute(lens_body, pv);
 
-                let (pitch_grid, vel_area, low_midi, high_midi) =
-                    phrase_bloom_geometry(lens_body, pv);
-                let num_rows = usize::from(high_midi.saturating_sub(low_midi) + 1).max(1);
-                let row_h = pitch_grid.h / num_rows as f32;
-
-                // 2. Dragging in the bottom `VEL` lane scrubs the nearest span's velocity!
-                let vel_plot = vel_area.split_left(PHRASE_GUTTER_W_PX).1;
+                // 1. Dragging in the bottom `VEL` lane scrubs the nearest span's velocity.
+                let vel_plot = layout.vel_inner;
                 if vel_plot.w > 8.0
                     && pos[0] >= vel_plot.x
                     && pos[0] <= vel_plot.right()
-                    && pos[1] >= vel_plot.y
-                    && pos[1] <= vel_plot.bottom()
+                    && pos[1] >= layout.vel_area.y
+                    && pos[1] <= layout.vel_area.bottom()
                     && !pv.spans.is_empty()
                 {
-                    let total_t = pv.total_ticks.max(1) as f32;
-                    let click_tick = ((pos[0] - vel_plot.x) / vel_plot.w).clamp(0.0, 1.0) * total_t;
-                    if let Some((best_idx, sp)) =
-                        pv.spans.iter().enumerate().min_by(|(_, a), (_, b)| {
-                            (a.start_tick as f32 - click_tick)
-                                .abs()
-                                .total_cmp(&(b.start_tick as f32 - click_tick).abs())
-                        })
-                    {
-                        let target_vel =
-                            (1.0 - (pos[1] - vel_plot.y) / vel_plot.h.max(1.0)).clamp(0.05, 1.0);
+                    if let Some(best_idx) = layout.nearest_vel_span(pos[0], &pv.spans) {
+                        let target_vel = layout.y_to_vel(pos[1]);
                         app.begin_continuous_gesture();
                         let out = app.pointer_lens_action(LensPointerOp::PhraseNoteDrag {
                             span_index: best_idx,
@@ -2766,7 +2913,6 @@ impl PointerController {
                                 },
                             },
                         ));
-                        let _ = sp;
                         return PointerDispatchResult {
                             outcome: out,
                             handled: true,
@@ -2779,19 +2925,16 @@ impl PointerController {
                     }
                 }
 
-                // 3. Inside the 960 PPQ Piano Roll grid: single-click moves cursor, double-click toggles note!
+                // 2. Inside the 960 PPQ Piano Roll grid: single-click moves cursor, double-click toggles note.
+                let pitch_grid = layout.pitch_grid;
                 if !pitch_grid.is_empty()
                     && pos[0] >= pitch_grid.x
                     && pos[0] <= pitch_grid.right()
                     && pos[1] >= pitch_grid.y
                     && pos[1] <= pitch_grid.bottom()
                 {
-                    let u = ((pos[0] - pitch_grid.x) / pitch_grid.w).clamp(0.0, 0.9999);
-                    let tick = (u * pv.total_ticks.max(1) as f32).floor() as u32;
-                    let row_idx = ((pos[1] - pitch_grid.y) / row_h.max(1.0))
-                        .floor()
-                        .clamp(0.0, (num_rows - 1) as f32) as u8;
-                    let midi_pitch = high_midi.saturating_sub(row_idx);
+                    let tick = layout.x_to_tick(pos[0]);
+                    let midi_pitch = layout.y_to_midi(pos[1]);
 
                     if is_dbl {
                         let out = app.pointer_lens_action(LensPointerOp::PhraseToggleAt {
@@ -2828,62 +2971,39 @@ impl PointerController {
                 }
             }
             LensBodyView::WaveformSlice(wv) => {
-                let wave_inner = waveform_inner_rect(lens_body);
-                if !wave_inner.is_empty()
-                    && pos[0] >= wave_inner.x
-                    && pos[0] <= wave_inner.right()
-                    && pos[1] >= wave_inner.y
-                    && pos[1] <= wave_inner.bottom()
+                let layout = WaveformSliceLayout::compute(lens_body, wv.view_start, wv.view_end);
+                if let Some((is_loop, is_end)) = layout.nearest_boundary_marker(pos[0], pos[1], wv)
                 {
-                    let view_span = wv.view_end.saturating_sub(wv.view_start).max(1) as f32;
-                    let frame_to_x = |f: usize| -> f32 {
-                        wave_inner.x
-                            + ((f as f32 - wv.view_start as f32) / view_span) * wave_inner.w
+                    self.active = Some(ActivePointerSession::ContinuousDrag(
+                        ContinuousDragSession {
+                            origin_pos: pos,
+                            last_pos: pos,
+                            started_gesture: false,
+                            wants_1d_lock: false,
+                            initial_target: top_hit,
+                            kind: ContinuousDragKind::SamplerMarker {
+                                slice_index: None,
+                                is_end,
+                                is_loop,
+                                wave_rect: layout.inner,
+                                view_start: wv.view_start,
+                                view_end: wv.view_end,
+                            },
+                        },
+                    ));
+                    return PointerDispatchResult {
+                        outcome: AppOutcome {
+                            revision: app.revision(),
+                            dirty: app.dirty(),
+                            ..AppOutcome::default()
+                        },
+                        handled: true,
+                        mutated: false,
+                        redraw: true,
+                        effect: "grab_sampler_marker",
+                        target: top_hit,
+                        cursor_grab_change: None,
                     };
-                    let mut candidates: Vec<(f32, bool, bool)> = vec![
-                        ((pos[0] - frame_to_x(wv.sample_start)).abs(), false, false),
-                        ((pos[0] - frame_to_x(wv.sample_end)).abs(), false, true),
-                    ];
-                    if wv.loop_mode != SampleLoopMode::Off {
-                        candidates.push(((pos[0] - frame_to_x(wv.loop_start)).abs(), true, false));
-                        candidates.push(((pos[0] - frame_to_x(wv.loop_end)).abs(), true, true));
-                    }
-                    if let Some(&(dist, is_loop, is_end)) =
-                        candidates.iter().min_by(|a, b| a.0.total_cmp(&b.0))
-                    {
-                        if dist <= WAVEFORM_MARKER_GRAB_TOL_PX {
-                            self.active = Some(ActivePointerSession::ContinuousDrag(
-                                ContinuousDragSession {
-                                    origin_pos: pos,
-                                    last_pos: pos,
-                                    started_gesture: false,
-                                    wants_1d_lock: false,
-                                    initial_target: top_hit,
-                                    kind: ContinuousDragKind::SamplerMarker {
-                                        slice_index: None,
-                                        is_end,
-                                        is_loop,
-                                        wave_rect: wave_inner,
-                                        view_start: wv.view_start,
-                                        view_end: wv.view_end,
-                                    },
-                                },
-                            ));
-                            return PointerDispatchResult {
-                                outcome: AppOutcome {
-                                    revision: app.revision(),
-                                    dirty: app.dirty(),
-                                    ..AppOutcome::default()
-                                },
-                                handled: true,
-                                mutated: false,
-                                redraw: true,
-                                effect: "grab_sampler_marker",
-                                target: top_hit,
-                                cursor_grab_change: None,
-                            };
-                        }
-                    }
                 }
             }
             _ => {}
@@ -2894,88 +3014,24 @@ impl PointerController {
 
     fn try_click_compose_petal(
         &self,
-        pos: [f32; 2],
-        explicit_idx: Option<usize>,
+        idx: usize,
         app: &mut App,
         view: &WorkspaceView,
-        viewport: Rect,
     ) -> Option<PointerDispatchResult> {
         let lens = view.lens.as_ref()?;
         let LensBodyView::PhraseBloom(pv) = &lens.body else {
             return None;
         };
         let comp: &ComposeContinuationView = pv.compose_radial.as_ref()?;
-
-        if let Some(idx) = explicit_idx {
-            let petal = comp.petals.get(idx)?;
-            let out = app.handle_key(KeyEvent::new(KeyCode::Char(petal.key), KeyModifiers::NONE));
-            return Some(PointerDispatchResult {
-                outcome: out,
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "click_compose_petal",
-                target: Some(HitTarget::RadialPetal(idx)),
-                cursor_grab_change: None,
-            });
-        }
-
-        let stage = compute_lens_stage(view, viewport);
-        let lens_body = stage
-            .split_top(LENS_HEADER_H_PX)
-            .1
-            .inset(LENS_BODY_PAD_PX, LENS_BODY_PAD_PX);
-        let (pitch_grid, _, low_midi, high_midi) = phrase_bloom_geometry(lens_body, pv);
-        let num_rows = usize::from(high_midi.saturating_sub(low_midi) + 1).max(1);
-        let row_h = pitch_grid.h / num_rows as f32;
-        let total_t = pv.total_ticks.max(1) as f32;
-
-        let fx = pitch_grid.x + (comp.anchor_tick as f32 / total_t).clamp(0.0, 1.0) * pitch_grid.w;
-        let clamped_midi = comp.anchor_midi.clamp(low_midi, high_midi);
-        let fy = pitch_grid.y + f32::from(high_midi - clamped_midi) * row_h + row_h * 0.5;
-
-        let scale = view.ui_scale.clamp(0.85, 1.35);
-        let radius = COMPOSE_RADIAL_RADIUS_PX * scale;
-        let margin_x = radius + COMPOSE_PETAL_HALF_W_PX + 6.0;
-        let margin_y = radius + COMPOSE_PETAL_HALF_H_PX + 6.0;
-        let rcx = if pitch_grid.w > margin_x * 2.0 {
-            fx.clamp(pitch_grid.x + margin_x, pitch_grid.right() - margin_x)
-        } else {
-            pitch_grid.center()[0]
-        };
-        let rcy = if pitch_grid.h > margin_y * 2.0 {
-            fy.clamp(pitch_grid.y + margin_y, pitch_grid.bottom() - margin_y)
-        } else {
-            pitch_grid.center()[1]
-        };
-
-        let mut best: Option<(f32, usize)> = None;
-        for (idx, petal) in comp.petals.iter().enumerate() {
-            let rad = petal.angle_deg.to_radians();
-            for [cx, cy] in [[rcx, rcy], [fx, fy]] {
-                let px = cx + radius * rad.cos();
-                let py = cy + radius * rad.sin();
-                let adx = (pos[0] - px).abs();
-                let ady = (pos[1] - py).abs();
-                if adx <= COMPOSE_PETAL_HALF_W_PX * scale && ady <= COMPOSE_PETAL_HALF_H_PX * scale
-                {
-                    let d = adx.hypot(ady);
-                    if best.is_none_or(|(bd, _)| d < bd) {
-                        best = Some((d, idx));
-                    }
-                }
-            }
-        }
-        let (_, hit_idx) = best?;
-        let key_ch = comp.petals[hit_idx].key;
-        let out = app.handle_key(KeyEvent::new(KeyCode::Char(key_ch), KeyModifiers::NONE));
+        let petal = comp.petals.get(idx)?;
+        let out = app.handle_key(KeyEvent::new(KeyCode::Char(petal.key), KeyModifiers::NONE));
         Some(PointerDispatchResult {
             outcome: out,
             handled: true,
             mutated: true,
             redraw: true,
             effect: "click_compose_petal",
-            target: Some(HitTarget::LensStage),
+            target: Some(HitTarget::RadialPetal(idx)),
             cursor_grab_change: None,
         })
     }
@@ -3145,20 +3201,16 @@ impl PointerController {
                 {
                     let target = (index as usize).min(items.len().saturating_sub(1));
                     if target == *selected || is_dbl {
-                        while app
-                            .sheet()
-                            .and_then(|s| match &s.body {
-                                cadence_app::SheetBody::FilterList { selected: cur, .. } => {
-                                    Some(*cur)
-                                }
+                        for _ in 0..items.len().max(1) {
+                            let Some(cur) = app.sheet().and_then(|s| match &s.body {
+                                cadence_app::SheetBody::FilterList { selected: c, .. } => Some(*c),
                                 _ => None,
-                            })
-                            .is_some_and(|cur| cur != target)
-                        {
-                            let cur = match &app.sheet().unwrap().body {
-                                cadence_app::SheetBody::FilterList { selected: c, .. } => *c,
-                                _ => target,
+                            }) else {
+                                break;
                             };
+                            if cur == target {
+                                break;
+                            }
                             let code = if target > cur {
                                 KeyCode::Down
                             } else {
@@ -3304,7 +3356,7 @@ impl PointerController {
     ) -> AppOutcome {
         if mods.shift || (dx.abs() > dy.abs() && dx.abs() > 0.05) {
             let scroll = if dx.abs() > dy.abs() { dx } else { -dy };
-            let pan_delta = scroll * 0.08;
+            let pan_delta = scroll * WAVEFORM_WHEEL_PAN_STEP;
             return app.pointer_lens_action(LensPointerOp::SamplerViewportWheel {
                 zoom_delta: 0,
                 pan_delta,
@@ -3312,12 +3364,10 @@ impl PointerController {
         }
 
         let zoom_delta: i8 = if dy > 0.0 { 1 } else { -1 };
-        let stage = compute_lens_stage(view, viewport);
-        let lens_body = stage
-            .split_top(LENS_HEADER_H_PX)
-            .1
-            .inset(LENS_BODY_PAD_PX, LENS_BODY_PAD_PX);
-        let wave_inner = waveform_inner_rect(lens_body);
+        let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
+        let stage = workspace_lens_stage_rect(view, viewport, &ui);
+        let (_, lens_body) = lens_header_and_body_rects(stage);
+        let wave_inner = WaveformSliceLayout::compute(lens_body, wv.view_start, wv.view_end).inner;
         let u = if wave_inner.w > 1.0 {
             ((pos[0] - wave_inner.x) / wave_inner.w).clamp(0.0, 1.0)
         } else {
@@ -3326,7 +3376,7 @@ impl PointerController {
 
         let cur_pow = app.lens().waveform_zoom_power;
         let next_pow = if zoom_delta > 0 {
-            (cur_pow + 1).min(6)
+            (cur_pow + 1).min(WAVEFORM_MAX_ZOOM_POWER)
         } else {
             cur_pow.saturating_sub(1)
         };
@@ -3397,61 +3447,4 @@ fn initial_dsp_2d_base_norms(plot: &DspPlotView, handle_index: usize) -> (f32, f
         .map_or(fallback.1, |p| p.base_norm)
         .clamp(0.0, 1.0);
     (x, y)
-}
-
-fn compute_lens_stage(view: &WorkspaceView, viewport: Rect) -> Rect {
-    let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
-    let (_, rem) = viewport.split_top(ui.top_chrome_h);
-    let footer_h =
-        if view.show_key_hints || view.status_banner.is_some() || view.status_toast.is_some() {
-            ui.bottom_chrome_h
-        } else {
-            0.0
-        };
-    let (mut body_rect, _) = rem.split_bottom(footer_h);
-    if view.jam_hud.is_some() {
-        let jh = JAM_HUD_H.min(body_rect.h * 0.36);
-        body_rect = body_rect.split_bottom(jh).0;
-    }
-    lens_stage_rect(body_rect, view.arrangement_ribbon.visible, &ui)
-}
-
-fn waveform_inner_rect(lens_body: Rect) -> Rect {
-    let wave_box = lens_body.split_top(WAVEFORM_TOP_CHROME_H_PX).1;
-    wave_box.inset(6.0, 6.0)
-}
-
-fn phrase_bloom_geometry(lens_body: Rect, v: &PhraseBloomLensView) -> (Rect, Rect, u8, u8) {
-    let (_, roll_and_vel) = lens_body.split_top(PHRASE_TOOLBAR_H_PX);
-    let vel_h = (roll_and_vel.h * PHRASE_VEL_LANE_FRAC).clamp(58.0, 128.0);
-    let (roll_raw, vel_area) = roll_and_vel.split_bottom(vel_h);
-    let roll_area = Rect::new(
-        roll_raw.x,
-        roll_raw.y + 4.0,
-        roll_raw.w,
-        (roll_raw.h - 8.0).max(40.0),
-    );
-    let (_, grid_full) = roll_area.split_left(PHRASE_GUTTER_W_PX);
-    let (_, pitch_grid) = grid_full.split_top(PHRASE_GHOST_RAIL_H_PX);
-
-    let (mut min_midi, mut max_midi) = (v.cursor_midi, v.cursor_midi);
-    for sp in &v.spans {
-        for &m in sp.midi_pitches.iter().chain(sp.midi_notes.iter()) {
-            min_midi = min_midi.min(m);
-            max_midi = max_midi.max(m);
-        }
-    }
-    if v.ghosts_visible {
-        for g in &v.ghost_spans {
-            min_midi = min_midi.min(g.midi_pitch);
-            max_midi = max_midi.max(g.midi_pitch);
-        }
-    }
-    let center_midi = ((u16::from(min_midi) + u16::from(max_midi)) / 2) as u8;
-    let half_span = (PHRASE_VISIBLE_SEMITONES / 2) as u8;
-    let low_midi = center_midi
-        .saturating_sub(half_span)
-        .min(127 - PHRASE_VISIBLE_SEMITONES as u8);
-    let high_midi = (low_midi + PHRASE_VISIBLE_SEMITONES as u8 - 1).min(127);
-    (pitch_grid, vel_area, low_midi, high_midi)
 }

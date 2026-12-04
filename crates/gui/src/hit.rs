@@ -173,10 +173,7 @@ impl HitShape {
                 let mid_a = start_rad + sweep_rad * 0.5;
                 [center[0] + r * mid_a.cos(), center[1] + r * mid_a.sin()]
             }
-            HitShape::QuadBezier { p0, p1, p2, .. } => [
-                0.25 * p0[0] + 0.5 * p1[0] + 0.25 * p2[0],
-                0.25 * p0[1] + 0.5 * p1[1] + 0.25 * p2[1],
-            ],
+            HitShape::QuadBezier { p0, p1, p2, .. } => eval_quad_bezier(p0, p1, p2, 0.5),
         }
     }
 
@@ -429,12 +426,20 @@ impl HitMap {
     }
 }
 
+/// Evaluate quadratic Bézier `(p0, p1, p2)` at parameter `t` in `[0.0, 1.0]`.
+#[inline]
+pub fn eval_quad_bezier(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], t: f32) -> [f32; 2] {
+    let u = 1.0 - t;
+    [
+        u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
+        u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
+    ]
+}
+
 /// Minimum squared Euclidean distance from point `pt` to quadratic Bézier `(p0, p1, p2)` for `t ∈ [0, 1]`.
 fn quad_bezier_min_dist_sq(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], pt: [f32; 2]) -> f32 {
     let eval_dist_sq = |t: f32| -> f32 {
-        let u = 1.0 - t;
-        let bx = u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0];
-        let by = u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1];
+        let [bx, by] = eval_quad_bezier(p0, p1, p2, t);
         let dx = bx - pt[0];
         let dy = by - pt[1];
         dx * dx + dy * dy

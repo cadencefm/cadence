@@ -1,8 +1,10 @@
 //! Headless Metal/`wgpu` visual verification suite for the Causal Starfield,
 //! Slim Floating Arrangement Ribbon, 4 Tucked/Auto-Ghosting Corner Moons,
-//! all 11 Full-Stage Option A Graphic Lenses, co-emitted `HitMap` z-order,
+//! all 11 Full-Stage Graphic Lenses, co-emitted `HitMap` z-order,
 //! and Dual-Font Slug (`JetBrains Mono` vs `Intel One Mono`) across `CadenceDark`
 //! and `StudioLight` at `1440×900` and `2560×1440`.
+
+mod common;
 
 use cadence_app::lens::{
     LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER,
@@ -15,14 +17,13 @@ use cadence_app::view::{
     SoundstageMacroLensView, GROUP_BUS_CONTROLS_HINT, MASTER_OUT_CONTROLS_HINT,
 };
 use cadence_app::{App, KeySequence, KeyStep, MemoryHostIo};
-use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::demo::canonical_open_graph_project;
 use cadence_core::graph::{
     InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, PitchSpec, TupletGroup, WirePayload,
 };
 use cadence_core::rack::SamplerModule;
 use cadence_core::runtime::{AudioHealth, AudioStreamStatus};
-use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata, SampleSlice, PEAK_BINS};
+use cadence_core::sampler::{SampleLoopMode, SampleSlice};
 use cadence_gui::display::{DisplayList, Rect, TextAlign};
 use cadence_gui::font::global_slug_atlas;
 use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
@@ -30,6 +31,7 @@ use cadence_gui::hit::HitTarget;
 use cadence_gui::metrics::UiMetrics;
 use cadence_gui::populate_display_list;
 use cadence_gui::theme::Theme;
+use common::{active_lens_stage_rect, find_node, synth_stereo_sample};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -47,66 +49,14 @@ fn preview_dir() -> PathBuf {
         .join("target/gpu_starfield_previews")
 }
 
-fn find_node(app: &App, name: &str) -> NodeId {
-    app.project()
-        .graph
-        .nodes()
-        .iter()
-        .find(|(_, n)| n.name == name)
-        .map(|(&id, _)| id)
-        .unwrap_or_else(|| panic!("expected node named {name:?} in canonical open-graph project"))
-}
-
-fn synth_break_sample(frames: usize) -> Arc<SampleData> {
-    let sr = 48_000_u32;
-    let mut left = Vec::with_capacity(frames);
-    let mut right = Vec::with_capacity(frames);
-    for i in 0..frames {
-        let t = i as f32 / sr as f32;
-        let hit_env = (1.0 - ((i % 7_200) as f32 / 7_200.0)).powf(2.1);
-        let tail = (1.0 - (i as f32 / frames as f32) * 0.35).max(0.18);
-        let tone = (t * 146.8 * std::f32::consts::TAU).sin()
-            + 0.48 * (t * 293.6 * std::f32::consts::TAU).sin()
-            + 0.28 * (t * 440.0 * std::f32::consts::TAU).cos();
-        let s = (tone * hit_env * tail * 0.86).clamp(-0.98, 0.98);
-        left.push(s);
-        right.push((s * 0.92 + 0.06 * (t * 9.0).sin()).clamp(-0.98, 0.98));
-    }
-    let lbox = left.into_boxed_slice();
-    let rbox = right.into_boxed_slice();
-    let peaks =
-        compute_waveform_peaks_window(&lbox, Some(&rbox), 0, frames, PEAK_BINS).into_boxed_slice();
-    let slices = (0..6)
-        .map(|idx| SampleSlice {
-            frame: (frames * idx) / 6,
-            label: Some(format!("S{}", idx + 1)),
-        })
-        .collect();
-    Arc::new(SampleData {
-        path_label: "/virtual/studio/samples/break_122_chop.wav".into(),
-        resolved_path: PathBuf::from("/virtual/studio/samples/break_122_chop.wav"),
-        name: "break_122_chop.wav".into(),
-        sample_rate: sr,
-        channels: 2,
-        frames,
-        left: lbox,
-        right: Some(rbox),
-        peaks,
-        meta: SampleMetadata {
-            root_midi: 60,
-            has_root: true,
-            loop_mode: SampleLoopMode::Forward,
-            loop_start: frames / 6,
-            loop_end: (frames * 5) / 6,
-            slices,
-            ..SampleMetadata::default()
-        },
-    })
-}
-
 fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
     let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
-    let sample = synth_break_sample(57_600);
+    let sample = synth_stereo_sample(
+        "/virtual/studio/samples/break_122_chop.wav",
+        "break_122_chop.wav",
+        57_600,
+        6,
+    );
     io.insert_sample("/virtual/studio/samples/break_122_chop.wav", sample);
 
     let mut proj = canonical_open_graph_project();
@@ -1014,7 +964,7 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
     assert!(app.pop_lens());
 
     // -------------------------------------------------------------------------
-    // 6. Lens: Spatial Soundstage & Signal Confluence — `Master Out` (ZERO bottom strip cards!)
+    // 6. Lens: Spatial Soundstage & Signal Confluence — `Master Out`
     //    + Expanded Bus Confluence Sub-Graph (`Synth Bus` & `Drums Bus`)
     // -------------------------------------------------------------------------
     let drums_bus_id = find_node(&app, "Drums Bus");
@@ -1275,7 +1225,7 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
     .expect("save Master f-Flash + Sends sub-ring composite PNG");
 
     // -------------------------------------------------------------------------
-    // 7. Verify ALL remaining Option A Lenses render cleanly on Metal GPU with zero missing glyphs
+    // 7. Verify ALL remaining Graphic Lenses render cleanly on Metal GPU with zero missing glyphs
     //    AND verify `Intel One Mono` renders the entire workspace with zero missing glyphs!
     // -------------------------------------------------------------------------
     let remaining_lens_nodes = [
@@ -1303,6 +1253,23 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
             .render_rgba8(&v, &Theme::cadence_dark())
             .unwrap_or_else(|e| panic!("failed rendering lens for node {nid:?}: {e:#}"));
         assert!(distinct_pixel_ratio(&rgba, Theme::cadence_dark().surface.canvas) > 0.08);
+        if nid == poly_env_id {
+            save_rgba8_png(
+                &out_dir.join("09_lens_adsr_env_dark.png"),
+                WIN_W,
+                WIN_H,
+                &rgba,
+            )
+            .expect("save ADSR Env Lens PNG");
+        } else if nid == poly_vco_id {
+            save_rgba8_png(
+                &out_dir.join("10_lens_oscilloscope_dark.png"),
+                WIN_W,
+                WIN_H,
+                &rgba,
+            )
+            .expect("save Oscilloscope Lens PNG");
+        }
         assert!(app.pop_lens());
     }
 
@@ -1436,7 +1403,7 @@ fn group_bus_confluence_auto_splits_more_than_six_feeders_into_two_columns_witho
 #[test]
 fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y() {
     use cadence_app::lens::{LENS_HANDLE_2D_POINT, LENS_HANDLE_PARAM_ROW};
-    use cadence_gui::canvas::lenses::{lens_stage_rect, master_soundstage_field_rect};
+    use cadence_gui::canvas::lenses::{lens_header_and_body_rects, master_soundstage_field_rect};
 
     let out_dir = preview_dir();
     std::fs::create_dir_all(&out_dir).expect("create target/gpu_starfield_previews");
@@ -1499,17 +1466,8 @@ fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y(
     assert!(dl.first_missing_glyph().is_none());
 
     let vp = Rect::new(0.0, 0.0, WIN_W as f32, WIN_H as f32);
-    let ui = UiMetrics::for_family(vp, view.ui_scale, view.font_family);
-    let (_, rem) = vp.split_top(ui.top_chrome_h);
-    let footer_h =
-        if view.show_key_hints || view.status_banner.is_some() || view.status_toast.is_some() {
-            ui.bottom_chrome_h
-        } else {
-            0.0
-        };
-    let (body_rect, _) = rem.split_bottom(footer_h);
-    let stage = lens_stage_rect(body_rect, view.arrangement_ribbon.visible, &ui);
-    let lens_body = stage.split_top(44.0).1.inset(14.0, 14.0);
+    let stage = active_lens_stage_rect(&view, vp);
+    let (_, lens_body) = lens_header_and_body_rects(stage);
     let field = master_soundstage_field_rect(lens_body);
 
     let mut centers: Vec<[f32; 2]> = Vec::with_capacity(5);

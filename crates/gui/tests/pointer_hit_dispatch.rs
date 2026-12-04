@@ -5,9 +5,12 @@
 //! `+18 px` port drag-to-patch wire authoring, compact tethered Lens radials, and continuous
 //! 2D / 1D Lens dragging with single-entry Undo coalescing.
 
+mod common;
+
 use cadence_app::view::prelude::{
-    ClusterEndpoint, NodeId, WorkspaceMode, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE, LENS_HANDLE_NOTE_EVENT,
+    ClusterEndpoint, WorkspaceMode, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
+    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE,
+    LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_PARAM_ROW,
 };
 use cadence_app::view::{
     AudioTelemetry, LensBodyView, PhraseBloomLensView, SoundstageMacroLensView, WorkspaceView,
@@ -16,11 +19,15 @@ use cadence_app::{Action, App, MemoryHostIo, PetalRole, RadialEffect};
 use cadence_core::graph::demo::canonical_open_graph_project;
 use cadence_core::graph::{NodeBody, Project};
 use cadence_core::rack::VcoModule;
-use cadence_gui::canvas::lenses::lens_stage_rect;
+use cadence_gui::canvas::lenses::geometry::{
+    lens_header_and_body_rects, DspStageLayout, PhraseBloomLayout, LENS_HANDLE_CURVE_POINT_PILL,
+    LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS,
+    LENS_HANDLE_SAMPLER_LOOP_MODE, LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP,
+    LENS_HANDLE_TUPLET_OPTION, LENS_HEADER_H_PX,
+};
 use cadence_gui::canvas::starfield::StarfieldTransform;
 use cadence_gui::display::{DisplayList, Rect};
 use cadence_gui::hit::{HitShape, HitTarget};
-use cadence_gui::metrics::UiMetrics;
 use cadence_gui::pointer::{
     MAGNETIC_PORT_SNAP_RADIUS_PX, MARKING_FLICK_THRESHOLD_PX, POINTER_CAM_ZOOM_MAX,
     POINTER_CAM_ZOOM_MIN,
@@ -30,6 +37,7 @@ use cadence_gui::{
     populate_display_list_with_pointer, PointerButtonKind, PointerController, PointerMods,
     SyntheticPointerGesture,
 };
+use common::{active_lens_stage_rect, find_node, synth_stereo_sample};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,16 +52,6 @@ fn build_studio_app() -> (App, AudioTelemetry) {
         ..AudioTelemetry::default()
     };
     (app, telemetry)
-}
-
-fn find_node(app: &App, name: &str) -> NodeId {
-    app.project()
-        .graph
-        .nodes()
-        .iter()
-        .find(|(_, n)| n.name == name)
-        .map(|(&id, _)| id)
-        .unwrap_or_else(|| panic!("expected node {name:?} in canonical studio project"))
 }
 
 fn refresh_frame(
@@ -430,8 +428,8 @@ fn empty_sky_drag_pan_and_cursor_anchored_wheel_and_pinch_zoom() {
         "pinch zoom must keep world point stationary: before={world_under_cursor_before:?}, after={world_after_pinch:?}"
     );
 
-    // 4. Zoom bounds clamp strictly inside `[0.35x, 1.75x]`.
-    for _ in 0..12 {
+    // 4. Zoom bounds clamp strictly inside `[0.35x, 2.20x]`.
+    for _ in 0..16 {
         let vw = refresh_frame(&app, &telemetry, &mut dl, &ptr);
         ptr.on_mouse_wheel(
             0.0,
@@ -443,6 +441,7 @@ fn empty_sky_drag_pan_and_cursor_anchored_wheel_and_pinch_zoom() {
             dl.viewport,
         );
     }
+    assert!((POINTER_CAM_ZOOM_MAX - 2.20).abs() < 1e-4);
     assert!((app.starfield().cam_zoom - POINTER_CAM_ZOOM_MAX).abs() < 1e-4);
 
     for _ in 0..20 {
@@ -1120,20 +1119,8 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
     assert!(open_lens_rad.handled);
     let view_lens_radial = refresh_frame(&app, &telemetry, &mut dl, &ptr);
     assert!(view_lens_radial.radial.is_some());
-    let ui = UiMetrics::for_family(
-        Rect::new(0.0, 0.0, VP_W, VP_H),
-        view_lens_radial.ui_scale,
-        view_lens_radial.font_family,
-    );
-    let (_, rem) = Rect::new(0.0, 0.0, VP_W, VP_H).split_top(ui.top_chrome_h);
-    let footer_h = if view_lens_radial.show_key_hints {
-        ui.bottom_chrome_h
-    } else {
-        0.0
-    };
-    let (body_rect, _) = rem.split_bottom(footer_h);
-    let stage_rect = lens_stage_rect(body_rect, view_lens_radial.arrangement_ribbon.visible, &ui);
-    let header_bottom = stage_rect.y + 44.0;
+    let stage_rect = active_lens_stage_rect(&view_lens_radial, Rect::new(0.0, 0.0, VP_W, VP_H));
+    let header_bottom = stage_rect.y + LENS_HEADER_H_PX;
     let petal_capsules: Vec<Rect> = dl
         .hits
         .regions()
@@ -1294,8 +1281,29 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
     let (count_after_insert, _, _) = read_note0(&view_notes_inserted);
     assert_eq!(count_after_insert, count_before + 1);
 
-    // Activate COMPOSE continuation halo inside PhraseBloom and click a continuation petal!
-    app.lens_mut().compose_mode = true;
+    // Activate COMPOSE continuation halo inside PhraseBloom via the `[a] Compose` toolbar pill and click a continuation petal!
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let compose_pill_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_PHRASE_COMPOSE,
+            index: 0,
+        },
+    );
+    let enter_compose = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: compose_pill_pt,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(enter_compose.effect, "toggle_phrase_compose");
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
     if let Some(compose_petal_reg) = dl
         .hits
@@ -1324,51 +1332,15 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
 #[test]
 fn waveform_slice_marker_drag_wheel_zoom_pan_and_corner_moon_chrome_clicks() {
     use cadence_app::view::WaveformSliceLensView;
-    use cadence_core::dsp::compute_waveform_peaks_window;
     use cadence_core::graph::{InPort, OutPort, WirePayload};
     use cadence_core::rack::SamplerModule;
-    use cadence_core::sampler::{
-        SampleData, SampleLoopMode, SampleMetadata, SampleSlice, PEAK_BINS,
-    };
+    use cadence_core::sampler::{SampleLoopMode, SampleSlice};
 
     let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
     let frames = 48_000usize;
-    let left: Box<[f32]> = (0..frames)
-        .map(|i| ((i as f32 / 48_000.0) * 220.0 * std::f32::consts::TAU).sin() * 0.7)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let peaks = compute_waveform_peaks_window(&left, None, 0, frames, PEAK_BINS).into_boxed_slice();
     io.insert_sample(
         "/virtual/studio/chop.wav",
-        Arc::new(SampleData {
-            path_label: "/virtual/studio/chop.wav".into(),
-            resolved_path: "/virtual/studio/chop.wav".into(),
-            name: "chop.wav".into(),
-            sample_rate: 48_000,
-            channels: 1,
-            frames,
-            left,
-            right: None,
-            peaks,
-            meta: SampleMetadata {
-                root_midi: 60,
-                has_root: true,
-                loop_mode: SampleLoopMode::Forward,
-                loop_start: 8_000,
-                loop_end: 40_000,
-                slices: vec![
-                    SampleSlice {
-                        frame: 0,
-                        label: Some("S1".into()),
-                    },
-                    SampleSlice {
-                        frame: 16_000,
-                        label: Some("S2".into()),
-                    },
-                ],
-                ..SampleMetadata::default()
-            },
-        }),
+        synth_stereo_sample("/virtual/studio/chop.wav", "chop.wav", frames, 2),
     );
 
     let mut proj = canonical_open_graph_project();
@@ -2095,10 +2067,7 @@ fn right_flick_select_then_wheel_on_backdrop_scrubs_selected_petal_and_corner_mo
             index: 0,
         },
     );
-    let ui = UiMetrics::for_family(dl.viewport, view_verse.ui_scale, view_verse.font_family);
-    let (_, rem) = dl.viewport.split_top(ui.top_chrome_h);
-    let (body_rect, _) = rem.split_bottom(ui.bottom_chrome_h);
-    let stage_rect = lens_stage_rect(body_rect, view_verse.arrangement_ribbon.visible, &ui);
+    let stage_rect = active_lens_stage_rect(&view_verse, dl.viewport);
     assert!(
         tr_medallion_pt[0] > stage_rect.right() || tr_medallion_pt[1] < stage_rect.y,
         "tucked TR Tonnetz medallion sits outside lens_stage_rect: pt={tr_medallion_pt:?} stage={stage_rect:?}"
@@ -2129,5 +2098,763 @@ fn right_flick_select_then_wheel_on_backdrop_scrubs_selected_petal_and_corner_mo
     assert!(
         has_reticle_on_tr_moon,
         "TR Corner Moon radial tether reticle must anchor directly on the TR Tonnetz medallion ({tr_medallion_pt:?})"
+    );
+}
+
+#[test]
+fn starfield_keyboard_zoom_ceiling_stays_continuous_with_scroll_wheel_zoom() {
+    use cadence_app::keys::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (mut app, telemetry) = build_studio_app();
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    for _ in 0..16 {
+        app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE));
+    }
+    assert!(
+        (app.starfield().cam_zoom - POINTER_CAM_ZOOM_MAX).abs() < 1e-4,
+        "keyboard `=` zoom ceiling must equal POINTER_CAM_ZOOM_MAX (2.20), got {}",
+        app.starfield().cam_zoom
+    );
+
+    let view = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let sky_pt = find_open_sky_point(&dl);
+    ptr.on_cursor_moved(
+        sky_pt,
+        PointerMods::default(),
+        &mut app,
+        &view,
+        &dl.hits,
+        dl.viewport,
+    );
+    let view = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let wheel = ptr.on_mouse_wheel(
+        0.0,
+        0.25,
+        PointerMods::default(),
+        &mut app,
+        &view,
+        &dl.hits,
+        dl.viewport,
+    );
+    assert_eq!(wheel.effect, "map_zoom");
+    assert!(
+        (app.starfield().cam_zoom - POINTER_CAM_ZOOM_MAX).abs() < 1e-4,
+        "scroll wheel at max keyboard zoom must remain at 2.20 without snapping down, got {}",
+        app.starfield().cam_zoom
+    );
+}
+
+#[test]
+fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() {
+    use cadence_app::keys::{KeyCode, KeyEvent, KeyModifiers};
+    use cadence_core::graph::{InPort, NoteSpan, NotesSpec, OutPort, PitchSpec, WirePayload};
+
+    let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+    let mut proj = canonical_open_graph_project();
+    let verse_id = proj.start_section;
+
+    // Wide-voicing phrase (`C2 = 36` .. `C4 = 60` => `24 + 6 = 30` visible rows) with a staccato lead note
+    // (`dur_tick = 120` inside a `960`-tick quarter gap => `gate_ratio < 1.0`), plus a high `C6 = 84` sibling ghost!
+    let ghost_src = proj
+        .graph
+        .insert_node(
+            "High Ghost",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![NoteSpan::new(0, 480, PitchSpec::Midi(84)).with_velocity(0.8)],
+            }),
+        )
+        .expect("insert High Ghost notes");
+    let wide_notes = proj
+        .graph
+        .insert_node(
+            "Wide Voicing",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::new(0, 120, PitchSpec::Midi(60)).with_velocity(0.9),
+                    NoteSpan::new(960, 240, PitchSpec::Midi(36)).with_velocity(0.8),
+                ],
+            }),
+        )
+        .expect("insert Wide Voicing notes");
+    for nid in [ghost_src, wide_notes] {
+        proj.graph
+            .connect_wire(
+                (verse_id, OutPort::Activate),
+                (nid, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .expect("wire section -> notes");
+    }
+
+    let mut app = App::from_project(proj, io);
+    let telemetry = AudioTelemetry::default();
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    app.commit_center(wide_notes);
+    assert!(app.dive_active_lens());
+    let view = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+
+    let stage = active_lens_stage_rect(&view, dl.viewport);
+    let (_, lens_body) = lens_header_and_body_rects(stage);
+    let LensBodyView::PhraseBloom(pv) = &view.lens.as_ref().unwrap().body else {
+        panic!("expected PhraseBloom lens");
+    };
+    assert!(pv.ghosts_visible && !pv.ghost_spans.is_empty());
+    let layout = PhraseBloomLayout::compute(lens_body, pv);
+    assert_eq!(
+        layout.num_rows, 30,
+        "24-semitone phrase span must expand PhraseBloom to 30 visible pitch rows"
+    );
+
+    // 1. Single-click and double-click at `G3` (`MIDI 55`) inside the 30-row grid must land on exact pitch 55!
+    let target_midi = 55_u8;
+    let target_tick = 1_920_u32;
+    let click_pos = [
+        layout.tick_to_x(target_tick as f32 + 40.0),
+        layout.midi_to_row_y(target_midi) + layout.row_h * 0.5,
+    ];
+    let move_cur = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: click_pos,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(move_cur.effect, "move_phrase_cursor");
+    assert_eq!(app.lens().phrase_cursor_midi, target_midi);
+    assert_eq!(app.lens().phrase_cursor_tick, target_tick);
+
+    let dbl = ptr.dispatch_gesture(
+        SyntheticPointerGesture::DblClick {
+            pos: click_pos,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(dbl.effect, "toggle_phrase_note");
+    let view_after_dbl = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let LensBodyView::PhraseBloom(pv_after_dbl) = &view_after_dbl.lens.as_ref().unwrap().body
+    else {
+        panic!("expected PhraseBloom lens");
+    };
+    assert!(
+        pv_after_dbl
+            .spans
+            .iter()
+            .any(|s| s.start_tick == target_tick && s.midi_pitches.contains(&target_midi)),
+        "double-click in 30-row grid must insert note at exact MIDI {target_midi} and tick {target_tick}"
+    );
+
+    // 2. Drag the staccato note's white gate-resize dot (`LENS_HANDLE_NOTE_GATE` on `span 0`, `gate_ratio < 1.0`)!
+    assert!(pv_after_dbl.spans[0].gate_ratio < 0.75);
+    let gate_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_NOTE_GATE,
+            index: 0,
+        },
+    );
+    let undo_before_gate = app.undo_depth();
+    let gate_drag = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: gate_pt,
+            to: [gate_pt[0] + 120.0, gate_pt[1]],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(gate_drag.effect, "drag_phrase_note");
+    assert_eq!(app.undo_depth(), undo_before_gate + 1);
+    let view_after_gate = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let LensBodyView::PhraseBloom(pv_gate) = &view_after_gate.lens.as_ref().unwrap().body else {
+        panic!("expected PhraseBloom lens");
+    };
+    assert_eq!(pv_gate.spans[0].start_tick, 0);
+    assert_eq!(pv_gate.spans[0].midi_pitches, vec![60]);
+    assert!(
+        pv_gate.spans[0].dur_tick > 120,
+        "dragging staccato white gate dot must resize GateRight dur_tick (120 -> {})",
+        pv_gate.spans[0].dur_tick
+    );
+
+    // 3. Click `[B] Ghosts` pill (including while `compose_mode` is active) and `[e] Sculpt` header pill!
+    let _ = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: find_unobstructed_target_point(
+                &dl,
+                HitTarget::LensHandle {
+                    kind: LENS_HANDLE_PHRASE_COMPOSE,
+                    index: 0,
+                },
+            ),
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert!(app.lens().compose_mode);
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let toggle_ghosts = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: find_unobstructed_target_point(
+                &dl,
+                HitTarget::LensHandle {
+                    kind: LENS_HANDLE_PHRASE_GHOSTS,
+                    index: 0,
+                },
+            ),
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(toggle_ghosts.effect, "toggle_phrase_ghosts");
+    assert!(!app.lens().phrase_ghosts_visible);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.lens().compose_mode);
+
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let sculpt_click = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: find_unobstructed_target_point(
+                &dl,
+                HitTarget::LensHandle {
+                    kind: LENS_HANDLE_SCULPT,
+                    index: 0,
+                },
+            ),
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(sculpt_click.effect, "open_context_radial");
+    assert!(app.radial().is_some());
+    app.close_modal();
+
+    // 4. Open `/` Tuplet Subdivision Prompt: backdrop prevents click-through, `÷3` splits into triplets, `Esc` cancels!
+    app.lens_mut().phrase_cursor_tick = 960;
+    app.lens_mut().phrase_cursor_midi = 36;
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    assert!(app.lens().tuplet_split_prompt);
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+
+    let backdrop_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_TUPLET_BACKDROP,
+            index: 0,
+        },
+    );
+    let b_res = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: backdrop_pt,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(b_res.effect, "tuplet_prompt_backdrop");
+    assert_eq!(app.lens().phrase_cursor_tick, 960);
+    assert!(app.lens().tuplet_split_prompt);
+
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let opt3_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_TUPLET_OPTION,
+            index: 3,
+        },
+    );
+    let split3 = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: opt3_pt,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(split3.effect, "click_tuplet_option");
+    assert!(!app.lens().tuplet_split_prompt);
+    let view_split = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let LensBodyView::PhraseBloom(pv_split) = &view_split.lens.as_ref().unwrap().body else {
+        panic!("expected PhraseBloom lens");
+    };
+    assert_eq!(
+        pv_split
+            .spans
+            .iter()
+            .filter(|s| s.tuplet_group.is_some_and(|tg| tg.actual == 3))
+            .count(),
+        3,
+        "clicking `÷3` tuplet prompt capsule must split span into 3 triplet events"
+    );
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    assert!(app.lens().tuplet_split_prompt);
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let esc_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_TUPLET_OPTION,
+            index: 0,
+        },
+    );
+    let cancel_res = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: esc_pt,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(cancel_res.effect, "click_tuplet_option");
+    assert!(!app.lens().tuplet_split_prompt);
+}
+
+#[test]
+fn waveform_slice_loop_mode_pill_cycles_modes_without_mutating_loop_start_on_drag() {
+    use cadence_app::view::prelude::SampleLoopMode;
+    use cadence_core::graph::{InPort, OutPort, WirePayload};
+    use cadence_core::rack::SamplerModule;
+
+    let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+    let frames = 48_000usize;
+    io.insert_sample(
+        "/virtual/studio/loop.wav",
+        synth_stereo_sample("/virtual/studio/loop.wav", "loop.wav", frames, 4),
+    );
+    let mut proj = canonical_open_graph_project();
+    let master_id = proj.graph.master_bus_id().unwrap();
+    let sampler_id = proj
+        .graph
+        .insert_node(
+            "Loop Sampler",
+            NodeBody::Sampler(SamplerModule {
+                path: Some("/virtual/studio/loop.wav".into()),
+                sample_start: 0,
+                sample_end: frames,
+                loop_mode: SampleLoopMode::Forward,
+                loop_start: 8_000,
+                loop_end: 40_000,
+                loop_xfade_ms: 12.5,
+                ..SamplerModule::default()
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sampler_id, OutPort::Out),
+            (master_id, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let mut app = App::from_project(proj, io);
+    app.hydrate_loaded_samples();
+    let telemetry = AudioTelemetry::default();
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    app.commit_center(sampler_id);
+    assert!(app.dive_active_lens());
+
+    for expected_mode in [
+        SampleLoopMode::PingPong,
+        SampleLoopMode::Off,
+        SampleLoopMode::Forward,
+    ] {
+        let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+        let pill_pt = find_unobstructed_target_point(
+            &dl,
+            HitTarget::LensHandle {
+                kind: LENS_HANDLE_SAMPLER_LOOP_MODE,
+                index: 0,
+            },
+        );
+        let click = ptr.dispatch_gesture(
+            SyntheticPointerGesture::Click {
+                pos: pill_pt,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &telemetry,
+            &mut dl,
+            VP_W,
+            VP_H,
+            1.0,
+        );
+        assert_eq!(click.effect, "cycle_sampler_loop_mode");
+        let NodeBody::Sampler(sm) = &app.project().graph.node(sampler_id).unwrap().body else {
+            panic!("expected Sampler node");
+        };
+        assert_eq!(sm.loop_mode, expected_mode);
+        assert_eq!(sm.loop_start, 8_000);
+        assert_eq!(sm.loop_end, 40_000);
+        assert!((sm.loop_xfade_ms - 12.5).abs() < 1e-3);
+    }
+
+    // Dragging across the toolbar Loop Mode pill must never arm `SamplerMarker` or mutate `loop_start`!
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let pill_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_SAMPLER_LOOP_MODE,
+            index: 0,
+        },
+    );
+    let _ = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: pill_pt,
+            to: [pill_pt[0] + 180.0, pill_pt[1]],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    let NodeBody::Sampler(sm_after) = &app.project().graph.node(sampler_id).unwrap().body else {
+        panic!("expected Sampler node");
+    };
+    assert_eq!(sm_after.loop_start, 8_000);
+    assert_eq!(sm_after.loop_end, 40_000);
+}
+
+#[test]
+fn curve_breakpoint_drag_honors_eight_and_thirty_two_step_lengths_and_selector_pills() {
+    use cadence_app::ParamValueInput;
+    use cadence_core::graph::{CurvePoint, ParamId, ParamTarget, SegmentShape};
+
+    let (mut app, telemetry) = build_studio_app();
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    let curve_id = find_node(&app, "Rise Curve");
+    app.commit_center(curve_id);
+    assert!(app.dive_active_lens());
+
+    // 1. Expand to `32 steps` and drag breakpoint #2 (`index 1`, initially at `16.0st`) to 75% of plot (`24.0st`).
+    app.apply(Action::SetParam {
+        target: ParamTarget::node(curve_id, ParamId(0)),
+        value: ParamValueInput::from("32 steps"),
+    })
+    .expect("set Curve length_steps = 32");
+    let view32 = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let (_, body32) = lens_header_and_body_rects(active_lens_stage_rect(&view32, dl.viewport));
+    let plot32 = DspStageLayout::compute(body32, false, false).plot;
+    let bp1_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_2D_POINT,
+            index: 1,
+        },
+    );
+    let drag32 = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: bp1_pt,
+            to: [plot32.x + plot32.w * 0.75, bp1_pt[1]],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(drag32.effect, "drag_curve_breakpoint");
+    let step32 = match &app.project().graph.node(curve_id).unwrap().body {
+        NodeBody::Curve(cs) => cs.points[app.lens().selected_breakpoint].step_pos,
+        _ => panic!("expected Curve node"),
+    };
+    assert!(
+        (step32 - 24.0).abs() < 0.40,
+        "dragging breakpoint to 75% of 32-step plot must land near 24.0st, got {step32}"
+    );
+
+    // 2. Shrink to `8 steps`, add a second breakpoint at `8.0st`, and drag breakpoint #1 (`index 0`) to 50% (`4.0st`).
+    app.apply(Action::SetParam {
+        target: ParamTarget::node(curve_id, ParamId(0)),
+        value: ParamValueInput::from("8 steps"),
+    })
+    .expect("set Curve length_steps = 8");
+    app.apply(Action::SetCurvePoint {
+        node: curve_id,
+        point: CurvePoint {
+            step_pos: 8.0,
+            value: 0.85,
+            shape: SegmentShape::Smooth,
+        },
+    })
+    .expect("insert 8st CurvePoint");
+    let view8 = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let (_, body8) = lens_header_and_body_rects(active_lens_stage_rect(&view8, dl.viewport));
+    let plot8 = DspStageLayout::compute(body8, false, false).plot;
+    let bp0_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_2D_POINT,
+            index: 0,
+        },
+    );
+    let drag8 = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: bp0_pt,
+            to: [plot8.x + plot8.w * 0.5, bp0_pt[1]],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(drag8.effect, "drag_curve_breakpoint");
+    let step8 = match &app.project().graph.node(curve_id).unwrap().body {
+        NodeBody::Curve(cs) => cs.points[app.lens().selected_breakpoint].step_pos,
+        _ => panic!("expected Curve node"),
+    };
+    assert!(
+        (step8 - 4.0).abs() < 0.35,
+        "dragging breakpoint to 50% of 8-step plot must land near 4.0st, got {step8}"
+    );
+
+    // 3. Dragging across a top-bar breakpoint selector pill must select without mutating coordinates!
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let points_before = match &app.project().graph.node(curve_id).unwrap().body {
+        NodeBody::Curve(cs) => cs.points.clone(),
+        _ => panic!("expected Curve node"),
+    };
+    let pill1_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_CURVE_POINT_PILL,
+            index: 1,
+        },
+    );
+    let pill_drag = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: pill1_pt,
+            to: [pill1_pt[0] + 90.0, pill1_pt[1] + 40.0],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_ne!(pill_drag.effect, "drag_curve_breakpoint");
+    assert_eq!(app.lens().selected_breakpoint, 1);
+    let points_after = match &app.project().graph.node(curve_id).unwrap().body {
+        NodeBody::Curve(cs) => cs.points.clone(),
+        _ => panic!("expected Curve node"),
+    };
+    assert_eq!(
+        points_before, points_after,
+        "dragging a top-bar Curve selector pill must never mutate 2D breakpoint coordinates"
+    );
+}
+
+#[test]
+fn master_medallion_outer_ring_drag_and_euclidean_param_row_scrub() {
+    let (mut app, telemetry) = build_studio_app();
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    // 1. Dragging the outer `8 px` meter ring of a `Master Out` medallion (`LENS_HANDLE_BUS_STRIP` circle)
+    //    must smoothly move the bus in 2D (`Pan × Gain dB`).
+    let master_id = app.project().graph.master_bus_id().unwrap();
+    app.commit_center(master_id);
+    assert!(app.dive_active_lens());
+    let view = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let (strip0_pan_before, strip0_gain_before) = match &view.lens.as_ref().unwrap().body {
+        LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus { bus_strips, .. }) => {
+            (bus_strips[0].pan, bus_strips[0].gain_norm)
+        }
+        _ => panic!("expected Master Out lens"),
+    };
+
+    let core_reg = dl
+        .hits
+        .find_region(HitTarget::LensHandle {
+            kind: LENS_HANDLE_2D_POINT,
+            index: 0,
+        })
+        .expect("medallion inner 2D point");
+    let HitShape::Circle {
+        center,
+        radius: core_r,
+    } = core_reg.shape
+    else {
+        panic!("expected Circle for medallion core");
+    };
+    let outer_ring_pt = [center[0] + core_r + 4.5, center[1]];
+    assert_eq!(
+        dl.hits.hit_test(outer_ring_pt[0], outer_ring_pt[1]),
+        Some(HitTarget::LensHandle {
+            kind: LENS_HANDLE_BUS_STRIP,
+            index: 0,
+        }),
+        "outer 8 px meter ring around Master medallion must hit LENS_HANDLE_BUS_STRIP"
+    );
+    let ring_drag = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: outer_ring_pt,
+            to: [outer_ring_pt[0] + 64.0, outer_ring_pt[1] - 42.0],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(ring_drag.effect, "drag_soundstage_orb");
+    let view_after_ring = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let (strip0_pan_after, strip0_gain_after) = match &view_after_ring.lens.as_ref().unwrap().body {
+        LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus { bus_strips, .. }) => {
+            (bus_strips[0].pan, bus_strips[0].gain_norm)
+        }
+        _ => panic!("expected Master Out lens"),
+    };
+    assert!(
+        strip0_pan_after > strip0_pan_before + 0.05
+            && strip0_gain_after > strip0_gain_before + 0.03,
+        "dragging outer meter ring must update both Pan ({strip0_pan_before} -> {strip0_pan_after}) and Gain ({strip0_gain_before} -> {strip0_gain_after})"
+    );
+    assert!(app.pop_lens());
+
+    // 2. Clicking `PolyrhythmMatrix` parameter rows hits authoritative `EUCLID_SPECS` indices
+    //    (`Pulses = 0`, `Velocity = 3`, `Gate = 5`) and dragging `Pulses` scrubs `EuclidSpec.pulses`!
+    let euclid_id = find_node(&app, "Euclid Hats");
+    app.commit_center(euclid_id);
+    assert!(app.dive_active_lens());
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+
+    for expected_idx in [0_u32, 5, 3] {
+        let row_pt = find_unobstructed_target_point(
+            &dl,
+            HitTarget::LensHandle {
+                kind: LENS_HANDLE_PARAM_ROW,
+                index: expected_idx,
+            },
+        );
+        let click = ptr.dispatch_gesture(
+            SyntheticPointerGesture::Click {
+                pos: row_pt,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &telemetry,
+            &mut dl,
+            VP_W,
+            VP_H,
+            1.0,
+        );
+        assert_eq!(click.effect, "click_lens_handle");
+        assert_eq!(app.lens().selected_param, expected_idx as usize);
+    }
+
+    let pulses_before = match &app.project().graph.node(euclid_id).unwrap().body {
+        NodeBody::Euclidean(es) => es.pulses,
+        _ => panic!("expected Euclidean node"),
+    };
+    let pulses_row_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_PARAM_ROW,
+            index: 0,
+        },
+    );
+    let pulses_scrub = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: pulses_row_pt,
+            to: [pulses_row_pt[0] + 48.0, pulses_row_pt[1]],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(pulses_scrub.effect, "drag_param_row");
+    assert_eq!(app.lens().selected_param, 0);
+    let pulses_after = match &app.project().graph.node(euclid_id).unwrap().body {
+        NodeBody::Euclidean(es) => es.pulses,
+        _ => panic!("expected Euclidean node"),
+    };
+    assert!(
+        pulses_after > pulses_before,
+        "dragging PolyrhythmMatrix Pulses row must scrub EuclidSpec.pulses ({pulses_before} -> {pulses_after})"
     );
 }

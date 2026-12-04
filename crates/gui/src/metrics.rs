@@ -14,6 +14,7 @@ const BASE_BODY_PX: f32 = 12.5;
 const BASE_SMALL_PX: f32 = 11.0;
 const BASE_CAPTION_PX: f32 = 10.25;
 const BASE_MICRO_PX: f32 = 9.5;
+const BASE_NANO_PX: f32 = 8.25;
 
 /// Viewport compactness thresholds and density floor.
 const COMPACT_VIEWPORT_MIN_W: f32 = 1000.0;
@@ -53,6 +54,7 @@ pub struct FontTokens {
     pub small: f32,
     pub caption: f32,
     pub micro: f32,
+    pub nano: f32,
     pub mono_advance_ratio: f32,
 }
 
@@ -73,6 +75,7 @@ impl FontTokens {
             small: BASE_SMALL_PX * s,
             caption: BASE_CAPTION_PX * s,
             micro: BASE_MICRO_PX * s,
+            nano: BASE_NANO_PX * s,
             mono_advance_ratio: metrics.advance_em,
         }
     }
@@ -230,6 +233,7 @@ mod tests {
         assert!(m_def.font.body > m_def.font.small);
         assert!(m_def.font.small > m_def.font.caption);
         assert!(m_def.font.caption > m_def.font.micro);
+        assert!(m_def.font.micro > m_def.font.nano);
 
         // Scale clamping (`85%..150%`) and NaN guard.
         let m_low = UiMetrics::for_viewport(vp, 0.2, fm);
@@ -241,6 +245,7 @@ mod tests {
 
         // Monotonic scaling between 100% and 150%.
         assert!(m_hi.font.body > m_def.font.body);
+        assert!(m_hi.font.nano > m_def.font.nano);
         assert!(m_hi.row_h > m_def.row_h);
 
         // Exact O(1) measurement matches char_width * count.
