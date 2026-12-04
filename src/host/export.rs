@@ -241,10 +241,8 @@ pub fn default_demo_project(config: &UserConfig) -> Project {
     let motif_events = [1_i8, 3, 5, 8]
         .into_iter()
         .enumerate()
-        .map(|(i, deg)| NoteSpan {
-            gate: 2.5,
-            velocity: 0.82,
-            ..NoteSpan::new(
+        .map(|(i, deg)| {
+            NoteSpan::at_step(
                 (i * 4) as u16,
                 PitchSpec::Degree {
                     degree: deg,
@@ -253,13 +251,14 @@ pub fn default_demo_project(config: &UserConfig) -> Project {
                     chord: cadence_core::graph::ChordVoicing::Single,
                 },
             )
+            .with_gate_steps(2.5)
+            .with_velocity(0.82)
         })
         .collect();
     if let Ok(notes) = p.graph.insert_node(
         "Lead Motif",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: motif_events,
         }),
     ) {

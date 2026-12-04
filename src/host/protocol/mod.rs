@@ -823,13 +823,10 @@ mod tests {
             .insert_node(
                 "Phrase",
                 NodeBody::Notes(NotesSpec {
-                    length_steps: 20,
-                    events: vec![NoteSpan {
-                        gate: 8.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Midi(69))
-                    }],
-                    ..NotesSpec::default()
+                    length_bars: 2,
+                    events: vec![NoteSpan::at_step(0, PitchSpec::Midi(69))
+                        .with_gate_steps(8.0)
+                        .with_velocity(0.9)],
                 }),
             )
             .unwrap();

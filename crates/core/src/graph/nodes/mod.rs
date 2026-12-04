@@ -14,11 +14,14 @@ pub use curves::{CurveClock, CurveDomain, CurvePoint, CurveSpec, MacroSpec, Segm
 pub use dsp::AudioInSpec;
 pub use effects::{BusRole, BusSpec};
 pub use generators::{
-    ChordVoicing, EuclidSpec, NoteSpan, NotesSpec, PitchSpec, MAX_CHORD_TONES, MAX_RATCHET,
-    MAX_STEPS_PER_PATTERN,
+    ChordVoicing, EuclidSpec, NoteSpan, NotesSpec, PitchSpec, TupletGroup, DEFAULT_DUR_TICKS,
+    MAX_BARS_PER_PATTERN, MAX_CHORD_TONES, MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE, MAX_PATTERN_TICKS,
+    MAX_RATCHET, MIN_DUR_TICKS, TICKS_PER_BEAT, TICKS_PER_STEP,
 };
 pub use section::{
     ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, MAX_BARS, MAX_SECTION_INHERITANCE_DEPTH,
+    SECTION_CAPO_MAX, SECTION_CAPO_MIN, SECTION_PHASE_MAX, SECTION_PHASE_MIN,
+    SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN,
 };
 pub use split::SplitSpec;
 pub use transforms::{ArpMode, TransformOp, TransposeMode};

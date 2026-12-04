@@ -365,36 +365,37 @@ pub(super) fn read_note_sculpt_norm(
     let Some(span) = notes
         .events
         .iter()
-        .find(|ev| ev.step == step && ev.pitch == pitch)
-        .or_else(|| notes.events.iter().find(|ev| ev.step == step))
+        .find(|ev| ev.step_index() == step && ev.primary_pitch() == pitch)
+        .or_else(|| notes.events.iter().find(|ev| ev.step_index() == step))
     else {
         return 0.0;
     };
+    let primary = span.primary_pitch();
     let native = match field {
         NoteSculptField::Velocity => span.velocity,
-        NoteSculptField::Gate => span.gate,
+        NoteSculptField::Gate => span.gate_steps(),
         NoteSculptField::Probability => span.probability,
         NoteSculptField::Ratchet => f32::from(span.ratchet),
-        NoteSculptField::Octave => match span.pitch {
+        NoteSculptField::Octave => match primary {
             PitchSpec::Degree { octave, .. } => f32::from(octave),
             PitchSpec::Midi(m) => f32::from((m as i16 / 12) - 5),
             PitchSpec::Trigger => 0.0,
         },
-        NoteSculptField::Micro => f32::from(span.micro),
+        NoteSculptField::Micro => f32::from(span.micro_percent()),
         NoteSculptField::Slide => f32::from(u8::from(span.slide)),
-        NoteSculptField::ChordVoicing => match span.pitch {
+        NoteSculptField::ChordVoicing => match primary {
             PitchSpec::Degree { chord, .. } => ChordVoicing::ALL
                 .iter()
                 .position(|&c| c == chord)
                 .unwrap_or(0) as f32,
             _ => 0.0,
         },
-        NoteSculptField::PitchMode => match span.pitch {
+        NoteSculptField::PitchMode => match primary {
             PitchSpec::Trigger => 0.0,
             PitchSpec::Midi(_) => 1.0,
             PitchSpec::Degree { .. } => 2.0,
         },
-        NoteSculptField::Degree => match span.pitch {
+        NoteSculptField::Degree => match primary {
             PitchSpec::Degree { degree, .. } => f32::from(degree),
             _ => 1.0,
         },

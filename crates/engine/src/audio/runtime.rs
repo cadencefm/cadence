@@ -1492,6 +1492,15 @@ impl AudioRuntime {
         }
     }
 
+    /// Clear latched clip/hot indicators and peak holds without resetting live ballistic meters.
+    pub fn clear_clips(&self) {
+        self.shared.ctrl.clear_clips.store(true, Ordering::Release);
+        self.shared
+            .inp
+            .input_clipped
+            .store(false, Ordering::Relaxed);
+    }
+
     /// Queue one ordered gesture in a separate bounded control queue, so live
     /// note pressure cannot consume transport capacity. False means queue full
     /// or engine unavailable; callers must surface that failure.

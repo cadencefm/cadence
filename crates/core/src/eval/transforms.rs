@@ -250,7 +250,8 @@ pub(crate) fn apply_transform_op(
         }
 
         TransformOp::Reverse => {
-            let period = event_node_period_depth(graph, main_id, depth)?.max(1.0);
+            let period =
+                event_node_period_depth(graph, main_id, env.time_signature, depth)?.max(1.0);
             let step_unit = period.min(1.0);
             let first_cycle = (win_start / period).floor() as i64;
             let last_cycle = ((win_end - 1e-9) / period).floor() as i64;
@@ -362,7 +363,8 @@ pub(crate) fn apply_transform_op(
             cycle_hit,
             op: inner,
         } => {
-            let main_p = event_node_period_depth(graph, main_id, depth)?.max(1.0);
+            let main_p =
+                event_node_period_depth(graph, main_id, env.time_signature, depth)?.max(1.0);
             let per = i64::from((*period).max(1));
             let hit = (*cycle_hit).clamp(1, (*period).max(1));
             let first_cycle = (win_start / main_p).floor() as i64;
@@ -440,8 +442,8 @@ pub(crate) fn apply_transform_op(
             let Some(side_id) = upstream_event_source(graph, node_id, InPort::SideIn) else {
                 return eval_main(win_start, win_end);
             };
-            let p_a = event_node_period_depth(graph, main_id, depth)?.max(1.0);
-            let p_b = event_node_period_depth(graph, side_id, depth)?.max(1.0);
+            let p_a = event_node_period_depth(graph, main_id, env.time_signature, depth)?.max(1.0);
+            let p_b = event_node_period_depth(graph, side_id, env.time_signature, depth)?.max(1.0);
             let p_tot = p_a + p_b;
             let first_cycle = (win_start / p_tot).floor() as i64;
             let last_cycle = ((win_end - 1e-9) / p_tot).floor() as i64;

@@ -284,7 +284,9 @@ impl ProjectGraph {
             match *delta {
                 SectionDelta::Activate { node }
                 | SectionDelta::Suppress { node }
-                | SectionDelta::MuteOverride { node, .. } => {
+                | SectionDelta::MuteOverride { node, .. }
+                | SectionDelta::PhaseOffset { node, .. }
+                | SectionDelta::Transpose { node, .. } => {
                     ensure!(self.nodes.contains_key(&node), "Section delta node missing");
                 }
                 SectionDelta::Swap {

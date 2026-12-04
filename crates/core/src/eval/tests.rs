@@ -132,6 +132,7 @@ fn walk_score_handles_mixed_meter_volta_loopback_pickup_and_deltas() {
                         norm: 0.85,
                     },
                 ],
+                ..SectionSpec::default()
             }),
         )
         .unwrap();
@@ -153,6 +154,7 @@ fn walk_score_handles_mixed_meter_volta_loopback_pickup_and_deltas() {
                 swing: None,
                 base_section: Some(sec_a),
                 deltas: Vec::new(),
+                ..SectionSpec::default()
             }),
         )
         .unwrap();
@@ -245,39 +247,40 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
         .insert_node(
             "Main",
             NodeBody::Notes(NotesSpec {
-                length_steps: 8,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
                     NoteSpan {
-                        step: 0,
-                        micro: 10,
-                        gate: 2.0,
-                        pitch: PitchSpec::Degree {
+                        start_tick: 24,
+                        dur_tick: 480,
+                        notes: vec![PitchSpec::Degree {
                             degree: 1,
                             accidental: 0,
                             octave: 0,
                             chord: ChordVoicing::Triad,
-                        },
+                        }],
                         velocity: 0.8,
                         probability: 1.0,
                         ratchet: 1,
                         slide: false,
+                        tie_next: false,
+                        tuplet_group: None,
                         locks: Vec::new(),
                     },
                     NoteSpan {
-                        step: 4,
-                        micro: 0,
-                        gate: 1.0,
-                        pitch: PitchSpec::Degree {
+                        start_tick: 960,
+                        dur_tick: 240,
+                        notes: vec![PitchSpec::Degree {
                             degree: 3,
                             accidental: 0,
                             octave: 0,
                             chord: ChordVoicing::Single,
-                        },
+                        }],
                         velocity: 0.6,
                         probability: 1.0,
                         ratchet: 2,
                         slide: true,
+                        tie_next: false,
+                        tuplet_group: None,
                         locks: Vec::new(),
                     },
                 ],
@@ -345,14 +348,18 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
     let env = EventEvalEnv {
         section_start_song_step: 0.0,
         bpm: 120.0,
+        time_signature: TimeSignature::new(2, 4).unwrap(),
         scale: &scale,
         section_swing: 0.0,
+        capo: 0,
         harmony_source: None,
         pins: None,
         live: None,
         active_nodes: None,
         section_bound_nodes: None,
         mute_overrides: None,
+        node_phase_offsets: None,
+        node_transposes: None,
         solo_nodes: None,
         unmute_node: None,
         ancestor_activated: false,
@@ -421,11 +428,10 @@ fn all_sixteen_transform_operators_evaluate_deterministically() {
         .insert_node(
             "Simple",
             NodeBody::Notes(NotesSpec {
-                length_steps: 8,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan::new(1, PitchSpec::Midi(60)),
-                    NoteSpan::new(6, PitchSpec::Midi(67)),
+                    NoteSpan::at_step(1, PitchSpec::Midi(60)),
+                    NoteSpan::at_step(6, PitchSpec::Midi(67)),
                 ],
             }),
         )
@@ -551,11 +557,10 @@ fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_p
         .insert_node(
             "Prog",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan::new(0, PitchSpec::Midi(60)),
-                    NoteSpan::new(8, PitchSpec::Midi(67)),
+                    NoteSpan::at_step(0, PitchSpec::Midi(60)),
+                    NoteSpan::at_step(8, PitchSpec::Midi(67)),
                 ],
             }),
         )
@@ -852,9 +857,8 @@ fn compile_audition_score_covers_sections_unconnected_events_synths_samplers_and
         .insert_node(
             "Orphan Arp",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan::new(0, PitchSpec::Midi(64))],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(64))],
             }),
         )
         .unwrap();
@@ -963,12 +967,11 @@ fn split_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
         .insert_node(
             "Hat Pat",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan::new(0, PitchSpec::Midi(46)),
-                    NoteSpan::new(4, PitchSpec::Midi(42)),
-                    NoteSpan::new(8, PitchSpec::Midi(36)), // unwired Kick pitch!
+                    NoteSpan::at_step(0, PitchSpec::Midi(46)),
+                    NoteSpan::at_step(4, PitchSpec::Midi(42)),
+                    NoteSpan::at_step(8, PitchSpec::Midi(36)), // unwired Kick pitch!
                 ],
             }),
         )
@@ -1010,9 +1013,8 @@ fn events_audition_follows_transitive_transform_chains_and_mutes_unrelated_drone
         .insert_node(
             "Riff",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan::new(0, PitchSpec::Midi(48))],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(48))],
             }),
         )
         .unwrap();
@@ -1476,13 +1478,10 @@ fn split_event_route_validation_param_sculpting_and_audition() {
         .insert_node(
             "Pat",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan {
-                    gate: 1.0,
-                    velocity: 0.7,
-                    ..NoteSpan::new(0, PitchSpec::Midi(52))
-                }],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(52))
+                    .with_gate_steps(1.0)
+                    .with_velocity(0.7)],
             }),
         )
         .unwrap();
@@ -1517,4 +1516,374 @@ fn split_event_route_validation_param_sculpting_and_audition() {
         evs[0].midi, 67,
         "root_override(60) + transpose(+7) = MIDI 67"
     );
+}
+
+#[test]
+fn nonlinear_score_walk_unrolls_dal_segno_da_capo_to_coda_fine_and_rejects_cycles() {
+    use crate::graph::demo::canonical_open_graph_project;
+
+    // 1. Canonical demo unrolls into the exact 9-span nonlinear D.S. al Coda + Volta + LoopBack roadmap.
+    let demo = canonical_open_graph_project();
+    let tl = walk_score(&demo).expect("walk canonical demo");
+    let names_and_passes: Vec<(&str, u16, u16)> = tl
+        .spans
+        .iter()
+        .map(|s| (s.section_name.as_str(), s.pass_index, s.pass_total))
+        .collect();
+    assert_eq!(
+        names_and_passes,
+        vec![
+            ("Intro", 1, 1),
+            ("Verse", 1, 3),
+            ("Turnaround", 1, 1),
+            ("Verse", 2, 3),
+            ("Chorus", 1, 2),
+            ("Bridge Delta", 1, 1),
+            ("Verse", 3, 3),
+            ("Chorus", 2, 2),
+            ("Coda", 1, 1),
+        ]
+    );
+    assert_eq!(tl.total_bars, 9);
+    // 8 bars of 4/4 (3840 ticks each) + 1 bar of 3/4 (2880 ticks on Bridge Delta)
+    assert_eq!(tl.spans[5].length_ticks(), 2_880);
+    assert_eq!(tl.spans[5].capo, 3);
+    assert_eq!(tl.total_ticks, 8 * 3_840 + 2_880);
+    assert!(tl.spans[1].is_segno);
+    assert!(tl.spans[8].is_coda && tl.spans[8].is_fine);
+    assert!(
+        !tl.spans[1].active_parts.is_empty(),
+        "Arrangement summary must enumerate active parts per span"
+    );
+
+    // 2. Da Capo al Fine: A -> B(Fine) -> C(DaCapo) unrolls A, B, C, A, B.
+    let mut dc = Project::new("Da Capo al Fine");
+    let sec_a = dc.start_section;
+    dc.graph.node_mut(sec_a).unwrap().name = "A".into();
+    let sec_b = dc
+        .graph
+        .insert_node(
+            "B",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                is_fine: true,
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    let sec_c = dc
+        .graph
+        .insert_node(
+            "C",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    dc.graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (sec_b, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+    dc.graph
+        .connect_wire(
+            (sec_b, OutPort::Out),
+            (sec_c, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+    dc.graph
+        .connect_wire(
+            (sec_c, OutPort::Out),
+            (sec_a, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::da_capo()),
+        )
+        .unwrap();
+    let dc_tl = walk_score(&dc).expect("walk Da Capo al Fine");
+    let dc_names: Vec<&str> = dc_tl
+        .spans
+        .iter()
+        .map(|s| s.section_name.as_str())
+        .collect();
+    assert_eq!(dc_names, vec!["A", "B", "C", "A", "B"]);
+
+    // 3. Unbounded `Next` cycle is rejected cleanly by walk_score.
+    let mut cyc = Project::new("Cycle Guard");
+    let s1 = cyc.start_section;
+    let s2 = cyc
+        .graph
+        .insert_node("S2", NodeBody::Section(SectionSpec::default()))
+        .unwrap();
+    cyc.graph
+        .connect_wire(
+            (s1, OutPort::Out),
+            (s2, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+    cyc.graph
+        .connect_wire(
+            (s2, OutPort::Out),
+            (s1, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+    assert!(walk_score(&cyc).is_err());
+}
+
+#[test]
+fn section_orchestration_spot_resolves_and_compiles_capo_phase_offset_and_transpose() {
+    let mut proj = Project::new("Orchestration SPOT");
+    let sec_a = proj.start_section;
+    if let NodeBody::Section(s) = &mut proj.graph.node_mut(sec_a).unwrap().body {
+        s.bars = 1;
+    }
+    let master = proj.graph.master_bus_id().unwrap();
+
+    // Degree synth line + fixed-MIDI drum pad line.
+    let mel = proj
+        .graph
+        .insert_node(
+            "Melody",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::degree(1))],
+            }),
+        )
+        .unwrap();
+    let kick = proj
+        .graph
+        .insert_node(
+            "Kick",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(36))],
+            }),
+        )
+        .unwrap();
+    let synth_vco = proj
+        .graph
+        .insert_node("Synth VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let kick_smp = proj
+        .graph
+        .insert_node(
+            "Kick Pad",
+            NodeBody::Sampler(SamplerModule {
+                root_midi: 36,
+                ..SamplerModule::default()
+            }),
+        )
+        .unwrap();
+
+    for (src, dst) in [(mel, synth_vco), (kick, kick_smp)] {
+        proj.graph
+            .connect_wire(
+                (sec_a, OutPort::Activate),
+                (src, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (src, OutPort::Out),
+                (dst, InPort::Events),
+                WirePayload::events_default(),
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (dst, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+    }
+
+    // Section B inherits A with Capo +3st, PhaseOffset(+2 steps) on Melody, and Transpose(+5st) on Melody.
+    let sec_b = proj
+        .graph
+        .insert_node(
+            "Bridge",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                capo: Some(3),
+                base_section: Some(sec_a),
+                deltas: vec![
+                    SectionDelta::phase_offset(mel, 2),
+                    SectionDelta::transpose(mel, 5),
+                ],
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (sec_b, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+
+    let resolved_b = proj.resolve_section_orchestration(sec_b).unwrap();
+    assert_eq!(resolved_b.capo, 3);
+    assert_eq!(resolved_b.phase_offsets.get(&mel), Some(&2));
+    assert_eq!(resolved_b.transposes.get(&mel), Some(&5));
+
+    let score = compile_graph_project(&proj).unwrap();
+    // Section A downbeat (step 0): Melody degree 1 in C minor = MIDI 60, Kick = MIDI 36.
+    let step0_midis: Vec<u8> = score.step_events(0).iter().map(|e| e.midi).collect();
+    assert!(step0_midis.contains(&60));
+    assert!(step0_midis.contains(&36));
+
+    // Section B downbeat (step 16): Kick stays FIXED at MIDI 36 (unaffected by capo!),
+    // while Melody shifted +2 steps (to step 18) and transposed by capo(+3) + delta(+5) = 68!
+    let step16_midis: Vec<u8> = score.step_events(16).iter().map(|e| e.midi).collect();
+    assert!(
+        step16_midis.contains(&36),
+        "Fixed MIDI drum pad must not shift under section capo"
+    );
+    assert!(
+        !step16_midis.contains(&68),
+        "PhaseOffset(+2) must shift Melody off step 16"
+    );
+    let step18_midis: Vec<u8> = score.step_events(18).iter().map(|e| e.midi).collect();
+    assert!(
+        step18_midis.contains(&68),
+        "Melody in Bridge must land at step 18 with MIDI 60 + capo(3) + transpose(5) = 68, got {step18_midis:?}"
+    );
+}
+
+#[test]
+fn rational_960_ppq_polyphonic_chords_tuplets_ties_and_dynamic_meters() {
+    use crate::graph::{TupletGroup, TICKS_PER_BEAT};
+
+    let mut proj = Project::new("Rational 960 PPQ");
+    let scale = ScaleSpec::major(60);
+
+    // 1. Polyphonic chord + exact /3 triplet (320t) + exact /5 quintuplet (192t) + tie_next sustain merge.
+    let chord_and_tie = proj
+        .graph
+        .insert_node(
+            "ChordsAndTies",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::chord(
+                        0,
+                        TICKS_PER_BEAT,
+                        vec![
+                            PitchSpec::Midi(60),
+                            PitchSpec::Midi(64),
+                            PitchSpec::Midi(67),
+                        ],
+                    )
+                    .with_tie(true),
+                    NoteSpan::chord(
+                        TICKS_PER_BEAT,
+                        TICKS_PER_BEAT / 2,
+                        vec![
+                            PitchSpec::Midi(60),
+                            PitchSpec::Midi(64),
+                            PitchSpec::Midi(67),
+                        ],
+                    ),
+                ],
+            }),
+        )
+        .unwrap();
+
+    let tuplets = proj
+        .graph
+        .insert_node(
+            "Tuplets",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    // Beat 1: exact /3 triplet (0, 320, 640 ticks)
+                    NoteSpan::new(0, 320, PitchSpec::Midi(60)).with_tuplet(TupletGroup::triplet(0)),
+                    NoteSpan::new(320, 320, PitchSpec::Midi(62))
+                        .with_tuplet(TupletGroup::triplet(1)),
+                    NoteSpan::new(640, 320, PitchSpec::Midi(64))
+                        .with_tuplet(TupletGroup::triplet(2)),
+                    // Beat 2: exact /5 quintuplet (960, 1152, 1344, 1536, 1728 ticks)
+                    NoteSpan::new(960, 192, PitchSpec::Midi(65))
+                        .with_tuplet(TupletGroup::quintuplet(0)),
+                    NoteSpan::new(1152, 192, PitchSpec::Midi(67))
+                        .with_tuplet(TupletGroup::quintuplet(1)),
+                    NoteSpan::new(1344, 192, PitchSpec::Midi(69))
+                        .with_tuplet(TupletGroup::quintuplet(2)),
+                    NoteSpan::new(1536, 192, PitchSpec::Midi(71))
+                        .with_tuplet(TupletGroup::quintuplet(3)),
+                    NoteSpan::new(1728, 192, PitchSpec::Midi(72))
+                        .with_tuplet(TupletGroup::quintuplet(4)),
+                ],
+            }),
+        )
+        .unwrap();
+
+    let env_4_4 = EventEvalEnv {
+        section_start_song_step: 0.0,
+        bpm: 120.0,
+        time_signature: TimeSignature::COMMON,
+        scale: &scale,
+        section_swing: 0.0,
+        capo: 0,
+        harmony_source: None,
+        pins: None,
+        live: None,
+        active_nodes: None,
+        section_bound_nodes: None,
+        mute_overrides: None,
+        node_phase_offsets: None,
+        node_transposes: None,
+        solo_nodes: None,
+        unmute_node: None,
+        ancestor_activated: false,
+    };
+
+    // Tied polyphonic chord merges into 1 onset with combined duration (960 + 480 = 1440t = 6.0 steps).
+    let ct_evs = evaluate_events_window(&proj.graph, chord_and_tie, &env_4_4, 0.0, 16.0).unwrap();
+    assert_eq!(
+        ct_evs.len(),
+        1,
+        "tie_next must merge contiguous matching chords into 1 onset"
+    );
+    assert!((ct_evs[0].gate - 6.0).abs() < 1e-4);
+    assert_eq!(
+        ct_evs[0].pitch.resolve_tones(&scale, 0),
+        Some(vec![60, 64, 67])
+    );
+
+    // Tuplet positions match exact rational 960 PPQ step ratios.
+    let tup_evs = evaluate_events_window(&proj.graph, tuplets, &env_4_4, 0.0, 8.0).unwrap();
+    assert_eq!(tup_evs.len(), 8);
+    assert!((tup_evs[1].step_pos - (4.0 / 3.0)).abs() < 1e-6);
+    assert!((tup_evs[2].step_pos - (8.0 / 3.0)).abs() < 1e-6);
+    assert!((tup_evs[4].step_pos - 4.8).abs() < 1e-6);
+    assert!((tup_evs[7].step_pos - 7.2).abs() < 1e-6);
+
+    // Dynamic meter wrapping: 7/8 = 3360 ticks = 14 steps (never hardcoded 3840!).
+    let ts_7_8 = TimeSignature::new(7, 8).unwrap();
+    let ts_5_4 = TimeSignature::new(5, 4).unwrap();
+    assert!(
+        (event_node_period_steps_in(&proj.graph, chord_and_tie, ts_7_8).unwrap() - 14.0).abs()
+            < 1e-6
+    );
+    assert!(
+        (event_node_period_steps_in(&proj.graph, chord_and_tie, ts_5_4).unwrap() - 20.0).abs()
+            < 1e-6
+    );
+
+    let env_7_8 = EventEvalEnv {
+        time_signature: ts_7_8,
+        ..env_4_4
+    };
+    let evs_7_8 = evaluate_events_window(&proj.graph, chord_and_tie, &env_7_8, 0.0, 28.0).unwrap();
+    assert_eq!(evs_7_8.len(), 2);
+    assert!((evs_7_8[0].step_pos - 0.0).abs() < 1e-6);
+    assert!((evs_7_8[1].step_pos - 14.0).abs() < 1e-6);
 }

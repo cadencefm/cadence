@@ -128,11 +128,10 @@ fn host_recorder_captures_24bit_wav_attaches_sampler_slices_and_exports_audio() 
         .apply(Action::CreateNode {
             name: "Play Recording".into(),
             body: NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan::new(0, PitchSpec::Midi(60)),
-                    NoteSpan::new(8, PitchSpec::Midi(60)),
+                    NoteSpan::at_step(0, PitchSpec::Midi(60)),
+                    NoteSpan::at_step(8, PitchSpec::Midi(60)),
                 ],
             }),
             group: None,

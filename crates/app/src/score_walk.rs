@@ -4,12 +4,13 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::eval::{
-    resolve_target_norm, walk_score_with_live as core_walk_score_with_live, BarMap, ControlEvalCtx,
+    collect_section_bound_nodes as core_collect_section_bound_nodes, resolve_target_norm,
+    walk_score_with_live as core_walk_score_with_live, BarMap, ControlEvalCtx, SectionPartSummary,
     SectionSpan,
 };
 use cadence_core::graph::{
     ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, Project,
-    ProjectGraph, ResolvedSection, ScoreEdge, ScoreTransition, SectionDelta, WirePayload,
+    ProjectGraph, ResolvedSection, ScoreEdge, ScoreTransition, WirePayload,
 };
 use cadence_core::music::{EndRule, TimeSignature};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,9 +28,12 @@ pub struct ScoreSectionSpan {
     pub start_step: u64,
     pub active_start_step: u64,
     pub steps: u64,
+    pub start_tick: u64,
+    pub end_tick: u64,
     pub pickup_steps: i8,
     pub has_loop_back: bool,
     pub volta_pass: Option<u8>,
+    pub active_parts: Vec<SectionPartSummary>,
     pub resolved: ResolvedSection,
 }
 
@@ -52,6 +56,7 @@ pub struct ScoreTimeline {
     pub bar_map: BarMap,
     pub total_bars: u32,
     pub total_steps: u64,
+    pub total_ticks: u64,
     pub end_rule: EndRule,
 }
 
@@ -62,6 +67,7 @@ impl Default for ScoreTimeline {
             bar_map: BarMap::uniform(0, TimeSignature::default(), 120.0),
             total_bars: 0,
             total_steps: 0,
+            total_ticks: 0,
             end_rule: EndRule::default(),
         }
     }
@@ -159,6 +165,7 @@ pub fn walk_score_with_live(
         bar_map: core_tl.bar_map,
         total_bars: core_tl.total_bars.min(u32::MAX as usize) as u32,
         total_steps: core_tl.total_steps,
+        total_ticks: core_tl.total_ticks,
         end_rule: core_tl.end_rule,
     }
 }
@@ -183,10 +190,16 @@ fn project_span(
         time_signature: sp.time_signature,
         scale: sp.scale,
         swing: sp.swing,
+        capo: sp.capo,
+        is_segno: sp.is_segno,
+        is_coda: sp.is_coda,
+        is_fine: sp.is_fine,
         active_nodes: sp.active_nodes,
         harmony_source: sp.harmony_source,
         pins: sp.pins,
         mute_overrides: sp.mute_overrides,
+        phase_offsets: sp.phase_offsets,
+        transposes: sp.transposes,
     };
     ScoreSectionSpan {
         index,
@@ -199,42 +212,21 @@ fn project_span(
         start_step: sp.start_step,
         active_start_step: sp.active_start_step,
         steps,
+        start_tick: sp.start_tick,
+        end_tick: sp.end_tick,
         pickup_steps: sp.pickup_steps,
         has_loop_back,
         volta_pass,
+        active_parts: sp.active_parts,
         resolved,
     }
 }
 
 /// Collect all nodes explicitly bound to `Section` activation wires or `SectionDelta`s,
-/// matching the exact gating set of `cadence_core::eval`.
+/// delegating directly to the single authoritative [`cadence_core::eval::collect_section_bound_nodes`] SPOT.
+#[inline]
 pub fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<NodeId> {
-    let mut bound = BTreeSet::new();
-    for w in graph.wires().values() {
-        if !w.muted && w.from.1 == OutPort::Activate && w.to.1 == InPort::ScoreActivate {
-            bound.insert(w.to.0);
-        }
-    }
-    for node in graph.nodes().values() {
-        if let NodeBody::Section(sec) = &node.body {
-            for delta in &sec.deltas {
-                match *delta {
-                    SectionDelta::Activate { node: id } | SectionDelta::Suppress { node: id } => {
-                        bound.insert(id);
-                    }
-                    SectionDelta::Swap {
-                        inherited,
-                        replacement,
-                    } => {
-                        bound.insert(inherited);
-                        bound.insert(replacement);
-                    }
-                    SectionDelta::Pin { .. } | SectionDelta::MuteOverride { .. } => {}
-                }
-            }
-        }
-    }
-    bound
+    core_collect_section_bound_nodes(graph)
 }
 
 /// Resolve a live-modulated parameter target via `cadence_core::eval::resolve_target_norm`.

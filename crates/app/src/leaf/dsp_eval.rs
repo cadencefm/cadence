@@ -9,20 +9,191 @@ use crate::view::{
     meter_level_to_norm, AudioTelemetry, DspHandleView, DspParamRowView, DspPlotKind, DspPlotView,
 };
 use cadence_core::dsp::{
-    drive_transfer_sample, eq_response_db, eval_modular_env_curve, filter_magnitude_db,
-    filter_mix_magnitude_db, ideal_waveform, lofi_transfer_sample,
-    math::{log_to_norm, norm_to_log},
+    clamp_freq_hz, drive_transfer_sample, eq_response_db, eval_modular_env_curve,
+    filter_magnitude_db, filter_mix_magnitude_db, ideal_waveform, lofi_transfer_sample,
+    math::{log_to_norm, norm_to_log, octaves_to_ratio_f64},
     resonator_mode_descriptors, reverb_hf_rt60_envelope, reverb_rt60_envelope, soft_knee_gr_db,
     COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB,
 };
-use cadence_core::eval::ControlEvalCtx;
+use cadence_core::eval::{resolve_signal_wire_payload, ControlEvalCtx};
 use cadence_core::graph::{
-    InPort, NodeBody, NodeId, ParamTarget, Project, SignalKind, UpdatePolicy,
+    resolve_effective_param, InPort, IncomingControlWire, NodeBody, NodeId, ParamId, ParamTarget,
+    Project, SignalKind, UpdatePolicy,
 };
 use cadence_core::mixer::{DelayMode, DrivePatch};
-use cadence_core::rack::{FilterMode, LfoShape, NoiseColor};
+use cadence_core::rack::{
+    scale_wire_to_cable_amount, FilterMode, FilterModule, InPort as RackInPort, LfoShape,
+    ModuleKindTag, NoiseColor,
+};
 
 const DEFAULT_PLOT_SR: f64 = 48_000.0;
+const FILTER_CUTOFF_PARAM: ParamId = ParamId(1);
+const FILTER_CUTOFF_MIN_HZ: f64 = 20.0;
+const FILTER_CUTOFF_MAX_HZ: f32 = 20_000.0;
+const FILTER_CUTOFF_FALLBACK_HZ: f64 = 1_000.0;
+const FILTER_CV_OCTAVE_BOUND: f64 = 12.0;
+const FILTER_MOD_VISIBLE_DELTA_HZ: f32 = 1.0;
+
+/// Compute the true peak modulation cutoff frequency (Hz) for a [`FilterModule`] from all
+/// connected `InPort::Cv` (octave-domain via [`scale_wire_to_cable_amount`]) and
+/// `InPort::Param(1)` (`Cutoff` parameter-domain via [`resolve_effective_param`]).
+///
+/// Returns `None` when no active wire moves the cutoff by more than [`FILTER_MOD_VISIBLE_DELTA_HZ`].
+pub fn compute_filter_mod_peak_hz(
+    project: &Project,
+    node_id: NodeId,
+    flt: &FilterModule,
+    eval_ctx: &ControlEvalCtx<'_>,
+    sr: f64,
+) -> Option<f32> {
+    let source_excursion = |src_id: NodeId| -> (f32, f32) {
+        let Some(src_node) = project.graph.node(src_id) else {
+            return (0.0, 0.0);
+        };
+        if src_node.muted {
+            return (0.0, 0.0);
+        }
+        match &src_node.body {
+            NodeBody::Lfo(lfo) if lfo.bipolar => (-1.0, 1.0),
+            NodeBody::Macro(mac) if mac.bipolar => (-1.0, 1.0),
+            NodeBody::Curve(curve) => {
+                if curve.points.is_empty() {
+                    (0.0, 0.0)
+                } else {
+                    let mut lo = f32::INFINITY;
+                    let mut hi = f32::NEG_INFINITY;
+                    for pt in &curve.points {
+                        lo = lo.min(pt.value);
+                        hi = hi.max(pt.value);
+                    }
+                    (lo.clamp(-1.0, 1.0), hi.clamp(-1.0, 1.0))
+                }
+            }
+            _ => (0.0, 1.0),
+        }
+    };
+
+    let mut cv_min_oct = 0.0_f64;
+    let mut cv_max_oct = 0.0_f64;
+    let mut param_wires_lo: Vec<IncomingControlWire> = Vec::new();
+    let mut param_wires_hi: Vec<IncomingControlWire> = Vec::new();
+    let mut any_wire = false;
+
+    for (&wire_id, wire) in project.graph.wires() {
+        if wire.muted || wire.to.0 != node_id {
+            continue;
+        }
+        let Some((mode, amount, range, curve)) =
+            resolve_signal_wire_payload(&project.graph, wire, eval_ctx)
+        else {
+            continue;
+        };
+        let (src_lo, src_hi) = source_excursion(wire.from.0);
+        if src_lo == 0.0 && src_hi == 0.0 {
+            continue;
+        }
+        match wire.to.1 {
+            InPort::Cv => {
+                any_wire = true;
+                let oct_scale = f64::from(scale_wire_to_cable_amount(
+                    ModuleKindTag::Filter,
+                    RackInPort::Cv,
+                    amount,
+                ));
+                let a = f64::from(src_lo) * oct_scale;
+                let b = f64::from(src_hi) * oct_scale;
+                cv_min_oct += a.min(b);
+                cv_max_oct += a.max(b);
+            }
+            InPort::Param(p) if p == FILTER_CUTOFF_PARAM => {
+                any_wire = true;
+                let (sig_lo, sig_hi) = if amount >= 0.0 {
+                    (src_lo, src_hi)
+                } else {
+                    (src_hi, src_lo)
+                };
+                param_wires_lo.push(IncomingControlWire {
+                    wire_id,
+                    signal: sig_lo,
+                    mode,
+                    amount,
+                    range,
+                    curve,
+                });
+                param_wires_hi.push(IncomingControlWire {
+                    wire_id,
+                    signal: sig_hi,
+                    mode,
+                    amount,
+                    range,
+                    curve,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if !any_wire {
+        return None;
+    }
+
+    let cutoff_target = ParamTarget::node(node_id, FILTER_CUTOFF_PARAM);
+    let base_norm = project
+        .graph
+        .node(node_id)
+        .and_then(|n| n.body.read_param_norm(FILTER_CUTOFF_PARAM))
+        .unwrap_or_else(|| {
+            log_to_norm(
+                flt.cutoff_hz,
+                FILTER_CUTOFF_MIN_HZ as f32,
+                FILTER_CUTOFF_MAX_HZ,
+            )
+        });
+    let section_pin = eval_ctx.pins.and_then(|m| m.get(&cutoff_target).copied());
+    let live_value = eval_ctx.live.and_then(|m| m.get(&cutoff_target).copied());
+
+    let eff_lo_norm = resolve_effective_param(base_norm, section_pin, live_value, &param_wires_lo);
+    let eff_hi_norm = resolve_effective_param(base_norm, section_pin, live_value, &param_wires_hi);
+
+    let lo_param_hz = f64::from(norm_to_log(
+        eff_lo_norm,
+        FILTER_CUTOFF_MIN_HZ as f32,
+        FILTER_CUTOFF_MAX_HZ,
+    ));
+    let hi_param_hz = f64::from(norm_to_log(
+        eff_hi_norm,
+        FILTER_CUTOFF_MIN_HZ as f32,
+        FILTER_CUTOFF_MAX_HZ,
+    ));
+
+    let low_hz = clamp_freq_hz(
+        lo_param_hz
+            * octaves_to_ratio_f64(
+                cv_min_oct.clamp(-FILTER_CV_OCTAVE_BOUND, FILTER_CV_OCTAVE_BOUND),
+            ),
+        FILTER_CUTOFF_MIN_HZ,
+        sr,
+        FILTER_CUTOFF_FALLBACK_HZ,
+    ) as f32;
+    let high_hz = clamp_freq_hz(
+        hi_param_hz
+            * octaves_to_ratio_f64(
+                cv_max_oct.clamp(-FILTER_CV_OCTAVE_BOUND, FILTER_CV_OCTAVE_BOUND),
+            ),
+        FILTER_CUTOFF_MIN_HZ,
+        sr,
+        FILTER_CUTOFF_FALLBACK_HZ,
+    ) as f32;
+
+    let up_dist = (high_hz - flt.cutoff_hz).abs();
+    let down_dist = (flt.cutoff_hz - low_hz).abs();
+    let peak_hz = if up_dist >= down_dist {
+        high_hz
+    } else {
+        low_hz
+    };
+    ((peak_hz - flt.cutoff_hz).abs() > FILTER_MOD_VISIBLE_DELTA_HZ).then_some(peak_hz)
+}
 
 /// Evaluate the live-modulated effective [`NodeBody`] for `node_id` under `eval_ctx`.
 pub fn resolve_effective_body(
@@ -520,29 +691,30 @@ pub fn build_dsp_plot_view(
             ) as f32;
             let cutoff_y = ((cutoff_db + 36.0) / 54.0).clamp(0.0, 1.0);
 
-            // Overlay base or envelope-modulated cutoff response when cutoff is modulated.
+            // Overlay base response when live-modulated, or true peak modulation sweep bounds
+            // derived via `resolve_effective_param` + `scale_wire_to_cable_amount`.
             let base_flt = match &node.body {
                 NodeBody::Filter(bf) => *bf,
                 _ => *flt,
             };
-            let has_mod_wire = project.graph.wires().values().any(|w| {
-                !w.muted && w.to.0 == node_id && matches!(w.to.1, InPort::Cv | InPort::Param(_))
-            });
-            let (ref_curve, ref_lbl) = if (base_flt.cutoff_hz - flt.cutoff_hz).abs() > 1.0 {
-                (
-                    eval_body_curve(&NodeBody::Filter(base_flt), n_bins, sr),
-                    Some(format!("Base {:.0}Hz", base_flt.cutoff_hz)),
-                )
-            } else if has_mod_wire {
-                let mut env_flt = *flt;
-                env_flt.cutoff_hz = (flt.cutoff_hz * 2.2).clamp(20.0, 18_500.0);
-                (
-                    eval_body_curve(&NodeBody::Filter(env_flt), n_bins, sr),
-                    Some("Env Mod Peak".to_string()),
-                )
-            } else {
-                (Vec::new(), None)
-            };
+            let (ref_curve, ref_lbl) =
+                if (base_flt.cutoff_hz - flt.cutoff_hz).abs() > FILTER_MOD_VISIBLE_DELTA_HZ {
+                    (
+                        eval_body_curve(&NodeBody::Filter(base_flt), n_bins, sr),
+                        Some(format!("Base {:.0}Hz", base_flt.cutoff_hz)),
+                    )
+                } else if let Some(peak_hz) =
+                    compute_filter_mod_peak_hz(project, node_id, flt, eval_ctx, sr)
+                {
+                    let mut mod_flt = *flt;
+                    mod_flt.cutoff_hz = peak_hz;
+                    (
+                        eval_body_curve(&NodeBody::Filter(mod_flt), n_bins, sr),
+                        Some(format!("Mod Peak {:.0}Hz", peak_hz)),
+                    )
+                } else {
+                    (Vec::new(), None)
+                };
 
             let handles = vec![DspHandleView {
                 x_norm: cutoff_x,

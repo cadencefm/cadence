@@ -174,6 +174,16 @@ impl MeterState {
     }
 
     #[inline]
+    fn clear_clips(&mut self) {
+        self.input_hold = [PeakHold::default(); 2];
+        self.output_hold = [PeakHold::default(); 2];
+        self.input_max = [0.0; 2];
+        self.output_max = [0.0; 2];
+        self.hot = false;
+        self.clipped = false;
+    }
+
+    #[inline]
     fn is_settled_zero(&self) -> bool {
         self.input[0] == 0.0
             && self.input[1] == 0.0
@@ -1710,6 +1720,15 @@ impl MixerEngine {
         if channel.is_none() {
             for effect in self.effects.iter_mut() {
                 effect.clear_gr_meters();
+            }
+        }
+    }
+
+    /// Clear latched clip/hot indicators and peak holds while keeping live ballistic followers intact.
+    pub(crate) fn clear_clips(&mut self, channel: Option<ChannelRef>) {
+        for plan in &mut self.channels {
+            if channel.is_none() || plan.channel == channel {
+                plan.meter.clear_clips();
             }
         }
     }

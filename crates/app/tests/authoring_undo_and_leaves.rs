@@ -297,17 +297,11 @@ fn piano_roll_note_sculpt_ghost_hits_and_section_ensemble_stave() {
     let mut proj = Project::new("Leaves");
     let sec = proj.start_section;
     let mut sibling_spec = NotesSpec::default();
-    sibling_spec.events.push(NoteSpan {
-        step: 4,
-        micro: 0,
-        gate: 1.0,
-        pitch: PitchSpec::Midi(48),
-        velocity: 0.9,
-        probability: 1.0,
-        ratchet: 1,
-        slide: false,
-        locks: Vec::new(),
-    });
+    sibling_spec.events.push(
+        NoteSpan::at_step(4, PitchSpec::Midi(48))
+            .with_gate_steps(1.0)
+            .with_velocity(0.9),
+    );
     let bass_notes = proj
         .graph
         .insert_node("Bass Notes", NodeBody::Notes(sibling_spec))
@@ -557,28 +551,16 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let mut proj = Project::new("Leaf Multi-Nudge");
     let mut ns = NotesSpec::default();
-    ns.events.push(NoteSpan {
-        step: 0,
-        micro: 0,
-        gate: 1.0,
-        pitch: PitchSpec::Midi(60),
-        velocity: 0.8,
-        probability: 1.0,
-        ratchet: 1,
-        slide: false,
-        locks: Vec::new(),
-    });
-    ns.events.push(NoteSpan {
-        step: 0,
-        micro: 0,
-        gate: 1.0,
-        pitch: PitchSpec::Midi(64),
-        velocity: 0.8,
-        probability: 1.0,
-        ratchet: 1,
-        slide: false,
-        locks: Vec::new(),
-    });
+    ns.events.push(
+        NoteSpan::at_step(0, PitchSpec::Midi(60))
+            .with_gate_steps(1.0)
+            .with_velocity(0.8),
+    );
+    ns.events.push(
+        NoteSpan::at_step(0, PitchSpec::Midi(64))
+            .with_gate_steps(1.0)
+            .with_velocity(0.8),
+    );
     let notes_id = proj
         .graph
         .insert_node("Poly Step Notes", NodeBody::Notes(ns))
@@ -620,7 +602,11 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
     let NodeBody::Notes(after_ns) = &app.project().graph.node(notes_id).unwrap().body else {
         unreachable!()
     };
-    let pitches: Vec<PitchSpec> = after_ns.events.iter().map(|e| e.pitch).collect();
+    let pitches: Vec<PitchSpec> = after_ns
+        .events
+        .iter()
+        .map(NoteSpan::primary_pitch)
+        .collect();
     assert!(
         pitches.contains(&PitchSpec::Midi(84)) && pitches.contains(&PitchSpec::Midi(64)),
         "Multi-nudge Octave tracked moved note to Midi(84) without corrupting sibling Midi(64): {pitches:?}"

@@ -110,13 +110,10 @@ fn fm_modulation_eq_high_shelf_and_sidechain_trig_ducking_shape_audio() {
             &mut p,
             "Note",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan {
-                    gate: 14.0,
-                    velocity: 0.9,
-                    ..NoteSpan::new(0, PitchSpec::Midi(84))
-                }],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(84))
+                    .with_gate_steps(14.0)
+                    .with_velocity(0.9)],
             }),
         );
         wire_activate(&mut p, sec, notes);
@@ -348,13 +345,10 @@ fn parallel_limiter_pdc_alignment_and_section_delta_inheritance() {
 
     let make_motif = |midi: u8| {
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan {
-                gate: 12.0,
-                velocity: 0.9,
-                ..NoteSpan::new(0, PitchSpec::Midi(midi))
-            }],
+            length_bars: 1,
+            events: vec![NoteSpan::at_step(0, PitchSpec::Midi(midi))
+                .with_gate_steps(12.0)
+                .with_velocity(0.9)],
         })
     };
     let pat_low = add_node(&mut delta_proj, "Low Motif", make_motif(48));

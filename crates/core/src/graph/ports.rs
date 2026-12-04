@@ -308,20 +308,8 @@ pub fn accepts_in_port(to_body: &NodeBody, to_port: InPort) -> bool {
     use crate::graph::nodes::{MacroSpec, NotesSpec, SectionSpec};
     use crate::rack::VcoModule;
 
-    let sec = NodeBody::Section(SectionSpec {
-        bars: 4,
-        bpm: None,
-        time_signature: None,
-        scale: None,
-        swing: None,
-        base_section: None,
-        deltas: Vec::new(),
-    });
-    let ev = NodeBody::Notes(NotesSpec {
-        length_steps: 16,
-        step_div: 4,
-        events: Vec::new(),
-    });
+    let sec = NodeBody::Section(SectionSpec::default());
+    let ev = NodeBody::Notes(NotesSpec::default());
     let ctl = NodeBody::Macro(MacroSpec {
         value: 0.0,
         bipolar: false,

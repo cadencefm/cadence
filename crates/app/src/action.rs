@@ -387,6 +387,7 @@ pub enum Action {
     SeekStep {
         step: u64,
     },
+    ClearClips,
     AuditionNode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<NodeId>,
@@ -452,6 +453,7 @@ pub enum HostCommand {
         midi_note: u8,
     },
     AllNotesOff,
+    ClearClips,
     ExportWav {
         path: PathBuf,
         bars: Option<(u32, u32)>,

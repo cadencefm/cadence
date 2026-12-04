@@ -22,7 +22,7 @@ use cadence_core::{
     mixer::{
         ChannelKind, ChorusPatch, DelayMode, DelayPatch, EffectKind, LimiterPatch, ReverbPatch,
     },
-    music::{EndRule, TimeSignature},
+    music::{EndRule, TimeSignature, TICKS_PER_STEP},
     rack::{
         drum_midi, EnvModule, FilterModule, PitchTracking, ResonatorModule, SamplerModule,
         TriggerMode, VcaModule, VcoModule, Waveform,
@@ -163,17 +163,15 @@ fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, S
     );
 
     let mk_note = |step: u16, gate: f32, midi: u8, velocity: f32| {
-        let mut n = NoteSpan::new(step, PitchSpec::Midi(midi));
-        n.gate = gate;
-        n.velocity = velocity;
-        n
+        NoteSpan::at_step(step, PitchSpec::Midi(midi))
+            .with_gate_steps(gate)
+            .with_velocity(velocity)
     };
     let notes = add_node(
         &mut project,
         "Lead Notes",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: vec![
                 mk_note(0, 3.0, 53, 0.85),
                 mk_note(4, 3.0, 60, 0.80),
@@ -186,8 +184,7 @@ fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, S
         &mut project,
         "Four Kick",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: [0_u16, 4, 8, 12]
                 .into_iter()
                 .map(|s| mk_note(s, 1.0, drum_midi::BD, 0.88))
@@ -199,8 +196,7 @@ fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, S
         &mut project,
         "Outro Kick",
         NodeBody::Notes(NotesSpec {
-            length_steps: 32,
-            step_div: 4,
+            length_bars: 2,
             events: vec![mk_note(0, 1.0, drum_midi::BD, 0.72)],
         }),
     );
@@ -612,24 +608,17 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
         .insert_node(
             "Lead Notes",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan {
-                        gate: 2.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Midi(60))
-                    },
-                    NoteSpan {
-                        gate: 2.0,
-                        velocity: 0.82,
-                        ..NoteSpan::new(4, PitchSpec::Midi(64))
-                    },
-                    NoteSpan {
-                        gate: 2.0,
-                        velocity: 0.88,
-                        ..NoteSpan::new(8, PitchSpec::Midi(67))
-                    },
+                    NoteSpan::at_step(0, PitchSpec::Midi(60))
+                        .with_gate_steps(2.0)
+                        .with_velocity(0.9),
+                    NoteSpan::at_step(4, PitchSpec::Midi(64))
+                        .with_gate_steps(2.0)
+                        .with_velocity(0.82),
+                    NoteSpan::at_step(8, PitchSpec::Midi(67))
+                        .with_gate_steps(2.0)
+                        .with_velocity(0.88),
                 ],
             }),
         )
@@ -915,33 +904,30 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     let env_c = make_click_voice(&mut project, "Meter7", 1_320.0);
 
     // Section A (4/4):
-    // - step 0 (`micro = 0`): downbeat click
-    // - step 4 (`micro = 12`, +0.5 step in ±24 tick micro-grid -> frame 4.5 * 6_000 = 27_000)
-    // - step 8 (`ratchet = 3`, `gate = 1.0` -> 3 sub-strikes at 8.0, 8.333, 8.667 steps)
+    // - step 0 (`0` ticks): downbeat click
+    // - step 4 + 60 ticks (`+0.25` step at 960 PPQ -> frame 4.25 * 6_000 = 25_500)
+    // - step 8 (`ratchet = 3`, `dur_tick = 240` -> 3 sub-strikes at 8.0, 8.333, 8.667 steps)
     let notes_a = project
         .graph
         .insert_node(
             "Pat4",
             NodeBody::Notes(NotesSpec {
-                length_steps: 32,
-                step_div: 4,
+                length_bars: 2,
                 events: vec![
+                    NoteSpan::at_step(0, PitchSpec::Trigger)
+                        .with_gate_steps(0.5)
+                        .with_velocity(0.9),
+                    NoteSpan::new(
+                        4 * TICKS_PER_STEP + (TICKS_PER_STEP / 4),
+                        TICKS_PER_STEP / 2,
+                        PitchSpec::Trigger,
+                    )
+                    .with_velocity(0.9),
                     NoteSpan {
-                        gate: 0.5,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Trigger)
-                    },
-                    NoteSpan {
-                        micro: 25,
-                        gate: 0.5,
-                        velocity: 0.9,
-                        ..NoteSpan::new(4, PitchSpec::Trigger)
-                    },
-                    NoteSpan {
-                        gate: 1.0,
                         ratchet: 3,
-                        velocity: 0.9,
-                        ..NoteSpan::new(8, PitchSpec::Trigger)
+                        ..NoteSpan::at_step(8, PitchSpec::Trigger)
+                            .with_gate_steps(1.0)
+                            .with_velocity(0.9)
                     },
                 ],
             }),
@@ -954,19 +940,14 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         .insert_node(
             "Pat5",
             NodeBody::Notes(NotesSpec {
-                length_steps: 20,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan {
-                        gate: 0.5,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Trigger)
-                    },
-                    NoteSpan {
-                        gate: 0.5,
-                        velocity: 0.9,
-                        ..NoteSpan::new(16, PitchSpec::Trigger)
-                    },
+                    NoteSpan::at_step(0, PitchSpec::Trigger)
+                        .with_gate_steps(0.5)
+                        .with_velocity(0.9),
+                    NoteSpan::at_step(16, PitchSpec::Trigger)
+                        .with_gate_steps(0.5)
+                        .with_velocity(0.9),
                 ],
             }),
         )
@@ -978,13 +959,10 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         .insert_node(
             "Pat7",
             NodeBody::Notes(NotesSpec {
-                length_steps: 14,
-                step_div: 4,
-                events: vec![NoteSpan {
-                    gate: 0.5,
-                    velocity: 0.9,
-                    ..NoteSpan::new(0, PitchSpec::Trigger)
-                }],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Trigger)
+                    .with_gate_steps(0.5)
+                    .with_velocity(0.9)],
             }),
         )
         .unwrap();
@@ -1176,13 +1154,10 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
             .insert_node(
                 "Hold",
                 NodeBody::Notes(NotesSpec {
-                    length_steps: 16,
-                    step_div: 4,
-                    events: vec![NoteSpan {
-                        gate: 16.0,
-                        velocity: 1.0,
-                        ..NoteSpan::new(0, PitchSpec::Midi(60))
-                    }],
+                    length_bars: 1,
+                    events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
+                        .with_gate_steps(16.0)
+                        .with_velocity(1.0)],
                 }),
             )
             .unwrap();
@@ -1296,13 +1271,10 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             .insert_node(
                 "Hold",
                 NodeBody::Notes(NotesSpec {
-                    length_steps: 16,
-                    step_div: 4,
-                    events: vec![NoteSpan {
-                        gate: 8.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Midi(60))
-                    }],
+                    length_bars: 1,
+                    events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
+                        .with_gate_steps(8.0)
+                        .with_velocity(0.9)],
                 }),
             )
             .unwrap();
@@ -1664,30 +1636,21 @@ fn split_velocity_gain_and_choke_invariants() {
         .insert_node(
             "Split Hits",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: vec![
-                    NoteSpan {
-                        gate: 3.0,
-                        velocity: 0.5,
-                        ..NoteSpan::new(0, PitchSpec::Midi(36))
-                    },
-                    NoteSpan {
-                        gate: 3.0,
-                        velocity: 0.49,
-                        ..NoteSpan::new(4, PitchSpec::Midi(36))
-                    },
+                    NoteSpan::at_step(0, PitchSpec::Midi(36))
+                        .with_gate_steps(3.0)
+                        .with_velocity(0.5),
+                    NoteSpan::at_step(4, PitchSpec::Midi(36))
+                        .with_gate_steps(3.0)
+                        .with_velocity(0.49),
                     // Step 8 triggers sustaining Hard (gate 7 steps), choked at step 9 by MIDI 42!
-                    NoteSpan {
-                        gate: 7.0,
-                        velocity: 0.85,
-                        ..NoteSpan::new(8, PitchSpec::Midi(36))
-                    },
-                    NoteSpan {
-                        gate: 0.25,
-                        velocity: 0.85,
-                        ..NoteSpan::new(9, PitchSpec::Midi(42))
-                    },
+                    NoteSpan::at_step(8, PitchSpec::Midi(36))
+                        .with_gate_steps(7.0)
+                        .with_velocity(0.85),
+                    NoteSpan::at_step(9, PitchSpec::Midi(42))
+                        .with_gate_steps(0.25)
+                        .with_velocity(0.85),
                 ],
             }),
         )
@@ -1756,24 +1719,17 @@ fn cross_port_pitch_and_trig_and_audition_release_tail_invariants() {
         .insert_node(
             "Prog",
             NodeBody::Notes(NotesSpec {
-                length_steps: 32,
-                step_div: 4,
+                length_bars: 2,
                 events: vec![
-                    NoteSpan {
-                        gate: 5.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(0, PitchSpec::Midi(48))
-                    },
-                    NoteSpan {
-                        gate: 11.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(5, PitchSpec::Midi(55))
-                    },
-                    NoteSpan {
-                        gate: 16.0,
-                        velocity: 0.9,
-                        ..NoteSpan::new(16, PitchSpec::Midi(72))
-                    },
+                    NoteSpan::at_step(0, PitchSpec::Midi(48))
+                        .with_gate_steps(5.0)
+                        .with_velocity(0.9),
+                    NoteSpan::at_step(5, PitchSpec::Midi(55))
+                        .with_gate_steps(11.0)
+                        .with_velocity(0.9),
+                    NoteSpan::at_step(16, PitchSpec::Midi(72))
+                        .with_gate_steps(16.0)
+                        .with_velocity(0.9),
                 ],
             }),
         )
@@ -2060,9 +2016,8 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         &mut non_portable,
         "Trig",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan::new(0, PitchSpec::Midi(60))],
+            length_bars: 1,
+            events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))],
         }),
     );
     wire_activate(&mut non_portable, np_sec, trig);
@@ -2234,15 +2189,14 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
         &mut project,
         "All 9 Pads",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: pad_specs
                 .iter()
                 .enumerate()
-                .map(|(i, &(_, midi, _, _, _))| NoteSpan {
-                    gate: 0.5,
-                    velocity: 0.9,
-                    ..NoteSpan::new(i as u16, PitchSpec::Midi(midi))
+                .map(|(i, &(_, midi, _, _, _))| {
+                    NoteSpan::at_step(i as u16, PitchSpec::Midi(midi))
+                        .with_gate_steps(0.5)
+                        .with_velocity(0.9)
                 })
                 .collect(),
         }),
@@ -2322,16 +2276,12 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
     // Replace pattern with OH at step 0 (1.2s tail) and CH at step 4 (choke_group 1).
     if let Some(NodeBody::Notes(n)) = project.graph.node_mut(all_pads_pat).map(|n| &mut n.body) {
         n.events = vec![
-            NoteSpan {
-                gate: 1.0,
-                velocity: 0.9,
-                ..NoteSpan::new(0, PitchSpec::Midi(drum_midi::OH))
-            },
-            NoteSpan {
-                gate: 0.5,
-                velocity: 0.9,
-                ..NoteSpan::new(4, PitchSpec::Midi(drum_midi::CH))
-            },
+            NoteSpan::at_step(0, PitchSpec::Midi(drum_midi::OH))
+                .with_gate_steps(1.0)
+                .with_velocity(0.9),
+            NoteSpan::at_step(4, PitchSpec::Midi(drum_midi::CH))
+                .with_gate_steps(0.5)
+                .with_velocity(0.9),
         ];
     }
 
@@ -2416,26 +2366,20 @@ fn split_kit_one_to_one_lowering_cross_instrument_choke_and_explicit_choke_invar
         &mut choke_proj,
         "Hold Pat",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan {
-                gate: 12.0,
-                velocity: 0.9,
-                ..NoteSpan::new(0, PitchSpec::Midi(60))
-            }],
+            length_bars: 1,
+            events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))
+                .with_gate_steps(12.0)
+                .with_velocity(0.9)],
         }),
     );
     let choke_pat = add_node(
         &mut choke_proj,
         "Choke Pat",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan {
-                gate: 0.25,
-                velocity: 1.0,
-                ..NoteSpan::new(4, PitchSpec::Trigger)
-            }],
+            length_bars: 1,
+            events: vec![NoteSpan::at_step(4, PitchSpec::Trigger)
+                .with_gate_steps(0.25)
+                .with_velocity(1.0)],
         }),
     );
     wire_activate(&mut choke_proj, c_sec, trig_pat);
@@ -2513,19 +2457,14 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
         &mut p_one,
         "Melody",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
+            length_bars: 1,
             events: vec![
-                NoteSpan {
-                    gate: 2.0,
-                    velocity: 0.9,
-                    ..NoteSpan::new(0, PitchSpec::Midi(57)) // 220 Hz
-                },
-                NoteSpan {
-                    gate: 2.0,
-                    velocity: 0.9,
-                    ..NoteSpan::new(4, PitchSpec::Midi(69)) // 440 Hz
-                },
+                NoteSpan::at_step(0, PitchSpec::Midi(57)) // 220 Hz
+                    .with_gate_steps(2.0)
+                    .with_velocity(0.9),
+                NoteSpan::at_step(4, PitchSpec::Midi(69)) // 440 Hz
+                    .with_gate_steps(2.0)
+                    .with_velocity(0.9),
             ],
         }),
     );
@@ -2561,26 +2500,24 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
         &mut p_pitch,
         "Gate Source",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan {
-                gate: 3.0,
-                velocity: 0.9,
-                ..NoteSpan::new(0, PitchSpec::Midi(57)) // 220 Hz on Events
-            }],
+            length_bars: 1,
+            events: vec![
+                NoteSpan::at_step(0, PitchSpec::Midi(57)) // 220 Hz on Events
+                    .with_gate_steps(3.0)
+                    .with_velocity(0.9),
+            ],
         }),
     );
     let pitch_pat = add_node(
         &mut p_pitch,
         "Pitch Override",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan {
-                gate: 3.0,
-                velocity: 0.9,
-                ..NoteSpan::new(0, PitchSpec::Midi(81)) // 880 Hz on PitchCv
-            }],
+            length_bars: 1,
+            events: vec![
+                NoteSpan::at_step(0, PitchSpec::Midi(81)) // 880 Hz on PitchCv
+                    .with_gate_steps(3.0)
+                    .with_velocity(0.9),
+            ],
         }),
     );
     wire_activate(&mut p_pitch, sec_p, ev_pat);
@@ -2612,26 +2549,24 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
         &mut p_trig,
         "Pitch Via Events",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan {
-                gate: 2.0,
-                velocity: 0.9,
-                ..NoteSpan::new(0, PitchSpec::Midi(69)) // 440 Hz pitch at step 0
-            }],
+            length_bars: 1,
+            events: vec![
+                NoteSpan::at_step(0, PitchSpec::Midi(69)) // 440 Hz pitch at step 0
+                    .with_gate_steps(2.0)
+                    .with_velocity(0.9),
+            ],
         }),
     );
     let trig_override = add_node(
         &mut p_trig,
         "Trig Override",
         NodeBody::Notes(NotesSpec {
-            length_steps: 16,
-            step_div: 4,
-            events: vec![NoteSpan {
-                gate: 2.0,
-                velocity: 0.9,
-                ..NoteSpan::new(4, PitchSpec::Trigger) // triggers strictly at step 4
-            }],
+            length_bars: 1,
+            events: vec![
+                NoteSpan::at_step(4, PitchSpec::Trigger) // triggers strictly at step 4
+                    .with_gate_steps(2.0)
+                    .with_velocity(0.9),
+            ],
         }),
     );
     wire_activate(&mut p_trig, sec_t, ev_pitch);

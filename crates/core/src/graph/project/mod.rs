@@ -130,8 +130,14 @@ impl Project {
     }
 
     #[inline]
+    pub fn resolve_section_orchestration(&self, section_id: NodeId) -> Result<ResolvedSection> {
+        self.graph
+            .resolve_section_orchestration(&self.meta, section_id)
+    }
+
+    #[inline]
     pub fn resolve_section(&self, section_id: NodeId) -> Result<ResolvedSection> {
-        self.graph.resolve_section(&self.meta, section_id)
+        self.resolve_section_orchestration(section_id)
     }
 
     pub fn remove_node(&mut self, node_id: NodeId) -> Result<Node> {
@@ -190,11 +196,21 @@ impl Project {
     }
 }
 
-/// Resolve a section's effective conductor overrides, active generator set, harmony source,
-/// and pinned parameters across its acyclic `base_section` `Δ` inheritance chain.
+/// Authoritative SPOT resolving a section's conductor overrides, roadmap markers, capo,
+/// active generator set, harmony source, pinned parameters, mute overrides, phase offsets,
+/// and per-node transposes across its acyclic `base_section` `Δ` inheritance chain.
+#[inline]
+pub fn resolve_section_orchestration(
+    project: &Project,
+    section_id: NodeId,
+) -> Result<ResolvedSection> {
+    project.resolve_section_orchestration(section_id)
+}
+
+/// Alias for [`resolve_section_orchestration`].
 #[inline]
 pub fn resolve_section(project: &Project, section_id: NodeId) -> Result<ResolvedSection> {
-    project.resolve_section(section_id)
+    resolve_section_orchestration(project, section_id)
 }
 
 /// Directed musical graph storing all nodes, smart wires, and transparent groups.

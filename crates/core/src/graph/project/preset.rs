@@ -257,6 +257,12 @@ impl ProjectGraph {
                             SectionDelta::MuteOverride { node: n, muted } => {
                                 SectionDelta::mute_override(node_map[&n], muted)
                             }
+                            SectionDelta::PhaseOffset { node: n, steps } => {
+                                SectionDelta::phase_offset(node_map[&n], steps)
+                            }
+                            SectionDelta::Transpose { node: n, semitones } => {
+                                SectionDelta::transpose(node_map[&n], semitones)
+                            }
                         };
                     }
                 }

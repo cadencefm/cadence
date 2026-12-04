@@ -860,9 +860,9 @@ mod tests {
         let plan =
             cadence_core::eval::compile_execution_plan_with_context(&project, None, 24_000, &ctx)
                 .expect("canonical demo compiles");
-        // Intro (1) + Groove pass 1 (1) + Groove pass 2 (1) + Bridge (1) + Outro (1) = 5 spans
-        assert_eq!(plan.timeline.spans.len(), 5);
-        assert_eq!(plan.timeline.total_bars, 5);
+        // Intro -> Verse(1) -> Turnaround -> Verse(2) -> Chorus(1) -> Bridge Delta -> Verse(3) -> Chorus(2) -> Coda = 9 spans
+        assert_eq!(plan.timeline.spans.len(), 9);
+        assert_eq!(plan.timeline.total_bars, 9);
         assert!(!plan.score.events.is_empty());
         assert!(!plan.score.locks.is_empty());
 

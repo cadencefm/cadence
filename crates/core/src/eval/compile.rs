@@ -14,7 +14,7 @@ use super::walk::{walk_score_with_live, ScoreTimeline, SectionSpan};
 use crate::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use crate::graph::{
     out_port_signal, EventRoute, InPort, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project,
-    ProjectGraph, SectionDelta, SignalKind, WireId, WirePayload,
+    ProjectGraph, SectionDelta, SignalKind, WireId, WirePayload, MAX_LOCKS_PER_NOTE,
 };
 use crate::mixer::{ChannelRef, Duck, DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS, MAX_DUCKS};
 use crate::music::{MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS};
@@ -25,7 +25,6 @@ use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-const MAX_LOCKS_PER_HIT: usize = 32;
 const SIDECHAIN_WIRE_LANE_BIT: u64 = 1_u64 << 48;
 
 /// Explicit non-global compilation context threaded through graph compilation, audition,
@@ -186,8 +185,10 @@ pub fn compile_execution_plan_with_context(
         let env = EventEvalEnv {
             section_start_song_step: span.start_step as f64,
             bpm: span.bpm,
+            time_signature: span.time_signature,
             scale: &span.scale,
             section_swing: span.swing,
+            capo: span.capo,
             harmony_source: span.harmony_source,
             pins: Some(&span.pins),
             live: live_values,
@@ -195,6 +196,8 @@ pub fn compile_execution_plan_with_context(
             section_bound_nodes: Some(&bound_nodes),
             solo_nodes: solo_events.as_ref(),
             mute_overrides: Some(&span.mute_overrides),
+            node_phase_offsets: Some(&span.phase_offsets),
+            node_transposes: Some(&span.transposes),
             unmute_node: None,
             ancestor_activated: false,
         };
@@ -811,7 +814,7 @@ fn emit_route_events(
 
         let lock_start = locks_pool.len() as u32;
         let mut lock_added = 0_u16;
-        for &(target, norm) in ev.locks.iter().take(MAX_LOCKS_PER_HIT) {
+        for &(target, norm) in ev.locks.iter().take(MAX_LOCKS_PER_NOTE) {
             if let Some(pl) = resolve_voice_param_lock(graph, vg, target, norm) {
                 locks_pool.push(pl);
                 lock_added += 1;
@@ -949,7 +952,8 @@ fn emit_route_events(
     }
 }
 
-pub(crate) fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<NodeId> {
+/// Collect all nodes explicitly bound by any `Section` activation wire or orchestration delta.
+pub fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<NodeId> {
     let mut bound = BTreeSet::new();
     for w in graph.wires().values() {
         if !w.muted && w.from.1 == OutPort::Activate && w.to.1 == InPort::ScoreActivate {
@@ -976,7 +980,10 @@ pub(crate) fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<Node
                     } => {
                         bound.insert(id);
                     }
-                    SectionDelta::Pin { .. } | SectionDelta::MuteOverride { muted: false, .. } => {}
+                    SectionDelta::Pin { .. }
+                    | SectionDelta::MuteOverride { muted: false, .. }
+                    | SectionDelta::PhaseOffset { .. }
+                    | SectionDelta::Transpose { .. } => {}
                 }
             }
         }

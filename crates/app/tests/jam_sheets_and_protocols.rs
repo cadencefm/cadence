@@ -242,11 +242,11 @@ fn jam_live_capture_into_notes_and_auto_spawn_on_bare_synth() {
     };
     assert_eq!(ns.events.len(), 1);
     let ev = &ns.events[0];
-    assert_eq!(ev.step, 2);
-    assert_eq!(ev.micro, 25);
-    assert_eq!(ev.pitch, PitchSpec::Midi(60));
+    assert_eq!(ev.step_index(), 2);
+    assert_eq!(ev.micro_percent(), 25);
+    assert_eq!(ev.primary_pitch(), PitchSpec::Midi(60));
     assert!((ev.velocity - 1.0).abs() < 1e-6);
-    assert!((ev.gate - 3.0).abs() < 1e-4);
+    assert!((ev.gate_steps() - 3.0).abs() < 1e-4);
 
     // Bar 2+ (`step = 18 -> 21`, wrapping to `step = 2` on 16-step `Notes`) preserves exact `3.0` gate!
     app.sync_transport_clock(18, 0.0);
@@ -262,13 +262,13 @@ fn jam_live_capture_into_notes_and_auto_spawn_on_bare_synth() {
     let ev_bar2 = ns_bar2
         .events
         .iter()
-        .find(|e| e.pitch == PitchSpec::Midi(64))
+        .find(|e| e.primary_pitch() == PitchSpec::Midi(64))
         .expect("Bar-2 note recorded at wrapped step 2");
-    assert_eq!(ev_bar2.step, 2);
+    assert_eq!(ev_bar2.step_index(), 2);
     assert!(
-        (ev_bar2.gate - 3.0).abs() < 1e-4,
+        (ev_bar2.gate_steps() - 3.0).abs() < 1e-4,
         "Bar-2 release must compute gate from absolute press_step (18 -> 21 = 3.0), got {}",
-        ev_bar2.gate
+        ev_bar2.gate_steps()
     );
 }
 
@@ -351,10 +351,10 @@ fn hardware_midi_live_capture_on_bare_synth_and_vamp_transport_wrap() {
         unreachable!()
     };
     assert_eq!(ns.events.len(), 1);
-    assert_eq!(ns.events[0].step, 4);
-    assert_eq!(ns.events[0].micro, 20);
-    assert_eq!(ns.events[0].pitch, PitchSpec::Midi(67));
-    assert!((ns.events[0].gate - 3.0).abs() < 1e-4);
+    assert_eq!(ns.events[0].step_index(), 4);
+    assert_eq!(ns.events[0].micro_percent(), 20);
+    assert_eq!(ns.events[0].primary_pitch(), PitchSpec::Midi(67));
+    assert!((ns.events[0].gate_steps() - 3.0).abs() < 1e-4);
 
     // Enable Vamp (`t -> v`) and Follow (`t -> f`) at step 60 (inside 4-bar = 64-step `sec_a`):
     // advancing `"8 steps"` wraps back to step 4 inside `sec_a` instead of crossing into `sec_b`!
@@ -1225,9 +1225,8 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         .apply(Action::CreateNode {
             name: "Seq".into(),
             body: NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan::new(0, PitchSpec::degree(1))],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::degree(1))],
             }),
             group: None,
         })

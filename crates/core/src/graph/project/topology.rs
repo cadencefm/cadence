@@ -280,8 +280,10 @@ impl ProjectGraph {
         Ok(healed)
     }
 
-    /// Resolve a [`NodeBody::Section`] across its acyclic `base_section` `Δ` inheritance chain.
-    pub fn resolve_section(
+    /// Authoritative SPOT resolving a [`NodeBody::Section`] across its acyclic `base_section`
+    /// `Δ` inheritance chain (`Activate`, `Suppress`, `Swap`, `MuteOverride`, `Pin`, `PhaseOffset`,
+    /// `Transpose`, and inherit-aware `capo`).
+    pub fn resolve_section_orchestration(
         &self,
         meta: &ProjectMeta,
         section_id: NodeId,
@@ -309,17 +311,24 @@ impl ProjectGraph {
             cursor = spec.base_section;
         }
 
+        let local = chain[0].1;
         let mut res = ResolvedSection {
             section_id,
-            bars: chain[0].1.bars,
+            bars: local.bars,
             bpm: meta.bpm,
             time_signature: meta.time_signature,
             scale: meta.scale.clone(),
             swing: meta.swing,
+            capo: 0,
+            is_segno: local.is_segno,
+            is_coda: local.is_coda,
+            is_fine: local.is_fine,
             active_nodes: BTreeSet::new(),
             harmony_source: None,
             pins: BTreeMap::new(),
             mute_overrides: BTreeMap::new(),
+            phase_offsets: BTreeMap::new(),
+            transposes: BTreeMap::new(),
         };
         for &(sid, spec) in chain.iter().rev() {
             if let Some(b) = spec.bpm {
@@ -333,6 +342,9 @@ impl ProjectGraph {
             }
             if let Some(sw) = spec.swing {
                 res.swing = sw;
+            }
+            if let Some(capo) = spec.capo {
+                res.capo = capo;
             }
             for wire in self.wires.values().filter(|w| !w.muted) {
                 if wire.from == (sid, OutPort::Activate) && wire.to.1 == InPort::ScoreActivate {
@@ -366,10 +378,34 @@ impl ProjectGraph {
                     SectionDelta::MuteOverride { node, muted } => {
                         res.mute_overrides.insert(node, muted);
                     }
+                    SectionDelta::PhaseOffset { node, steps } => {
+                        if steps == 0 {
+                            res.phase_offsets.remove(&node);
+                        } else {
+                            res.phase_offsets.insert(node, steps);
+                        }
+                    }
+                    SectionDelta::Transpose { node, semitones } => {
+                        if semitones == 0 {
+                            res.transposes.remove(&node);
+                        } else {
+                            res.transposes.insert(node, semitones);
+                        }
+                    }
                 }
             }
         }
         Ok(res)
+    }
+
+    /// Delegate to [`Self::resolve_section_orchestration`].
+    #[inline]
+    pub fn resolve_section(
+        &self,
+        meta: &ProjectMeta,
+        section_id: NodeId,
+    ) -> Result<ResolvedSection> {
+        self.resolve_section_orchestration(meta, section_id)
     }
 
     /// Evaluate the effective normalized `[0.0, 1.0]` value of `target`, delegating directly to

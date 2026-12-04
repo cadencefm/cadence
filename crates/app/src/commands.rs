@@ -82,6 +82,7 @@ pub enum UiCommand {
     NudgeBpm(i16),
     NudgeSwing(i8),
     AudioPanic,
+    ClearClips,
     CycleTheme,
     ToggleKeyHints,
     ToggleTopBarCpu,
@@ -1031,6 +1032,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Stop audition, release all held voices, and send All Notes Off",
         cluster_trigger: None,
         palette: Some(PaletteCommand::Ui(UiCommand::AudioPanic)),
+        show_in_help: false,
+        show_in_cluster_footer: false,
+    },
+    CommandSpec {
+        id: "transport.clear_clips",
+        title: "Clear Meter Clips",
+        category: CommandCategory::Transport,
+        chord: "",
+        short_hint: "Clear Clips",
+        scope: "Global",
+        summary: "Clear latched clip indicators and peak holds across all mixer buses",
+        cluster_trigger: None,
+        palette: Some(PaletteCommand::Ui(UiCommand::ClearClips)),
         show_in_help: false,
         show_in_cluster_footer: false,
     },
@@ -2612,6 +2626,10 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             cmds.push(HostCommand::AllNotesOff);
             app.status = Some("Audio Panic: All Notes Off".into());
             app.outcome_with_commands(cmds)
+        }
+        UiCommand::ClearClips => {
+            app.status = Some("Cleared meter clip latches".into());
+            app.run_or_banner(Action::ClearClips)
         }
         UiCommand::CycleTheme => {
             app.config.theme = match app.config.theme {

@@ -674,8 +674,9 @@ pub fn build_note_locks_radial(
     let span = ns
         .events
         .iter()
-        .find(|ev| ev.step == step && ev.pitch == pitch)
-        .or_else(|| ns.events.iter().find(|ev| ev.step == step))?;
+        .find(|ev| ev.step_index() == step && ev.primary_pitch() == pitch)
+        .or_else(|| ns.events.iter().find(|ev| ev.step_index() == step))?;
+    let primary_pitch = span.primary_pitch();
     let mut alloc = SafeTagAllocator::new();
     alloc.reserve(SafeTag::X);
     let mut petals = Vec::new();
@@ -699,7 +700,7 @@ pub fn build_note_locks_radial(
                 target: SculptTarget::NoteLock {
                     node,
                     step,
-                    pitch: span.pitch,
+                    pitch: primary_pitch,
                     target,
                 },
                 scale,
@@ -764,7 +765,7 @@ pub fn build_note_locks_radial(
             role: PetalRole::Action(RadialEffect::AddNoteLock {
                 node,
                 step,
-                pitch: span.pitch,
+                pitch: primary_pitch,
                 target: cand,
             }),
         });
@@ -777,7 +778,7 @@ pub fn build_note_locks_radial(
             role: PetalRole::Action(RadialEffect::ClearNoteLocks {
                 node,
                 step,
-                pitch: span.pitch,
+                pitch: primary_pitch,
             }),
         });
     }
@@ -786,7 +787,7 @@ pub fn build_note_locks_radial(
         RadialKind::NoteLocks {
             node,
             step,
-            pitch: span.pitch,
+            pitch: primary_pitch,
         },
         format!("Param Locks · Step {} (Backspace clears)", step + 1),
         anchor,

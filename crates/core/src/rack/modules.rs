@@ -715,6 +715,37 @@ impl SamplerModule {
             .unwrap_or(60);
         self.apply_metadata(path_label, &sample.meta, sample.frames, fallback);
     }
+
+    /// Clamp persisted region, loop, and slice frame offsets against a loaded sample buffer's
+    /// actual `frames` count without altering saved `loop_mode`, `one_shot`, `root_midi`,
+    /// `fine_cents`, or in-range loop/slice markers.
+    pub fn clamp_to_sample_frames(&mut self, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        let last = frames.saturating_sub(1);
+        self.sample_start = self.sample_start.min(last);
+        if self.sample_end > frames {
+            self.sample_end = frames;
+        }
+        if self.sample_end > 0 && self.sample_end <= self.sample_start {
+            self.sample_end = frames;
+        }
+        let region_end = if self.sample_end > 0 {
+            self.sample_end
+        } else {
+            frames
+        };
+        let region_last = region_end.saturating_sub(1);
+        self.loop_start = self.loop_start.clamp(self.sample_start, region_last);
+        if self.loop_end > region_end {
+            self.loop_end = region_end;
+        }
+        if self.loop_end > 0 && self.loop_end <= self.loop_start {
+            self.loop_end = region_end;
+        }
+        normalize_slices(&mut self.slices, Some(frames));
+    }
 }
 
 /// White/Pink noise generator with independent high-pass and low-pass band shaping.
@@ -1456,6 +1487,18 @@ pub fn denormalize_cable_amount(target_kind: ModuleKindTag, to_port: InPort, nor
         0.5
     };
     (lo + n * (hi - lo)).clamp(lo, hi)
+}
+
+/// Authoritative SPOT mapping a [`crate::graph::WirePayload::Signal`] `amount` into the
+/// native rack [`PatchCable`](crate::rack::PatchCable) amount range for `(target_kind, to_port)`.
+#[inline]
+pub fn scale_wire_to_cable_amount(
+    target_kind: ModuleKindTag,
+    to_port: InPort,
+    wire_amount: f32,
+) -> f32 {
+    let (lo, hi) = cable_amount_range(target_kind, to_port);
+    (wire_amount * cable_default_amount(target_kind, to_port)).clamp(lo, hi)
 }
 
 #[cfg(test)]

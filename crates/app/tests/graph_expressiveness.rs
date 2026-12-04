@@ -185,9 +185,8 @@ fn section_five_dimension_delta_inheritance_and_backspace_clear_to_inherit() {
         .apply(Action::CreateNode {
             name: "Lead Notes".into(),
             body: NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan::new(0, PitchSpec::Midi(60))],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))],
             }),
             group: None,
         })
@@ -422,9 +421,8 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
         .apply(Action::CreateNode {
             name: "Seq".into(),
             body: NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
-                events: vec![NoteSpan::new(0, PitchSpec::Midi(60))],
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(60))],
             }),
             group: None,
         })
@@ -1063,25 +1061,36 @@ fn canonical_open_graph_demo_validates_and_compiles_with_all_features() {
         .expect("canonical demo validates cleanly");
 
     let timeline = walk_score(&project).expect("walk canonical score");
-    // Intro (1b) -> Groove pass 1 (1b) -> Groove pass 2 (1b) -> Bridge (1b) -> Outro (1b)
-    assert_eq!(timeline.spans.len(), 5);
+    // Intro -> Verse(1/3) -> Turnaround -> Verse(2/3) -> Chorus(1/2) -> Bridge Delta -> Verse(3/3) -> Chorus(2/2) -> Coda
+    assert_eq!(timeline.spans.len(), 9);
     assert_eq!(timeline.spans[0].section_name, "Intro");
-    assert_eq!(timeline.spans[1].section_name, "Groove");
+    assert_eq!(timeline.spans[1].section_name, "Verse");
     assert_eq!(timeline.spans[1].pass_index, 1);
-    assert_eq!(timeline.spans[2].section_name, "Groove");
-    assert_eq!(timeline.spans[2].pass_index, 2);
-    assert_eq!(timeline.spans[3].section_name, "Bridge");
-    assert!((timeline.spans[3].bpm - 128.0).abs() < 1e-6);
+    assert_eq!(timeline.spans[1].pass_total, 3);
+    assert_eq!(timeline.spans[2].section_name, "Turnaround");
+    assert_eq!(timeline.spans[3].section_name, "Verse");
+    assert_eq!(timeline.spans[3].pass_index, 2);
+    assert_eq!(timeline.spans[4].section_name, "Chorus");
+    assert_eq!(timeline.spans[4].pass_index, 1);
+    assert_eq!(timeline.spans[5].section_name, "Bridge Delta");
+    assert!((timeline.spans[5].bpm - 128.0).abs() < 1e-6);
     assert_eq!(
-        timeline.spans[3].time_signature,
+        timeline.spans[5].time_signature,
         TimeSignature {
             numerator: 3,
             denominator: 4
         }
     );
-    assert!(!timeline.spans[3].pins.is_empty());
-    assert!(!timeline.spans[3].mute_overrides.is_empty());
-    assert_eq!(timeline.spans[4].section_name, "Outro");
+    assert_eq!(timeline.spans[5].capo, 3);
+    assert!(!timeline.spans[5].pins.is_empty());
+    assert!(!timeline.spans[5].mute_overrides.is_empty());
+    assert!(!timeline.spans[5].phase_offsets.is_empty());
+    assert!(!timeline.spans[5].transposes.is_empty());
+    assert_eq!(timeline.spans[6].section_name, "Verse");
+    assert_eq!(timeline.spans[6].pass_index, 3);
+    assert_eq!(timeline.spans[7].section_name, "Chorus");
+    assert_eq!(timeline.spans[7].pass_index, 2);
+    assert_eq!(timeline.spans[8].section_name, "Coda");
 
     // Verify all BusRoles (Group, Return, Master), Split, Poly group, Macro, TransformOp present.
     assert!(project

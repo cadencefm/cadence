@@ -30,8 +30,11 @@ pub use nodes::{
     ArpMode, AudioInSpec, BusRole, BusSpec, ChordVoicing, CurveClock, CurveDomain, CurvePoint,
     CurveSpec, EuclidSpec, MacroSpec, Node, NodeBody, NoteSpan, NotesSpec, PitchSpec,
     ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, SegmentShape, SplitSpec, TransformOp,
-    TransposeMode, MAX_BARS, MAX_CHORD_TONES, MAX_RATCHET, MAX_SECTION_INHERITANCE_DEPTH,
-    MAX_STEPS_PER_PATTERN,
+    TransposeMode, TupletGroup, DEFAULT_DUR_TICKS, MAX_BARS, MAX_BARS_PER_PATTERN, MAX_CHORD_TONES,
+    MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE, MAX_PATTERN_TICKS, MAX_RATCHET,
+    MAX_SECTION_INHERITANCE_DEPTH, MIN_DUR_TICKS, SECTION_CAPO_MAX, SECTION_CAPO_MIN,
+    SECTION_PHASE_MAX, SECTION_PHASE_MIN, SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN,
+    TICKS_PER_BEAT, TICKS_PER_STEP,
 };
 pub use params::{normalize_choice_token, ChoiceEnum, ParamSpec, UpdatePolicy, ValueScale};
 pub use ports::{
@@ -39,8 +42,9 @@ pub use ports::{
     SignalKind,
 };
 pub use project::{
-    resolve_section, PresetInsertion, Project, ProjectGraph, ProjectMeta, SubgraphPreset,
-    MAX_GROUPS, MAX_NODES, MAX_WIRES, SUBGRAPH_PRESET_VERSION, VERSION,
+    resolve_section, resolve_section_orchestration, PresetInsertion, Project, ProjectGraph,
+    ProjectMeta, SubgraphPreset, MAX_GROUPS, MAX_NODES, MAX_WIRES, SUBGRAPH_PRESET_VERSION,
+    VERSION,
 };
 pub use wires::{
     event_wire_param_specs, resolve_effective_param, score_wire_param_specs, velocity_in_range,

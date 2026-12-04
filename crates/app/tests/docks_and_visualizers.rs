@@ -571,11 +571,11 @@ fn piano_roll_scale_meter_waveform_peaks_cache_and_curve_step_shape_ops() {
     proj.meta.time_signature = TimeSignature::new(5, 4).unwrap();
 
     let mut ns = NotesSpec {
-        length_steps: 32,
+        length_bars: 2,
         ..NotesSpec::default()
     };
-    ns.events.push(NoteSpan::new(0, PitchSpec::Midi(62)));
-    ns.events.push(NoteSpan::new(24, PitchSpec::Midi(69)));
+    ns.events.push(NoteSpan::at_step(0, PitchSpec::Midi(62)));
+    ns.events.push(NoteSpan::at_step(24, PitchSpec::Midi(69)));
     let notes_id = proj
         .graph
         .insert_node("Long Melody", NodeBody::Notes(ns))
@@ -698,4 +698,232 @@ fn piano_roll_scale_meter_waveform_peaks_cache_and_curve_step_shape_ops() {
 
     // Extra Bus check for ConsoleStrip input_peak_hold_norm.
     let _bus = BusSpec::default();
+}
+
+#[test]
+fn hydrate_loaded_samples_preserves_saved_loops_slices_and_clean_undo_stack() {
+    use cadence_core::config::UserConfig;
+    use cadence_core::sampler::{SampleLoopMode, SampleSlice};
+
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let sample_frames = 24_000_usize;
+    // `synthetic_sample` embeds Forward loop + Kick/Snare slices metadata so `apply_sample_defaults`
+    // would visibly clobber saved user settings if mistakenly invoked during hydration.
+    io.insert_sample("/virtual/samples/pad.wav", synthetic_sample(sample_frames));
+
+    let saved_slices = vec![
+        SampleSlice {
+            frame: 0,
+            label: Some("Kick".into()),
+        },
+        SampleSlice {
+            frame: 6_000,
+            label: Some("Snare".into()),
+        },
+        SampleSlice {
+            frame: 12_000,
+            label: Some("Hat".into()),
+        },
+    ];
+
+    let mut proj = Project::new("Saved Sampler State");
+    let custom_sampler = proj
+        .graph
+        .insert_node(
+            "Custom Loop Pad",
+            NodeBody::Sampler(SamplerModule {
+                path: Some("/virtual/samples/pad.wav".into()),
+                sample_start: 250,
+                sample_end: 20_000,
+                loop_mode: SampleLoopMode::PingPong,
+                loop_start: 1_200,
+                loop_end: 15_000,
+                one_shot: false,
+                slices: saved_slices.clone(),
+                ..SamplerModule::default()
+            }),
+        )
+        .unwrap();
+    let clamped_sampler = proj
+        .graph
+        .insert_node(
+            "Out Of Bounds Pad",
+            NodeBody::Sampler(SamplerModule {
+                path: Some("/virtual/samples/pad.wav".into()),
+                sample_start: 100,
+                sample_end: 999_999,
+                loop_mode: SampleLoopMode::Forward,
+                loop_start: 500,
+                loop_end: 888_888,
+                one_shot: true,
+                slices: vec![SampleSlice {
+                    frame: 777_777,
+                    label: Some("Tail".into()),
+                }],
+                ..SamplerModule::default()
+            }),
+        )
+        .unwrap();
+
+    let mut app = App::from_project_with_config(proj.clone(), UserConfig::default(), io);
+    app.replace_project_clean(
+        proj,
+        Some(std::path::PathBuf::from("/virtual/project.cadence.json")),
+        true,
+    )
+    .unwrap();
+    app.hydrate_loaded_samples();
+
+    // PCM buffers hydrated non-destructively.
+    assert_eq!(app.sample_buffers().len(), 2);
+    assert!(app.sample_buffers().contains_key(&custom_sampler));
+    assert!(app.sample_buffers().contains_key(&clamped_sampler));
+
+    // Document stays 100% clean with empty Undo stack.
+    assert!(!app.dirty(), "hydration must never mark project dirty");
+    assert!(!app.can_undo(), "hydration must never push Undo history");
+    assert_eq!(app.undo_depth(), 0);
+    assert!(
+        app.apply(Action::Undo).is_err(),
+        "Undo must fail on empty stack after project open hydration"
+    );
+
+    // Saved loop/slice/one-shot parameters preserved verbatim.
+    let NodeBody::Sampler(after_custom) = &app.project().graph.node(custom_sampler).unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(after_custom.loop_mode, SampleLoopMode::PingPong);
+    assert_eq!(after_custom.sample_start, 250);
+    assert_eq!(after_custom.sample_end, 20_000);
+    assert_eq!(after_custom.loop_start, 1_200);
+    assert_eq!(after_custom.loop_end, 15_000);
+    assert!(!after_custom.one_shot);
+    assert_eq!(after_custom.slices, saved_slices);
+
+    // Out-of-range frames clamped safely without dropping `one_shot` or `loop_mode`
+    // (out-of-range slices are pruned cleanly by `normalize_slices`).
+    let NodeBody::Sampler(after_clamped) = &app.project().graph.node(clamped_sampler).unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(after_clamped.sample_end, sample_frames);
+    assert_eq!(after_clamped.loop_end, sample_frames);
+    assert!(after_clamped.one_shot);
+    assert_eq!(after_clamped.loop_mode, SampleLoopMode::Forward);
+    assert!(after_clamped.slices.is_empty());
+}
+
+#[test]
+fn filter_mod_sweep_tracks_true_cv_and_param_wire_amount_and_polarity() {
+    use cadence_app::leaf::dsp_eval::compute_filter_mod_peak_hz;
+    use cadence_core::eval::ControlEvalCtx;
+    use cadence_core::graph::{CombineMode, ParamId, WireCurve};
+    use cadence_core::rack::{EnvModule, FilterModule, LfoModule};
+
+    let mut proj = Project::new("Filter Sweep Truth");
+    let flt_spec = FilterModule {
+        cutoff_hz: 1_000.0,
+        resonance: 0.25,
+        ..FilterModule::default()
+    };
+    let flt = proj
+        .graph
+        .insert_node("SVF", NodeBody::Filter(flt_spec))
+        .unwrap();
+    let env = proj
+        .graph
+        .insert_node("Env", NodeBody::Env(EnvModule::default()))
+        .unwrap();
+    let lfo = proj
+        .graph
+        .insert_node("LFO", NodeBody::Lfo(LfoModule::default()))
+        .unwrap();
+    let ctx = ControlEvalCtx::at_song_step(0.0, 120.0);
+
+    // 1. Unmodulated filter reports None (zero fake sweep overlay).
+    assert_eq!(
+        compute_filter_mod_peak_hz(&proj, flt, &flt_spec, &ctx, 48_000.0),
+        None
+    );
+
+    // 2. Zero-amount CV wire reports None (never hardcoded 2.2x!).
+    let cv_wid = proj
+        .graph
+        .connect_wire(
+            (env, OutPort::Out),
+            (flt, InPort::Cv),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.0,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        compute_filter_mod_peak_hz(&proj, flt, &flt_spec, &ctx, 48_000.0),
+        None
+    );
+
+    // 3. Positive CV wire (+0.50 -> +1.0 octave = 2.0 kHz; +1.0 -> +2.0 octaves = 4.0 kHz).
+    proj.graph.wire_mut(cv_wid).unwrap().payload = WirePayload::Signal {
+        mode: CombineMode::Add,
+        amount: 0.50,
+        range: None,
+        curve: WireCurve::Linear,
+    };
+    let up_half = compute_filter_mod_peak_hz(&proj, flt, &flt_spec, &ctx, 48_000.0)
+        .expect("positive CV wire must produce upward peak");
+    assert!(
+        (up_half - 2_000.0).abs() < 10.0,
+        "CV +0.50 (+1 octave from 1 kHz) must equal 2000 Hz (not 2200 Hz): got {up_half}"
+    );
+    proj.graph.wire_mut(cv_wid).unwrap().payload = WirePayload::Signal {
+        mode: CombineMode::Add,
+        amount: 1.0,
+        range: None,
+        curve: WireCurve::Linear,
+    };
+    let up_full = compute_filter_mod_peak_hz(&proj, flt, &flt_spec, &ctx, 48_000.0)
+        .expect("full positive CV wire must sweep to +2 octaves");
+    assert!(
+        (up_full - 4_000.0).abs() < 20.0,
+        "CV +1.0 (+2 octaves from 1 kHz) must equal 4000 Hz: got {up_full}"
+    );
+
+    // 4. Negative CV wire (-0.50 -> -1.0 octave = 500 Hz) sweeps truthfully downward.
+    proj.graph.wire_mut(cv_wid).unwrap().payload = WirePayload::Signal {
+        mode: CombineMode::Add,
+        amount: -0.50,
+        range: None,
+        curve: WireCurve::Linear,
+    };
+    let down_hz = compute_filter_mod_peak_hz(&proj, flt, &flt_spec, &ctx, 48_000.0)
+        .expect("negative CV wire must produce downward peak");
+    assert!(
+        (down_hz - 500.0).abs() < 10.0,
+        "CV -0.50 (-1 octave from 1 kHz) must sweep downward to 500 Hz: got {down_hz}"
+    );
+
+    // 5. Param(1) cutoff wire via `resolve_effective_param` sweeps upward cleanly.
+    proj.graph.disconnect_wire(cv_wid);
+    proj.graph
+        .connect_wire(
+            (lfo, OutPort::Out),
+            (flt, InPort::Param(ParamId(1))),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.25,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    let param_up_hz = compute_filter_mod_peak_hz(&proj, flt, &flt_spec, &ctx, 48_000.0)
+        .expect("Param(1) cutoff wire must produce swept peak");
+    assert!(
+        param_up_hz > 2_500.0,
+        "Param(1) +0.25 log cutoff modulation must sweep cleanly upward: got {param_up_hz}"
+    );
 }

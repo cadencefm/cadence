@@ -55,6 +55,9 @@ pub fn apply_live_and_transport(app: &mut App, action: Action) -> Result<AppOutc
             out.commands
                 .push(HostCommand::Transport(TransportIntent::Seek { step }));
         }
+        Action::ClearClips => {
+            out.commands.push(HostCommand::ClearClips);
+        }
         Action::AuditionNode { node } => {
             if let Some(nid) = node {
                 let compile_ctx = cadence_core::eval::CompileContext::empty();
@@ -194,23 +197,26 @@ pub fn write_sculpt_norm(
                     else {
                         bail!("Node {node} is not Notes");
                     };
+                    let max_ticks = ns.total_ticks(p.meta.time_signature);
                     let idx = ns
                         .events
                         .iter()
-                        .position(|ev| ev.step == step && ev.pitch == pitch)
-                        .or_else(|| ns.events.iter().position(|ev| ev.step == step))
+                        .position(|ev| ev.step_index() == step && ev.primary_pitch() == pitch)
+                        .or_else(|| ns.events.iter().position(|ev| ev.step_index() == step))
                         .context("Target note does not exist")?;
                     let span = &mut ns.events[idx];
                     match field {
                         NoteSculptField::Velocity => span.velocity = v.clamp(0.0, 1.0),
-                        NoteSculptField::Gate => span.gate = v,
+                        NoteSculptField::Gate => span.set_gate_steps(v),
                         NoteSculptField::Probability => span.probability = v.clamp(0.0, 1.0),
                         NoteSculptField::Ratchet => span.ratchet = v.round().clamp(1.0, 8.0) as u8,
-                        NoteSculptField::Micro => span.micro = v.round().clamp(-45.0, 45.0) as i8,
+                        NoteSculptField::Micro => {
+                            span.set_micro_percent(v.round().clamp(-45.0, 45.0) as i8, max_ticks);
+                        }
                         NoteSculptField::Slide => span.slide = v >= 0.5,
                         NoteSculptField::Octave => {
                             let oct = v.round().clamp(-5.0, 5.0) as i8;
-                            span.pitch = match span.pitch {
+                            let next = match span.primary_pitch() {
                                 PitchSpec::Degree {
                                     degree,
                                     accidental,
@@ -232,11 +238,12 @@ pub fn write_sculpt_norm(
                                     PitchSpec::Midi((60 + oct * 12).clamp(0, 127) as u8)
                                 }
                             };
+                            span.set_primary_pitch(next);
                         }
                         NoteSculptField::ChordVoicing => {
                             let chord = ChordVoicing::ALL
                                 [(v.round().max(0.0) as usize).min(ChordVoicing::ALL.len() - 1)];
-                            span.pitch = match span.pitch {
+                            let next = match span.primary_pitch() {
                                 PitchSpec::Degree {
                                     degree,
                                     accidental,
@@ -255,25 +262,27 @@ pub fn write_sculpt_norm(
                                     chord,
                                 },
                             };
+                            span.set_primary_pitch(next);
                         }
                         NoteSculptField::PitchMode => {
                             let idx = v.round().max(0.0) as usize;
-                            span.pitch = match idx {
+                            let next = match idx {
                                 0 => PitchSpec::Trigger,
-                                1 => match span.pitch {
+                                1 => match span.primary_pitch() {
                                     PitchSpec::Midi(m) => PitchSpec::Midi(m),
                                     _ => PitchSpec::Midi(60),
                                 },
-                                _ => match span.pitch {
+                                _ => match span.primary_pitch() {
                                     d @ PitchSpec::Degree { .. } => d,
                                     _ => PitchSpec::degree(1),
                                 },
                             };
+                            span.set_primary_pitch(next);
                         }
                         NoteSculptField::Degree => {
                             let raw = v.round().clamp(-14.0, 14.0) as i8;
                             let deg = if raw == 0 { 1 } else { raw };
-                            span.pitch = match span.pitch {
+                            let next = match span.primary_pitch() {
                                 PitchSpec::Degree {
                                     accidental,
                                     octave,
@@ -287,9 +296,10 @@ pub fn write_sculpt_norm(
                                 },
                                 _ => PitchSpec::degree(deg),
                             };
+                            span.set_primary_pitch(next);
                         }
                     }
-                    Ok(span.pitch)
+                    Ok(span.primary_pitch())
                 },
             )?;
             if new_pitch != pitch {

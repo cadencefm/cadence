@@ -578,6 +578,7 @@ pub(super) struct ControlShared {
     pub(super) failed: AtomicBool,
     pub(super) is_silent: AtomicBool,
     pub(super) clear_all_meters: AtomicBool,
+    pub(super) clear_clips: AtomicBool,
     pub(super) release_all_requested: AtomicBool,
     pub(super) tap_enabled: AtomicBool,
     pub(super) rack_watch_inst_id: AtomicU64,
@@ -829,6 +830,7 @@ impl Shared {
                 failed: AtomicBool::new(false),
                 is_silent: AtomicBool::new(false),
                 clear_all_meters: AtomicBool::new(false),
+                clear_clips: AtomicBool::new(false),
                 release_all_requested: AtomicBool::new(false),
                 tap_enabled: AtomicBool::new(false),
                 rack_watch_inst_id: AtomicU64::new(0),
@@ -1207,6 +1209,7 @@ impl Shared {
             .release_all_requested
             .store(false, Ordering::Release);
         self.ctrl.clear_all_meters.store(false, Ordering::Release);
+        self.ctrl.clear_clips.store(false, Ordering::Release);
         for track in self.ctrl.note_owned.iter() {
             for owned in track {
                 owned.store(false, Ordering::Release);

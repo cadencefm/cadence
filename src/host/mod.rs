@@ -417,15 +417,14 @@ mod tests {
             .unwrap();
         let events: Vec<NoteSpan> = (0..16)
             .step_by(4)
-            .map(|st| NoteSpan::new(st, PitchSpec::Midi(60)))
+            .map(|st| NoteSpan::at_step(st, PitchSpec::Midi(60)))
             .collect();
         let notes = proj
             .graph
             .insert_node(
                 "Beat",
                 NodeBody::Notes(NotesSpec {
-                    length_steps: 16,
-                    step_div: 4,
+                    length_bars: 1,
                     events,
                 }),
             )

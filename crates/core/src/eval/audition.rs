@@ -18,10 +18,10 @@ use super::audition_routing::{
 };
 use super::bar_map::step_seconds_at_bpm;
 use super::compile::{compile_graph_project_in, CompileContext};
-use super::events::event_node_period_steps;
+use super::events::event_node_period_steps_in;
 use crate::graph::{
     CombineMode, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort,
-    ParamId, PitchSpec, Project, WireCurve, WireId, WirePayload,
+    ParamId, PitchSpec, Project, WireCurve, WireId, WirePayload, MAX_BARS_PER_PATTERN,
 };
 use crate::music::EndRule;
 use crate::score::ScoreWindow;
@@ -209,17 +209,16 @@ fn compile_split_audition(
     let events: Vec<NoteSpan> = demo_hits
         .into_iter()
         .enumerate()
-        .map(|(idx, (midi, vel))| NoteSpan {
-            gate: 1.5,
-            velocity: vel,
-            ..NoteSpan::new((idx as u16) * hit_stride, PitchSpec::Midi(midi))
+        .map(|(idx, (midi, vel))| {
+            NoteSpan::at_step((idx as u16) * hit_stride, PitchSpec::Midi(midi))
+                .with_gate_steps(1.5)
+                .with_velocity(vel)
         })
         .collect();
     let notes_id = aud.graph.insert_node(
         "Split Audition Demo",
         NodeBody::Notes(NotesSpec {
-            length_steps: total_steps.min(512) as u16,
-            step_div: 4,
+            length_bars: bars.clamp(1, MAX_BARS_PER_PATTERN),
             events,
         }),
     )?;
@@ -289,17 +288,18 @@ fn compile_events_audition(
         collect_event_audition_chain(&mut aud.graph, target);
     prune_non_audition_event_sinks(&mut aud.graph, &downstream_emitters);
 
-    let resolved = project.resolve_section(project.start_section).ok();
-    let spb = resolved
+    let resolved = project
+        .resolve_section_orchestration(project.start_section)
+        .ok();
+    let ts = resolved
         .as_ref()
-        .map_or(project.meta.time_signature, |r| r.time_signature)
-        .steps_per_bar()
-        .max(1);
+        .map_or(project.meta.time_signature, |r| r.time_signature);
+    let spb = ts.steps_per_bar().max(1);
     // Size the loop window to the longest active emitter period so downstream `Every`/`Concat`/`TimeScale`
     // transforms play a complete pattern cycle.
-    let mut period = event_node_period_steps(&aud.graph, target)?.max(1.0);
+    let mut period = event_node_period_steps_in(&aud.graph, target, ts)?.max(1.0);
     for &emit_id in &downstream_emitters {
-        if let Ok(p) = event_node_period_steps(&aud.graph, emit_id) {
+        if let Ok(p) = event_node_period_steps_in(&aud.graph, emit_id, ts) {
             period = period.max(p);
         }
     }
@@ -393,13 +393,12 @@ fn compile_control_audition(
         let notes_id = aud.graph.insert_node(
             "Audition Notes",
             NodeBody::Notes(NotesSpec {
-                length_steps: 16,
-                step_div: 4,
+                length_bars: 1,
                 events: (0..4)
-                    .map(|i| NoteSpan {
-                        gate: 3.0,
-                        velocity: 0.85,
-                        ..NoteSpan::new(i * 4, PitchSpec::Midi(AUDITION_REFERENCE_MIDI))
+                    .map(|i| {
+                        NoteSpan::at_step(i * 4, PitchSpec::Midi(AUDITION_REFERENCE_MIDI))
+                            .with_gate_steps(3.0)
+                            .with_velocity(0.85)
                     })
                     .collect(),
             }),
@@ -495,13 +494,10 @@ fn compile_audio_node_audition(
         let notes_id = aud.graph.insert_node(
             "Audition Gate",
             NodeBody::Notes(NotesSpec {
-                length_steps: total_steps.min(512) as u16,
-                step_div: 4,
-                events: vec![NoteSpan {
-                    gate: AUDITION_GATE_STEPS,
-                    velocity: 0.85,
-                    ..NoteSpan::new(0, PitchSpec::Midi(ref_midi))
-                }],
+                length_bars: bars.clamp(1, MAX_BARS_PER_PATTERN),
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(ref_midi))
+                    .with_gate_steps(AUDITION_GATE_STEPS)
+                    .with_velocity(0.85)],
             }),
         )?;
         aud.graph.connect_wire(

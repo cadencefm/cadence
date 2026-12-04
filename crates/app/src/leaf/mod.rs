@@ -254,8 +254,9 @@ impl LeafController {
             match project.graph.node(sib).map(|n| &n.body) {
                 Some(NodeBody::Notes(ns)) => {
                     for ev in &ns.events {
-                        if ev.step < length_steps {
-                            ghosts.push((ev.step, sib));
+                        let st = ev.step_index();
+                        if st < length_steps {
+                            ghosts.push((st, sib));
                         }
                     }
                 }

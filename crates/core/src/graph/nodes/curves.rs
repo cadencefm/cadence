@@ -1,7 +1,6 @@
 //! Modulation curves, harmonic degree progressions (`CurveSpec`, `CurvePoint`,
 //! `SegmentShape`), and multi-target parameter controllers (`MacroSpec`).
 
-use super::generators::MAX_STEPS_PER_PATTERN;
 use super::{lin, param_table, NodeSpec, PCT};
 use crate::graph::ids::ParamId;
 use crate::graph::params::{ParamSpec, ValueScale};
@@ -9,6 +8,7 @@ use crate::music::{MAX_DEGREE, MIN_DEGREE};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
+pub const MAX_CURVE_LENGTH_STEPS: u16 = 512;
 const MAX_CURVE_POINTS: usize = 1_024;
 
 fn default_length_steps() -> u16 {
@@ -164,7 +164,7 @@ param_table!(
             0,
             N,
             "Length",
-            lin(1.0, MAX_STEPS_PER_PATTERN as f32, 1.0, "steps"),
+            lin(1.0, MAX_CURVE_LENGTH_STEPS as f32, 1.0, "steps"),
             15.0 / 511.0,
             Structural
         ),
@@ -208,7 +208,7 @@ impl NodeSpec for CurveSpec {
     fn write_denorm_param(&mut self, id: u16, v: f32) -> bool {
         match id {
             0 => {
-                self.length_steps = v.round().clamp(1.0, MAX_STEPS_PER_PATTERN as f32) as u16;
+                self.length_steps = v.round().clamp(1.0, MAX_CURVE_LENGTH_STEPS as f32) as u16;
                 let max_pos = f32::from(self.length_steps);
                 self.points.retain(|pt| pt.step_pos <= max_pos);
             }
@@ -237,7 +237,7 @@ impl NodeSpec for CurveSpec {
 
     fn validate_spec(&self) -> Result<()> {
         ensure!(
-            (1..=MAX_STEPS_PER_PATTERN).contains(&self.length_steps)
+            (1..=MAX_CURVE_LENGTH_STEPS).contains(&self.length_steps)
                 && self.points.len() <= MAX_CURVE_POINTS,
             "Curve length_steps ({}) or point count ({}) out of bounds",
             self.length_steps,

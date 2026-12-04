@@ -235,8 +235,9 @@ fn apply_jam_capture(app: &mut App, cap: JamCaptureOp, out: &mut AppOutcome) {
             let Some(nid) = ensure_jam_notes_node(app, target_synth) else {
                 return;
             };
+            let ts = app.doc.project().meta.time_signature;
             let len = match app.doc.project().graph.node(nid).map(|n| &n.body) {
-                Some(NodeBody::Notes(ns)) => u64::from(ns.length_steps.max(1)),
+                Some(NodeBody::Notes(ns)) => u64::from(ns.total_steps(ts).max(1)),
                 _ => 16,
             };
             let step = (step_offset % len) as u16;
@@ -260,10 +261,10 @@ fn apply_jam_capture(app: &mut App, cap: JamCaptureOp, out: &mut AppOutcome) {
                 if let Some(mut existing) = ns
                     .events
                     .iter()
-                    .find(|ev| ev.step == step && ev.pitch == pitch)
+                    .find(|ev| ev.step_index() == step && ev.primary_pitch() == pitch)
                     .cloned()
                 {
-                    existing.gate = gate;
+                    existing.set_gate_steps(gate);
                     out.merge(app.run_or_banner(Action::SetNote {
                         node: notes_node,
                         note: existing,

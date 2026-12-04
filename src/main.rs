@@ -2,11 +2,12 @@ mod cli;
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence::host;
-use cadence_app::{Action, App, HostIo};
+use cadence_app::{App, HostIo};
 use cadence_core::{
     config::{ThemeId, UserConfig},
     eval::{compile_execution_plan_with_context, CompileContext},
     graph::{save_project, NodeBody},
+    store::is_native_project_path,
     take::Take,
 };
 use cadence_engine::audio;
@@ -31,18 +32,6 @@ fn write_render_report(
         buf.push(b'\n');
         Ok(())
     })
-}
-
-fn is_native_project_path(path: &Path) -> bool {
-    path.is_dir()
-        || path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("json")
-                    || ext.eq_ignore_ascii_case("cadence")
-                    || ext.eq_ignore_ascii_case(cadence_core::bundle::BUNDLE_EXTENSION)
-            })
 }
 
 fn import_external_song(
@@ -286,20 +275,11 @@ fn run() -> Result<()> {
         App::from_project_with_config(project.clone(), user_config.clone(), Arc::clone(&host_io));
     if let Some(saved_path) = doc_path {
         let _ = app.replace_project_clean(project, Some(saved_path), true);
+    } else {
+        // Non-destructively hydrate PCM sample buffers without resetting saved Sampler loop/slices
+        // or pushing commits onto the Undo stack.
+        app.hydrate_loaded_samples();
     }
-    // Re-hydrate samples now that `app.config` and `project_path` are installed.
-    for (&nid, node) in app.project().graph.nodes().clone().iter() {
-        if let NodeBody::Sampler(sm) = &node.body {
-            if let Some(p) = &sm.path {
-                let _ = app.apply(Action::LoadSample {
-                    node: nid,
-                    path: p.clone(),
-                });
-            }
-        }
-    }
-    let saved_path = app.project_path().map(Path::to_path_buf);
-    app.mark_saved(saved_path);
     app.set_follow_from_host(!args.no_follow && user_config.default_follow);
 
     if let Some(status) = import_status {

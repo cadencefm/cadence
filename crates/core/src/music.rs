@@ -4,8 +4,15 @@
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
+/// Exact rational quarter-note pulse resolution (`960 PPQ`: divisible by 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32).
+pub const TICKS_PER_BEAT: u32 = 960;
+/// Exact rational ticks per 16th-note step (`TICKS_PER_BEAT / 4 = 240`).
+pub const TICKS_PER_STEP: u32 = TICKS_PER_BEAT / 4;
 pub const MAX_STEPS_PER_BAR: usize = 64;
-pub const MAX_CHORD_TONES: usize = 5;
+/// Upper tick bound for one bar under any valid [`TimeSignature`] (`MAX_STEPS_PER_BAR * TICKS_PER_STEP`).
+pub const MAX_TICKS_PER_BAR: u32 = (MAX_STEPS_PER_BAR as u32) * TICKS_PER_STEP;
+/// Maximum simultaneous chord tones per polyphonic note span or resolved score event.
+pub const MAX_CHORD_TONES: usize = 8;
 pub const MIN_GATE_STEPS: f32 = 0.05;
 pub const MAX_GATE_STEPS: f32 = 64.0;
 pub const MAX_RETRIGGER: u8 = 8;
@@ -15,6 +22,29 @@ pub const DEFAULT_GATE: f32 = 0.75;
 /// across any `root_midi` and any scale including 12-tone chromatic without clamping).
 pub const MIN_DEGREE: i16 = -127;
 pub const MAX_DEGREE: i16 = 128;
+
+/// Convert exact `960 PPQ` rational ticks to continuous 16th-note steps.
+#[inline]
+pub const fn ticks_to_steps(ticks: u32) -> f64 {
+    (ticks as f64) / (TICKS_PER_STEP as f64)
+}
+
+/// Convert exact `960 PPQ` rational ticks to `f32` 16th-note steps.
+#[inline]
+pub const fn ticks_to_steps_f32(ticks: u32) -> f32 {
+    (ticks as f32) / (TICKS_PER_STEP as f32)
+}
+
+/// Convert continuous 16th-note steps to nearest `960 PPQ` rational ticks.
+#[inline]
+pub fn steps_to_ticks(steps: f64) -> u32 {
+    if !steps.is_finite() || steps <= 0.0 {
+        return 0;
+    }
+    (steps * f64::from(TICKS_PER_STEP))
+        .round()
+        .clamp(0.0, u32::MAX as f64) as u32
+}
 
 /// Musical meter in 16th-note step units (`denominator ∈ {2, 4, 8, 16}`,
 /// `1 <= numerator <= 32`, `steps_per_bar <= MAX_STEPS_PER_BAR`).
@@ -176,6 +206,28 @@ impl TimeSignature {
     #[inline]
     pub const fn beats_per_bar(self) -> usize {
         self.steps_per_bar() / self.steps_per_beat()
+    }
+
+    /// Exact rational `960 PPQ` tick length of one full bar derived dynamically from this meter:
+    /// `numerator * TICKS_PER_BEAT * 4 / denominator`.
+    #[inline]
+    pub const fn ticks_per_bar(self) -> u32 {
+        let num = if self.numerator == 0 {
+            4
+        } else {
+            self.numerator as u32
+        };
+        let den = match self.denominator {
+            2 | 4 | 8 | 16 => self.denominator as u32,
+            _ => 4,
+        };
+        (num * TICKS_PER_BEAT * 4) / den
+    }
+
+    /// Exact rational `960 PPQ` tick length of one musical beat in this meter.
+    #[inline]
+    pub const fn ticks_per_beat(self) -> u32 {
+        (self.steps_per_beat() as u32) * TICKS_PER_STEP
     }
 
     pub fn label(self) -> String {
@@ -825,15 +877,449 @@ pub fn midi_to_degree(
     (degree, accidental)
 }
 
-pub fn note_name(midi: u8) -> String {
+/// Canonical chromatic pitch-class display name (`0 = "C"` .. `11 = "B"`).
+#[inline]
+pub const fn pitch_class_name(pc: u8) -> &'static str {
     const NAMES: [&str; 12] = [
         "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
     ];
+    NAMES[(pc % 12) as usize]
+}
+
+pub fn note_name(midi: u8) -> String {
     format!(
         "{}{}",
-        NAMES[usize::from(midi % 12)],
+        pitch_class_name(midi % 12),
         i16::from(midi) / 12 - 1
     )
+}
+
+/// Consonant triad quality for Neo-Riemannian Tonnetz transformations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriadQuality {
+    Major,
+    Minor,
+}
+
+impl TriadQuality {
+    #[inline]
+    pub const fn third_interval(self) -> u8 {
+        match self {
+            Self::Major => 4,
+            Self::Minor => 3,
+        }
+    }
+
+    #[inline]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Major => "",
+            Self::Minor => "m",
+        }
+    }
+}
+
+/// Atomic Neo-Riemannian Tonnetz involution (`P`, `L`, `R`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NeoRiemannianOp {
+    /// Parallel: preserves root & 5th, moves 3rd by ±1 semitone (`C <-> Cm`).
+    Parallel,
+    /// Leittonwechsel (Leading-Tone Exchange): preserves minor 3rd, moves remaining voice by ±1 semitone (`C <-> Em`).
+    Leittonwechsel,
+    /// Relative: preserves major 3rd, moves remaining voice by ±2 semitones (`C <-> Am`).
+    Relative,
+}
+
+impl NeoRiemannianOp {
+    #[inline]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Parallel => "P",
+            Self::Leittonwechsel => "L",
+            Self::Relative => "R",
+        }
+    }
+}
+
+/// Pitch-class Major or Minor triad (`root_pc ∈ 0..12`) supporting exact Neo-Riemannian
+/// `P`, `L`, `R` involutions and parsimonious voice-leading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Triad {
+    pub root_pc: u8,
+    pub quality: TriadQuality,
+}
+
+impl Triad {
+    #[inline]
+    pub const fn new(root_pc: u8, quality: TriadQuality) -> Self {
+        Self {
+            root_pc: root_pc % 12,
+            quality,
+        }
+    }
+
+    #[inline]
+    pub const fn major(root_pc: u8) -> Self {
+        Self::new(root_pc, TriadQuality::Major)
+    }
+
+    #[inline]
+    pub const fn minor(root_pc: u8) -> Self {
+        Self::new(root_pc, TriadQuality::Minor)
+    }
+
+    /// Three ascending pitch classes `[root, third, fifth]` modulo 12.
+    #[inline]
+    pub const fn pitch_classes(self) -> [u8; 3] {
+        let r = self.root_pc % 12;
+        [r, (r + self.quality.third_interval()) % 12, (r + 7) % 12]
+    }
+
+    /// 12-bit pitch-class bitmask for this triad.
+    #[inline]
+    pub const fn pitch_class_mask(self) -> u16 {
+        let [a, b, c] = self.pitch_classes();
+        (1_u16 << a) | (1_u16 << b) | (1_u16 << c)
+    }
+
+    /// Apply Neo-Riemannian **P** (Parallel): `(r, Maj) <-> (r, Min)`.
+    #[inline]
+    pub const fn parallel(self) -> Self {
+        let r = self.root_pc % 12;
+        match self.quality {
+            TriadQuality::Major => Self::minor(r),
+            TriadQuality::Minor => Self::major(r),
+        }
+    }
+
+    /// Apply Neo-Riemannian **L** (Leittonwechsel): `(r, Maj) -> (r+4, Min)`, `(r, Min) -> (r+8, Maj)`.
+    #[inline]
+    pub const fn leittonwechsel(self) -> Self {
+        let r = self.root_pc % 12;
+        match self.quality {
+            TriadQuality::Major => Self::minor((r + 4) % 12),
+            TriadQuality::Minor => Self::major((r + 8) % 12),
+        }
+    }
+
+    /// Apply Neo-Riemannian **R** (Relative): `(r, Maj) -> (r+9, Min)`, `(r, Min) -> (r+3, Maj)`.
+    #[inline]
+    pub const fn relative(self) -> Self {
+        let r = self.root_pc % 12;
+        match self.quality {
+            TriadQuality::Major => Self::minor((r + 9) % 12),
+            TriadQuality::Minor => Self::major((r + 3) % 12),
+        }
+    }
+
+    /// Apply a [`NeoRiemannianOp`] (`P`, `L`, or `R`) to this triad.
+    #[inline]
+    pub const fn transform(self, op: NeoRiemannianOp) -> Self {
+        match op {
+            NeoRiemannianOp::Parallel => self.parallel(),
+            NeoRiemannianOp::Leittonwechsel => self.leittonwechsel(),
+            NeoRiemannianOp::Relative => self.relative(),
+        }
+    }
+
+    /// Exact parsimonious single-voice motion `(moving_pitch_class, signed_semitone_delta)`
+    /// induced by `op`. The other two pitch classes remain stationary common tones.
+    #[inline]
+    pub const fn voice_motion(self, op: NeoRiemannianOp) -> (u8, i8) {
+        let r = self.root_pc % 12;
+        match (self.quality, op) {
+            (TriadQuality::Major, NeoRiemannianOp::Parallel) => ((r + 4) % 12, -1),
+            (TriadQuality::Minor, NeoRiemannianOp::Parallel) => ((r + 3) % 12, 1),
+            (TriadQuality::Major, NeoRiemannianOp::Leittonwechsel) => (r, -1),
+            (TriadQuality::Minor, NeoRiemannianOp::Leittonwechsel) => ((r + 7) % 12, 1),
+            (TriadQuality::Major, NeoRiemannianOp::Relative) => ((r + 7) % 12, 2),
+            (TriadQuality::Minor, NeoRiemannianOp::Relative) => (r, -2),
+        }
+    }
+
+    /// Root-position MIDI voicing in `octave` (where `octave = 4` puts `C` at MIDI 60).
+    #[inline]
+    pub fn to_midi(self, octave: i8) -> [u8; 3] {
+        let base = (i16::from(octave) + 1) * 12 + i16::from(self.root_pc % 12);
+        let third = base + i16::from(self.quality.third_interval());
+        let fifth = base + 7;
+        [
+            base.clamp(0, 127) as u8,
+            third.clamp(0, 127) as u8,
+            fifth.clamp(0, 127) as u8,
+        ]
+    }
+
+    /// Detect a consonant Major or Minor triad from arbitrary MIDI notes (ignoring octaves/duplicates).
+    pub fn from_midi_notes(notes: &[u8]) -> Option<Self> {
+        let mask = pitch_class_mask(notes);
+        if mask.count_ones() != 3 {
+            return None;
+        }
+        for root in 0..12_u8 {
+            let maj = Self::major(root);
+            if maj.pitch_class_mask() == mask {
+                return Some(maj);
+            }
+            let min = Self::minor(root);
+            if min.pitch_class_mask() == mask {
+                return Some(min);
+            }
+        }
+        None
+    }
+
+    /// Human-readable chord symbol (e.g. `"C"`, `"Cm"`, `"E♭"`, `"F♯m"`).
+    pub fn label(self) -> String {
+        format!(
+            "{}{}",
+            pitch_class_name(self.root_pc),
+            self.quality.suffix()
+        )
+    }
+}
+
+/// Apply a parsimonious Neo-Riemannian `P`/`L`/`R` transformation directly to a MIDI voicing.
+/// Keeps common tones at their exact octaves and moves only the single displaced pitch class
+/// by `±1` or `±2` semitones. Returns `None` when `notes` does not form a consonant Major/Minor triad.
+pub fn transform_midi_triad(notes: &[u8], op: NeoRiemannianOp) -> Option<Vec<u8>> {
+    let triad = Triad::from_midi_notes(notes)?;
+    let (moving_pc, delta) = triad.voice_motion(op);
+    let transformed: Vec<u8> = notes
+        .iter()
+        .map(|&m| {
+            if m % 12 == moving_pc {
+                (i16::from(m) + i16::from(delta)).clamp(0, 127) as u8
+            } else {
+                m.min(127)
+            }
+        })
+        .collect();
+    Some(transformed)
+}
+
+/// Recognized chord quality returned by [`analyze_chord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChordQuality {
+    Single,
+    Power,
+    Major,
+    Minor,
+    Diminished,
+    Augmented,
+    Sus2,
+    Sus4,
+    Major7,
+    Minor7,
+    Dominant7,
+    HalfDiminished7,
+    Diminished7,
+    MinorMajor7,
+    AugmentedMajor7,
+    Major6,
+    Minor6,
+    Add9,
+    MinorAdd9,
+    Major9,
+    Minor9,
+    Dominant9,
+}
+
+impl ChordQuality {
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Single => "",
+            Self::Power => "5",
+            Self::Major => "",
+            Self::Minor => "m",
+            Self::Diminished => "dim",
+            Self::Augmented => "aug",
+            Self::Sus2 => "sus2",
+            Self::Sus4 => "sus4",
+            Self::Major7 => "maj7",
+            Self::Minor7 => "m7",
+            Self::Dominant7 => "7",
+            Self::HalfDiminished7 => "m7♭5",
+            Self::Diminished7 => "dim7",
+            Self::MinorMajor7 => "m(maj7)",
+            Self::AugmentedMajor7 => "maj7♯5",
+            Self::Major6 => "6",
+            Self::Minor6 => "m6",
+            Self::Add9 => "add9",
+            Self::MinorAdd9 => "m(add9)",
+            Self::Major9 => "maj9",
+            Self::Minor9 => "m9",
+            Self::Dominant9 => "9",
+        }
+    }
+
+    /// Underlying Major/Minor triad quality when this chord contains a consonant triad core.
+    #[inline]
+    pub const fn triad_quality(self) -> Option<TriadQuality> {
+        match self {
+            Self::Major
+            | Self::Major7
+            | Self::Dominant7
+            | Self::Major6
+            | Self::Add9
+            | Self::Major9
+            | Self::Dominant9 => Some(TriadQuality::Major),
+            Self::Minor
+            | Self::Minor7
+            | Self::MinorMajor7
+            | Self::Minor6
+            | Self::MinorAdd9
+            | Self::Minor9 => Some(TriadQuality::Minor),
+            _ => None,
+        }
+    }
+}
+
+/// Structured chord-name analysis produced by [`analyze_chord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChordAnalysis {
+    pub root_pc: u8,
+    pub bass_pc: u8,
+    pub quality: ChordQuality,
+}
+
+impl ChordAnalysis {
+    /// Formatted chord symbol including slash bass for inversions (e.g. `"Cm"`, `"E♭maj7"`, `"C/E"`).
+    pub fn name(self) -> String {
+        let base = format!(
+            "{}{}",
+            pitch_class_name(self.root_pc),
+            self.quality.suffix()
+        );
+        if self.quality != ChordQuality::Single && self.bass_pc % 12 != self.root_pc % 12 {
+            format!("{base}/{}", pitch_class_name(self.bass_pc))
+        } else {
+            base
+        }
+    }
+
+    /// Extract the core consonant [`Triad`] for Tonnetz `P`/`L`/`R` navigation when present.
+    #[inline]
+    pub const fn as_triad(self) -> Option<Triad> {
+        match self.quality.triad_quality() {
+            Some(q) => Some(Triad::new(self.root_pc, q)),
+            None => None,
+        }
+    }
+}
+
+const SEMITONES_PER_OCTAVE: u8 = 12;
+const PITCH_CLASS_MASK_ALL: u16 = (1_u16 << SEMITONES_PER_OCTAVE) - 1;
+const INVERSION_SCORE_PENALTY: u8 = 2;
+
+#[inline]
+fn pitch_class_mask(notes: &[u8]) -> u16 {
+    let mut mask = 0_u16;
+    for &m in notes {
+        mask |= 1_u16 << (m % SEMITONES_PER_OCTAVE);
+    }
+    mask
+}
+
+#[inline]
+const fn interval_mask(intervals: &[u8]) -> u16 {
+    let mut mask = 0_u16;
+    let mut i = 0;
+    while i < intervals.len() {
+        mask |= 1_u16 << (intervals[i] % SEMITONES_PER_OCTAVE);
+        i += 1;
+    }
+    mask
+}
+
+#[inline]
+const fn rotate_mask_to_root(mask: u16, root_pc: u8) -> u16 {
+    let r = (root_pc % SEMITONES_PER_OCTAVE) as u32;
+    let low = mask >> r;
+    let high = (mask << ((SEMITONES_PER_OCTAVE as u32) - r)) & PITCH_CLASS_MASK_ALL;
+    (low | high) & PITCH_CLASS_MASK_ALL
+}
+
+/// Identify a chord from arbitrary MIDI note numbers (handling inversions, octave doublings,
+/// triads, power chords, 6th/7th/add9/9th chords, and slash-bass notation).
+pub fn analyze_chord(notes: &[u8]) -> Option<ChordAnalysis> {
+    if notes.is_empty() {
+        return None;
+    }
+    let bass_midi = *notes.iter().min()?;
+    let bass_pc = bass_midi % 12;
+    let mask = pitch_class_mask(notes);
+    let unique_pcs = mask.count_ones();
+    if unique_pcs == 1 {
+        return Some(ChordAnalysis {
+            root_pc: bass_pc,
+            bass_pc,
+            quality: ChordQuality::Single,
+        });
+    }
+
+    // Priority-ordered templates: higher priority (lower rank) wins on enharmonic ties;
+    // root-position matches (root == bass_pc) receive a strong tie-breaking bonus.
+    const TEMPLATES: &[(ChordQuality, u16, u8)] = &[
+        (ChordQuality::Power, interval_mask(&[0, 7]), 0),
+        (ChordQuality::Major, interval_mask(&[0, 4, 7]), 0),
+        (ChordQuality::Minor, interval_mask(&[0, 3, 7]), 0),
+        (ChordQuality::Diminished, interval_mask(&[0, 3, 6]), 1),
+        (ChordQuality::Augmented, interval_mask(&[0, 4, 8]), 2),
+        (ChordQuality::Sus4, interval_mask(&[0, 5, 7]), 2),
+        (ChordQuality::Sus2, interval_mask(&[0, 2, 7]), 3),
+        (ChordQuality::Major7, interval_mask(&[0, 4, 7, 11]), 0),
+        (ChordQuality::Minor7, interval_mask(&[0, 3, 7, 10]), 0),
+        (ChordQuality::Dominant7, interval_mask(&[0, 4, 7, 10]), 0),
+        (
+            ChordQuality::HalfDiminished7,
+            interval_mask(&[0, 3, 6, 10]),
+            1,
+        ),
+        (ChordQuality::Diminished7, interval_mask(&[0, 3, 6, 9]), 2),
+        (ChordQuality::MinorMajor7, interval_mask(&[0, 3, 7, 11]), 1),
+        (
+            ChordQuality::AugmentedMajor7,
+            interval_mask(&[0, 4, 8, 11]),
+            2,
+        ),
+        (ChordQuality::Add9, interval_mask(&[0, 2, 4, 7]), 1),
+        (ChordQuality::MinorAdd9, interval_mask(&[0, 2, 3, 7]), 1),
+        (ChordQuality::Major6, interval_mask(&[0, 4, 7, 9]), 2),
+        (ChordQuality::Minor6, interval_mask(&[0, 3, 7, 9]), 2),
+        (ChordQuality::Major9, interval_mask(&[0, 2, 4, 7, 11]), 0),
+        (ChordQuality::Minor9, interval_mask(&[0, 2, 3, 7, 10]), 0),
+        (ChordQuality::Dominant9, interval_mask(&[0, 2, 4, 7, 10]), 0),
+    ];
+
+    let mut best: Option<(u8, ChordAnalysis)> = None;
+    // Visit `bass_pc` first so root-position interpretations naturally win symmetrical chords
+    // (such as Augmented triads and Diminished 7ths).
+    for offset in 0..SEMITONES_PER_OCTAVE {
+        let root_pc = (bass_pc + offset) % SEMITONES_PER_OCTAVE;
+        if (mask & (1_u16 << root_pc)) == 0 {
+            continue;
+        }
+        let rel = rotate_mask_to_root(mask, root_pc);
+        for &(quality, tmpl, rank) in TEMPLATES {
+            if rel == tmpl {
+                let inversion_penalty = u8::from(root_pc != bass_pc) * INVERSION_SCORE_PENALTY;
+                let score = rank.saturating_add(inversion_penalty);
+                let cand = ChordAnalysis {
+                    root_pc,
+                    bass_pc,
+                    quality,
+                };
+                if best.is_none_or(|(best_score, _)| score < best_score) {
+                    best = Some((score, cand));
+                }
+            }
+        }
+    }
+    best.map(|(_, analysis)| analysis)
 }
 
 /// Authoritative musical scale definition shared by `scale_name`, `scale_label`,
@@ -1181,5 +1667,137 @@ mod tests {
         assert_eq!(hits, [true, false, false, true, false, false, true, false]);
         assert!(!euclidean_hit(0, 8, 0, 0));
         assert!(!euclidean_hit(3, 0, 0, 0));
+    }
+
+    #[test]
+    fn rational_960_ppq_meter_ticks_derive_dynamically_for_all_time_signatures() {
+        assert_eq!(TICKS_PER_BEAT, 960);
+        assert_eq!(TICKS_PER_STEP, 240);
+        assert_eq!(TICKS_PER_BEAT % 2, 0);
+        assert_eq!(TICKS_PER_BEAT / 3, 320);
+        assert_eq!(TICKS_PER_BEAT / 4, 240);
+        assert_eq!(TICKS_PER_BEAT / 5, 192);
+
+        assert_eq!(TimeSignature::new(4, 4).unwrap().ticks_per_bar(), 3_840);
+        assert_eq!(TimeSignature::new(3, 4).unwrap().ticks_per_bar(), 2_880);
+        assert_eq!(TimeSignature::new(5, 4).unwrap().ticks_per_bar(), 4_800);
+        assert_eq!(TimeSignature::new(7, 8).unwrap().ticks_per_bar(), 3_360);
+        assert_eq!(TimeSignature::new(6, 8).unwrap().ticks_per_bar(), 2_880);
+        assert_eq!(TimeSignature::new(12, 8).unwrap().ticks_per_bar(), 5_760);
+        assert_eq!(TimeSignature::new(7, 16).unwrap().ticks_per_bar(), 1_680);
+
+        for ts in TimeSignature::PRESETS {
+            assert_eq!(
+                ts.ticks_per_bar(),
+                (ts.steps_per_bar() as u32) * TICKS_PER_STEP
+            );
+            assert_eq!(
+                ts.ticks_per_beat() * (ts.beats_per_bar() as u32),
+                ts.ticks_per_bar()
+            );
+        }
+    }
+
+    #[test]
+    fn neo_riemannian_plr_are_exact_involutions_with_parsimonious_voice_leading() {
+        // Exhaustively verify all 24 Major & Minor triads across P, L, and R.
+        for root in 0..12_u8 {
+            for quality in [TriadQuality::Major, TriadQuality::Minor] {
+                let t = Triad::new(root, quality);
+                for op in [
+                    NeoRiemannianOp::Parallel,
+                    NeoRiemannianOp::Leittonwechsel,
+                    NeoRiemannianOp::Relative,
+                ] {
+                    let next = t.transform(op);
+                    assert_ne!(next, t, "{op:?} must move triad {t:?}");
+                    assert_eq!(
+                        next.transform(op),
+                        t,
+                        "{op:?} must be an involution on {t:?}"
+                    );
+
+                    // Exactly two pitch classes stay shared; one moves by 1 or 2 semitones.
+                    let shared = (t.pitch_class_mask() & next.pitch_class_mask()).count_ones();
+                    assert_eq!(shared, 2, "{op:?} on {t:?} -> {next:?} must share 2 tones");
+
+                    let midi = t.to_midi(4);
+                    let moved = transform_midi_triad(&midi, op).expect("valid triad");
+                    assert_eq!(Triad::from_midi_notes(&moved), Some(next));
+                    let total_motion: i32 = midi
+                        .iter()
+                        .zip(&moved)
+                        .map(|(&a, &b)| (i32::from(a) - i32::from(b)).abs())
+                        .sum();
+                    let expected_motion = match op {
+                        NeoRiemannianOp::Parallel | NeoRiemannianOp::Leittonwechsel => 1,
+                        NeoRiemannianOp::Relative => 2,
+                    };
+                    assert_eq!(
+                        total_motion, expected_motion,
+                        "parsimonious total voice motion for {op:?} on {t:?}"
+                    );
+                }
+            }
+        }
+
+        // Textbook hexatonic cycle (PLPLPL returns to C Major in 6 steps).
+        let c_maj = Triad::major(0);
+        assert_eq!(c_maj.parallel(), Triad::minor(0)); // Cm
+        assert_eq!(c_maj.leittonwechsel(), Triad::minor(4)); // Em
+        assert_eq!(c_maj.relative(), Triad::minor(9)); // Am
+        let hex = c_maj
+            .parallel()
+            .leittonwechsel()
+            .parallel()
+            .leittonwechsel()
+            .parallel()
+            .leittonwechsel();
+        assert_eq!(hex, c_maj);
+
+        // Parsimonious MIDI voicing examples on C4-E4-G4 ([60, 64, 67]).
+        assert_eq!(
+            transform_midi_triad(&[60, 64, 67], NeoRiemannianOp::Parallel),
+            Some(vec![60, 63, 67])
+        );
+        assert_eq!(
+            transform_midi_triad(&[60, 64, 67], NeoRiemannianOp::Leittonwechsel),
+            Some(vec![59, 64, 67])
+        );
+        assert_eq!(
+            transform_midi_triad(&[60, 64, 67], NeoRiemannianOp::Relative),
+            Some(vec![60, 64, 69])
+        );
+    }
+
+    #[test]
+    fn chord_analysis_spot_identifies_triads_sevenths_inversions_and_extensions() {
+        assert_eq!(analyze_chord(&[]), None);
+        assert_eq!(analyze_chord(&[60]).unwrap().name(), "C");
+        assert_eq!(analyze_chord(&[60, 67]).unwrap().name(), "C5");
+        assert_eq!(analyze_chord(&[60, 64, 67]).unwrap().name(), "C");
+        assert_eq!(analyze_chord(&[60, 63, 67]).unwrap().name(), "Cm");
+        assert_eq!(analyze_chord(&[64, 67, 72]).unwrap().name(), "C/E");
+        assert_eq!(analyze_chord(&[67, 72, 76]).unwrap().name(), "C/G");
+        assert_eq!(analyze_chord(&[60, 64, 67, 71]).unwrap().name(), "Cmaj7");
+        assert_eq!(analyze_chord(&[60, 63, 67, 70]).unwrap().name(), "Cm7");
+        assert_eq!(analyze_chord(&[60, 64, 67, 70]).unwrap().name(), "C7");
+        assert_eq!(analyze_chord(&[66, 69, 72, 76]).unwrap().name(), "F♯m7♭5");
+        assert_eq!(analyze_chord(&[60, 63, 66, 69]).unwrap().name(), "Cdim7");
+        assert_eq!(analyze_chord(&[60, 62, 67]).unwrap().name(), "Csus2");
+        assert_eq!(analyze_chord(&[60, 65, 67]).unwrap().name(), "Csus4");
+        assert_eq!(
+            analyze_chord(&[60, 64, 67, 71, 74]).unwrap().name(),
+            "Cmaj9"
+        );
+        assert_eq!(analyze_chord(&[60, 63, 67, 70, 74]).unwrap().name(), "Cm9");
+        assert_eq!(
+            analyze_chord(&[60, 64, 67, 71]).unwrap().as_triad(),
+            Some(Triad::major(0))
+        );
+        assert_eq!(
+            analyze_chord(&[60, 63, 67, 70]).unwrap().as_triad(),
+            Some(Triad::minor(0))
+        );
     }
 }
