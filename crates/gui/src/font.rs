@@ -1,12 +1,13 @@
-//! Textureless `Slug` GPU outline compiler and hermetic `skrifa` font atlas.
+//! Textureless `Slug` GPU outline compiler and hermetic `skrifa` dual-font atlas.
 //!
-//! Parses embedded `JetBrainsMono-Regular.ttf` (400) and `JetBrainsMono-Bold.ttf` (700)
-//! directly via `skrifa`, extracts exact font design metrics (zero hardcoded advance
-//! ratios), and compiles quadratic Bézier outlines + [`IconId`] vector micro-icons into
-//! dual-axis 8×8 band-accelerated GPU storage buffers (`SlugCurve` + `u32` band words).
+//! Parses embedded `JetBrains Mono` and `Intel One Mono` (Regular 400 + Bold 700)
+//! directly via `skrifa`, extracts exact per-family font design metrics (zero hardcoded
+//! advance ratios), and compiles quadratic Bézier outlines + [`IconId`] vector micro-icons
+//! into shared dual-axis 8×8 band-accelerated GPU storage buffers (`SlugCurve` + `u32` band words).
 
 use crate::icon::{icon_unit_quads, IconId, UnitQuad};
 use bytemuck::{Pod, Zeroable};
+use cadence_app::view::prelude::FontFamily;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -18,8 +19,23 @@ use std::sync::{OnceLock, RwLock};
 pub const JETBRAINS_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 /// Embedded hermetic JetBrains Mono Bold (700) font bytes.
 pub const JETBRAINS_BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
+/// Embedded hermetic Intel One Mono Regular (400) font bytes.
+pub const INTEL_ONE_REGULAR: &[u8] = include_bytes!("../assets/fonts/IntelOneMono-Regular.ttf");
+/// Embedded hermetic Intel One Mono Bold (700) font bytes.
+pub const INTEL_ONE_BOLD: &[u8] = include_bytes!("../assets/fonts/IntelOneMono-Bold.ttf");
 
-/// Canonical embedded monospace family name.
+/// Number of embedded monospace font families compiled into [`SlugFontAtlas`].
+const FONT_FAMILY_COUNT: usize = 2;
+
+#[inline]
+const fn family_index(family: FontFamily) -> usize {
+    match family {
+        FontFamily::JetBrainsMono => 0,
+        FontFamily::IntelOneMono => 1,
+    }
+}
+
+/// Canonical default embedded monospace family name.
 pub const EMBEDDED_FONT_FAMILY: &str = "JetBrains Mono";
 
 /// Number of horizontal and vertical Slug acceleration bands per compiled glyph.
@@ -62,8 +78,8 @@ const BAND_UV_MAX: f32 = 0.999_999;
 const LINEAR_POLY_EPS: f32 = 1e-5;
 const LINEAR_SLOPE_EPS: f32 = 1e-6;
 const COVERAGE_WEIGHT_FLOOR: f32 = 1.0 / 65536.0;
-const INITIAL_BUILDER_CURVES_CAP: usize = 16_384;
-const INITIAL_BUILDER_BANDS_CAP: usize = 48_000;
+const INITIAL_BUILDER_CURVES_CAP: usize = 32_768;
+const INITIAL_BUILDER_BANDS_CAP: usize = 96_000;
 
 /// Printable ASCII range (`0x20..=0x7E`, 95 glyphs) stored in a flat `O(1)` lookup table.
 const ASCII_START: u32 = 0x20;
@@ -553,19 +569,7 @@ impl OutlinePen for SlugPen {
     }
 }
 
-struct DynamicAtlas {
-    builder: SlugBuilder,
-    extra_regular: HashMap<char, CompiledGlyph>,
-    extra_bold: HashMap<char, CompiledGlyph>,
-}
-
-/// Hermetic Slug font & vector micro-icon atlas.
-///
-/// Pre-compiles printable ASCII (`0x20..=0x7E`), Cadence's symbol set, and all [`IconId`]
-/// vector contours once at initialization for lock-free `O(1)` lookup, while compiling
-/// unseen Unicode characters on demand from embedded font bytes and updating atomic
-/// buffer-length watermarks for zero-churn incremental GPU upload.
-pub struct SlugFontAtlas {
+struct FontFaceAtlas {
     regular_bytes: &'static [u8],
     bold_bytes: &'static [u8],
     metrics_regular: FontMetrics,
@@ -576,30 +580,21 @@ pub struct SlugFontAtlas {
     symbols_bold: HashMap<char, CompiledGlyph>,
     notdef_regular: CompiledGlyph,
     notdef_bold: CompiledGlyph,
-    icons: [CompiledGlyph; IconId::COUNT],
-    dynamic: RwLock<DynamicAtlas>,
-    curves_len: AtomicUsize,
-    bands_len: AtomicUsize,
 }
 
-impl SlugFontAtlas {
-    /// Compile embedded `JetBrains Mono` Regular (400), Bold (700), Cadence symbols, and
-    /// all [`IconId`] vector micro-icons into a ready-to-upload Slug atlas.
-    pub fn new_embedded() -> Self {
-        Self::from_font_bytes(JETBRAINS_REGULAR, JETBRAINS_BOLD)
-    }
-
-    /// Compile custom embedded regular & bold TrueType/OpenType slices into a Slug atlas.
-    pub fn from_font_bytes(regular_bytes: &'static [u8], bold_bytes: &'static [u8]) -> Self {
+impl FontFaceAtlas {
+    fn compile(
+        builder: &mut SlugBuilder,
+        regular_bytes: &'static [u8],
+        bold_bytes: &'static [u8],
+        fallback: Option<&FontFaceAtlas>,
+    ) -> Self {
         let regular_font =
             FontRef::new(regular_bytes).expect("embedded Regular font must parse cleanly");
         let bold_font = FontRef::new(bold_bytes).expect("embedded Bold font must parse cleanly");
 
         let metrics_regular = FontMetrics::from_font_ref(&regular_font);
         let metrics_bold = FontMetrics::from_font_ref(&bold_font);
-
-        let mut builder =
-            SlugBuilder::with_capacity(INITIAL_BUILDER_CURVES_CAP, INITIAL_BUILDER_BANDS_CAP);
 
         let notdef_regular =
             builder.compile_glyph(&regular_font, &metrics_regular, GlyphId::NOTDEF, true);
@@ -621,18 +616,12 @@ impl SlugFontAtlas {
 
         let ascii_regular: [CompiledGlyph; ASCII_COUNT] = std::array::from_fn(|i| {
             let ch = char::from_u32(ASCII_START + i as u32).unwrap();
-            compile_char_with(
-                &mut builder,
-                &regular_font,
-                &metrics_regular,
-                notdef_regular,
-                ch,
-            )
+            compile_char_with(builder, &regular_font, &metrics_regular, notdef_regular, ch)
         });
 
         let ascii_bold: [CompiledGlyph; ASCII_COUNT] = std::array::from_fn(|i| {
             let ch = char::from_u32(ASCII_START + i as u32).unwrap();
-            compile_char_with(&mut builder, &bold_font, &metrics_bold, notdef_bold, ch)
+            compile_char_with(builder, &bold_font, &metrics_bold, notdef_bold, ch)
         });
 
         let mut symbols_regular = HashMap::with_capacity(PRECOMPILED_SYMBOLS.chars().count());
@@ -641,38 +630,37 @@ impl SlugFontAtlas {
                              builder: &mut SlugBuilder,
                              font: &FontRef<'_>,
                              metrics: &FontMetrics,
+                             fb_map: Option<&HashMap<char, CompiledGlyph>>,
                              ch: char| {
             if let std::collections::hash_map::Entry::Vacant(slot) = map.entry(ch) {
                 if let Some(gid) = font.charmap().map(ch).filter(|&g| g != GlyphId::NOTDEF) {
                     slot.insert(builder.compile_glyph(font, metrics, gid, false));
+                } else if let Some(mut fb_glyph) = fb_map.and_then(|m| m.get(&ch).copied()) {
+                    // Hermetic symbol fallback retains this family's exact monospace cell advance.
+                    fb_glyph.advance_em = metrics.advance_em;
+                    fb_glyph.is_missing = false;
+                    slot.insert(fb_glyph);
                 }
             }
         };
         for ch in PRECOMPILED_SYMBOLS.chars() {
             insert_symbol(
                 &mut symbols_regular,
-                &mut builder,
+                builder,
                 &regular_font,
                 &metrics_regular,
+                fallback.map(|f| &f.symbols_regular),
                 ch,
             );
             insert_symbol(
                 &mut symbols_bold,
-                &mut builder,
+                builder,
                 &bold_font,
                 &metrics_bold,
+                fallback.map(|f| &f.symbols_bold),
                 ch,
             );
         }
-
-        let icons: [CompiledGlyph; IconId::COUNT] = std::array::from_fn(|idx| {
-            let icon = IconId::ALL[idx];
-            let quads = icon_unit_quads(icon);
-            builder.compile_unit_quads(&quads, &metrics_regular)
-        });
-
-        let curves_len = AtomicUsize::new(builder.curves.len());
-        let bands_len = AtomicUsize::new(builder.bands.len());
 
         Self {
             regular_bytes,
@@ -685,25 +673,98 @@ impl SlugFontAtlas {
             symbols_bold,
             notdef_regular,
             notdef_bold,
+        }
+    }
+
+    #[inline]
+    fn metrics(&self, bold: bool) -> &FontMetrics {
+        if bold {
+            &self.metrics_bold
+        } else {
+            &self.metrics_regular
+        }
+    }
+}
+
+struct DynamicAtlas {
+    builder: SlugBuilder,
+    extra_regular: [HashMap<char, CompiledGlyph>; FONT_FAMILY_COUNT],
+    extra_bold: [HashMap<char, CompiledGlyph>; FONT_FAMILY_COUNT],
+}
+
+/// Hermetic dual-font Slug & vector micro-icon atlas (`JetBrains Mono` + `Intel One Mono`).
+///
+/// Pre-compiles printable ASCII (`0x20..=0x7E`), Cadence's symbol set, and all [`IconId`]
+/// vector contours once at initialization into shared GPU curve/band storage buffers for
+/// lock-free `O(1)` lookup, while compiling unseen Unicode characters on demand from embedded
+/// font bytes and updating atomic buffer-length watermarks for zero-churn incremental GPU upload.
+pub struct SlugFontAtlas {
+    faces: [FontFaceAtlas; FONT_FAMILY_COUNT],
+    icons: [CompiledGlyph; IconId::COUNT],
+    dynamic: RwLock<DynamicAtlas>,
+    curves_len: AtomicUsize,
+    bands_len: AtomicUsize,
+}
+
+impl SlugFontAtlas {
+    /// Compile embedded `JetBrains Mono` and `Intel One Mono` (Regular 400 & Bold 700),
+    /// Cadence symbols, and all [`IconId`] vector micro-icons into a ready-to-upload Slug atlas.
+    pub fn new_embedded() -> Self {
+        Self::from_dual_font_bytes(
+            (JETBRAINS_REGULAR, JETBRAINS_BOLD),
+            (INTEL_ONE_REGULAR, INTEL_ONE_BOLD),
+        )
+    }
+
+    /// Compile custom embedded regular & bold TrueType/OpenType slices into a Slug atlas.
+    pub fn from_font_bytes(regular_bytes: &'static [u8], bold_bytes: &'static [u8]) -> Self {
+        Self::from_dual_font_bytes((regular_bytes, bold_bytes), (regular_bytes, bold_bytes))
+    }
+
+    /// Compile two embedded `(regular, bold)` font families into one shared GPU curve/band atlas.
+    pub fn from_dual_font_bytes(
+        primary: (&'static [u8], &'static [u8]),
+        secondary: (&'static [u8], &'static [u8]),
+    ) -> Self {
+        let mut builder =
+            SlugBuilder::with_capacity(INITIAL_BUILDER_CURVES_CAP, INITIAL_BUILDER_BANDS_CAP);
+
+        let jetbrains = FontFaceAtlas::compile(&mut builder, primary.0, primary.1, None);
+        let intel_one =
+            FontFaceAtlas::compile(&mut builder, secondary.0, secondary.1, Some(&jetbrains));
+
+        let icons: [CompiledGlyph; IconId::COUNT] = std::array::from_fn(|idx| {
+            let icon = IconId::ALL[idx];
+            let quads = icon_unit_quads(icon);
+            builder.compile_unit_quads(&quads, &jetbrains.metrics_regular)
+        });
+
+        let curves_len = AtomicUsize::new(builder.curves.len());
+        let bands_len = AtomicUsize::new(builder.bands.len());
+
+        Self {
+            faces: [jetbrains, intel_one],
             icons,
             dynamic: RwLock::new(DynamicAtlas {
                 builder,
-                extra_regular: HashMap::new(),
-                extra_bold: HashMap::new(),
+                extra_regular: std::array::from_fn(|_| HashMap::new()),
+                extra_bold: std::array::from_fn(|_| HashMap::new()),
             }),
             curves_len,
             bands_len,
         }
     }
 
-    /// Exact font metrics for Regular (`bold == false`) or Bold (`bold == true`).
+    /// Exact font metrics for `family` in Regular (`bold == false`) or Bold (`bold == true`).
+    #[inline]
+    pub fn metrics_for(&self, family: FontFamily, bold: bool) -> &FontMetrics {
+        self.faces[family_index(family)].metrics(bold)
+    }
+
+    /// Exact font metrics for the default `JetBrains Mono` family.
     #[inline]
     pub fn metrics(&self, bold: bool) -> &FontMetrics {
-        if bold {
-            &self.metrics_bold
-        } else {
-            &self.metrics_regular
-        }
+        self.metrics_for(FontFamily::JetBrainsMono, bold)
     }
 
     /// Lock-free `O(1)` lookup for a pre-compiled vector micro-icon.
@@ -712,23 +773,26 @@ impl SlugFontAtlas {
         self.icons[icon.index()]
     }
 
-    /// Look up `ch` for `bold` weight: lock-free `O(1)` for ASCII & precompiled symbols,
-    /// compiling unseen Unicode characters on demand from embedded font bytes.
-    pub fn ensure_char(&self, ch: char, bold: bool) -> CompiledGlyph {
+    /// Look up `ch` for `(family, bold)`: lock-free `O(1)` for ASCII & precompiled symbols,
+    /// compiling unseen Unicode characters on demand from embedded font bytes (with hermetic
+    /// symbol fallback onto embedded `JetBrains Mono` when absent from a secondary family).
+    pub fn ensure_char_for(&self, family: FontFamily, ch: char, bold: bool) -> CompiledGlyph {
+        let fidx = family_index(family);
+        let face = &self.faces[fidx];
         let code = ch as u32;
         if (ASCII_START..=ASCII_END).contains(&code) {
             let idx = (code - ASCII_START) as usize;
             return if bold {
-                self.ascii_bold[idx]
+                face.ascii_bold[idx]
             } else {
-                self.ascii_regular[idx]
+                face.ascii_regular[idx]
             };
         }
 
         let precompiled = if bold {
-            &self.symbols_bold
+            &face.symbols_bold
         } else {
-            &self.symbols_regular
+            &face.symbols_regular
         };
         if let Some(&glyph) = precompiled.get(&ch) {
             return glyph;
@@ -738,9 +802,9 @@ impl SlugFontAtlas {
         {
             let guard = self.dynamic.read().expect("SlugFontAtlas lock poisoned");
             let map = if bold {
-                &guard.extra_bold
+                &guard.extra_bold[fidx]
             } else {
-                &guard.extra_regular
+                &guard.extra_regular[fidx]
             };
             if let Some(&glyph) = map.get(&ch) {
                 return glyph;
@@ -750,21 +814,21 @@ impl SlugFontAtlas {
         // Cold path: compile on demand under write lock and bump atomic GPU upload watermarks.
         let mut guard = self.dynamic.write().expect("SlugFontAtlas lock poisoned");
         let existing = if bold {
-            guard.extra_bold.get(&ch).copied()
+            guard.extra_bold[fidx].get(&ch).copied()
         } else {
-            guard.extra_regular.get(&ch).copied()
+            guard.extra_regular[fidx].get(&ch).copied()
         };
         if let Some(glyph) = existing {
             return glyph;
         }
 
         let (bytes, metrics, notdef) = if bold {
-            (self.bold_bytes, &self.metrics_bold, self.notdef_bold)
+            (face.bold_bytes, &face.metrics_bold, face.notdef_bold)
         } else {
             (
-                self.regular_bytes,
-                &self.metrics_regular,
-                self.notdef_regular,
+                face.regular_bytes,
+                &face.metrics_regular,
+                face.notdef_regular,
             )
         };
         let compiled = FontRef::new(bytes)
@@ -773,12 +837,30 @@ impl SlugFontAtlas {
                 let gid = font.charmap().map(ch).filter(|&g| g != GlyphId::NOTDEF)?;
                 Some(guard.builder.compile_glyph(&font, metrics, gid, false))
             })
+            .or_else(|| {
+                if family == FontFamily::JetBrainsMono {
+                    return None;
+                }
+                let primary = &self.faces[family_index(FontFamily::JetBrainsMono)];
+                let (p_bytes, p_metrics) = if bold {
+                    (primary.bold_bytes, &primary.metrics_bold)
+                } else {
+                    (primary.regular_bytes, &primary.metrics_regular)
+                };
+                FontRef::new(p_bytes).ok().and_then(|font| {
+                    let gid = font.charmap().map(ch).filter(|&g| g != GlyphId::NOTDEF)?;
+                    let mut g = guard.builder.compile_glyph(&font, p_metrics, gid, false);
+                    g.advance_em = metrics.advance_em;
+                    g.is_missing = false;
+                    Some(g)
+                })
+            })
             .unwrap_or(notdef);
 
         if bold {
-            guard.extra_bold.insert(ch, compiled);
+            guard.extra_bold[fidx].insert(ch, compiled);
         } else {
-            guard.extra_regular.insert(ch, compiled);
+            guard.extra_regular[fidx].insert(ch, compiled);
         }
         self.curves_len
             .store(guard.builder.curves.len(), Ordering::Release);
@@ -787,17 +869,34 @@ impl SlugFontAtlas {
         compiled
     }
 
-    /// Return the first character in `text` that has no native glyph in the embedded face.
-    pub fn first_missing_glyph(&self, text: &str, bold: bool) -> Option<char> {
+    /// Look up `ch` for the default `JetBrains Mono` face and `bold` weight.
+    #[inline]
+    pub fn ensure_char(&self, ch: char, bold: bool) -> CompiledGlyph {
+        self.ensure_char_for(FontFamily::JetBrainsMono, ch, bold)
+    }
+
+    /// Return the first character in `text` that has no native glyph in `(family, bold)`.
+    pub fn first_missing_glyph_for(
+        &self,
+        family: FontFamily,
+        text: &str,
+        bold: bool,
+    ) -> Option<char> {
         for ch in text.chars() {
             if ch == '\n' || ch == '\r' || ch == '\t' {
                 continue;
             }
-            if self.ensure_char(ch, bold).is_missing {
+            if self.ensure_char_for(family, ch, bold).is_missing {
                 return Some(ch);
             }
         }
         None
+    }
+
+    /// Return the first character in `text` that has no native glyph in the default face.
+    #[inline]
+    pub fn first_missing_glyph(&self, text: &str, bold: bool) -> Option<char> {
+        self.first_missing_glyph_for(FontFamily::JetBrainsMono, text, bold)
     }
 
     /// Lock-free atomic snapshot of `(curves_len, bands_len)` for GPU upload watermark checks.
@@ -1252,5 +1351,45 @@ mod tests {
             assert!(inner_hole <= 0.01, "Coda inner quadrant hole must be 0.0, got {inner_hole}");
             assert!(outside <= 0.01, "Coda corner exterior must be 0.0, got {outside}");
         });
+    }
+
+    #[test]
+    fn dual_font_families_compile_distinct_outlines_exact_metrics_and_full_symbol_coverage() {
+        let atlas = SlugFontAtlas::new_embedded();
+        for family in [FontFamily::JetBrainsMono, FontFamily::IntelOneMono] {
+            let reg = atlas.metrics_for(family, false);
+            let bold = atlas.metrics_for(family, true);
+            assert!(reg.units_per_em >= 1000);
+            assert_eq!(reg.units_per_em, bold.units_per_em);
+            assert!(
+                (reg.advance_em - bold.advance_em).abs() < 1e-6,
+                "{family:?}: Regular ({}) and Bold ({}) advance_em must match",
+                reg.advance_em,
+                bold.advance_em
+            );
+            let required_symbols = "·→↪›▸●▏⌥✓–—…←↓−≤≥■□▲▶▼◀◆◇◈◉♭♯°±Δ∥↩↔∾✶×≠§¹²³⁴⁵⁶⁷⁸⁹╰╯";
+            for ch in required_symbols.chars() {
+                for bold_flag in [false, true] {
+                    let g = atlas.ensure_char_for(family, ch, bold_flag);
+                    assert!(
+                        !g.is_missing && g.has_outline(),
+                        "{family:?} symbol {ch:?} (bold={bold_flag}) missing or empty"
+                    );
+                }
+            }
+            assert!(atlas
+                .first_missing_glyph_for(family, "Verse¹ · Coda · 122 BPM · -/= -> </>", false)
+                .is_none());
+        }
+
+        // Verify JetBrains Mono and Intel One Mono emit distinct compiled bands for ASCII glyphs.
+        let jb_g = atlas.ensure_char_for(FontFamily::JetBrainsMono, 'g', false);
+        let io_g = atlas.ensure_char_for(FontFamily::IntelOneMono, 'g', false);
+        assert_ne!(jb_g.band_offset, io_g.band_offset);
+        assert_ne!(jb_g.em_rect, io_g.em_rect);
+
+        // On-demand Unicode works for Intel One Mono too.
+        let io_e_acute = atlas.ensure_char_for(FontFamily::IntelOneMono, 'é', false);
+        assert!(!io_e_acute.is_missing && io_e_acute.has_outline());
     }
 }

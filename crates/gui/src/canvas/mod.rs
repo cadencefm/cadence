@@ -1,13 +1,18 @@
-//! Workspace and adaptive Leaf Drawer GPU canvases.
+//! Workspace, Starfield, Floating Arrangement Ribbon, Corner Moons, Option A Lenses,
+//! and adaptive Leaf Drawer GPU canvases.
 
+pub mod arrangement_ribbon;
 pub mod cluster;
 pub mod console_strip;
+pub mod corner_moons;
 pub mod curve;
 pub mod dsp_plots;
+pub mod lenses;
 pub mod macro_strip;
 pub mod piano_roll;
 pub mod ribbon;
 pub mod split_strip;
+pub mod starfield;
 pub mod waveform;
 
 use crate::display::{DisplayList, Rect};

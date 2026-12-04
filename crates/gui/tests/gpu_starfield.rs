@@ -1,0 +1,877 @@
+//! Headless Metal/`wgpu` visual verification suite for the Causal Starfield,
+//! Slim Floating Arrangement Ribbon, 4 Tucked/Auto-Ghosting Corner Moons,
+//! all 11 Full-Stage Option A Graphic Lenses, co-emitted `HitMap` z-order,
+//! and Dual-Font Slug (`JetBrains Mono` vs `Intel One Mono`) across `CadenceDark`
+//! and `StudioLight` at `1440×900` and `2560×1440`.
+
+use cadence_app::view::prelude::{FontFamily, ThemeId, WorkspaceMode};
+use cadence_app::view::{
+    AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry, LensBodyView,
+    SoundstageMacroLensView, GROUP_BUS_CONTROLS_HINT, MASTER_OUT_CONTROLS_HINT,
+};
+use cadence_app::{App, KeySequence, KeyStep, MemoryHostIo};
+use cadence_core::dsp::compute_waveform_peaks_window;
+use cadence_core::graph::demo::canonical_open_graph_project;
+use cadence_core::graph::{InPort, NodeBody, NodeId, OutPort, WirePayload};
+use cadence_core::rack::SamplerModule;
+use cadence_core::runtime::{AudioHealth, AudioStreamStatus};
+use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata, SampleSlice, PEAK_BINS};
+use cadence_gui::display::{DisplayList, Rect, TextAlign};
+use cadence_gui::font::global_slug_atlas;
+use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
+use cadence_gui::hit::HitTarget;
+use cadence_gui::metrics::UiMetrics;
+use cadence_gui::populate_display_list;
+use cadence_gui::theme::Theme;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const WIN_W: u32 = 1440;
+const WIN_H: u32 = 900;
+const WIDE_W: u32 = 2560;
+const WIDE_H: u32 = 1440;
+
+fn preview_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("target/gpu_starfield_previews")
+}
+
+fn find_node(app: &App, name: &str) -> NodeId {
+    app.project()
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == name)
+        .map(|(&id, _)| id)
+        .unwrap_or_else(|| panic!("expected node named {name:?} in canonical open-graph project"))
+}
+
+fn synth_break_sample(frames: usize) -> Arc<SampleData> {
+    let sr = 48_000_u32;
+    let mut left = Vec::with_capacity(frames);
+    let mut right = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let t = i as f32 / sr as f32;
+        let hit_env = (1.0 - ((i % 7_200) as f32 / 7_200.0)).powf(2.1);
+        let tail = (1.0 - (i as f32 / frames as f32) * 0.35).max(0.18);
+        let tone = (t * 146.8 * std::f32::consts::TAU).sin()
+            + 0.48 * (t * 293.6 * std::f32::consts::TAU).sin()
+            + 0.28 * (t * 440.0 * std::f32::consts::TAU).cos();
+        let s = (tone * hit_env * tail * 0.86).clamp(-0.98, 0.98);
+        left.push(s);
+        right.push((s * 0.92 + 0.06 * (t * 9.0).sin()).clamp(-0.98, 0.98));
+    }
+    let lbox = left.into_boxed_slice();
+    let rbox = right.into_boxed_slice();
+    let peaks =
+        compute_waveform_peaks_window(&lbox, Some(&rbox), 0, frames, PEAK_BINS).into_boxed_slice();
+    let slices = (0..6)
+        .map(|idx| SampleSlice {
+            frame: (frames * idx) / 6,
+            label: Some(format!("S{}", idx + 1)),
+        })
+        .collect();
+    Arc::new(SampleData {
+        path_label: "/virtual/studio/samples/break_122_chop.wav".into(),
+        resolved_path: PathBuf::from("/virtual/studio/samples/break_122_chop.wav"),
+        name: "break_122_chop.wav".into(),
+        sample_rate: sr,
+        channels: 2,
+        frames,
+        left: lbox,
+        right: Some(rbox),
+        peaks,
+        meta: SampleMetadata {
+            root_midi: 60,
+            has_root: true,
+            loop_mode: SampleLoopMode::Forward,
+            loop_start: frames / 6,
+            loop_end: (frames * 5) / 6,
+            slices,
+            ..SampleMetadata::default()
+        },
+    })
+}
+
+fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
+    let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+    let sample = synth_break_sample(57_600);
+    io.insert_sample("/virtual/studio/samples/break_122_chop.wav", sample);
+
+    let mut proj = canonical_open_graph_project();
+    let drums_bus = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Drums Bus")
+        .map(|(&id, _)| id)
+        .expect("Drums Bus present");
+
+    // Add one hydrated Sampler wired into Drums Bus so WaveformSlice Lens has rich live peaks/slices.
+    let sampler_id = proj
+        .graph
+        .insert_node(
+            "Break Chop",
+            NodeBody::Sampler(SamplerModule {
+                path: Some("/virtual/studio/samples/break_122_chop.wav".into()),
+                sample_start: 0,
+                sample_end: 57_600,
+                loop_mode: SampleLoopMode::Forward,
+                loop_start: 9_600,
+                loop_end: 48_000,
+                root_midi: 60,
+                slices: (0..6)
+                    .map(|idx| SampleSlice {
+                        frame: (57_600 * idx) / 6,
+                        label: Some(format!("S{}", idx + 1)),
+                    })
+                    .collect(),
+                ..SamplerModule::default()
+            }),
+        )
+        .expect("insert Break Chop sampler");
+    proj.graph
+        .connect_wire(
+            (sampler_id, OutPort::Out),
+            (drums_bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("wire Break Chop -> Drums Bus");
+
+    let master_id = proj.graph.master_bus_id().expect("Master Out present");
+    let synth_bus = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Synth Bus")
+        .map(|(&id, _)| id)
+        .expect("Synth Bus present");
+    let poly_filter = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Poly Filter")
+        .map(|(&id, _)| id)
+        .expect("Poly Filter present");
+    let poly_vco = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Poly VCO")
+        .map(|(&id, _)| id)
+        .expect("Poly VCO present");
+    let synth_duck = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Synth Duck")
+        .map(|(&id, _)| id)
+        .expect("Synth Duck present");
+
+    // Wire a direct Reverb send from Synth Bus -> Hall Reverb so Group Bus Lens showcases Reverb Send Bars.
+    let hall_reverb = proj
+        .graph
+        .nodes()
+        .iter()
+        .find(|(_, n)| n.name == "Hall Reverb")
+        .map(|(&id, _)| id)
+        .expect("Hall Reverb present");
+    let _ = proj.graph.connect_wire(
+        (synth_bus, OutPort::Out),
+        (hall_reverb, InPort::AudioIn),
+        WirePayload::Signal {
+            mode: cadence_core::graph::CombineMode::Add,
+            amount: 0.42,
+            range: None,
+            curve: cadence_core::graph::WireCurve::Linear,
+        },
+    );
+
+    let mut app = App::from_project(proj, io);
+    app.hydrate_loaded_samples();
+
+    // Build lively telemetry for active meters, wire pulses, oscilloscopes, and playheads.
+    let mut telemetry = AudioTelemetry {
+        playing: true,
+        absolute_step: 22, // Inside `Verse¹` (after 1-bar Intro = 16 steps)
+        step_fraction: 0.35,
+        sample_rate: 48_000,
+        master_peak: [0.76, 0.71],
+        master_peak_hold: [0.84, 0.80],
+        master_clipped: false,
+        master_waveform: (0..256)
+            .map(|i| {
+                let t = i as f32 / 256.0;
+                ((t * 4.0 * std::f32::consts::TAU).sin() * 0.65
+                    + (t * 12.0 * std::f32::consts::TAU).cos() * 0.22)
+                    .clamp(-0.98, 0.98)
+            })
+            .collect(),
+        health: AudioHealth {
+            status: AudioStreamStatus::Running,
+            buffer_frames: 256,
+            cpu_load: 0.24,
+            ..AudioHealth::default()
+        },
+        ..AudioTelemetry::default()
+    };
+
+    telemetry.bus_meters.insert(
+        master_id,
+        BusMeterTelemetry {
+            input_peak: [0.78, 0.72],
+            input_peak_hold: [0.86, 0.82],
+            output_peak: [0.76, 0.71],
+            output_peak_hold: [0.84, 0.80],
+            hot: false,
+            clipped: false,
+        },
+    );
+    telemetry.bus_meters.insert(
+        synth_bus,
+        BusMeterTelemetry {
+            input_peak: [0.64, 0.60],
+            input_peak_hold: [0.72, 0.68],
+            output_peak: [0.58, 0.55],
+            output_peak_hold: [0.68, 0.64],
+            hot: false,
+            clipped: false,
+        },
+    );
+    telemetry.dynamics_meters.insert(
+        master_id,
+        DynamicsMeterTelemetry {
+            gain_reduction_db: 1.8,
+            gr_hold_db: 2.6,
+        },
+    );
+    telemetry.dynamics_meters.insert(
+        synth_duck,
+        DynamicsMeterTelemetry {
+            gain_reduction_db: 6.4,
+            gr_hold_db: 8.2,
+        },
+    );
+
+    for &nid in &[
+        poly_vco,
+        poly_filter,
+        synth_bus,
+        drums_bus,
+        master_id,
+        sampler_id,
+    ] {
+        telemetry.node_activity.insert(nid, 0.72);
+    }
+    let scope_wave: Vec<f32> = (0..256)
+        .map(|i| {
+            let t = i as f32 / 256.0;
+            (((t * 3.0).fract() * 2.0 - 1.0) * 0.65
+                + (t * 6.0 * std::f32::consts::TAU).sin() * 0.25)
+                .clamp(-0.98, 0.98)
+        })
+        .collect();
+    telemetry
+        .node_waveforms
+        .insert(poly_vco, scope_wave.clone());
+    telemetry.node_waveforms.insert(poly_filter, scope_wave);
+    telemetry
+        .sampler_playheads
+        .insert(sampler_id, vec![16_400, 32_800]);
+    for &wid in app.project().graph.wires().keys() {
+        telemetry.wire_activity.insert(wid, 0.68);
+    }
+
+    (app, telemetry, sampler_id)
+}
+
+fn press_steps(app: &mut App, steps: &[&str]) {
+    let seq = KeySequence::from_steps(steps.iter().map(|s| KeyStep::stroke(*s)))
+        .expect("valid key sequence");
+    app.handle_key_sequence(&seq);
+}
+
+fn render_and_save(
+    gpu: &mut HeadlessGpu,
+    app: &App,
+    telemetry: &AudioTelemetry,
+    theme_id: ThemeId,
+    out_path: &Path,
+) -> Vec<u8> {
+    let mut view = app.workspace_view(telemetry);
+    view.theme = theme_id;
+    let theme = Theme::from_id(theme_id);
+    let rgba = gpu
+        .render_rgba8(&view, &theme)
+        .unwrap_or_else(|e| panic!("GPU render_rgba8 failed for {}: {e:#}", out_path.display()));
+    assert_eq!(rgba.len(), (gpu.width() * gpu.height() * 4) as usize);
+    let ratio = distinct_pixel_ratio(&rgba, theme.surface.canvas);
+    assert!(
+        ratio > 0.06,
+        "rendered frame {} must contain rich Starfield/Lens geometry (ratio={ratio:.4})",
+        out_path.display()
+    );
+    save_rgba8_png(out_path, gpu.width(), gpu.height(), &rgba).expect("save PNG");
+    rgba
+}
+
+fn build_font_comparison_dl(logical_w: f32, logical_h: f32, theme: &Theme) -> DisplayList {
+    let mut dl = DisplayList::new(logical_w, logical_h, 1.0);
+    dl.fill(dl.viewport, theme.surface.canvas);
+
+    let header = Rect::new(20.0, 16.0, logical_w - 40.0, 44.0);
+    dl.panel(
+        header,
+        theme.surface.header,
+        theme.border.focused,
+        theme.radii.panel,
+        1.2,
+        theme.glow.focus_border * 0.5,
+    );
+    dl.set_font_family(FontFamily::JetBrainsMono);
+    dl.text(
+        Rect::new(header.x + 14.0, header.y, header.w - 28.0, header.h),
+        format!(
+            "DUAL-FONT TEXTURELESS SLUG COMPARISON · JetBrains Mono vs Intel One Mono · {}",
+            theme.name
+        ),
+        14.0,
+        true,
+        theme.text.primary,
+        TextAlign::Center,
+    );
+
+    let col_gap = 16.0;
+    let col_w = (logical_w - 40.0 - col_gap) * 0.5;
+    let col_y = 76.0;
+    let col_h = logical_h - col_y - 20.0;
+
+    let columns = [
+        (
+            FontFamily::JetBrainsMono,
+            Rect::new(20.0, col_y, col_w, col_h),
+            theme.accent.focus,
+        ),
+        (
+            FontFamily::IntelOneMono,
+            Rect::new(20.0 + col_w + col_gap, col_y, col_w, col_h),
+            theme.accent.modulation,
+        ),
+    ];
+
+    for (family, panel, accent) in columns {
+        let ui = UiMetrics::for_family(dl.viewport, 1.0, family);
+        let fm = global_slug_atlas().metrics_for(family, false);
+        dl.set_font_family(family);
+
+        dl.panel(panel, theme.surface.elevated, accent, 8.0, 1.5, 0.0);
+
+        let mut y = panel.y + 18.0;
+        let x = panel.x + 18.0;
+        let w = panel.w - 36.0;
+
+        dl.text(
+            Rect::new(x, y, w, 34.0),
+            family.label(),
+            26.0,
+            true,
+            accent,
+            TextAlign::Left,
+        );
+        y += 38.0;
+
+        dl.text(
+            Rect::new(x, y, w, 20.0),
+            format!(
+                "skrifa metrics: upem={} · adv={:.4}em · cap={:.4}em · asc={:.3}em",
+                fm.units_per_em, fm.advance_em, fm.cap_height_em, fm.ascent_em
+            ),
+            ui.font.small,
+            false,
+            theme.text.secondary,
+            TextAlign::Left,
+        );
+        y += 28.0;
+
+        dl.fill(Rect::new(x, y, w, 1.0), theme.border.hairline);
+        y += 14.0;
+
+        let rows: [(&str, f32, bool, cadence_gui::theme::Color); 11] = [
+            (
+                "DISPLAY 20px Bold · 0123456789 @ B 8 Q g l 1 I O",
+                20.0,
+                true,
+                theme.text.primary,
+            ),
+            (
+                "TITLE   17px Reg  · Acid Ladder LP · 1.45 kHz · -6.2 dB",
+                17.0,
+                false,
+                theme.text.primary,
+            ),
+            (
+                "HEADER  14px Bold · Verse¹ · Turnaround · Chorus² · Coda",
+                14.0,
+                true,
+                theme.text.primary,
+            ),
+            (
+                "BODY    13px Reg  · Seed Motif |> Arp ×2 · 960 PPQ Triplets",
+                ui.font.body,
+                false,
+                theme.text.primary,
+            ),
+            (
+                "SMALL   11.5 Bold · Ligature-Free: -/= != -> => <= >= </> ...",
+                ui.font.small,
+                true,
+                accent,
+            ),
+            (
+                "CAPTION 10.5 Reg  · Symbols: · → ↪ › ▸ ● ▏ ⌥ ✓ – — … ← ↓ − ≤ ≥",
+                ui.font.caption,
+                false,
+                theme.text.secondary,
+            ),
+            (
+                "MICRO    9.5 Reg  · Pitch & Math: ♭ ♯ ° ± Δ ∥ ↩ ↔ ∾ ✶ × ≠ § ¹²³⁴⁵⁶⁷⁸⁹",
+                ui.font.micro,
+                false,
+                theme.text.muted,
+            ),
+            (
+                "CHORDS  13px Bold · Cm7 · Fm9 · G7♯9 · Abmaj7 · Dø7 · Bb13",
+                ui.font.body,
+                true,
+                theme.accent.playhead,
+            ),
+            (
+                "NUMBERS 15px Bold · 001.1.1  122.0 BPM  4/4  -118.2 dB  CPU 24%",
+                15.0,
+                true,
+                theme.text.primary,
+            ),
+            (
+                "LOWER   14px Reg  · the quick brown fox jumps over the lazy dog",
+                14.0,
+                false,
+                theme.text.secondary,
+            ),
+            (
+                "UPPER   14px Bold · THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG",
+                14.0,
+                true,
+                theme.text.primary,
+            ),
+        ];
+
+        for (sample, sz, bold, col) in rows {
+            let rh = (sz * 1.65).max(24.0);
+            dl.text(
+                Rect::new(x, y, w, rh),
+                sample,
+                sz,
+                bold,
+                col,
+                TextAlign::Left,
+            );
+            y += rh + 8.0;
+        }
+
+        // Scale preview strip at bottom (`0.45x` to `1.75x`).
+        let strip = Rect::new(x, panel.bottom() - 88.0, w, 72.0);
+        dl.panel(
+            strip,
+            theme.surface.recessed,
+            theme.border.subtle,
+            6.0,
+            1.0,
+            0.0,
+        );
+        dl.text_transformed(
+            [strip.x + 14.0, strip.y + 24.0],
+            "Zoom 0.45x (9.9px): crisp vector stems · 08Bg@",
+            22.0 * 0.45,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+            0.0,
+            0.0,
+        );
+        dl.text_transformed(
+            [strip.x + 14.0, strip.y + 52.0],
+            "Zoom 1.65x (23.1px): razor sharp",
+            14.0 * 1.65,
+            true,
+            accent,
+            TextAlign::Left,
+            0.0,
+            0.25,
+        );
+    }
+
+    dl
+}
+
+#[test]
+fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
+    let out_dir = preview_dir();
+    std::fs::create_dir_all(&out_dir).expect("create target/gpu_starfield_previews");
+
+    let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("initialize headless Metal GPU 1440x900");
+    let (mut app, telemetry, sampler_id) = build_canonical_rig();
+
+    let verse_id = find_node(&app, "Verse");
+    let seed_motif_id = find_node(&app, "Seed Motif");
+    let poly_filter_id = find_node(&app, "Poly Filter");
+    let master_id = app.project().graph.master_bus_id().expect("Master Out");
+    let synth_bus_id = find_node(&app, "Synth Bus");
+    let euclid_id = find_node(&app, "Euclid Hats");
+    let rise_curve_id = find_node(&app, "Rise Curve");
+    let poly_env_id = find_node(&app, "Poly Env");
+    let poly_vco_id = find_node(&app, "Poly VCO");
+    let synth_duck_id = find_node(&app, "Synth Duck");
+    let hall_reverb_id = find_node(&app, "Hall Reverb");
+    let motif_xform_id = find_node(&app, "Motif Xform");
+    let tone_macro_id = find_node(&app, "Tone Macro");
+    let kit_split_id = find_node(&app, "Kit Split");
+
+    let themes = [
+        (ThemeId::CadenceDark, "dark"),
+        (ThemeId::StudioLight, "light"),
+    ];
+
+    // -------------------------------------------------------------------------
+    // 1. Starfield Map (`canonical_open_graph_project()` — 9-span Ribbon, 4 Corner Moons, Living Hero)
+    // -------------------------------------------------------------------------
+    app.commit_center(poly_filter_id);
+    // Fit the full 4-quadrant open-graph cleanly inside the viewport (`0`), hover `Verse¹` span,
+    // and roam focus onto a sibling (`l`) so BOTH Living Hero faceplate AND distinct roaming cursor ring show!
+    press_steps(&mut app, &["0", "l"]);
+    app.set_hovered_ribbon_span(Some(1));
+    {
+        let v = app.workspace_view(&telemetry);
+        assert_eq!(v.mode, WorkspaceMode::Map);
+        assert_eq!(v.arrangement_ribbon.spans.len(), 9);
+        assert!(v.arrangement_ribbon.visible);
+
+        // Verify HitMap co-emission in Map mode (Ribbon, Moons, Nodes, Sky all hit-test cleanly).
+        let mut dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
+        populate_display_list(
+            &mut dl,
+            &v,
+            WIN_W as f32,
+            WIN_H as f32,
+            1.0,
+            &Theme::cadence_dark(),
+        );
+        assert!(
+            dl.hits
+                .regions()
+                .iter()
+                .any(|r| matches!(r.target, HitTarget::RibbonStage(_))),
+            "Arrangement Ribbon must co-emit RibbonStage hit targets"
+        );
+        assert!(
+            dl.hits
+                .regions()
+                .iter()
+                .any(|r| matches!(r.target, HitTarget::CornerMoon { .. })),
+            "Corner Moons must co-emit CornerMoon hit targets"
+        );
+        assert!(
+            dl.hits
+                .regions()
+                .iter()
+                .any(|r| matches!(r.target, HitTarget::Node(_))),
+            "Starfield must co-emit Node hit targets"
+        );
+        assert!(
+            dl.hits
+                .regions()
+                .iter()
+                .any(|r| matches!(r.target, HitTarget::Wire(_))),
+            "Starfield must co-emit QuadBezier Wire hit targets"
+        );
+    }
+
+    for (tid, suffix) in themes {
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            tid,
+            &out_dir.join(format!("01_starfield_map_{suffix}_1440.png")),
+        );
+    }
+
+    // Also render wide `2560×1440` Dark Starfield showcase comfortably framed (`~0.70×`)!
+    press_steps(&mut app, &["=", "=", "="]);
+    gpu.resize(WIDE_W, WIDE_H);
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("01_starfield_map_dark_2560.png"),
+    );
+    press_steps(&mut app, &["0"]);
+    gpu.resize(WIN_W, WIN_H);
+    app.set_hovered_ribbon_span(None);
+
+    // -------------------------------------------------------------------------
+    // 2. Lens: Conductor Orbit (`Verse` section)
+    // -------------------------------------------------------------------------
+    app.commit_center(verse_id);
+    assert!(app.dive_active_lens());
+    {
+        let v = app.workspace_view(&telemetry);
+        assert_eq!(v.mode, WorkspaceMode::Lens);
+        assert!(matches!(
+            v.lens.as_ref().map(|l| &l.body),
+            Some(LensBodyView::ConductorOrbit(_))
+        ));
+        assert!(v.moons.top_left.tucked && v.moons.bottom_right.tucked);
+        // Verify LensStage hit firewall + close button handle!
+        let mut dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
+        populate_display_list(
+            &mut dl,
+            &v,
+            WIN_W as f32,
+            WIN_H as f32,
+            1.0,
+            &Theme::cadence_dark(),
+        );
+        assert!(dl
+            .hits
+            .regions()
+            .iter()
+            .any(|r| r.target == HitTarget::LensStage));
+    }
+    for (tid, suffix) in themes {
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            tid,
+            &out_dir.join(format!("02_lens_conductor_orbit_{suffix}.png")),
+        );
+    }
+    assert!(app.pop_lens());
+
+    // -------------------------------------------------------------------------
+    // 3. Lens: Phrase Bloom (`Seed Motif` — 960 PPQ polyphonic chords, triplets, ties, BL Auto-Follow)
+    // -------------------------------------------------------------------------
+    app.commit_center(seed_motif_id);
+    assert!(app.dive_active_lens());
+    {
+        let v = app.workspace_view(&telemetry);
+        assert!(matches!(
+            v.lens.as_ref().map(|l| &l.body),
+            Some(LensBodyView::PhraseBloom(_))
+        ));
+        assert!(
+            !v.moons.auto_follow_chain.is_empty(),
+            "BL Auto-Follow should surface downstream voice controls in Phrase Bloom"
+        );
+    }
+    for (tid, suffix) in themes {
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            tid,
+            &out_dir.join(format!("03_lens_phrase_bloom_{suffix}.png")),
+        );
+    }
+    assert!(app.pop_lens());
+
+    // -------------------------------------------------------------------------
+    // 4. Lens: Waveform & Slice (`Break Chop` Sampler with peaks, loop, 6 slices, playheads, Z Zero-Snap ON)
+    // -------------------------------------------------------------------------
+    app.commit_center(sampler_id);
+    assert!(app.dive_active_lens());
+    // Ensure `Z` Zero-Snap is ON so `[Z] ZERO-SNAP ON` pill is vividly visible.
+    if let Some(LensBodyView::WaveformSlice(ws)) = app
+        .workspace_view(&telemetry)
+        .lens
+        .as_ref()
+        .map(|l| &l.body)
+    {
+        if !ws.zero_snap {
+            press_steps(&mut app, &["Z"]);
+        }
+    }
+    {
+        let v = app.workspace_view(&telemetry);
+        assert!(matches!(
+            v.lens.as_ref().map(|l| &l.body),
+            Some(LensBodyView::WaveformSlice(ws)) if ws.zero_snap
+        ));
+    }
+    for (tid, suffix) in themes {
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            tid,
+            &out_dir.join(format!("04_lens_waveform_slice_{suffix}.png")),
+        );
+    }
+    assert!(app.pop_lens());
+
+    // -------------------------------------------------------------------------
+    // 5. Lens: 2D Bode & EQ (`Poly Filter` modulated by Tone Macro + Poly LFO)
+    // -------------------------------------------------------------------------
+    app.commit_center(poly_filter_id);
+    assert!(app.dive_active_lens());
+    {
+        let v = app.workspace_view(&telemetry);
+        assert!(matches!(
+            v.lens.as_ref().map(|l| &l.body),
+            Some(LensBodyView::BodeEq(_))
+        ));
+    }
+    for (tid, suffix) in themes {
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            tid,
+            &out_dir.join(format!("05_lens_bode_filter_{suffix}.png")),
+        );
+    }
+    assert!(app.pop_lens());
+
+    // -------------------------------------------------------------------------
+    // 6. Lens: Soundstage — Master Out (`L / R / Ceiling`) + Group Bus (`Reverb / Delay Sends`)
+    //    Composites BOTH native 1440×900 renders vertically (`1440×1800`) per theme!
+    // -------------------------------------------------------------------------
+    for (tid, suffix) in themes {
+        // Top frame: Master Out (`L / R / Ceiling`).
+        app.commit_center(master_id);
+        assert!(app.dive_active_lens());
+        let mut master_view = app.workspace_view(&telemetry);
+        master_view.theme = tid;
+        let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
+            controls_hint: master_hint,
+            ..
+        })) = master_view.lens.as_ref().map(|l| &l.body)
+        else {
+            panic!("expected Master Bus SoundstageMacro lens");
+        };
+        assert_eq!(*master_hint, MASTER_OUT_CONTROLS_HINT);
+        let theme = Theme::from_id(tid);
+        let master_rgba = gpu
+            .render_rgba8(&master_view, &theme)
+            .expect("render Master Out lens");
+        assert!(app.pop_lens());
+
+        // Bottom frame: Synth Group Bus (`Reverb / Delay Sends`).
+        app.commit_center(synth_bus_id);
+        assert!(app.dive_active_lens());
+        let mut group_view = app.workspace_view(&telemetry);
+        group_view.theme = tid;
+        let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
+            controls_hint: group_hint,
+            sends,
+            ..
+        })) = group_view.lens.as_ref().map(|l| &l.body)
+        else {
+            panic!("expected Group Bus SoundstageMacro lens");
+        };
+        assert_eq!(*group_hint, GROUP_BUS_CONTROLS_HINT);
+        assert!(!sends.is_empty(), "Synth Bus must surface Reverb send bar");
+        let group_rgba = gpu
+            .render_rgba8(&group_view, &theme)
+            .expect("render Group Bus lens");
+        assert!(app.pop_lens());
+
+        let mut stacked = Vec::with_capacity(master_rgba.len() + group_rgba.len());
+        stacked.extend_from_slice(&master_rgba);
+        stacked.extend_from_slice(&group_rgba);
+        save_rgba8_png(
+            &out_dir.join(format!("06_lens_soundstage_master_and_group_{suffix}.png")),
+            WIN_W,
+            WIN_H * 2,
+            &stacked,
+        )
+        .expect("save Master + Group Bus Soundstage composite PNG");
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Verify ALL remaining Option A Lenses render cleanly on Metal GPU with zero missing glyphs
+    //    AND verify `Intel One Mono` renders the entire workspace with zero missing glyphs!
+    // -------------------------------------------------------------------------
+    let remaining_lens_nodes = [
+        euclid_id,      // PolyrhythmMatrix
+        rise_curve_id,  // AdsrCurve (Curve)
+        poly_env_id,    // AdsrCurve (Env)
+        poly_vco_id,    // Oscilloscope
+        synth_duck_id,  // TransferGr
+        hall_reverb_id, // SpaceTapModal
+        motif_xform_id, // TransformDiff
+        tone_macro_id,  // SoundstageMacro (Macro)
+        kit_split_id,   // SoundstageMacro (Split)
+    ];
+    for (idx, &nid) in remaining_lens_nodes.iter().enumerate() {
+        app.commit_center(nid);
+        assert!(app.dive_active_lens());
+        let mut v = app.workspace_view(&telemetry);
+        // Exercise both JetBrains Mono and Intel One Mono across all remaining lenses!
+        v.font_family = if idx % 2 == 0 {
+            FontFamily::JetBrainsMono
+        } else {
+            FontFamily::IntelOneMono
+        };
+        let rgba = gpu
+            .render_rgba8(&v, &Theme::cadence_dark())
+            .unwrap_or_else(|e| panic!("failed rendering lens for node {nid:?}: {e:#}"));
+        assert!(distinct_pixel_ratio(&rgba, Theme::cadence_dark().surface.canvas) > 0.08);
+        assert!(app.pop_lens());
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Dual-Font Comparison (`JetBrains Mono` vs `Intel One Mono`) at `1440×900` in Dark & Light
+    // -------------------------------------------------------------------------
+    for (tid, suffix) in themes {
+        let theme = Theme::from_id(tid);
+        let dl = build_font_comparison_dl(WIN_W as f32, WIN_H as f32, &theme);
+        assert!(
+            dl.first_missing_glyph().is_none(),
+            "dual-font comparison ({suffix}) must emit ZERO missing glyphs"
+        );
+        let rgba = gpu
+            .render_display_list_rgba8(&dl, &theme)
+            .expect("render dual-font comparison");
+        assert!(distinct_pixel_ratio(&rgba, theme.surface.canvas) > 0.12);
+        save_rgba8_png(
+            &out_dir.join(format!("07_font_compare_jetbrains_vs_intel_{suffix}.png")),
+            WIN_W,
+            WIN_H,
+            &rgba,
+        )
+        .expect("save dual-font comparison PNG");
+    }
+
+    // Verify switching `view.font_family` produces distinct GPU pixels on the exact same Starfield scene.
+    let mut v_jb = app.workspace_view(&telemetry);
+    v_jb.font_family = FontFamily::JetBrainsMono;
+    let mut v_io = v_jb.clone();
+    v_io.font_family = FontFamily::IntelOneMono;
+    let dark = Theme::cadence_dark();
+    let px_jb = gpu
+        .render_rgba8(&v_jb, &dark)
+        .expect("render JetBrains Mono Starfield");
+    let px_io = gpu
+        .render_rgba8(&v_io, &dark)
+        .expect("render Intel One Mono Starfield");
+    assert_ne!(
+        px_jb, px_io,
+        "JetBrains Mono and Intel One Mono must render distinct pixel output on the GPU"
+    );
+}

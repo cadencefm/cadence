@@ -425,6 +425,37 @@ impl ClusterAnimState {
         self.radial_bloom
     }
 
+    /// Advance radial-halo bloom animation without running legacy cluster card springs.
+    pub fn step_radial(&mut self, now: Instant, radial_open: bool) {
+        let dt_secs = self.last_tick.map_or(1.0 / 60.0, |prev| {
+            now.saturating_duration_since(prev)
+                .as_secs_f32()
+                .clamp(0.001, 0.05)
+        });
+        self.last_tick = Some(now);
+        let mut moving = false;
+        if radial_open {
+            if !self.radial_was_open {
+                self.radial_bloom = 0.0;
+                self.radial_was_open = true;
+                moving = true;
+            } else if self.radial_bloom < 0.995 {
+                let kr = 1.0 - (1.0 - 0.34_f32).powf(dt_secs * 60.0);
+                let nb = self.radial_bloom + (1.0 - self.radial_bloom) * kr;
+                if 1.0 - nb < 0.015 {
+                    self.radial_bloom = 1.0;
+                } else {
+                    self.radial_bloom = nb;
+                    moving = true;
+                }
+            }
+        } else {
+            self.radial_was_open = false;
+            self.radial_bloom = 1.0;
+        }
+        self.active = moving;
+    }
+
     /// Advance spring interpolation toward `layout`'s target rectangles and update radial bloom.
     pub fn step(
         &mut self,

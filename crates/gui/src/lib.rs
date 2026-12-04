@@ -19,24 +19,24 @@ pub mod widgets;
 use anyhow::{Context, Result};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::view::prelude::{
-    AudioInputStatus, CapturePhase, MidiMessage, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    AudioInputStatus, CapturePhase, MidiMessage, WorkspaceMode, MAX_WINDOW_HEIGHT,
+    MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use cadence_app::view::{AudioTelemetry, WorkspaceView};
 use cadence_app::{App, AppOutcome, HostCommand};
-use canvas::cluster::{
-    draw_cluster_canvas, draw_cluster_float_layer, ClusterAnimState, ClusterTransform,
-};
-use canvas::ribbon::{draw_score_ribbon, SCORE_RIBBON_H};
+use canvas::arrangement_ribbon::draw_arrangement_ribbon;
+use canvas::cluster::ClusterAnimState;
+use canvas::corner_moons::draw_corner_moons;
+use canvas::lenses::draw_full_stage_lens;
+use canvas::starfield::{draw_starfield_canvas, draw_starfield_float_layer};
 use canvas::{draw_leaf_drawer, preferred_drawer_height};
 use display::DisplayList;
 use gpu::GpuRenderer;
+use metrics::UiMetrics;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::Theme;
-use widgets::chrome_bar::{
-    draw_bottom_hints_bar, draw_top_chrome_bar, BOTTOM_CHROME_H, TOP_CHROME_H,
-};
+use widgets::chrome_bar::{draw_bottom_hints_bar, draw_top_chrome_bar};
 use widgets::jam_hud::{draw_jam_hud, JAM_HUD_H};
 use widgets::radial_halo::draw_radial_halo;
 use widgets::sheet::{draw_confirm_modal, draw_sheet_modal};
@@ -60,8 +60,8 @@ pub fn populate_display_list(
     populate_display_list_animated(dl, view, logical_width, logical_height, scale, theme, None);
 }
 
-/// Project `WorkspaceView` into `DisplayList` with optional live `0.24` spring recentering
-/// and radial bloom easing.
+/// Project `WorkspaceView` into `DisplayList` with active [`UiMetrics`], dual-font Slug face,
+/// Causal Starfield, Slim Floating Arrangement Ribbon, 4 Corner Moons, and Full-Stage Option A Lenses.
 pub fn populate_display_list_animated(
     dl: &mut DisplayList,
     view: &WorkspaceView,
@@ -69,25 +69,28 @@ pub fn populate_display_list_animated(
     logical_height: f32,
     scale: f32,
     theme: &Theme,
-    mut anim: Option<&mut ClusterAnimState>,
+    anim: Option<&mut ClusterAnimState>,
 ) {
     let w = logical_width.max(1.0);
     let h = logical_height.max(1.0);
     dl.reset(w, h, scale.max(1.0));
+    dl.set_font_family(view.font_family);
 
     let viewport = dl.viewport;
-    dl.fill(viewport, theme.surface.canvas);
+    let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
+    let frame_theme = theme.with_font_tokens(ui.font);
 
-    let (top_bar, rem) = viewport.split_top(TOP_CHROME_H.min(viewport.h * 0.15));
+    dl.fill(viewport, frame_theme.surface.canvas);
+
+    let (top_bar, rem) = viewport.split_top(ui.top_chrome_h);
     let footer_h = if view.show_key_hints || view.status_banner.is_some() {
-        BOTTOM_CHROME_H.min(rem.h * 0.14)
+        ui.bottom_chrome_h
     } else {
         0.0
     };
     let (workspace_area, bottom_bar) = rem.split_bottom(footer_h);
-    let (ribbon_rect, mut body_rect) =
-        workspace_area.split_top(SCORE_RIBBON_H.min(workspace_area.h * 0.18));
 
+    let mut body_rect = workspace_area;
     let jam_rect = if view.jam_hud.is_some() {
         let jh = JAM_HUD_H.min(body_rect.h * 0.36);
         let (rest, jr) = body_rect.split_bottom(jh);
@@ -97,29 +100,25 @@ pub fn populate_display_list_animated(
         None
     };
 
-    let drawer_rect = if let Some(drawer) = &view.drawer {
-        let dh = preferred_drawer_height(drawer, body_rect.h);
-        let (rest, dr) = body_rect.split_bottom(dh);
-        body_rect = rest;
-        Some(dr)
+    let lens_active = view.mode == WorkspaceMode::Lens && view.lens.is_some();
+    let drawer_rect = if !lens_active {
+        if let Some(drawer) = &view.drawer {
+            let dh = preferred_drawer_height(drawer, body_rect.h);
+            let (rest, dr) = body_rect.split_bottom(dh);
+            body_rect = rest;
+            Some(dr)
+        } else {
+            None
+        }
     } else {
         None
     };
 
-    let cluster_rect = body_rect;
+    let starfield_rect = body_rect;
 
     // 1. Base workspace surfaces in painter's order.
-    draw_top_chrome_bar(dl, top_bar, view, theme);
-    draw_score_ribbon(dl, ribbon_rect, &view.ribbon, theme);
-
-    let cluster_xform: ClusterTransform = draw_cluster_canvas(
-        dl,
-        cluster_rect,
-        &view.cluster,
-        anim.as_deref_mut(),
-        view.radial.is_some(),
-        theme,
-    );
+    let starfield_xform =
+        draw_starfield_canvas(dl, starfield_rect, &view.starfield, &ui, &frame_theme);
 
     let drawer_anchor = match (&view.drawer, drawer_rect) {
         (Some(drawer), Some(dr)) => Some(draw_leaf_drawer(
@@ -127,41 +126,85 @@ pub fn populate_display_list_animated(
             dr,
             drawer,
             view.cluster.drawer_has_focus,
-            theme,
+            &frame_theme,
         )),
         _ => None,
     };
 
     if let (Some(jam), Some(jr)) = (&view.jam_hud, jam_rect) {
-        draw_jam_hud(dl, jr, jam, theme);
+        draw_jam_hud(dl, jr, jam, &frame_theme);
     }
+
+    draw_top_chrome_bar(dl, top_bar, view, &frame_theme);
 
     if !bottom_bar.is_empty() {
-        draw_bottom_hints_bar(dl, bottom_bar, view, theme);
+        draw_bottom_hints_bar(dl, bottom_bar, view, &frame_theme);
     }
 
-    // 2. Floating workspace badges, overflow pills, Flash tags & wire pills strictly above base text (`base_float`).
+    // 2. Floating layer (`base_float`): Starfield pills -> Full-Stage Option A Lens ->
+    //    Slim Floating Arrangement Ribbon -> 4 Symmetrical Corner Moons (strict z-order).
     dl.begin_base_float();
-    draw_cluster_float_layer(dl, cluster_rect, &view.cluster, &cluster_xform, theme);
+    if !lens_active {
+        draw_starfield_float_layer(
+            dl,
+            starfield_rect,
+            &view.starfield,
+            &starfield_xform,
+            &ui,
+            &frame_theme,
+        );
+    }
+
+    let lens_anchor = if lens_active {
+        view.lens.as_ref().map(|lens| {
+            draw_full_stage_lens(
+                dl,
+                body_rect,
+                lens,
+                view.arrangement_ribbon.visible,
+                &ui,
+                &frame_theme,
+            )
+        })
+    } else {
+        None
+    };
+
+    let _ribbon_rect = draw_arrangement_ribbon(
+        dl,
+        body_rect,
+        &view.arrangement_ribbon,
+        lens_active,
+        &ui,
+        &frame_theme,
+    );
+    draw_corner_moons(dl, body_rect, &view.moons, &ui, &frame_theme);
+
+    // Advance radial bloom animation cleanly without mutating stationary Starfield coordinates.
+    let bloom = if let Some(a) = anim {
+        a.step_radial(Instant::now(), view.radial.is_some());
+        a.radial_bloom()
+    } else {
+        1.0
+    };
 
     // 3. Modal / Halo overlays rendered strictly on top of base & base_float, crisp and bloom-free.
     if view.radial.is_some() || view.sheet.is_some() || view.confirm.is_some() {
         dl.begin_overlay();
         if let Some(halo) = &view.radial {
             let screen_anchor = match halo.anchor {
-                cadence_app::view::RadialAnchor::Cluster(pt) => cluster_xform.map_point(pt),
-                cadence_app::view::RadialAnchor::Drawer => {
-                    drawer_anchor.unwrap_or_else(|| workspace_area.center())
-                }
+                cadence_app::view::RadialAnchor::Cluster(_) => starfield_xform.focus_screen_center,
+                cadence_app::view::RadialAnchor::Drawer => lens_anchor
+                    .or(drawer_anchor)
+                    .unwrap_or_else(|| body_rect.center()),
             };
-            let bloom = anim.as_deref().map_or(1.0, ClusterAnimState::radial_bloom);
-            draw_radial_halo(dl, halo, screen_anchor, workspace_area, bloom, theme);
+            draw_radial_halo(dl, halo, screen_anchor, workspace_area, bloom, &frame_theme);
         }
         if let Some(sheet) = &view.sheet {
-            draw_sheet_modal(dl, viewport, sheet, theme);
+            draw_sheet_modal(dl, viewport, sheet, &frame_theme);
         }
         if let Some(confirm) = &view.confirm {
-            draw_confirm_modal(dl, viewport, confirm, theme);
+            draw_confirm_modal(dl, viewport, confirm, &frame_theme);
         }
     }
 }

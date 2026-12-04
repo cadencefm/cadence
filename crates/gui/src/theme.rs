@@ -199,6 +199,42 @@ pub struct GlowTokens {
 }
 
 #[derive(Clone, Debug)]
+pub struct StarfieldTokens {
+    /// Subtle world-locked Starfield spatial dot matrix.
+    pub backdrop_dot: Color,
+    /// Quiet vertical rank guide wash behind `MATERIAL / VOICES / PROCESSING / OUTPUT`.
+    pub rank_guide_bg: Color,
+    /// Subtle uppercase rank column header typography.
+    pub rank_header_text: Color,
+    /// Dedicated South `SCORE` horizon backdrop wash.
+    pub score_horizon_bg: Color,
+    /// Subtle outer ambient halo accent behind the active Living Hero faceplate.
+    pub hero_halo: Color,
+    /// Resting/collapsed broadcast wire stroke color.
+    pub wire_dim: Color,
+    /// Input/output port socket interior fill.
+    pub port_fill: Color,
+    /// Input/output port socket border ring.
+    pub port_ring: Color,
+    /// Amber warning badge accent for unhydrated `Sampler` nodes (`[NO SAMPLE]`).
+    pub no_sample_pill: Color,
+    /// Floating glass surface top gradient (Arrangement Ribbon, Corner Moons, Option A Lenses).
+    pub glass_fill_top: Color,
+    /// Floating glass surface bottom gradient.
+    pub glass_fill_bottom: Color,
+    /// Crisp rim stroke around floating glass cards and stages.
+    pub glass_border: Color,
+    /// Subtle 1 px top edge glass specular highlight.
+    pub glass_highlight: Color,
+    /// Full-stage Lens scrim dimming the background Starfield cleanly.
+    pub lens_scrim: Color,
+    /// Tonnetz lattice edges inside the TR Harmony & Groove Corner Moon.
+    pub tonnetz_edge: Color,
+    /// Active consonant triad highlight inside the TR Harmony & Groove Corner Moon.
+    pub tonnetz_active: Color,
+}
+
+#[derive(Clone, Debug)]
 pub struct Theme {
     pub name: &'static str,
     pub surface: SurfaceTokens,
@@ -207,6 +243,7 @@ pub struct Theme {
     pub accent: AccentTokens,
     pub badges: BadgeTokens,
     pub meter: MeterTokens,
+    pub starfield: StarfieldTokens,
     pub tracks: [Color; 8],
     pub radii: RadiusTokens,
     pub glow: GlowTokens,
@@ -289,6 +326,24 @@ impl Theme {
                 gr: Color::hex(0xF3C068),
                 track_bg: Color::hex(0x0B1019),
                 hold_tick: Color::hex(0xE2EAF2),
+            },
+            starfield: StarfieldTokens {
+                backdrop_dot: Color::hex(0x28364A).with_alpha(0.55),
+                rank_guide_bg: Color::hex(0x111824).with_alpha(0.36),
+                rank_header_text: Color::hex(0x6D7E94).with_alpha(0.82),
+                score_horizon_bg: Color::hex(0x16141F).with_alpha(0.46),
+                hero_halo: Color::hex(0x68DBCD).with_alpha(0.18),
+                wire_dim: Color::hex(0x3B4C66).with_alpha(0.75),
+                port_fill: Color::hex(0x0D131F),
+                port_ring: Color::hex(0x4F6380),
+                no_sample_pill: Color::hex(0xF5A642),
+                glass_fill_top: Color::hex(0x151E2E).with_alpha(0.92),
+                glass_fill_bottom: Color::hex(0x0E1522).with_alpha(0.94),
+                glass_border: Color::hex(0x314158).with_alpha(0.90),
+                glass_highlight: Color::hex(0x7A96BD).with_alpha(0.24),
+                lens_scrim: Color::hex(0x050810).with_alpha(0.68),
+                tonnetz_edge: Color::hex(0x334560).with_alpha(0.80),
+                tonnetz_active: Color::hex(0x68DBCD),
             },
             tracks: [
                 Color::hex(0x68DBCD),
@@ -400,6 +455,24 @@ impl Theme {
             track_bg: Color::hex(0x080914),
             hold_tick: Color::hex(0xF0F4FF),
         };
+        t.starfield = StarfieldTokens {
+            backdrop_dot: Color::hex(0x2D2A52).with_alpha(0.60),
+            rank_guide_bg: Color::hex(0x0D0F20).with_alpha(0.42),
+            rank_header_text: Color::hex(0x7C84B5).with_alpha(0.85),
+            score_horizon_bg: Color::hex(0x160E24).with_alpha(0.50),
+            hero_halo: Color::hex(0x3DF5E6).with_alpha(0.22),
+            wire_dim: Color::hex(0x403B6B).with_alpha(0.78),
+            port_fill: Color::hex(0x080914),
+            port_ring: Color::hex(0x5A5690),
+            no_sample_pill: Color::hex(0xFF9F43),
+            glass_fill_top: Color::hex(0x13152C).with_alpha(0.93),
+            glass_fill_bottom: Color::hex(0x0B0C1C).with_alpha(0.95),
+            glass_border: Color::hex(0x393468).with_alpha(0.92),
+            glass_highlight: Color::hex(0x7E78C9).with_alpha(0.28),
+            lens_scrim: Color::hex(0x03030A).with_alpha(0.74),
+            tonnetz_edge: Color::hex(0x3E3872).with_alpha(0.82),
+            tonnetz_active: Color::hex(0x3DF5E6),
+        };
         t.tracks = [
             Color::hex(0x3DF5E6),
             Color::hex(0xFF5CE1),
@@ -487,6 +560,24 @@ impl Theme {
             track_bg: Color::hex(0xD5DCE6),
             hold_tick: Color::hex(0x182230),
         };
+        t.starfield = StarfieldTokens {
+            backdrop_dot: Color::hex(0xB4BFCE).with_alpha(0.65),
+            rank_guide_bg: Color::hex(0xE2E7EF).with_alpha(0.55),
+            rank_header_text: Color::hex(0x5A6A80).with_alpha(0.90),
+            score_horizon_bg: Color::hex(0xE9E3E5).with_alpha(0.52),
+            hero_halo: Color::hex(0x0E8B7E).with_alpha(0.16),
+            wire_dim: Color::hex(0x9BA7BA).with_alpha(0.75),
+            port_fill: Color::hex(0xF7F8FA),
+            port_ring: Color::hex(0x8D9BB0),
+            no_sample_pill: Color::hex(0xC2590A),
+            glass_fill_top: Color::hex(0xFAFBFD).with_alpha(0.94),
+            glass_fill_bottom: Color::hex(0xEFF2F7).with_alpha(0.96),
+            glass_border: Color::hex(0xB6C0D0).with_alpha(0.92),
+            glass_highlight: Color::hex(0xFFFFFF).with_alpha(0.70),
+            lens_scrim: Color::hex(0x161D29).with_alpha(0.32),
+            tonnetz_edge: Color::hex(0xA6B3C7).with_alpha(0.85),
+            tonnetz_active: Color::hex(0x0E8B7E),
+        };
         t.tracks = [
             Color::hex(0x0E8B7E),
             Color::hex(0x1D6FB8),
@@ -530,6 +621,28 @@ impl Theme {
     pub fn hardware_led(&self, r: u8, g: u8, b: u8, alpha: f32) -> Color {
         let scale = |v: u8| ((u16::from(v.min(127)) * 255) / 127) as u8;
         Color::rgb(scale(r), scale(g), scale(b)).with_alpha(alpha)
+    }
+
+    /// Return a frame-calibrated theme copy carrying updated `skrifa`-derived [`FontTokens`]
+    /// (reflecting the active [`cadence_app::view::prelude::FontFamily`] and `ui_scale`).
+    pub fn with_font_tokens(&self, font: FontTokens) -> Self {
+        let mut next = self.clone();
+        next.font = font;
+        next
+    }
+
+    /// Floating glass surface `(fill_top, fill_bottom, border)` scaled cleanly by `alpha_scale`.
+    pub fn glass_surface(&self, alpha_scale: f32) -> (Color, Color, Color) {
+        let a = if alpha_scale.is_finite() {
+            alpha_scale.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        (
+            self.dimmed(self.starfield.glass_fill_top, a),
+            self.dimmed(self.starfield.glass_fill_bottom, a),
+            self.dimmed(self.starfield.glass_border, a),
+        )
     }
 
     /// Estimate character advance width in logical pixels for layout truncation.
@@ -898,6 +1011,14 @@ mod tests {
             assert!((theme.scrim(1.0).a - theme.surface.overlay_scrim.a).abs() < 1e-6);
             assert!(theme.scrim(0.45).a < theme.scrim(1.0).a);
             assert_ne!(theme.grid_line(true), theme.grid_line(false));
+
+            // Starfield & Glass tokens maintain legible text contrast on floating glass surfaces.
+            let (glass_top, glass_bot, glass_border) = theme.glass_surface(1.0);
+            assert!(contrast_ratio(theme.text.primary, glass_top) >= 4.5);
+            assert!(contrast_ratio(theme.text.primary, glass_bot) >= 4.5);
+            assert_ne!(glass_top, glass_border);
+            assert!(theme.starfield.lens_scrim.a > 0.2);
+            assert!(color_distance(theme.starfield.no_sample_pill, theme.surface.recessed) > 0.25);
         }
     }
 }

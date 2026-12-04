@@ -5,14 +5,8 @@
 //! advance ratios across layout, badges, and truncation.
 
 use crate::display::Rect;
-use crate::font::{FontMetrics, EMBEDDED_FONT_FAMILY};
-
-/// Minimum allowed user UI scale factor (`85%`).
-pub const UI_SCALE_MIN: f32 = 0.85;
-/// Default user UI scale factor (`100%`).
-pub const UI_SCALE_DEFAULT: f32 = 1.0;
-/// Maximum allowed user UI scale factor (`150%`).
-pub const UI_SCALE_MAX: f32 = 1.50;
+use crate::font::{global_slug_atlas, FontMetrics};
+pub use cadence_app::view::prelude::{FontFamily, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
 
 /// Base typographic ramp at `ui_scale = 1.0` (logical px/em).
 const BASE_TITLE_PX: f32 = 13.5;
@@ -63,11 +57,17 @@ pub struct FontTokens {
 }
 
 impl FontTokens {
-    /// Derive [`FontTokens`] directly from parsed `skrifa` [`FontMetrics`] and `ui_scale`.
+    /// Derive [`FontTokens`] directly from parsed `skrifa` [`FontMetrics`] and `ui_scale`
+    /// for the default `JetBrains Mono` family.
     pub fn from_metrics(metrics: &FontMetrics, ui_scale: f32) -> Self {
+        Self::from_family(FontFamily::JetBrainsMono, metrics, ui_scale)
+    }
+
+    /// Derive [`FontTokens`] for a specific embedded [`FontFamily`] and `ui_scale`.
+    pub fn from_family(family: FontFamily, metrics: &FontMetrics, ui_scale: f32) -> Self {
         let s = sanitize_ui_scale(ui_scale);
         Self {
-            family: EMBEDDED_FONT_FAMILY,
+            family: family.label(),
             title: BASE_TITLE_PX * s,
             body: BASE_BODY_PX * s,
             small: BASE_SMALL_PX * s,
@@ -89,6 +89,7 @@ impl FontTokens {
 pub struct UiMetrics {
     pub viewport: Rect,
     pub ui_scale: f32,
+    pub font_family: FontFamily,
     pub font: FontTokens,
     pub font_metrics: FontMetrics,
     pub ascent_em: f32,
@@ -109,20 +110,37 @@ pub struct UiMetrics {
 }
 
 impl UiMetrics {
+    /// Compute viewport-aware UI metrics for the embedded [`FontFamily`] and user `ui_scale`.
+    pub fn for_family(viewport: Rect, ui_scale: f32, font_family: FontFamily) -> Self {
+        let fm = global_slug_atlas().metrics_for(font_family, false);
+        Self::for_viewport_with_family(viewport, ui_scale, font_family, fm)
+    }
+
     /// Compute viewport-aware UI metrics from `viewport`, user `ui_scale` (`0.85..=1.50`),
-    /// and exact `skrifa`-extracted `font_metrics`.
+    /// and exact `skrifa`-extracted `font_metrics` (defaulting to `JetBrains Mono`).
     pub fn for_viewport(viewport: Rect, ui_scale: f32, font_metrics: &FontMetrics) -> Self {
+        Self::for_viewport_with_family(viewport, ui_scale, FontFamily::JetBrainsMono, font_metrics)
+    }
+
+    /// Compute viewport-aware UI metrics for an explicit [`FontFamily`] and [`FontMetrics`].
+    pub fn for_viewport_with_family(
+        viewport: Rect,
+        ui_scale: f32,
+        font_family: FontFamily,
+        font_metrics: &FontMetrics,
+    ) -> Self {
         let s = sanitize_ui_scale(ui_scale);
         let compact = viewport.w < COMPACT_VIEWPORT_MIN_W || viewport.h < COMPACT_VIEWPORT_MIN_H;
         let density = if compact { COMPACT_DENSITY_SCALE } else { 1.0 };
         let eff_scale = (s * density).clamp(EFFECTIVE_SCALE_MIN, UI_SCALE_MAX);
 
-        let font = FontTokens::from_metrics(font_metrics, eff_scale);
+        let font = FontTokens::from_family(font_family, font_metrics, eff_scale);
         let body_line_h = font_metrics.line_height_px(font.body);
 
         Self {
             viewport,
             ui_scale: s,
+            font_family,
             font,
             font_metrics: *font_metrics,
             ascent_em: font_metrics.ascent_em,

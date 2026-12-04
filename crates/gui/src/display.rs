@@ -7,6 +7,7 @@ use crate::hit::{HitLayer, HitMap, HitShape, HitTarget};
 use crate::icon::IconId;
 use crate::theme::Color;
 use bytemuck::{Pod, Zeroable};
+use cadence_app::view::prelude::FontFamily;
 
 /// Initial pre-allocated capacities for frame-reused `DisplayList` buffers.
 const INITIAL_POLYLINE_SCRATCH_CAP: usize = 256;
@@ -335,6 +336,7 @@ impl ActiveLayer {
 pub struct DisplayList {
     pub scale: f32,
     pub viewport: Rect,
+    font_family: FontFamily,
     clip_stack: Vec<Rect>,
     active_layer: ActiveLayer,
     polyline_scratch: Vec<(f32, f32)>,
@@ -351,6 +353,7 @@ impl DisplayList {
         Self {
             scale: scale.max(1.0),
             viewport,
+            font_family: FontFamily::JetBrainsMono,
             clip_stack: vec![viewport],
             active_layer: ActiveLayer::Base,
             polyline_scratch: Vec::with_capacity(INITIAL_POLYLINE_SCRATCH_CAP),
@@ -366,6 +369,18 @@ impl DisplayList {
             base_float: DisplayLayer::default(),
             overlay: DisplayLayer::default(),
         }
+    }
+
+    /// Select the active monospace [`FontFamily`] for subsequent `text` and `text_transformed` calls.
+    #[inline]
+    pub fn set_font_family(&mut self, family: FontFamily) {
+        self.font_family = family;
+    }
+
+    /// Currently active monospace [`FontFamily`] recorded on this display list.
+    #[inline]
+    pub const fn font_family(&self) -> FontFamily {
+        self.font_family
     }
 
     /// Clear all recorded commands, geometry, glyphs, and hit regions while preserving capacities.
@@ -944,7 +959,8 @@ impl DisplayList {
             return;
         }
         let atlas = global_slug_atlas();
-        let metrics = *atlas.metrics(bold);
+        let family = self.font_family;
+        let metrics = *atlas.metrics_for(family, bold);
         let line_h = metrics.line_height_px(size);
         let char_adv = size * metrics.advance_em;
         let single_line_w = text.chars().count() as f32 * char_adv;
@@ -980,7 +996,7 @@ impl DisplayList {
         for (line_idx, line) in lines.iter().enumerate() {
             let baseline_y_phys = ((first_baseline_y + line_idx as f32 * line_h) * s).round();
             let (resolved, line_adv_em, line_missing) =
-                resolve_text_glyphs(atlas, line, bold, &metrics);
+                resolve_text_glyphs(atlas, family, line, bold, &metrics);
             if missing_hit.is_none() {
                 missing_hit = line_missing;
             }
@@ -1043,7 +1059,8 @@ impl DisplayList {
             return;
         }
         let atlas = global_slug_atlas();
-        let metrics = *atlas.metrics(bold);
+        let family = self.font_family;
+        let metrics = *atlas.metrics_for(family, bold);
         let safe_angle = if angle_rad.is_finite() {
             angle_rad
         } else {
@@ -1063,7 +1080,7 @@ impl DisplayList {
         let axis_y = [px_per_em * sin_a, -px_per_em * cos_a];
 
         let (resolved, total_adv_em, missing_hit) =
-            resolve_text_glyphs(atlas, text, bold, &metrics);
+            resolve_text_glyphs(atlas, family, text, bold, &metrics);
 
         let align_em = match align {
             TextAlign::Left => 0.0,
@@ -1191,6 +1208,7 @@ fn select_layer_mut<'a>(
 /// Resolve every character in `text` into compiled Slug glyphs, returning `(glyphs, total_advance_em, first_missing_char)`.
 fn resolve_text_glyphs(
     atlas: &SlugFontAtlas,
+    family: FontFamily,
     text: &str,
     bold: bool,
     metrics: &FontMetrics,
@@ -1204,7 +1222,7 @@ fn resolve_text_glyphs(
             resolved.push(CompiledGlyph::empty(0, metrics.advance_em, false));
             continue;
         }
-        let g = atlas.ensure_char(ch, bold);
+        let g = atlas.ensure_char_for(family, ch, bold);
         if g.is_missing && missing.is_none() {
             missing = Some(ch);
         }
@@ -1793,5 +1811,39 @@ mod tests {
         for v in &dl.base.curve_vertices {
             assert!(v.pos[0].is_finite() && v.pos[1].is_finite() && v.emissive.is_finite());
         }
+    }
+
+    #[test]
+    fn set_font_family_switches_emitted_glyph_bands_cleanly() {
+        let theme = Theme::cadence_dark();
+        let mut dl = DisplayList::new(400.0, 120.0, 1.0);
+        assert_eq!(dl.font_family(), FontFamily::JetBrainsMono);
+        dl.text(
+            Rect::new(10.0, 10.0, 200.0, 30.0),
+            "Cadence 08g",
+            16.0,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+        let jb_glyphs = dl.base.glyphs.clone();
+
+        dl.clear();
+        dl.set_font_family(FontFamily::IntelOneMono);
+        assert_eq!(dl.font_family(), FontFamily::IntelOneMono);
+        dl.text(
+            Rect::new(10.0, 10.0, 200.0, 30.0),
+            "Cadence 08g",
+            16.0,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+        let io_glyphs = dl.base.glyphs.clone();
+        assert_eq!(jb_glyphs.len(), io_glyphs.len());
+        assert!(jb_glyphs
+            .iter()
+            .zip(io_glyphs.iter())
+            .any(|(a, b)| a.band_packed != b.band_packed && a.em_rect != b.em_rect));
     }
 }
