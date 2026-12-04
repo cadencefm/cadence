@@ -13,15 +13,15 @@ use crate::commands::{self, CommandIntent, UiCommand};
 use crate::keys::{
     normalize_shifted_key, DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
 };
+use crate::lens::BUS_PARAM_GAIN;
 use crate::modal::ActiveOverlay;
 use crate::radial::{read_sculpt_norm, topology_menus, SculptTarget, SheetRequest};
-use crate::starfield::{
-    apply_tonnetz_flip_to_state, resolve_downstream_voice_chain, MoonCorner, WorkspaceMode,
+use crate::starfield::ribbon_moons::{
+    resolve_bl_moon_targets, resolve_br_moon_targets, MoonParamTarget,
 };
+use crate::starfield::{apply_tonnetz_flip_to_state, MoonCorner, WorkspaceMode};
 use crate::{App, DEFAULT_TOAST_TTL_SECS};
-use cadence_core::graph::{
-    BusRole, ClusterEndpoint, GroupId, MacroSpec, NodeBody, NodeId, ParamId, ParamTarget,
-};
+use cadence_core::graph::{ClusterEndpoint, GroupId, ParamTarget};
 use cadence_core::music::NeoRiemannianOp;
 
 pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
@@ -265,7 +265,7 @@ fn route_focused_corner_moon(
                         if let Some(master) = app.doc.project().graph.master_bus_id() {
                             return Some(nudge_moon_param(
                                 app,
-                                ParamTarget::node(master, ParamId(0)),
+                                ParamTarget::node(master, BUS_PARAM_GAIN),
                                 1,
                                 coarse,
                             ));
@@ -280,7 +280,7 @@ fn route_focused_corner_moon(
                         if let Some(master) = app.doc.project().graph.master_bus_id() {
                             return Some(nudge_moon_param(
                                 app,
-                                ParamTarget::node(master, ParamId(0)),
+                                ParamTarget::node(master, BUS_PARAM_GAIN),
                                 -1,
                                 coarse,
                             ));
@@ -311,19 +311,19 @@ fn route_focused_corner_moon(
                 KeyCode::Char('k' | 'K') | KeyCode::Up => {
                     let coarse = key.modifiers.contains(KeyModifiers::SHIFT)
                         || matches!(key.code, KeyCode::Char('K'));
-                    let (target, _) = items[cur_idx];
-                    Some(nudge_moon_param(app, target, 1, coarse))
+                    let item = items[cur_idx];
+                    Some(nudge_moon_param(app, item.target, 1, coarse))
                 }
                 KeyCode::Char('j' | 'J') | KeyCode::Down => {
                     let coarse = key.modifiers.contains(KeyModifiers::SHIFT)
                         || matches!(key.code, KeyCode::Char('J'));
-                    let (target, _) = items[cur_idx];
-                    Some(nudge_moon_param(app, target, -1, coarse))
+                    let item = items[cur_idx];
+                    Some(nudge_moon_param(app, item.target, -1, coarse))
                 }
                 KeyCode::Enter => {
-                    let (_, node_id) = items[cur_idx];
+                    let item = items[cur_idx];
                     app.starfield.clear_moon_focus();
-                    app.commit_center(node_id);
+                    app.commit_center(item.node_id);
                     app.dive_active_lens();
                     Some(app.empty_outcome())
                 }
@@ -348,80 +348,12 @@ fn execute_tonnetz_flip(app: &mut App, op: NeoRiemannianOp) -> AppOutcome {
     app.empty_outcome()
 }
 
-fn collect_moon_param_targets(app: &App, corner: MoonCorner) -> Vec<(ParamTarget, NodeId)> {
+fn collect_moon_param_targets(app: &App, corner: MoonCorner) -> Vec<MoonParamTarget> {
     let project = app.doc.project();
-    let mut out = Vec::new();
     match corner {
-        MoonCorner::BottomLeft => {
-            let auto_follow_source = app
-                .starfield
-                .active_lens()
-                .filter(|f| f.lens_kind.enables_downstream_auto_follow())
-                .map(|f| f.node_id)
-                .or_else(|| {
-                    let nid = app.starfield.focus_id.as_node()?;
-                    let body = &project.graph.node(nid)?.body;
-                    matches!(body, NodeBody::Notes(_) | NodeBody::Sampler(_)).then_some(nid)
-                });
-            if let Some(src) = auto_follow_source {
-                let chain = resolve_downstream_voice_chain(project, src);
-                for nid in chain.surfaced_nodes() {
-                    if let Some(n) = project.graph.node(nid) {
-                        let preferred = match &n.body {
-                            NodeBody::Filter(_) => ParamId(1),
-                            NodeBody::Env(_) => ParamId(4),
-                            NodeBody::Bus(b)
-                                if b.role == BusRole::Group || b.role == BusRole::Master =>
-                            {
-                                ParamId(0)
-                            }
-                            _ => ParamId(0),
-                        };
-                        let pid = n
-                            .body
-                            .param_spec(preferred)
-                            .map(|s| s.id)
-                            .or_else(|| n.body.param_specs().first().map(|s| s.id));
-                        if let Some(pid) = pid {
-                            out.push((ParamTarget::node(nid, pid), nid));
-                        }
-                    }
-                }
-            }
-            for &pin in &app.starfield.pinned_params {
-                if !out.iter().any(|(t, _)| *t == pin) {
-                    if let Some(nid) = target_owner_node(project, pin) {
-                        out.push((pin, nid));
-                    }
-                }
-            }
-        }
-        MoonCorner::BottomRight => {
-            for (&mid, node) in project.graph.nodes() {
-                if matches!(node.body, NodeBody::Macro(_)) {
-                    out.push((ParamTarget::node(mid, MacroSpec::PARAM_VALUE), mid));
-                }
-            }
-            for &pin in &app.starfield.pinned_params {
-                if !out.iter().any(|(t, _)| *t == pin) {
-                    if let Some(nid) = target_owner_node(project, pin) {
-                        out.push((pin, nid));
-                    }
-                }
-            }
-        }
-        MoonCorner::TopLeft | MoonCorner::TopRight => {}
-    }
-    out
-}
-
-fn target_owner_node(
-    project: &cadence_core::graph::Project,
-    target: ParamTarget,
-) -> Option<NodeId> {
-    match target {
-        ParamTarget::Node { node, .. } => project.graph.node(node).map(|_| node),
-        ParamTarget::Wire { wire, .. } => project.graph.wire(wire).map(|w| w.to.0),
+        MoonCorner::BottomLeft => resolve_bl_moon_targets(project, &app.starfield),
+        MoonCorner::BottomRight => resolve_br_moon_targets(project, &app.starfield),
+        MoonCorner::TopLeft | MoonCorner::TopRight => Vec::new(),
     }
 }
 

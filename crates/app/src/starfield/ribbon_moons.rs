@@ -8,12 +8,24 @@ use super::{
 };
 use crate::cluster::LayoutRect;
 use crate::score_walk::ScoreSectionSpan;
-use cadence_core::graph::{BusRole, InPort, NodeBody, NodeId, OutPort, Project};
+use cadence_core::graph::{
+    BusRole, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project,
+};
 use cadence_core::music::{transform_midi_triad, NeoRiemannianOp, Triad};
 use std::collections::{BTreeSet, VecDeque};
 
 /// Maximum graph hops walked when resolving downstream Auto-Follow or Ribbon illumination chains.
 const MAX_CHAIN_WALK_HOPS: usize = 16;
+/// Maximum user pins surfaced alongside Auto-Follow controls on the BL Corner Moon.
+pub const MAX_BL_PIN_MOON_ITEMS: usize = 4;
+/// Maximum total Macro + user-pin controls surfaced on the BR Corner Moon.
+pub const MAX_BR_MACRO_MOON_ITEMS: usize = 6;
+/// Canonical Cutoff parameter slot surfaced when Auto-Follow targets a `Filter` node.
+const AUTO_FOLLOW_FILTER_CUTOFF_PARAM: ParamId = ParamId(1);
+/// Canonical Release parameter slot surfaced when Auto-Follow targets an `Env` node.
+const AUTO_FOLLOW_ENV_RELEASE_PARAM: ParamId = ParamId(4);
+/// Canonical default parameter slot surfaced for `Bus` (`Gain`) and other downstream nodes.
+const AUTO_FOLLOW_DEFAULT_PARAM: ParamId = ParamId(0);
 
 /// Deterministic downstream voice chain surfaced by the BL Corner Moon Auto-Follow
 /// when editing a `Notes` (`PhraseBloom`) or `Sampler` (`WaveformSlice`) Lens.
@@ -339,4 +351,183 @@ pub fn apply_tonnetz_flip_to_state(
     let next_triad = Triad::from_midi_notes(&transformed)?;
     state.tonnetz_triad = next_triad;
     Some((next_triad, transformed))
+}
+
+/// Sculptable parameter target surfaced on a Corner Moon paired with its owning [`NodeId`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoonParamTarget {
+    pub target: ParamTarget,
+    pub node_id: NodeId,
+}
+
+/// Resolve the active BL Corner Moon Auto-Follow source (`Notes` or `Sampler`) when either
+/// inside an Auto-Follow-enabled Lens or focusing a `Notes`/`Sampler` node on the Map.
+pub fn resolve_bl_auto_follow_source(project: &Project, state: &StarfieldState) -> Option<NodeId> {
+    state
+        .active_lens()
+        .filter(|frame| frame.lens_kind.enables_downstream_auto_follow())
+        .map(|frame| frame.node_id)
+        .or_else(|| {
+            let focused_nid = state.focus_id.as_node()?;
+            let body = &project.graph.node(focused_nid)?.body;
+            matches!(body, NodeBody::Notes(_) | NodeBody::Sampler(_)).then_some(focused_nid)
+        })
+}
+
+/// Resolve the preferred primary parameter ID surfaced for a downstream Auto-Follow node.
+pub fn preferred_auto_follow_param_id(body: &NodeBody) -> Option<ParamId> {
+    let preferred = match body {
+        NodeBody::Filter(_) => AUTO_FOLLOW_FILTER_CUTOFF_PARAM,
+        NodeBody::Env(_) => AUTO_FOLLOW_ENV_RELEASE_PARAM,
+        NodeBody::Bus(b) if b.role == BusRole::Group || b.role == BusRole::Master => {
+            AUTO_FOLLOW_DEFAULT_PARAM
+        }
+        _ => AUTO_FOLLOW_DEFAULT_PARAM,
+    };
+    body.param_spec(preferred)
+        .map(|s| s.id)
+        .or_else(|| body.param_specs().first().map(|s| s.id))
+}
+
+#[inline]
+fn param_target_owner_node(project: &Project, target: ParamTarget) -> Option<NodeId> {
+    match target {
+        ParamTarget::Node { node, .. } => project.graph.node(node).map(|_| node),
+        ParamTarget::Wire { wire, .. } => project.graph.wire(wire).map(|w| w.to.0),
+    }
+}
+
+/// Authoritative SPOT resolving the ordered list of sculptable targets on the BL Corner Moon
+/// (Downstream Voice Auto-Follow controls followed by up to [`MAX_BL_PIN_MOON_ITEMS`] user pins).
+pub fn resolve_bl_moon_targets(project: &Project, state: &StarfieldState) -> Vec<MoonParamTarget> {
+    let mut out = Vec::new();
+    if let Some(src) = resolve_bl_auto_follow_source(project, state) {
+        let chain = resolve_downstream_voice_chain(project, src);
+        for nid in chain.surfaced_nodes() {
+            if let Some(node) = project.graph.node(nid) {
+                if let Some(pid) = preferred_auto_follow_param_id(&node.body) {
+                    out.push(MoonParamTarget {
+                        target: ParamTarget::node(nid, pid),
+                        node_id: nid,
+                    });
+                }
+            }
+        }
+    }
+    for &pin in state.pinned_params.iter().take(MAX_BL_PIN_MOON_ITEMS) {
+        if out.iter().any(|item| item.target == pin) {
+            continue;
+        }
+        if let Some(node_id) = param_target_owner_node(project, pin) {
+            out.push(MoonParamTarget {
+                target: pin,
+                node_id,
+            });
+        }
+    }
+    out
+}
+
+/// Authoritative SPOT resolving the ordered list of sculptable targets on the BR Corner Moon
+/// (project `Macro` nodes followed by user pins, capped at [`MAX_BR_MACRO_MOON_ITEMS`]).
+pub fn resolve_br_moon_targets(project: &Project, state: &StarfieldState) -> Vec<MoonParamTarget> {
+    let mut out = Vec::new();
+    for (&mid, node) in project.graph.nodes() {
+        if out.len() >= MAX_BR_MACRO_MOON_ITEMS {
+            break;
+        }
+        if matches!(node.body, NodeBody::Macro(_)) {
+            out.push(MoonParamTarget {
+                target: ParamTarget::node(mid, MacroSpec::PARAM_VALUE),
+                node_id: mid,
+            });
+        }
+    }
+    for &pin in &state.pinned_params {
+        if out.len() >= MAX_BR_MACRO_MOON_ITEMS {
+            break;
+        }
+        if out.iter().any(|item| item.target == pin) {
+            continue;
+        }
+        if let Some(node_id) = param_target_owner_node(project, pin) {
+            out.push(MoonParamTarget {
+                target: pin,
+                node_id,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::graph::demo::canonical_open_graph_project;
+    use cadence_core::graph::ClusterEndpoint;
+
+    #[test]
+    fn resolve_bl_and_br_moon_targets_surface_auto_follow_macros_and_deduped_pins() {
+        let project = canonical_open_graph_project();
+        let chord_notes = project
+            .graph
+            .nodes()
+            .values()
+            .find(|n| n.name == "Chord Harmony")
+            .unwrap()
+            .id;
+        let poly_filter = project
+            .graph
+            .nodes()
+            .values()
+            .find(|n| n.name == "Poly Filter")
+            .unwrap()
+            .id;
+        let tone_macro = project
+            .graph
+            .nodes()
+            .values()
+            .find(|n| n.name == "Tone Macro")
+            .unwrap()
+            .id;
+        let master = project.graph.master_bus_id().unwrap();
+
+        let mut state = StarfieldState::new(project.start_section, &project);
+        state.focus_id = ClusterEndpoint::Node(chord_notes);
+
+        // Pin both an already auto-followed param (Filter Cutoff) and an extra param (Master Gain).
+        let cutoff_pin = ParamTarget::node(poly_filter, ParamId(1));
+        let master_pin = ParamTarget::node(master, ParamId(0));
+        state.toggle_pin_param(cutoff_pin);
+        state.toggle_pin_param(master_pin);
+
+        let bl = resolve_bl_moon_targets(&project, &state);
+        assert!(
+            bl.iter()
+                .any(|t| t.target == cutoff_pin && t.node_id == poly_filter),
+            "BL moon must surface downstream Poly Filter Cutoff: {bl:?}"
+        );
+        assert_eq!(
+            bl.iter().filter(|t| t.target == cutoff_pin).count(),
+            1,
+            "duplicate pin matching auto-follow target must be deduplicated"
+        );
+        assert!(
+            bl.iter()
+                .any(|t| t.target == master_pin && t.node_id == master),
+            "BL moon must append non-duplicate pinned params"
+        );
+
+        let br = resolve_br_moon_targets(&project, &state);
+        assert_eq!(
+            br.first().copied(),
+            Some(MoonParamTarget {
+                target: ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE),
+                node_id: tone_macro,
+            })
+        );
+        assert!(br.iter().any(|t| t.target == cutoff_pin));
+        assert!(br.iter().any(|t| t.target == master_pin));
+        assert!(br.len() <= MAX_BR_MACRO_MOON_ITEMS);
+    }
 }

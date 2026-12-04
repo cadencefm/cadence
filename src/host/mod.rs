@@ -30,8 +30,9 @@ pub use kit_render::{
 };
 pub use protocol::{
     execute_host_request, execute_host_request_bytes, process_requests,
-    process_requests_with_session, process_requests_with_take, CapturedScreenshot, HostRequest,
-    HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob, ScreenshotCapture,
+    process_requests_with_session, process_requests_with_take, CapturedScreenshot,
+    FocusEndpointReport, HostRequest, HostRequestContext, HostRequestOutcome, ListenRequest,
+    LiveListenJob, PointerButton, PointerKind, PointerModifiers, PointerRequest, ScreenshotCapture,
     ScreenshotRequest,
 };
 pub use recording::{replay_take_into_app, HostRecorder, HostTakeRecorder};
@@ -373,7 +374,7 @@ mod tests {
         let lib = SampleLibrary::from_roots_only(&[], None);
         export_bundle(&demo, dir.path(), &lib, &bundle_dir).unwrap();
         let (reloaded, proj_json) = load_graph_project_or_bundle(&bundle_dir).unwrap();
-        assert_eq!(reloaded.meta.title, "Afterglow");
+        assert_eq!(reloaded.meta.title, "Canonical Open-Graph Studio");
         assert!(proj_json.ends_with("project.json"));
 
         let session = SessionDir::at(dir.path().join("session"));

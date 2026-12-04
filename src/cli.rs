@@ -3,7 +3,9 @@
 use anyhow::{bail, ensure, Context, Result};
 use cadence::host::{
     ctl::{parse_listen_bars, resolve_ctl_socket, send_ctl_request},
-    protocol::{HostRequest, ListenRequest, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE},
+    protocol::{
+        HostRequest, ListenRequest, PointerRequest, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
+    },
 };
 use cadence_app::{Action, KeySequence, KeyStep};
 use clap::{ArgGroup, Parser, Subcommand};
@@ -333,6 +335,17 @@ pub(crate) enum CtlCommand {
         #[arg(long)]
         full: bool,
     },
+    /// Send a typed JSON `PointerRequest` gesture to the live GUI session.
+    Pointer {
+        /// JSON object representing a typed `PointerRequest` (e.g. `'{"kind":"wheel","x":640,"y":360,"delta_y":1.0}'`).
+        json: String,
+        /// Fail with a revision conflict if the live GUI revision does not match.
+        #[arg(long = "expected-revision")]
+        expected_revision: Option<u64>,
+        /// Return the full project JSON dump instead of compact UI state.
+        #[arg(long)]
+        full: bool,
+    },
     /// Capture a PNG screenshot of the live GUI frame without OS window-capture permissions.
     Screenshot {
         /// Destination PNG path (defaults to `<session_dir>/eye.png`).
@@ -485,6 +498,20 @@ pub(crate) fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
                 expected_revision,
                 compact: !full,
                 keys: Some(keys),
+                ..HostRequest::default()
+            }
+        }
+        CtlCommand::Pointer {
+            json,
+            expected_revision,
+            full,
+        } => {
+            let pointer: PointerRequest = serde_json::from_str(&json)
+                .with_context(|| format!("Parsing PointerRequest JSON '{json}'"))?;
+            HostRequest {
+                expected_revision,
+                compact: !full,
+                pointer: Some(pointer),
                 ..HostRequest::default()
             }
         }

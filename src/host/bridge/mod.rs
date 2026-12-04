@@ -915,7 +915,7 @@ mod tests {
             .graph
             .nodes()
             .values()
-            .find(|n| n.name == "Acid Filter")
+            .find(|n| n.name == "Poly Filter")
             .unwrap()
             .id;
 
@@ -1399,7 +1399,7 @@ mod tests {
             .graph
             .nodes()
             .values()
-            .find(|n| n.name == "Acid Filter")
+            .find(|n| n.name == "Poly Filter")
             .unwrap()
             .id;
 

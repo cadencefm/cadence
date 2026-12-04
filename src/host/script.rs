@@ -194,7 +194,7 @@ mod tests {
             "\n",
             r#"{"label":"play + jam + advance","action":{"op":"set_play","playing":true},"keys":["Ctrl+Shift+j"],"advance":"1 bar","expect":{"mode":"JAM","playing":true,"step":16}}"#,
             "\n",
-            r#"{"label":"close jam and undo title","keys":["Ctrl+Shift+j","u"],"expect":{"mode":"CLUSTER","title":"Afterglow"}}"#,
+            r#"{"label":"close jam and undo title","keys":["Ctrl+Shift+j","u"],"expect":{"mode":"CLUSTER","title":"Canonical Open-Graph Studio"}}"#,
             "\n"
         );
         let summary = replay_key_script_str(&mut app, script).unwrap();

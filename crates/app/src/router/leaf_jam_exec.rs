@@ -34,6 +34,23 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             app.pop_lens();
             Some(app.empty_outcome())
         }
+        LensKeyOutcome::DiveLens(target_id) => {
+            if let Some(node) = app.doc.project().graph.node(target_id) {
+                let kind = crate::lens::lens_kind_for_body(&node.body);
+                let is_section = matches!(node.body, NodeBody::Section(_));
+                let prev_center = app.starfield.center_id;
+                let prev_focus = app.starfield.focus_id;
+                app.starfield
+                    .dive_lens(target_id, kind, prev_center, prev_focus);
+                app.lens.on_enter_node(app.doc.project(), target_id);
+                app.nav.center_id = target_id;
+                app.nav.focus = cadence_core::graph::ClusterEndpoint::Node(target_id);
+                if is_section {
+                    app.nav.active_section = target_id;
+                }
+            }
+            Some(app.empty_outcome())
+        }
         LensKeyOutcome::OpenNodeSculpt(nid) => {
             if let Some(rad) = menus::build_node_sculpt_radial(
                 app.doc.project(),

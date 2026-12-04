@@ -1,6 +1,6 @@
 //! Integration tests for live Unix `--ctl` (`CtlServer` + `cadence ctl`) and stdio
-//! `cadence mcp` JSON-RPC 2.0 (`cadence_state`, `cadence_keys`, `cadence_action`,
-//! `cadence_meters`, `cadence_listen`, and `cadence_screenshot`).
+//! `cadence mcp` JSON-RPC 2.0 (`cadence_state`, `cadence_keys`, `cadence_pointer`,
+//! `cadence_action`, `cadence_meters`, `cadence_listen`, and `cadence_screenshot`).
 
 #![cfg(unix)]
 
@@ -157,11 +157,22 @@ fn ctl_cli_drives_state_keys_action_meters_listen_and_screenshot() {
     let harness = LiveCtlHarness::spawn();
     let sock = &harness.sock_path;
 
-    // 1. `cadence ctl state --compact`
+    // 1. `cadence ctl state --compact` (opens canonical open-graph showcase + Starfield/Lens fields)
     let st = run_ctl_cli(sock, &["state", "--compact"]);
     assert_eq!(st["ok"], true);
     let rev0 = st["revision"].as_u64().expect("initial revision");
-    assert_eq!(st["title"], "Afterglow");
+    assert_eq!(st["title"], "Canonical Open-Graph Studio");
+    assert_eq!(st["workspace_mode"], "map");
+    assert_eq!(st["focus_id"]["kind"], "node");
+    assert!(st["center_id"].as_u64().is_some());
+    assert!((st["cam_zoom"].as_f64().unwrap() - 1.0).abs() < 1e-5);
+    assert_eq!(st["pan"].as_array().unwrap().len(), 2);
+    assert!(st["lens_kind"].is_null());
+    assert_eq!(st["lens_stack_depth"], 0);
+    assert_eq!(st["ribbon_visible"], true);
+    assert!(st["focused_moon"].is_null());
+    assert_eq!(st["font_family"], "intel_one_mono");
+    assert!((st["ui_scale"].as_f64().unwrap() - 1.0).abs() < 1e-5);
 
     // 2. `cadence ctl action` with optimistic `--expected-revision`
     let act = run_ctl_cli(
@@ -241,7 +252,7 @@ fn ctl_cli_drives_state_keys_action_meters_listen_and_screenshot() {
     assert_eq!(listen_live["ok"], true);
     assert!(live_wav.is_file());
 
-    // 6. `cadence ctl screenshot`
+    // 6. `cadence ctl screenshot` (includes Starfield/Lens telemetry metadata)
     let shot_png = harness._tmp.path().join("frame.png");
     let shot = run_ctl_cli(
         sock,
@@ -259,10 +270,63 @@ fn ctl_cli_drives_state_keys_action_meters_listen_and_screenshot() {
     assert!(shot_png.is_file());
     assert_eq!(shot["screenshot"]["width"], 1280);
     assert_eq!(shot["screenshot"]["height"], 800);
+    assert_eq!(shot["screenshot"]["workspace_mode"], "map");
+    assert_eq!(shot["screenshot"]["font_family"], "intel_one_mono");
+
+    // 7. `cadence ctl pointer` (wheel zoom + drag pan + Enter Lens + pointer back/forward)
+    let wheel = run_ctl_cli(
+        sock,
+        &[
+            "pointer",
+            r#"{"kind":"wheel","x":640.0,"y":360.0,"delta_y":1.0}"#,
+        ],
+    );
+    assert_eq!(wheel["ok"], true);
+    assert_eq!(wheel["pointer"]["handled"], true);
+    assert_eq!(wheel["pointer"]["effect"], "map_zoom");
+    assert!(wheel["cam_zoom"].as_f64().unwrap() > 1.05);
+
+    let drag = run_ctl_cli(
+        sock,
+        &[
+            "pointer",
+            r#"{"kind":"drag","x":640.0,"y":360.0,"to_x":520.0,"to_y":300.0,"button":"left"}"#,
+        ],
+    );
+    assert_eq!(drag["ok"], true);
+    assert_eq!(drag["pointer"]["handled"], true);
+    assert_eq!(drag["pointer"]["effect"], "map_pan");
+    assert!(drag["pan"][0].as_f64().unwrap().abs() > 1.0);
+
+    // Dive into the start section's ConductorOrbit Lens via `Enter`, then test pointer `back` & `forward`.
+    let in_lens = run_ctl_cli(sock, &["keys", "Enter"]);
+    assert_eq!(in_lens["workspace_mode"], "lens");
+    assert_eq!(in_lens["lens_kind"], "conductor_orbit");
+    assert_eq!(in_lens["lens_stack_depth"], 1);
+
+    let back = run_ctl_cli(sock, &["pointer", r#"{"kind":"back"}"#]);
+    assert_eq!(back["ok"], true);
+    assert_eq!(back["pointer"]["effect"], "pop_lens");
+    assert_eq!(back["workspace_mode"], "map");
+    assert_eq!(back["lens_stack_depth"], 0);
+    assert!(back["lens_kind"].is_null());
+
+    let forward = run_ctl_cli(sock, &["pointer", r#"{"kind":"forward"}"#]);
+    assert_eq!(forward["ok"], true);
+    assert_eq!(forward["pointer"]["effect"], "forward_lens");
+    assert_eq!(forward["workspace_mode"], "lens");
+    assert_eq!(forward["lens_kind"], "conductor_orbit");
+    assert_eq!(forward["lens_stack_depth"], 1);
+
+    // Toggle Ribbon visibility (`g r`) and Corner Moon focus (`Alt+2`) and verify live telemetry.
+    let ribbon_off = run_ctl_cli(sock, &["keys", "g", "r"]);
+    assert_eq!(ribbon_off["ribbon_visible"], false);
+    let moon_tr = run_ctl_cli(sock, &["keys", "Alt+2"]);
+    assert_eq!(moon_tr["focused_moon"], "top_right");
 }
 
 #[test]
-fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
+fn mcp_jsonrpc_stdio_serves_all_seven_cadence_tools_end_to_end() {
     let harness = LiveCtlHarness::spawn();
     let sock = &harness.sock_path;
     let mcp_wav = harness._tmp.path().join("mcp_ear.wav");
@@ -312,11 +376,26 @@ fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
             "jsonrpc": "2.0",
             "id": 6,
             "method": "tools/call",
-            "params": { "name": "cadence_meters", "arguments": {} }
+            "params": {
+                "name": "cadence_pointer",
+                "arguments": {
+                    "kind": "wheel",
+                    "x": 640.0,
+                    "y": 360.0,
+                    "delta_y": 1.0,
+                    "modifiers": { "shift": false }
+                }
+            }
         }),
         json!({
             "jsonrpc": "2.0",
             "id": 7,
+            "method": "tools/call",
+            "params": { "name": "cadence_meters", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
             "method": "tools/call",
             "params": {
                 "name": "cadence_listen",
@@ -331,7 +410,7 @@ fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
         }),
         json!({
             "jsonrpc": "2.0",
-            "id": 8,
+            "id": 9,
             "method": "tools/call",
             "params": {
                 "name": "cadence_screenshot",
@@ -365,9 +444,9 @@ fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(responses.len(), 8, "expected 8 JSON-RPC responses");
+    assert_eq!(responses.len(), 9, "expected 9 JSON-RPC responses");
 
-    // Verify `tools/list` advertises all 6 MCP tools.
+    // Verify `tools/list` advertises all 7 MCP tools including `cadence_pointer`.
     let tool_names: Vec<&str> = responses[1]["result"]["tools"]
         .as_array()
         .unwrap()
@@ -378,6 +457,7 @@ fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
         "cadence_state",
         "cadence_meters",
         "cadence_keys",
+        "cadence_pointer",
         "cadence_screenshot",
         "cadence_action",
         "cadence_listen",
@@ -388,14 +468,37 @@ fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
         );
     }
 
-    // Every `tools/call` response (`id` 3..=8) must succeed (`isError != true`).
-    for resp in &responses[2..8] {
+    // Every `tools/call` response (`id` 3..=9) must succeed (`isError != true`).
+    for resp in &responses[2..9] {
         assert_ne!(
             resp["result"]["isError"],
             json!(true),
             "MCP tool call failed: {resp}"
         );
     }
+
+    // Verify `cadence_state` includes Starfield/Lens telemetry fields.
+    let state_payload: Value = serde_json::from_str(
+        responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state_payload["title"], "Canonical Open-Graph Studio");
+    assert_eq!(state_payload["workspace_mode"], "map");
+    assert_eq!(state_payload["ribbon_visible"], true);
+    assert_eq!(state_payload["font_family"], "intel_one_mono");
+
+    // Verify `cadence_pointer` updated `cam_zoom` cleanly and returned structured telemetry.
+    let pointer_payload: Value = serde_json::from_str(
+        responses[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pointer_payload["pointer"]["kind"], "wheel");
+    assert_eq!(pointer_payload["pointer"]["handled"], true);
+    assert!(pointer_payload["cam_zoom"].as_f64().unwrap() > 1.05);
 
     // Verify `cadence_action` updated title and `cadence_listen` + `cadence_screenshot` wrote files & inline PNG!
     let action_text = responses[3]["result"]["content"][0]["text"]
@@ -404,7 +507,7 @@ fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
     assert!(action_text.contains("MCP Driven Song"));
     assert!(mcp_wav.is_file());
     assert!(mcp_png.is_file());
-    let shot_blocks = responses[7]["result"]["content"].as_array().unwrap();
+    let shot_blocks = responses[8]["result"]["content"].as_array().unwrap();
     assert!(
         shot_blocks
             .iter()

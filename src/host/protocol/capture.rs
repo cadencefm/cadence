@@ -1,7 +1,9 @@
 //! Audio tap capture (`LiveListenJob`), offline bar-window rendering (`execute_listen_bars`),
 //! live meter/health JSON projection, `StateReport` enrichment, and GPU screenshot capture.
 
-use super::{error_response, CapturedScreenshot, HostRequestContext, ScreenshotRequest};
+use super::{
+    error_response, CapturedScreenshot, FocusEndpointReport, HostRequestContext, ScreenshotRequest,
+};
 use crate::host::{build_sample_bank_for_plan, project_snapshot_telemetry, OutcomeHooks};
 use anyhow::{bail, ensure, Result};
 use cadence_app::view::AudioTelemetry;
@@ -510,6 +512,41 @@ fn build_state_report(app: &App, compact: bool) -> StateReport {
     }
 }
 
+/// Populate live Starfield, Lens, Ribbon, Corner Moon, and typography telemetry fields
+/// onto a `--ctl` / MCP JSON response object from one single point of truth.
+pub(super) fn insert_starfield_state_fields(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    app: &App,
+) {
+    let sf = app.starfield();
+    obj.insert("workspace_mode".into(), serde_json::json!(sf.mode));
+    obj.insert(
+        "focus_id".into(),
+        serde_json::json!(FocusEndpointReport::from(sf.focus_id)),
+    );
+    obj.insert("center_id".into(), serde_json::json!(sf.center_id));
+    obj.insert("cam_zoom".into(), serde_json::json!(sf.cam_zoom));
+    obj.insert("pan".into(), serde_json::json!([sf.pan_x, sf.pan_y]));
+    obj.insert(
+        "lens_kind".into(),
+        serde_json::json!(sf.active_lens().map(|f| f.lens_kind)),
+    );
+    obj.insert(
+        "lens_stack_depth".into(),
+        serde_json::json!(sf.lens_stack.len()),
+    );
+    obj.insert("ribbon_visible".into(), serde_json::json!(sf.show_ribbon));
+    obj.insert("focused_moon".into(), serde_json::json!(sf.focused_moon));
+    obj.insert(
+        "font_family".into(),
+        serde_json::json!(app.config().font_family),
+    );
+    obj.insert(
+        "ui_scale".into(),
+        serde_json::json!(app.config().clamped_ui_scale()),
+    );
+}
+
 pub(super) struct StateResponseOptions {
     pub id: Option<serde_json::Value>,
     pub compact: bool,
@@ -566,6 +603,7 @@ pub(super) fn finish_state_response(
                 .cued_section
                 .map(|(section, pass)| serde_json::json!({ "section": section, "pass": pass }))),
         );
+        insert_starfield_state_fields(obj, app);
         if let Some(nid) = opts.outcome.created_node {
             obj.insert("created_node".into(), serde_json::json!(nid));
         }

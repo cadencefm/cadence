@@ -285,7 +285,7 @@ pub fn infer_best_connection(
             InPort::SideIn,
             InPort::Choke,
         ],
-        SignalKind::Audio => &[InPort::AudioIn, InPort::FmIn, InPort::Cv, InPort::PitchCv],
+        SignalKind::Audio => &[InPort::AudioIn, InPort::FmIn],
         SignalKind::Control => &[
             InPort::HarmonyIn,
             InPort::Cv,
@@ -404,5 +404,91 @@ pub fn extract_subgraph_from_endpoint(
         ClusterEndpoint::FoldedGroup(group) => {
             extract_subgraph_from_ref(graph, &SubgraphRef::Group { group })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::rack::{EnvModule, FilterModule, SamplerModule, VcoModule};
+
+    #[test]
+    fn audio_connection_inference_accepts_audio_and_fm_only_and_rejects_cv_pitch() {
+        let mut proj = Project::new("Audio Inference");
+        let vco_a = proj
+            .graph
+            .insert_node("VCO A", NodeBody::Vco(VcoModule::default()))
+            .unwrap();
+        let vco_b = proj
+            .graph
+            .insert_node("VCO B", NodeBody::Vco(VcoModule::default()))
+            .unwrap();
+        let flt = proj
+            .graph
+            .insert_node("Filter", NodeBody::Filter(FilterModule::default()))
+            .unwrap();
+        let smp = proj
+            .graph
+            .insert_node("Sampler", NodeBody::Sampler(SamplerModule::default()))
+            .unwrap();
+        let env = proj
+            .graph
+            .insert_node("Env", NodeBody::Env(EnvModule::default()))
+            .unwrap();
+
+        // Audio -> Filter resolves strictly to `AudioIn`.
+        let (_, flt_port, _) = infer_best_connection(
+            &proj.graph.node(vco_a).unwrap().body,
+            (vco_a, OutPort::Out),
+            &proj.graph.node(flt).unwrap().body,
+            flt,
+            None,
+        )
+        .expect("VCO -> Filter AudioIn");
+        assert_eq!(flt_port, InPort::AudioIn);
+
+        // Audio -> VCO resolves strictly to `FmIn` (never `PitchCv`).
+        let (_, fm_port, _) = infer_best_connection(
+            &proj.graph.node(vco_a).unwrap().body,
+            (vco_a, OutPort::Out),
+            &proj.graph.node(vco_b).unwrap().body,
+            vco_b,
+            None,
+        )
+        .expect("VCO -> VCO FmIn");
+        assert_eq!(fm_port, InPort::FmIn);
+
+        // Audio -> Sampler (`PitchCv` only, no `AudioIn`/`FmIn`) is rejected at the SPOT & via cord-plug!
+        assert!(
+            infer_best_connection(
+                &proj.graph.node(vco_a).unwrap().body,
+                (vco_a, OutPort::Out),
+                &proj.graph.node(smp).unwrap().body,
+                smp,
+                None,
+            )
+            .is_err(),
+            "Audio source must not infer PitchCv destination on Sampler"
+        );
+        assert!(
+            plan_cord_plug(
+                &proj,
+                (vco_a, OutPort::Out),
+                ClusterEndpoint::Node(smp),
+                None
+            )
+            .is_err(),
+            "y/p cord-plug must reject Audio -> PitchCv mismatch"
+        );
+        assert!(
+            plan_cord_plug(
+                &proj,
+                (vco_a, OutPort::Out),
+                ClusterEndpoint::Node(env),
+                None
+            )
+            .is_err(),
+            "y/p cord-plug must reject Audio -> Env mismatch"
+        );
     }
 }

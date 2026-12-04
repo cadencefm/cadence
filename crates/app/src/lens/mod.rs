@@ -5,8 +5,23 @@ pub mod input;
 
 pub use input::{handle_lens_key, is_lens_global_passthrough, LensKeyOutcome};
 
-use cadence_core::graph::{NodeBody, NodeId, Project, TICKS_PER_BEAT, TICKS_PER_STEP};
+use cadence_core::graph::{
+    BusRole, BusSpec, InPort, NodeBody, NodeId, OutPort, ParamId, Project, WireId, TICKS_PER_BEAT,
+    TICKS_PER_STEP,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, VecDeque};
+
+/// Canonical `BusSpec` Gain parameter slot (`ParamId(0)`, console dB taper).
+pub const BUS_PARAM_GAIN: ParamId = ParamId(0);
+/// Canonical `BusSpec` Pan parameter slot (`ParamId(1)`, bipolar stereo balance).
+pub const BUS_PARAM_PAN: ParamId = ParamId(1);
+/// Canonical `BusSpec` Width parameter slot (`ParamId(2)`, `0.0..=2.0x` stereo width).
+pub const BUS_PARAM_WIDTH: ParamId = ParamId(2);
+/// Canonical `SmartWire` signal amount / trim parameter slot (`ParamId(0)`).
+pub const WIRE_PARAM_AMOUNT: ParamId = ParamId(0);
+/// Maximum upstream hops traversed when discovering console buses feeding `Master Out`.
+const MAX_BUS_TRAVERSAL_HOPS: usize = 32;
 
 /// Default rational 960 PPQ grid division inside `PhraseBloom` (16th note = 240 ticks).
 pub const DEFAULT_PHRASE_GRID_TICKS: u32 = TICKS_PER_STEP;
@@ -235,4 +250,126 @@ impl LensController {
             _ => "/4 16th",
         }
     }
+}
+
+/// Selectable mixing lane cycled via `h`/`l` inside a `Group` or `Return` `Bus` `SoundstageMacro` Lens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusMixTarget {
+    /// Upstream voice or node pouring audio directly into this Bus (`InPort::AudioIn`).
+    Feeder {
+        wire_id: WireId,
+        source_node: NodeId,
+    },
+    /// The Bus's own output stage (`Gain`, `Pan`, `Width`, `Mute`, `Solo`).
+    BusSelf(NodeId),
+    /// Outgoing Aux FX send wire targeting a `Reverb`, `Delay`, `Chorus`, or `Return` Bus.
+    AuxSend {
+        wire_id: WireId,
+        target_node: NodeId,
+    },
+}
+
+/// Collect all upstream `Group` and `Return` buses feeding `master_id` (directly or through
+/// inline insert chains such as `Group -> Compressor -> Master` or `Return -> Reverb -> Master`),
+/// followed by `master_id` itself, in deterministic console-strip order.
+pub fn collect_master_console_buses(project: &Project, master_id: NodeId) -> Vec<NodeId> {
+    let graph = &project.graph;
+    if graph.node(master_id).is_none() {
+        return Vec::new();
+    }
+
+    let mut visited: BTreeSet<NodeId> = BTreeSet::new();
+    let mut queue: VecDeque<(NodeId, usize)> = VecDeque::new();
+    let mut group_buses: Vec<NodeId> = Vec::new();
+    let mut return_buses: Vec<NodeId> = Vec::new();
+
+    visited.insert(master_id);
+    queue.push_back((master_id, 0));
+
+    while let Some((cur, depth)) = queue.pop_front() {
+        if cur != master_id {
+            if let Some(NodeBody::Bus(bus)) = graph.node(cur).map(|n| &n.body) {
+                match bus.role {
+                    BusRole::Group => group_buses.push(cur),
+                    BusRole::Return => return_buses.push(cur),
+                    BusRole::Master => {}
+                }
+            }
+        }
+        if depth >= MAX_BUS_TRAVERSAL_HOPS {
+            continue;
+        }
+        let mut upstream: Vec<NodeId> = graph
+            .wires()
+            .values()
+            .filter(|w| w.to == (cur, InPort::AudioIn) && w.from.1 == OutPort::Out)
+            .map(|w| w.from.0)
+            .collect();
+        upstream.sort_unstable();
+        upstream.dedup();
+        for src in upstream {
+            if visited.insert(src) {
+                queue.push_back((src, depth + 1));
+            }
+        }
+    }
+
+    group_buses.sort_unstable();
+    group_buses.dedup();
+    return_buses.sort_unstable();
+    return_buses.dedup();
+
+    let mut out = Vec::with_capacity(group_buses.len() + return_buses.len() + 1);
+    out.extend(group_buses);
+    out.extend(return_buses);
+    out.push(master_id);
+    out
+}
+
+/// Collect selectable mixing lanes for a `Group` or `Return` Bus in deterministic left-to-right
+/// confluence order: upstream audio feeders, the Bus output itself, then outgoing Aux FX sends.
+pub fn collect_bus_mix_targets(project: &Project, bus_id: NodeId) -> Vec<BusMixTarget> {
+    let graph = &project.graph;
+    if graph.node(bus_id).is_none() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for (&wid, w) in graph.wires() {
+        if w.to == (bus_id, InPort::AudioIn) && graph.node(w.from.0).is_some() {
+            out.push(BusMixTarget::Feeder {
+                wire_id: wid,
+                source_node: w.from.0,
+            });
+        }
+    }
+
+    out.push(BusMixTarget::BusSelf(bus_id));
+
+    for (&wid, w) in graph.wires() {
+        if w.from.0 != bus_id {
+            continue;
+        }
+        let Some(target) = graph.node(w.to.0) else {
+            continue;
+        };
+        let is_fx_or_return = matches!(
+            &target.body,
+            NodeBody::Reverb(_)
+                | NodeBody::Delay(_)
+                | NodeBody::Chorus(_)
+                | NodeBody::Bus(BusSpec {
+                    role: BusRole::Return,
+                    ..
+                })
+        );
+        if is_fx_or_return {
+            out.push(BusMixTarget::AuxSend {
+                wire_id: wid,
+                target_node: w.to.0,
+            });
+        }
+    }
+
+    out
 }

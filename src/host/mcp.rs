@@ -7,7 +7,7 @@
 //! screenshots.
 use super::ctl::{resolve_ctl_socket, send_ctl_request};
 use super::protocol::{
-    read_bounded_line, HostRequest, ListenRequest, RequestLine, ScreenshotRequest,
+    read_bounded_line, HostRequest, ListenRequest, PointerRequest, RequestLine, ScreenshotRequest,
     DEFAULT_LISTEN_SAMPLE_RATE,
 };
 use anyhow::{bail, Context, Result};
@@ -142,7 +142,7 @@ fn handle_jsonrpc_message(
                         "name": "cadence",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Controls a live Cadence GUI session started with `--ctl`. Use `cadence_keys` to drive the keyboard UI with zero-delimiter strokes/text/events, `cadence_screenshot` to inspect the live rendered frame inline, `cadence_action` for typed mutations, `cadence_listen` to render/tap stereo audio with telemetry, and `cadence_state`/`cadence_meters` to inspect state and levels."
+                    "instructions": "Controls a live Cadence GUI session started with `--ctl`. Use `cadence_keys` for zero-delimiter keyboard strokes/text/events, `cadence_pointer` for typed mouse/trackpad gestures (wheel zoom, map pan, lens back/forward, clicks), `cadence_screenshot` to inspect the live rendered frame inline, `cadence_action` for typed mutations, `cadence_listen` to render/tap stereo audio with telemetry, and `cadence_state`/`cadence_meters` to inspect live Starfield/Lens state and levels."
                 }),
             ))
         }
@@ -175,7 +175,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "cadence_state",
-            "description": "Inspect the live Cadence session state and revision.",
+            "description": "Inspect live Cadence session state, revision, Starfield camera/focus, active Lens, Ribbon, Corner Moons, and typography settings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -239,6 +239,71 @@ fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["keys"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_pointer",
+            "description": "Dispatch a typed pointer gesture (move, down, up, click, dblclick, drag, wheel, back, forward) to the live session and return pointer telemetry plus updated Starfield/Lens state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["move", "down", "up", "click", "dblclick", "drag", "wheel", "back", "forward"],
+                        "description": "Pointer gesture kind."
+                    },
+                    "x": {
+                        "type": "number",
+                        "default": 0.0,
+                        "description": "Logical viewport X coordinate in pixels."
+                    },
+                    "y": {
+                        "type": "number",
+                        "default": 0.0,
+                        "description": "Logical viewport Y coordinate in pixels."
+                    },
+                    "to_x": {
+                        "type": "number",
+                        "description": "Destination logical X coordinate in pixels (required for kind='drag')."
+                    },
+                    "to_y": {
+                        "type": "number",
+                        "description": "Destination logical Y coordinate in pixels (required for kind='drag')."
+                    },
+                    "delta_y": {
+                        "type": "number",
+                        "description": "Vertical scroll wheel delta in logical steps (required for kind='wheel')."
+                    },
+                    "button": {
+                        "type": "string",
+                        "enum": ["left", "right", "middle"],
+                        "default": "left",
+                        "description": "Mouse button identifier (default 'left')."
+                    },
+                    "modifiers": {
+                        "type": "object",
+                        "properties": {
+                            "shift": { "type": "boolean", "default": false },
+                            "ctrl": { "type": "boolean", "default": false },
+                            "alt": { "type": "boolean", "default": false },
+                            "meta": { "type": "boolean", "default": false }
+                        },
+                        "additionalProperties": false,
+                        "description": "Optional keyboard modifier flags."
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Optional optimistic revision guard."
+                    },
+                    "compact": {
+                        "type": "boolean",
+                        "description": "Return compact StateReport instead of full project JSON (default true).",
+                        "default": true
+                    }
+                },
+                "required": ["kind"],
                 "additionalProperties": false
             }
         },
@@ -406,6 +471,25 @@ fn execute_tool_call(
                     expected_revision,
                     compact: !full,
                     keys: Some(keys),
+                    ..HostRequest::default()
+                }
+            }
+            "cadence_pointer" => {
+                let mut obj = args
+                    .as_object()
+                    .cloned()
+                    .context("cadence_pointer arguments must be a JSON object")?;
+                let expected_revision = obj.remove("expected_revision").and_then(|v| v.as_u64());
+                let compact = obj
+                    .remove("compact")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let pointer: PointerRequest = serde_json::from_value(Value::Object(obj))
+                    .context("Decoding cadence_pointer request")?;
+                HostRequest {
+                    expected_revision,
+                    compact,
+                    pointer: Some(pointer),
                     ..HostRequest::default()
                 }
             }
@@ -699,6 +783,7 @@ mod tests {
                 "cadence_state",
                 "cadence_meters",
                 "cadence_keys",
+                "cadence_pointer",
                 "cadence_screenshot",
                 "cadence_action",
                 "cadence_listen",

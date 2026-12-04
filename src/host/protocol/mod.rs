@@ -16,15 +16,19 @@ pub use io_loop::{
 };
 
 use super::{EngineRuntimeState, OutcomeHooks};
-use anyhow::Result;
+use anyhow::{bail, ensure, Result};
+use cadence_app::starfield::{
+    CAM_ZOOM_MAX, CAM_ZOOM_MIN, CAM_ZOOM_STEP_FACTOR, STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W,
+};
 use cadence_app::view::AudioTelemetry;
-use cadence_app::{Action, App, AppOutcome, HostCommand, KeySequence};
+use cadence_app::{Action, App, AppOutcome, HostCommand, KeySequence, WorkspaceMode};
+use cadence_core::graph::{ClusterEndpoint, GroupId, NodeId};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_engine::audio::AudioRuntime;
 use capture::{
     active_tempo_and_meter, audio_health_json, audio_input_json, bus_meters_json,
     effect_meters_json, execute_listen_bars, execute_screenshot, finish_state_response,
-    StateResponseOptions, TapBusyGuard,
+    insert_starfield_state_fields, StateResponseOptions, TapBusyGuard,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -39,6 +43,85 @@ const MAX_LIVE_LISTEN_SECS: f64 = 30.0;
 pub const DEFAULT_SCREENSHOT_WIDTH: u32 = 1440;
 pub const DEFAULT_SCREENSHOT_HEIGHT: u32 = 900;
 pub const MAX_REQUEST_BYTES: usize = 65_536;
+const MAX_POINTER_WHEEL_STEPS: f32 = 6.0;
+
+/// Tagged Starfield cursor endpoint report distinguishing individual nodes from folded groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FocusEndpointReport {
+    Node { id: NodeId },
+    FoldedGroup { id: GroupId },
+}
+
+impl From<ClusterEndpoint> for FocusEndpointReport {
+    #[inline]
+    fn from(endpoint: ClusterEndpoint) -> Self {
+        match endpoint {
+            ClusterEndpoint::Node(id) => Self::Node { id },
+            ClusterEndpoint::FoldedGroup(id) => Self::FoldedGroup { id },
+        }
+    }
+}
+
+/// Pointer gesture kind accepted by `--ctl`, `--script`, `--stdio`, and `cadence mcp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerKind {
+    Move,
+    Down,
+    Up,
+    Click,
+    Dblclick,
+    Drag,
+    Wheel,
+    Back,
+    Forward,
+}
+
+/// Mouse button identifier for [`PointerRequest`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+/// Keyboard modifier flags attached to a [`PointerRequest`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointerModifiers {
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub meta: bool,
+}
+
+/// Typed pointer gesture request dispatched over `--ctl`, `--script`, `--stdio`, and `cadence mcp`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointerRequest {
+    pub kind: PointerKind,
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_y: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_y: Option<f32>,
+    #[serde(default)]
+    pub button: PointerButton,
+    #[serde(default)]
+    pub modifiers: PointerModifiers,
+}
 
 fn default_listen_sample_rate() -> u32 {
     DEFAULT_LISTEN_SAMPLE_RATE
@@ -122,6 +205,8 @@ pub struct HostRequest {
     pub action: Option<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<KeySequence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PointerRequest>,
     #[serde(default)]
     pub meters: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +277,7 @@ pub fn execute_host_request(
 
     let op_count = usize::from(request.action.is_some())
         + usize::from(request.keys.is_some())
+        + usize::from(request.pointer.is_some())
         + usize::from(request.meters)
         + usize::from(request.listen.is_some())
         + usize::from(request.screenshot.is_some())
@@ -201,7 +287,7 @@ pub fn execute_host_request(
             response: error_response(
                 id,
                 app.revision(),
-                "Request must specify one of: action, keys, meters, listen, screenshot, or quit",
+                "Request must specify one of: action, keys, pointer, meters, listen, screenshot, or quit",
             ),
             mutated: false,
             quit: false,
@@ -213,7 +299,7 @@ pub fn execute_host_request(
             response: error_response(
                 id,
                 app.revision(),
-                "Request may specify only one of: action, keys, meters, listen, screenshot, or quit",
+                "Request may specify only one of: action, keys, pointer, meters, listen, screenshot, or quit",
             ),
             mutated: false,
             quit: false,
@@ -255,26 +341,74 @@ pub fn execute_host_request(
 
     if let Some(shot_req) = request.screenshot {
         return match execute_screenshot(app, shot_req, ctx) {
-            Ok(captured) => HostRequestOutcome::Immediate {
-                response: serde_json::json!({
-                    "id": id,
-                    "ok": true,
-                    "revision": app.revision(),
-                    "screenshot": {
-                        "path": captured.path.display().to_string(),
-                        "width": captured.width,
-                        "height": captured.height,
-                        "scale": captured.scale,
-                        "mode": app.mode_name(),
-                        "center_node": app.nav().center_id,
-                        "active_section": app.nav().active_section,
-                        "status": app.status(),
-                    },
-                }),
+            Ok(captured) => {
+                let mut shot_meta = serde_json::json!({
+                    "path": captured.path.display().to_string(),
+                    "width": captured.width,
+                    "height": captured.height,
+                    "scale": captured.scale,
+                    "mode": app.mode_name(),
+                    "center_node": app.nav().center_id,
+                    "active_section": app.nav().active_section,
+                    "status": app.status(),
+                });
+                if let Some(obj) = shot_meta.as_object_mut() {
+                    insert_starfield_state_fields(obj, app);
+                }
+                HostRequestOutcome::Immediate {
+                    response: serde_json::json!({
+                        "id": id,
+                        "ok": true,
+                        "revision": app.revision(),
+                        "screenshot": shot_meta,
+                    }),
+                    mutated: false,
+                    quit: false,
+                    failed: false,
+                }
+            }
+            Err(err) => HostRequestOutcome::Immediate {
+                response: error_response(id, app.revision(), format!("{err:#}")),
                 mutated: false,
                 quit: false,
-                failed: false,
+                failed: true,
             },
+        };
+    }
+
+    if let Some(pointer_req) = request.pointer {
+        return match execute_pointer_request(app, pointer_req) {
+            Ok((pointer_meta, mutated)) => {
+                let outcome = AppOutcome {
+                    revision: app.revision(),
+                    dirty: app.dirty(),
+                    ..AppOutcome::default()
+                };
+                let (mut response, failed) = finish_state_response(
+                    app,
+                    ctx,
+                    hooks,
+                    StateResponseOptions {
+                        id,
+                        compact: request.compact,
+                        prefer_model_bpm: false,
+                        had_export: false,
+                        had_fatal_side_effect: false,
+                        host_error: None,
+                        outcome,
+                        keys_sent: None,
+                    },
+                );
+                if let Some(obj) = response.as_object_mut() {
+                    obj.insert("pointer".into(), pointer_meta);
+                }
+                HostRequestOutcome::Immediate {
+                    response,
+                    mutated,
+                    quit: false,
+                    failed,
+                }
+            }
             Err(err) => HostRequestOutcome::Immediate {
                 response: error_response(id, app.revision(), format!("{err:#}")),
                 mutated: false,
@@ -588,6 +722,108 @@ pub fn execute_host_request(
     }
 }
 
+/// Execute a typed [`PointerRequest`] cleanly on the headless controller where supported
+/// (`Back`/`Forward` lens stack navigation, `Map` cursor-anchored `Wheel` zoom, `Map` `Drag` pan),
+/// returning structured pointer telemetry for every gesture kind.
+fn execute_pointer_request(
+    app: &mut App,
+    req: PointerRequest,
+) -> Result<(serde_json::Value, bool)> {
+    ensure!(
+        req.x.is_finite() && req.y.is_finite(),
+        "Pointer coordinates (x, y) must be finite"
+    );
+    if let Some(to_x) = req.to_x {
+        ensure!(to_x.is_finite(), "Pointer to_x must be finite");
+    }
+    if let Some(to_y) = req.to_y {
+        ensure!(to_y.is_finite(), "Pointer to_y must be finite");
+    }
+    if let Some(delta_y) = req.delta_y {
+        ensure!(delta_y.is_finite(), "Pointer delta_y must be finite");
+    }
+
+    let (handled, effect, mutated) = match req.kind {
+        PointerKind::Back => {
+            if app.pop_lens() {
+                (true, "pop_lens", true)
+            } else {
+                (false, "noop", false)
+            }
+        }
+        PointerKind::Forward => {
+            if let Some(frame) = app.starfield_mut().forward_lens() {
+                app.commit_center(frame.node_id);
+                let proj = app.project_arc();
+                app.lens_mut().on_enter_node(&proj, frame.node_id);
+                (true, "forward_lens", true)
+            } else {
+                (false, "noop", false)
+            }
+        }
+        PointerKind::Wheel => {
+            let Some(dy) = req.delta_y else {
+                bail!("Pointer kind 'wheel' requires finite 'delta_y'");
+            };
+            if app.workspace_mode() == WorkspaceMode::Map {
+                if dy.abs() > f32::EPSILON {
+                    let steps = dy.clamp(-MAX_POINTER_WHEEL_STEPS, MAX_POINTER_WHEEL_STEPS);
+                    let factor = CAM_ZOOM_STEP_FACTOR.powf(steps);
+                    app.starfield_mut().zoom_at_screen_point(
+                        factor,
+                        req.x,
+                        req.y,
+                        STARFIELD_VIEWPORT_W,
+                        STARFIELD_VIEWPORT_H,
+                    );
+                    (true, "map_zoom", true)
+                } else {
+                    (false, "noop", false)
+                }
+            } else {
+                (false, "lens_firewalled", false)
+            }
+        }
+        PointerKind::Drag => {
+            let (Some(to_x), Some(to_y)) = (req.to_x, req.to_y) else {
+                bail!("Pointer kind 'drag' requires finite 'to_x' and 'to_y'");
+            };
+            if app.workspace_mode() == WorkspaceMode::Map
+                && matches!(req.button, PointerButton::Left | PointerButton::Middle)
+            {
+                let zoom = app.starfield().cam_zoom.clamp(CAM_ZOOM_MIN, CAM_ZOOM_MAX);
+                let dx_world = -(to_x - req.x) / zoom;
+                let dy_world = -(to_y - req.y) / zoom;
+                app.starfield_mut().pan_by(dx_world, dy_world);
+                (true, "map_pan", true)
+            } else if app.workspace_mode() == WorkspaceMode::Lens {
+                (false, "lens_firewalled", false)
+            } else {
+                (false, "deferred_hitmap", false)
+            }
+        }
+        PointerKind::Move
+        | PointerKind::Down
+        | PointerKind::Up
+        | PointerKind::Click
+        | PointerKind::Dblclick => (false, "deferred_hitmap", false),
+    };
+
+    let meta = serde_json::json!({
+        "kind": req.kind,
+        "x": req.x,
+        "y": req.y,
+        "to_x": req.to_x,
+        "to_y": req.to_y,
+        "delta_y": req.delta_y,
+        "button": req.button,
+        "modifiers": req.modifiers,
+        "handled": handled,
+        "effect": effect,
+    });
+    Ok((meta, mutated))
+}
+
 /// Parse one newline-delimited JSON [`HostRequest`] and dispatch it via [`execute_host_request`].
 pub fn execute_host_request_bytes(
     app: &mut App,
@@ -680,7 +916,7 @@ mod tests {
                 "\n",
                 r#"{{"id":2,"compact":true,"action":{{"op":"set_tempo","bpm":132.0}}}}"#,
                 "\n",
-                r#"{{"id":3,"listen":{{"mode":"bars","start_bar":1,"end_bar":3,"solo":["Anthem Lead"],"out_path":{ear:?}}}}}"#,
+                r#"{{"id":3,"listen":{{"mode":"bars","start_bar":1,"end_bar":3,"solo":["Poly Synth"],"out_path":{ear:?}}}}}"#,
                 "\n",
                 r#"{{"id":4,"quit":true}}"#,
                 "\n"
@@ -899,5 +1135,202 @@ mod tests {
             bar2_peak_db > -24.0,
             "5/4@90bpm bar 2 must contain the synth note, got {bar2_peak_db} dB"
         );
+    }
+
+    #[test]
+    fn host_protocol_reports_starfield_lens_fields_and_executes_typed_pointer_requests() {
+        let mut app = test_app();
+        let mut runtime_state = EngineRuntimeState::default();
+        let mut ctx = HostRequestContext {
+            audio: None,
+            runtime_state: &mut runtime_state,
+            default_ear_path: PathBuf::from("/virtual/ear.wav"),
+            default_eye_path: PathBuf::from("/virtual/eye.png"),
+            live_tap_busy: None,
+            capture_screenshot: None,
+        };
+
+        let dispatch = |app: &mut App, ctx: &mut HostRequestContext<'_, '_>, req: HostRequest| {
+            let mut h = HeadlessOutcomeHooks;
+            match execute_host_request(app, req, ctx, &mut h) {
+                HostRequestOutcome::Immediate {
+                    response, failed, ..
+                } => (response, failed),
+                HostRequestOutcome::DeferredLiveListen(_) => panic!("unexpected deferred listen"),
+            }
+        };
+
+        // 1. Compact `get_state` exposes all live Starfield/Lens fields.
+        let (st, failed) = dispatch(
+            &mut app,
+            &mut ctx,
+            HostRequest {
+                compact: true,
+                action: Some(Action::GetState { compact: true }),
+                ..HostRequest::default()
+            },
+        );
+        assert!(!failed);
+        assert_eq!(st["title"], "Canonical Open-Graph Studio");
+        assert_eq!(st["workspace_mode"], "map");
+        assert_eq!(st["focus_id"]["kind"], "node");
+        assert_eq!(
+            st["center_id"],
+            serde_json::json!(app.project().start_section)
+        );
+        assert!((st["cam_zoom"].as_f64().unwrap() - 1.0).abs() < 1e-5);
+        assert_eq!(st["pan"], serde_json::json!([0.0, 0.0]));
+        assert!(st["lens_kind"].is_null());
+        assert_eq!(st["lens_stack_depth"], 0);
+        assert_eq!(st["ribbon_visible"], true);
+        assert!(st["focused_moon"].is_null());
+        assert_eq!(st["font_family"], "intel_one_mono");
+        assert!((st["ui_scale"].as_f64().unwrap() - 1.0).abs() < 1e-5);
+
+        // 2. Wheel & Drag mutate Map camera, Click returns structured deferred_hitmap response.
+        let (wheel_resp, failed) = dispatch(
+            &mut app,
+            &mut ctx,
+            HostRequest {
+                compact: true,
+                pointer: Some(PointerRequest {
+                    kind: PointerKind::Wheel,
+                    x: 640.0,
+                    y: 360.0,
+                    to_x: None,
+                    to_y: None,
+                    delta_y: Some(2.0),
+                    button: PointerButton::Left,
+                    modifiers: PointerModifiers::default(),
+                }),
+                ..HostRequest::default()
+            },
+        );
+        assert!(!failed);
+        assert_eq!(wheel_resp["pointer"]["effect"], "map_zoom");
+        let zoomed = wheel_resp["cam_zoom"].as_f64().unwrap();
+        assert!(zoomed > 1.2);
+
+        let (click_resp, failed) = dispatch(
+            &mut app,
+            &mut ctx,
+            HostRequest {
+                compact: true,
+                pointer: Some(PointerRequest {
+                    kind: PointerKind::Click,
+                    x: 320.0,
+                    y: 200.0,
+                    to_x: None,
+                    to_y: None,
+                    delta_y: None,
+                    button: PointerButton::Left,
+                    modifiers: PointerModifiers {
+                        shift: true,
+                        ..PointerModifiers::default()
+                    },
+                }),
+                ..HostRequest::default()
+            },
+        );
+        assert!(!failed);
+        assert_eq!(click_resp["ok"], true);
+        assert_eq!(click_resp["pointer"]["kind"], "click");
+        assert_eq!(click_resp["pointer"]["effect"], "deferred_hitmap");
+        assert_eq!(click_resp["pointer"]["modifiers"]["shift"], true);
+
+        // 3. Inside a Lens, Wheel & Drag are firewalled, and Back/Forward navigate lens_stack!
+        assert!(app.dive_active_lens());
+        let (lens_wheel, failed) = dispatch(
+            &mut app,
+            &mut ctx,
+            HostRequest {
+                compact: true,
+                pointer: Some(PointerRequest {
+                    kind: PointerKind::Wheel,
+                    x: 640.0,
+                    y: 360.0,
+                    to_x: None,
+                    to_y: None,
+                    delta_y: Some(-3.0),
+                    button: PointerButton::Left,
+                    modifiers: PointerModifiers::default(),
+                }),
+                ..HostRequest::default()
+            },
+        );
+        assert!(!failed);
+        assert_eq!(lens_wheel["workspace_mode"], "lens");
+        assert_eq!(lens_wheel["lens_kind"], "conductor_orbit");
+        assert_eq!(lens_wheel["lens_stack_depth"], 1);
+        assert_eq!(lens_wheel["pointer"]["effect"], "lens_firewalled");
+        assert!((lens_wheel["cam_zoom"].as_f64().unwrap() - zoomed).abs() < 1e-5);
+
+        let (back_resp, failed) = dispatch(
+            &mut app,
+            &mut ctx,
+            HostRequest {
+                compact: true,
+                pointer: Some(PointerRequest {
+                    kind: PointerKind::Back,
+                    x: 0.0,
+                    y: 0.0,
+                    to_x: None,
+                    to_y: None,
+                    delta_y: None,
+                    button: PointerButton::Left,
+                    modifiers: PointerModifiers::default(),
+                }),
+                ..HostRequest::default()
+            },
+        );
+        assert!(!failed);
+        assert_eq!(back_resp["pointer"]["effect"], "pop_lens");
+        assert_eq!(back_resp["workspace_mode"], "map");
+        assert_eq!(back_resp["lens_stack_depth"], 0);
+
+        let (fwd_resp, failed) = dispatch(
+            &mut app,
+            &mut ctx,
+            HostRequest {
+                compact: true,
+                pointer: Some(PointerRequest {
+                    kind: PointerKind::Forward,
+                    x: 0.0,
+                    y: 0.0,
+                    to_x: None,
+                    to_y: None,
+                    delta_y: None,
+                    button: PointerButton::Left,
+                    modifiers: PointerModifiers::default(),
+                }),
+                ..HostRequest::default()
+            },
+        );
+        assert!(!failed);
+        assert_eq!(fwd_resp["pointer"]["effect"], "forward_lens");
+        assert_eq!(fwd_resp["workspace_mode"], "lens");
+        assert_eq!(fwd_resp["lens_stack_depth"], 1);
+
+        // 4. Invalid pointer requests (`drag` without destination, `wheel` without delta_y) fail cleanly.
+        let (bad_drag, failed) = dispatch(
+            &mut app,
+            &mut ctx,
+            HostRequest {
+                compact: true,
+                pointer: Some(PointerRequest {
+                    kind: PointerKind::Drag,
+                    x: 10.0,
+                    y: 20.0,
+                    to_x: None,
+                    to_y: None,
+                    delta_y: None,
+                    button: PointerButton::Left,
+                    modifiers: PointerModifiers::default(),
+                }),
+                ..HostRequest::default()
+            },
+        );
+        assert!(failed);
+        assert_eq!(bad_drag["ok"], false);
     }
 }
