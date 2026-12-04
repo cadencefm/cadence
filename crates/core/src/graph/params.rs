@@ -158,6 +158,21 @@ fn clean_zero(v: f32) -> f32 {
     }
 }
 
+#[inline]
+fn format_value_with_unit(v: f32, prec: usize, unit: &str) -> String {
+    if unit.is_empty() {
+        format!("{v:.prec$}")
+    } else if unit == ":1" || unit == "%" {
+        format!("{v:.prec$}{unit}")
+    } else if prec == 0 && unit == "bars" && (v.round() - 1.0).abs() < 1e-4 {
+        "1 bar".into()
+    } else if prec == 0 && unit == "steps" && (v.round() - 1.0).abs() < 1e-4 {
+        "1 step".into()
+    } else {
+        format!("{v:.prec$} {unit}")
+    }
+}
+
 /// Normalize a user-entered choice or parameter token for case- and separator-insensitive matching.
 #[inline]
 pub fn normalize_choice_token(input: &str) -> String {
@@ -576,13 +591,7 @@ impl ValueScale {
                 } else {
                     2
                 };
-                if unit.is_empty() {
-                    format!("{v:.prec$}")
-                } else if unit == ":1" || unit == "%" {
-                    format!("{v:.prec$}{unit}")
-                } else {
-                    format!("{v:.prec$} {unit}")
-                }
+                format_value_with_unit(v, prec, unit)
             }
             Self::Log { unit, .. } => {
                 let v = self.denormalize(norm);
@@ -596,13 +605,7 @@ impl ValueScale {
                 } else {
                     0
                 };
-                if unit.is_empty() {
-                    format!("{v:.prec$}")
-                } else if unit == ":1" || unit == "%" {
-                    format!("{v:.prec$}{unit}")
-                } else {
-                    format!("{v:.prec$} {unit}")
-                }
+                format_value_with_unit(v, prec, unit)
             }
             Self::LogHz { .. } => {
                 let hz = self.denormalize(norm);
@@ -688,6 +691,7 @@ impl ValueScale {
                     let stripped = stripped
                         .strip_suffix("steps")
                         .or_else(|| stripped.strip_suffix("step"))
+                        .or_else(|| stripped.strip_suffix("bar"))
                         .unwrap_or(stripped)
                         .trim();
                     stripped

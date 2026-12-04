@@ -16,9 +16,9 @@ pub use lens::{
     MASTER_OUT_CONTROLS_HINT,
 };
 pub use starfield::{
-    ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView, CornerMoonCardView,
-    CornerMoonsView, MoonControlView, StarfieldNodeView, StarfieldView, StarfieldWireView,
-    TonnetzMoonView,
+    param_value_carries_label, ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView,
+    CornerMoonCardView, CornerMoonsView, MoonControlView, StarfieldNodeView, StarfieldView,
+    StarfieldWireView, TonnetzMoonView,
 };
 
 /// Pure display-only enums and UI constants re-exported for `cadence-gui` so
@@ -429,6 +429,36 @@ pub enum DspPlotKind {
     Env,
     Lfo,
     Generic,
+}
+
+impl DspPlotKind {
+    /// Authoritative `(x_param_index, y_param_index)` mapping for interactive 2D/1D DSP plot handles.
+    ///
+    /// For `Eq` (`0: HPF Hz`, `1: Low dB`, `2: Mid dB`, `3: Mid Freq Hz`, `4: Mid Q`, `5: High dB`):
+    /// - Handle `0` (`HPF`): `(Some(0), None)` (horizontal `HPF Hz`)
+    /// - Handle `1` (`Low Shelf`): `(None, Some(1))` (vertical `Low Gain dB`)
+    /// - Handle `2` (`Mid Peak`): `(Some(3), Some(2))` (`Mid Freq Hz` on X, `Mid Gain dB` on Y)
+    /// - Handle `3` (`High Shelf`): `(None, Some(5))` (vertical `High Gain dB`)
+    #[inline]
+    pub const fn drag_param_indices(
+        self,
+        handle_index: usize,
+    ) -> Option<(Option<usize>, Option<usize>)> {
+        match self {
+            Self::Filter => Some((Some(1), Some(2))),
+            Self::Eq => match handle_index {
+                0 => Some((Some(0), None)),
+                1 => Some((None, Some(1))),
+                2 => Some((Some(3), Some(2))),
+                3 => Some((None, Some(5))),
+                _ => None,
+            },
+            Self::Drive => Some((Some(1), Some(5))),
+            Self::Compressor => Some((Some(0), Some(1))),
+            Self::Limiter => Some((Some(1), Some(0))),
+            _ => Some((Some(0), Some(1))),
+        }
+    }
 }
 
 /// Analytical handle marker (band, cutoff, knee, mode, stage) inside [`DspPlotView`].

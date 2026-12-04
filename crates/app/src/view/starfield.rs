@@ -363,10 +363,8 @@ pub(super) fn build_starfield_view(
                     .and_then(|gid| project.graph.group(gid))
                     .map(|g| format!("⊞ {}", g.name));
                 let params = project_node_param_chips(project, nid, eval_ctx);
-                let summary_line = params.first().map_or_else(
-                    || kind_label.clone(),
-                    |p| format!("{kind_label} · {} {}", p.label, p.value_text),
-                );
+                let summary_line =
+                    format_starfield_node_summary(project, nid, &kind_label, &params);
                 StarfieldNodeView {
                     endpoint: sn.endpoint,
                     rank: sn.rank,
@@ -802,7 +800,60 @@ fn build_moon_param_item(
     }
 }
 
-fn project_node_param_chips(
+#[inline]
+fn format_section_bpm(bpm: f64) -> String {
+    if (bpm - bpm.round()).abs() < 0.05 {
+        format!("{bpm:.0} BPM")
+    } else {
+        format!("{bpm:.1} BPM")
+    }
+}
+
+#[inline]
+pub fn param_value_carries_label(label: &str, value_text: &str) -> bool {
+    let lbl = label.trim().to_ascii_lowercase();
+    if lbl.is_empty() {
+        return false;
+    }
+    let val = value_text.trim().to_ascii_lowercase();
+    let singular = lbl.strip_suffix('s').unwrap_or(&lbl);
+    val.ends_with(&lbl) || (!singular.is_empty() && val.ends_with(singular))
+}
+
+fn format_starfield_node_summary(
+    project: &Project,
+    nid: NodeId,
+    kind_label: &str,
+    params: &[ParamChipView],
+) -> String {
+    match project.graph.node(nid).map(|n| &n.body) {
+        Some(NodeBody::Section(sec)) => {
+            let resolved = project.resolve_section(nid).ok();
+            let bars = resolved.as_ref().map_or(sec.bars, |r| r.bars);
+            let bpm = resolved
+                .as_ref()
+                .map_or_else(|| sec.bpm.unwrap_or(project.meta.bpm), |r| r.bpm);
+            format!(
+                "{} · {}",
+                crate::sheet::pluralize(usize::from(bars), "bar", "bars"),
+                format_section_bpm(bpm),
+            )
+        }
+        Some(NodeBody::Sampler(sm)) if sm.path.is_none() => "Sampler · Empty".into(),
+        _ => params.first().map_or_else(
+            || kind_label.to_string(),
+            |p| {
+                if param_value_carries_label(&p.label, &p.value_text) {
+                    format!("{kind_label} · {}", p.value_text)
+                } else {
+                    format!("{kind_label} · {} {}", p.label, p.value_text)
+                }
+            },
+        ),
+    }
+}
+
+pub(super) fn project_node_param_chips(
     project: &Project,
     nid: NodeId,
     eval_ctx: &ControlEvalCtx<'_>,
@@ -810,19 +861,52 @@ fn project_node_param_chips(
     let Some(node) = project.graph.node(nid) else {
         return Vec::new();
     };
+    let resolved_section = if matches!(node.body, NodeBody::Section(_)) {
+        project.resolve_section(nid).ok()
+    } else {
+        None
+    };
     let mut out = Vec::new();
     for spec in node.body.param_specs().iter().take(MAX_CARD_PARAM_CHIPS) {
-        let base = node
-            .body
-            .read_param_norm(spec.id)
-            .unwrap_or(spec.default_norm);
-        let eff =
+        let (base, inherited_section_param) = match (&node.body, spec.id.0, &resolved_section) {
+            (NodeBody::Section(sec), 0, Some(res)) => (
+                spec.scale.normalize(f32::from(res.bars)),
+                sec.bars != res.bars,
+            ),
+            (NodeBody::Section(sec), 1, Some(res)) if sec.bpm.is_none() => {
+                (spec.scale.normalize(res.bpm as f32), true)
+            }
+            (NodeBody::Section(sec), 2, Some(res)) if sec.swing.is_none() => {
+                (spec.scale.normalize(res.swing), true)
+            }
+            (NodeBody::Section(sec), 3, Some(res)) if sec.capo.is_none() => {
+                (spec.scale.normalize(f32::from(res.capo)), true)
+            }
+            _ => (
+                node.body
+                    .read_param_norm(spec.id)
+                    .unwrap_or(spec.default_norm),
+                false,
+            ),
+        };
+        let eff = if inherited_section_param {
+            base
+        } else {
             resolve_live_param_norm(&project.graph, ParamTarget::node(nid, spec.id), eval_ctx)
-                .unwrap_or(base);
+                .unwrap_or(base)
+        };
+        let value_text = match (&node.body, spec.id.0) {
+            (NodeBody::Section(_), 0) | (NodeBody::Notes(_), 0) => {
+                let bars = spec.denormalize(eff).round().max(1.0) as usize;
+                crate::sheet::pluralize(bars, "bar", "bars")
+            }
+            (NodeBody::Section(_), 1) => format_section_bpm(f64::from(spec.denormalize(eff))),
+            _ => spec.format(eff),
+        };
         out.push(ParamChipView {
             param_id: spec.id,
             label: spec.name.to_string(),
-            value_text: spec.format(eff),
+            value_text,
             base_norm: base,
             effective_norm: eff,
             default_norm: spec.default_norm,

@@ -587,49 +587,7 @@ fn build_cluster(
                     .and_then(|n| n.group)
                     .and_then(|gid| project.graph.group(gid))
                     .map(|g| format!("⊞ {}", g.name));
-                let mut params = Vec::new();
-                if let Some(n) = node {
-                    let resolved_section = if matches!(n.body, NodeBody::Section(_)) {
-                        project.resolve_section(nid).ok()
-                    } else {
-                        None
-                    };
-                    for spec in n.body.param_specs().iter().take(3) {
-                        let (base_norm, inherited_section_param) =
-                            match (&n.body, spec.id.0, &resolved_section) {
-                                (NodeBody::Section(sec), 1, Some(res)) if sec.bpm.is_none() => {
-                                    (spec.scale.normalize(res.bpm as f32), true)
-                                }
-                                (NodeBody::Section(sec), 2, Some(res)) if sec.swing.is_none() => {
-                                    (spec.scale.normalize(res.swing), true)
-                                }
-                                _ => (
-                                    n.body.read_param_norm(spec.id).unwrap_or(spec.default_norm),
-                                    false,
-                                ),
-                            };
-                        let eff_norm = if inherited_section_param {
-                            base_norm
-                        } else {
-                            resolve_live_param_norm(
-                                &project.graph,
-                                ParamTarget::node(nid, spec.id),
-                                eval_ctx,
-                            )
-                            .unwrap_or(base_norm)
-                        };
-                        params.push(ParamChipView {
-                            param_id: spec.id,
-                            label: spec.name.to_string(),
-                            value_text: spec.format(eff_norm),
-                            base_norm,
-                            effective_norm: eff_norm,
-                            default_norm: spec.default_norm,
-                            bipolar: spec.scale.is_bipolar(),
-                            modulated: (eff_norm - base_norm).abs() > 1e-4,
-                        });
-                    }
-                }
+                let params = super::starfield::project_node_param_chips(project, nid, eval_ctx);
                 let summary_line = format_node_summary(project, nid, &kind_label, &params);
                 ClusterCardView {
                     endpoint: sc.endpoint,

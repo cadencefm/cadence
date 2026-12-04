@@ -18,7 +18,9 @@ use crate::widgets::primitives::{draw_mono_text, draw_pill_ui, measure_pill_widt
 use cadence_app::view::prelude::{
     CausalRank, ClusterEndpoint, LensKind, PortCoercion, SignalKind, WireRouteKind,
 };
-use cadence_app::view::{StarfieldNodeView, StarfieldView, StarfieldWireView};
+use cadence_app::view::{
+    param_value_carries_label, StarfieldNodeView, StarfieldView, StarfieldWireView,
+};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
@@ -1270,10 +1272,7 @@ fn draw_living_hero_card(
             TextAlign::Left,
             theme,
         );
-        let sub_text = node.params.first().map_or_else(
-            || node.kind_label.clone(),
-            |p| format!("{} {}", p.label, p.value_text),
-        );
+        let sub_text = format_card_subtitle(node);
         draw_mono_text(
             dl,
             Rect::new(sr.x + pad_x + 1.0, sr.y + sr.h * 0.54, text_w, sr.h * 0.36),
@@ -1411,15 +1410,37 @@ fn draw_living_hero_card(
     );
 }
 
+fn format_card_subtitle(node: &StarfieldNodeView) -> String {
+    if node.rank == CausalRank::Score {
+        return node.summary_line.clone();
+    }
+    node.params.first().map_or_else(
+        || node.kind_label.clone(),
+        |p| {
+            if param_value_carries_label(&p.label, &p.value_text) {
+                p.value_text.clone()
+            } else {
+                format!("{} {}", p.label, p.value_text)
+            }
+        },
+    )
+}
+
 fn format_hero_footer(node: &StarfieldNodeView) -> String {
-    if node.params.is_empty() {
+    if node.rank == CausalRank::Score || node.params.is_empty() {
         return node.summary_line.clone();
     }
     let parts: Vec<String> = node
         .params
         .iter()
         .take(2)
-        .map(|p| format!("{}: {}", p.label, p.value_text))
+        .map(|p| {
+            if param_value_carries_label(&p.label, &p.value_text) {
+                p.value_text.clone()
+            } else {
+                format!("{}: {}", p.label, p.value_text)
+            }
+        })
         .collect();
     parts.join(" · ")
 }
@@ -1900,10 +1921,7 @@ fn draw_resting_glass_card(
     );
 
     // Bottom row: Primary live parameter readout (or kind label)
-    let sub_text = node.params.first().map_or_else(
-        || node.kind_label.clone(),
-        |p| format!("{} {}", p.label, p.value_text),
-    );
+    let sub_text = format_card_subtitle(node);
     draw_mono_text(
         dl,
         Rect::new(text_x, sr.y + sr.h * 0.54, text_w, sr.h * 0.36),
@@ -2232,7 +2250,7 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
 mod tests {
     use super::*;
     use cadence_app::view::AudioTelemetry;
-    use cadence_app::{App, KeySequence, KeyStep, MemoryHostIo};
+    use cadence_app::{Action, App, ContextRadialTarget, KeySequence, KeyStep, MemoryHostIo};
     use std::sync::Arc;
 
     #[test]
@@ -2301,5 +2319,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn section_card_and_hero_faceplate_format_pluralized_bars_and_bpm_without_repetition() {
+        let mut app = App::with_host_io(Arc::new(MemoryHostIo::new("/virtual")));
+        // Default starter Section has 4 bars @ 120 BPM.
+        let view_4b = app.workspace_view(&AudioTelemetry::default());
+        let sec_4b = view_4b
+            .starfield
+            .nodes
+            .iter()
+            .find(|n| n.rank == CausalRank::Score)
+            .expect("starter Section present on Starfield");
+        assert_eq!(sec_4b.summary_line, "4 bars · 120 BPM");
+        assert_eq!(format_card_subtitle(sec_4b), "4 bars · 120 BPM");
+        assert_eq!(format_hero_footer(sec_4b), "4 bars · 120 BPM");
+
+        // Focus starter Section, set project tempo to 122 BPM, and scrub Bars down to 1 bar.
+        let sec_ep = sec_4b.endpoint;
+        let _ = app.pointer_click_node(sec_ep, false, false);
+        app.apply(Action::SetTempo { bpm: 122.0 })
+            .expect("set tempo to 122 BPM");
+        let _ = app.pointer_open_context_radial(ContextRadialTarget::Node {
+            endpoint: sec_ep,
+            anchor: [0.0, 0.0],
+        });
+        let _ = app.pointer_scrub_radial_petal(0, -1.0, false);
+        assert!(app.pointer_pop_or_close_radial());
+
+        let view_1b = app.workspace_view(&AudioTelemetry::default());
+        let sec_1b = view_1b
+            .starfield
+            .nodes
+            .iter()
+            .find(|n| n.rank == CausalRank::Score)
+            .expect("starter Section present on Starfield");
+        assert_eq!(sec_1b.summary_line, "1 bar · 122 BPM");
+        assert_eq!(format_card_subtitle(sec_1b), "1 bar · 122 BPM");
+        assert_eq!(format_hero_footer(sec_1b), "1 bar · 122 BPM");
+        assert!(
+            !format_card_subtitle(sec_1b).contains("Bars")
+                && !format_hero_footer(sec_1b).contains("Bars"),
+            "Section subtitle and Hero footer must never repeat 'Bars'"
+        );
     }
 }

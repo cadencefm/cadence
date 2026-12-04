@@ -30,7 +30,7 @@ use crate::starfield::ribbon_moons::{resolve_bl_moon_targets, resolve_br_moon_ta
 use crate::starfield::{
     solve_starfield, MoonCorner, WorkspaceMode, STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W,
 };
-use crate::view::RadialAnchor;
+use crate::view::{DspPlotKind, RadialAnchor};
 use crate::{App, DEFAULT_TOAST_TTL_SECS};
 use cadence_core::dsp::snap_to_zero_crossing;
 use cadence_core::graph::{
@@ -670,14 +670,27 @@ impl App {
                 let Some((x_pid, y_pid)) = self.resolve_dsp_2d_params(node_id, handle_index) else {
                     return self.empty_outcome();
                 };
-                let mut out = self.run_or_banner(Action::SetParam {
-                    target: ParamTarget::node(node_id, x_pid),
-                    value: ParamValueInput::Norm(x_norm.clamp(0.0, 1.0)),
-                });
-                out.merge(self.run_or_banner(Action::SetParam {
-                    target: ParamTarget::node(node_id, y_pid),
-                    value: ParamValueInput::Norm(y_norm.clamp(0.0, 1.0)),
-                }));
+                if matches!(
+                    self.doc.project().graph.node(node_id).map(|n| &n.body),
+                    Some(NodeBody::Eq(_))
+                ) {
+                    if let Some(sel) = eq_handle_primary_param_index(handle_index) {
+                        self.lens.selected_param = sel;
+                    }
+                }
+                let mut out = self.empty_outcome();
+                if let Some(pid) = x_pid {
+                    out.merge(self.run_or_banner(Action::SetParam {
+                        target: ParamTarget::node(node_id, pid),
+                        value: ParamValueInput::Norm(x_norm.clamp(0.0, 1.0)),
+                    }));
+                }
+                if let Some(pid) = y_pid {
+                    out.merge(self.run_or_banner(Action::SetParam {
+                        target: ParamTarget::node(node_id, pid),
+                        value: ParamValueInput::Norm(y_norm.clamp(0.0, 1.0)),
+                    }));
+                }
                 out
             }
             LensPointerOp::CurveBreakpointDrag {
@@ -977,29 +990,38 @@ impl App {
         &self,
         node_id: NodeId,
         handle_index: usize,
-    ) -> Option<(ParamId, ParamId)> {
+    ) -> Option<(Option<ParamId>, Option<ParamId>)> {
         let body = &self.doc.project().graph.node(node_id)?.body;
-        match body {
-            NodeBody::Filter(_) => Some((ParamId(1), ParamId(2))),
-            NodeBody::Eq(_) => match handle_index {
-                0 => Some((ParamId(0), ParamId(1))),
-                1 => Some((ParamId(2), ParamId(3))),
-                _ => Some((ParamId(4), ParamId(5))),
-            },
-            NodeBody::Drive(_) => Some((ParamId(1), ParamId(5))),
-            NodeBody::Compressor(_) => Some((ParamId(0), ParamId(1))),
-            NodeBody::Limiter(_) => Some((ParamId(1), ParamId(0))),
-            NodeBody::Reverb(_) | NodeBody::Delay(_) | NodeBody::Chorus(_) => {
-                Some((ParamId(0), ParamId(1)))
-            }
+        let specs = body.param_specs();
+        let plot_kind = match body {
+            NodeBody::Filter(_) => DspPlotKind::Filter,
+            NodeBody::Eq(_) => DspPlotKind::Eq,
+            NodeBody::Drive(_) => DspPlotKind::Drive,
+            NodeBody::Compressor(_) => DspPlotKind::Compressor,
+            NodeBody::Limiter(_) => DspPlotKind::Limiter,
+            NodeBody::LoFi(_) => DspPlotKind::LoFi,
+            NodeBody::Delay(_) => DspPlotKind::Delay,
+            NodeBody::Reverb(_) => DspPlotKind::Reverb,
+            NodeBody::Chorus(_) => DspPlotKind::Chorus,
+            NodeBody::Vco(_) => DspPlotKind::Vco,
+            NodeBody::Resonator(_) => DspPlotKind::Resonator,
+            NodeBody::Noise(_) => DspPlotKind::Noise,
+            NodeBody::Env(_) => DspPlotKind::Env,
+            NodeBody::Lfo(_) => DspPlotKind::Lfo,
             _ => {
-                let specs = body.param_specs();
-                if specs.len() >= 2 {
-                    Some((specs[0].id, specs[1].id))
-                } else {
-                    None
+                if specs.len() < 2 {
+                    return None;
                 }
+                DspPlotKind::Generic
             }
+        };
+        let (xi, yi) = plot_kind.drag_param_indices(handle_index)?;
+        let x_pid = xi.and_then(|i| specs.get(i).map(|s| s.id));
+        let y_pid = yi.and_then(|i| specs.get(i).map(|s| s.id));
+        if x_pid.is_none() && y_pid.is_none() {
+            None
+        } else {
+            Some((x_pid, y_pid))
         }
     }
 
@@ -1253,22 +1275,26 @@ impl App {
                 self.empty_outcome()
             }
             LENS_HANDLE_2D_POINT => {
-                if let Some(NodeBody::Curve(_)) =
-                    self.doc.project().graph.node(node_id).map(|n| &n.body)
-                {
-                    self.lens.selected_breakpoint = index as usize;
-                } else if matches!(
-                    self.doc.project().graph.node(node_id).map(|n| &n.body),
-                    Some(NodeBody::Bus(b)) if b.role == BusRole::Master
-                ) {
-                    let buses = collect_master_console_buses(self.doc.project(), node_id);
-                    if let Some(&bid) = buses.get(index as usize) {
-                        if double_click && bid != node_id {
-                            self.dive_lens_to(bid);
-                        } else {
-                            self.lens.selected_send = index as usize;
+                match self.doc.project().graph.node(node_id).map(|n| &n.body) {
+                    Some(NodeBody::Curve(_)) => {
+                        self.lens.selected_breakpoint = index as usize;
+                    }
+                    Some(NodeBody::Eq(_)) => {
+                        if let Some(sel) = eq_handle_primary_param_index(index as usize) {
+                            self.lens.selected_param = sel;
                         }
                     }
+                    Some(NodeBody::Bus(b)) if b.role == BusRole::Master => {
+                        let buses = collect_master_console_buses(self.doc.project(), node_id);
+                        if let Some(&bid) = buses.get(index as usize) {
+                            if double_click && bid != node_id {
+                                self.dive_lens_to(bid);
+                            } else {
+                                self.lens.selected_send = index as usize;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 self.empty_outcome()
             }
@@ -1542,13 +1568,25 @@ impl App {
                         false,
                         anchor,
                     ));
-                } else if let Some(rad) = menus::build_node_sculpt_radial(
-                    self.doc.project(),
-                    node_id,
-                    anchor,
-                    self.nav.last_sculpted_param,
-                ) {
-                    self.modals.open_radial(rad);
+                } else {
+                    let param_hint = if matches!(
+                        self.doc.project().graph.node(node_id).map(|n| &n.body),
+                        Some(NodeBody::Eq(_))
+                    ) {
+                        eq_handle_primary_param_index(index as usize)
+                            .map(|pi| (node_id, ParamId(pi as u16)))
+                            .or(self.nav.last_sculpted_param)
+                    } else {
+                        self.nav.last_sculpted_param
+                    };
+                    if let Some(rad) = menus::build_node_sculpt_radial(
+                        self.doc.project(),
+                        node_id,
+                        anchor,
+                        param_hint,
+                    ) {
+                        self.modals.open_radial(rad);
+                    }
                 }
             }
             _ => {
@@ -1562,6 +1600,17 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[inline]
+const fn eq_handle_primary_param_index(handle_index: usize) -> Option<usize> {
+    match handle_index {
+        0 => Some(0),
+        1 => Some(1),
+        2 => Some(2),
+        3 => Some(5),
+        _ => None,
     }
 }
 

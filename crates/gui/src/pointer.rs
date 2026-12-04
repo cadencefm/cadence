@@ -22,9 +22,8 @@ use cadence_app::view::prelude::{
     LENS_HANDLE_SLICE,
 };
 use cadence_app::view::{
-    AudioTelemetry, ComposeContinuationView, DspPlotKind, DspPlotView, LensBodyView,
-    PhraseBloomLensView, SheetBodyView, SoundstageMacroLensView, WaveformSliceLensView,
-    WorkspaceView,
+    AudioTelemetry, ComposeContinuationView, DspPlotView, LensBodyView, PhraseBloomLensView,
+    SheetBodyView, SoundstageMacroLensView, WaveformSliceLensView, WorkspaceView,
 };
 use cadence_app::{
     App, AppOutcome, ContextRadialTarget, LensPointerOp, PetalRole, RadialActivateResult,
@@ -3351,33 +3350,22 @@ fn moon_corner_from_quadrant(quadrant: u8) -> cadence_app::starfield::MoonCorner
     }
 }
 
-/// Read unmodulated `(x_base_norm, y_base_norm)` matching `App::resolve_dsp_2d_params` so
-/// 2D plot drags apply smooth relative deltas without jumping to modulated or dB-mapped `y_norm`.
+/// Read unmodulated `(x_base_norm, y_base_norm)` matching `DspPlotKind::drag_param_indices` so
+/// 2D/1D plot drags apply smooth relative deltas without jumping to modulated or dB-mapped `y_norm`.
 fn initial_dsp_2d_base_norms(plot: &DspPlotView, handle_index: usize) -> (f32, f32) {
-    let (xi, yi) = match plot.kind {
-        DspPlotKind::Filter => (1, 2),
-        DspPlotKind::Eq => match handle_index {
-            0 => (0, 1),
-            1 => (2, 3),
-            _ => (4, 5),
-        },
-        DspPlotKind::Drive => (1, 5),
-        DspPlotKind::Compressor => (0, 1),
-        DspPlotKind::Limiter => (1, 0),
-        _ => (0, 1),
-    };
     let fallback = plot
         .handles
         .get(handle_index)
         .map_or((0.5, 0.5), |h| (h.x_norm, h.y_norm));
-    let x = plot
-        .params
-        .get(xi)
+    let Some((xi, yi)) = plot.kind.drag_param_indices(handle_index) else {
+        return fallback;
+    };
+    let x = xi
+        .and_then(|i| plot.params.get(i))
         .map_or(fallback.0, |p| p.base_norm)
         .clamp(0.0, 1.0);
-    let y = plot
-        .params
-        .get(yi)
+    let y = yi
+        .and_then(|i| plot.params.get(i))
         .map_or(fallback.1, |p| p.base_norm)
         .clamp(0.0, 1.0);
     (x, y)

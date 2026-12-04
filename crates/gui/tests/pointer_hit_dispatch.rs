@@ -1535,6 +1535,207 @@ fn waveform_slice_marker_drag_wheel_zoom_pan_and_corner_moon_chrome_clicks() {
 }
 
 #[test]
+fn four_band_eq_bode_handles_drag_exact_band_parameters_via_pointer_controller() {
+    use cadence_core::graph::{InPort, OutPort, ParamId, ParamTarget, WirePayload};
+    use cadence_core::mixer::EqPatch;
+
+    let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+    let mut proj = canonical_open_graph_project();
+    let master_id = proj.graph.master_bus_id().unwrap();
+    let eq_id = proj
+        .graph
+        .insert_node(
+            "Surgical EQ",
+            NodeBody::Eq(EqPatch {
+                hpf_hz: 60.0,
+                low_db: 0.0,
+                mid_db: 0.0,
+                mid_hz: 1_000.0,
+                mid_q: 1.2,
+                high_db: 0.0,
+            }),
+        )
+        .expect("insert Surgical EQ");
+    proj.graph
+        .connect_wire(
+            (eq_id, OutPort::Out),
+            (master_id, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("wire Surgical EQ -> Master");
+
+    let mut app = App::from_project(proj, io);
+    let telemetry = AudioTelemetry {
+        sample_rate: 48_000,
+        ..AudioTelemetry::default()
+    };
+    let _ = app.pointer_click_node(eq_id, false, true);
+    assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
+
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    let read_all_eq = |app: &App| -> [f32; 6] {
+        std::array::from_fn(|i| {
+            app.read_param_norm(ParamTarget::node(eq_id, ParamId(i as u16)))
+                .expect("EQ param norm")
+        })
+    };
+
+    // Handle 0 (`HPF`): drag right (+X) and down (+Y jitter) -> strictly increases `HPF Hz` (`0`)!
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let h0_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_2D_POINT,
+            index: 0,
+        },
+    );
+    let before_h0 = read_all_eq(&app);
+    let res_h0 = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: h0_pt,
+            to: [h0_pt[0] + 110.0, h0_pt[1] + 40.0],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(res_h0.effect, "drag_dsp_2d");
+    let after_h0 = read_all_eq(&app);
+    assert!(
+        after_h0[0] > before_h0[0] + 0.03,
+        "HPF Hz must increase on +X drag"
+    );
+    for unchanged in [1, 2, 3, 4, 5] {
+        assert!(
+            (after_h0[unchanged] - before_h0[unchanged]).abs() < 1e-5,
+            "Handle 0 drag must not mutate EQ param {unchanged}"
+        );
+    }
+
+    // Handle 1 (`Low Shelf`): drag upward (-Y) with +X jitter -> strictly boosts `Low Gain` (`1`)!
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let h1_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_2D_POINT,
+            index: 1,
+        },
+    );
+    let before_h1 = read_all_eq(&app);
+    let res_h1 = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: h1_pt,
+            to: [h1_pt[0] + 35.0, h1_pt[1] - 90.0],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(res_h1.effect, "drag_dsp_2d");
+    let after_h1 = read_all_eq(&app);
+    assert!(
+        after_h1[1] > before_h1[1] + 0.03,
+        "Low Gain must boost on upward drag"
+    );
+    for unchanged in [0, 2, 3, 4, 5] {
+        assert!(
+            (after_h1[unchanged] - before_h1[unchanged]).abs() < 1e-5,
+            "Handle 1 drag must not mutate EQ param {unchanged}"
+        );
+    }
+
+    // Handle 2 (`Mid Peak`): drag right (+X) and downward (+Y) -> increases `Mid Freq` (`3`) & cuts `Mid Gain` (`2`)!
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let h2_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_2D_POINT,
+            index: 2,
+        },
+    );
+    let before_h2 = read_all_eq(&app);
+    let res_h2 = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: h2_pt,
+            to: [h2_pt[0] + 95.0, h2_pt[1] + 85.0],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(res_h2.effect, "drag_dsp_2d");
+    let after_h2 = read_all_eq(&app);
+    assert!(
+        after_h2[3] > before_h2[3] + 0.03,
+        "Mid Freq must increase on +X drag"
+    );
+    assert!(
+        after_h2[2] < before_h2[2] - 0.03,
+        "Mid Gain must cut on downward drag"
+    );
+    for unchanged in [0, 1, 4, 5] {
+        assert!(
+            (after_h2[unchanged] - before_h2[unchanged]).abs() < 1e-5,
+            "Handle 2 drag must not mutate EQ param {unchanged}"
+        );
+    }
+
+    // Handle 3 (`High Shelf`): drag upward (-Y) with -X jitter -> strictly boosts `High Gain` (`5`)!
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let h3_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::LensHandle {
+            kind: LENS_HANDLE_2D_POINT,
+            index: 3,
+        },
+    );
+    let before_h3 = read_all_eq(&app);
+    let res_h3 = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Drag {
+            from: h3_pt,
+            to: [h3_pt[0] - 40.0, h3_pt[1] - 95.0],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(res_h3.effect, "drag_dsp_2d");
+    let after_h3 = read_all_eq(&app);
+    assert!(
+        after_h3[5] > before_h3[5] + 0.03,
+        "High Gain must boost on upward drag"
+    );
+    for unchanged in [0, 1, 2, 3, 4] {
+        assert!(
+            (after_h3[unchanged] - before_h3[unchanged]).abs() < 1e-5,
+            "Handle 3 drag must not mutate EQ param {unchanged}"
+        );
+    }
+}
+
+#[test]
 fn headless_metal_renders_compact_lens_radial_flick_ray_and_magnetic_patch_cord_overlays() {
     use cadence_gui::headless::{save_rgba8_png, HeadlessGpu};
     use std::path::PathBuf;

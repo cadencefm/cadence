@@ -17,9 +17,7 @@ use cadence_app::view::WorkspaceView;
 use cadence_app::{Action, App, CoreHostIo, KeySequence, KeyStep};
 use cadence_core::config::{ThemeId, UserConfig};
 use cadence_core::eval::compile_execution_plan;
-use cadence_core::graph::{
-    BusRole, BusSpec, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project, WirePayload,
-};
+use cadence_core::graph::{NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project, WirePayload};
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::ChannelRef;
 use cadence_core::rack::SamplerModule;
@@ -86,29 +84,13 @@ fn synthetic_pad_sample() -> Arc<SampleData> {
 
 fn build_showcase_project() -> (Project, NodeId) {
     let mut project = default_demo_project(&UserConfig::default());
-    let master_id = project.graph.master_bus_id().expect("Master bus");
-
-    let lead_bus = project
+    let synth_bus = project
         .graph
-        .insert_node(
-            "Synths Bus",
-            NodeBody::Bus(BusSpec {
-                role: BusRole::Group,
-                gain: 0.85,
-                pan: -0.08,
-                width: 1.0,
-                duck_release_ms: 180.0,
-            }),
-        )
-        .expect("insert Synths Bus");
-    project
-        .graph
-        .connect_wire(
-            (lead_bus, OutPort::Out),
-            (master_id, cadence_core::graph::InPort::AudioIn),
-            WirePayload::signal_default(),
-        )
-        .expect("wire Synths Bus -> Master");
+        .nodes()
+        .values()
+        .find(|n| n.name == "Synth Bus")
+        .map(|n| n.id)
+        .unwrap_or_else(|| project.graph.master_bus_id().expect("Master bus"));
 
     let sampler_id = project
         .graph
@@ -138,10 +120,10 @@ fn build_showcase_project() -> (Project, NodeId) {
         .graph
         .connect_wire(
             (sampler_id, OutPort::Out),
-            (lead_bus, cadence_core::graph::InPort::AudioIn),
+            (synth_bus, cadence_core::graph::InPort::AudioIn),
             WirePayload::signal_default(),
         )
-        .expect("wire Sampler -> Synths Bus");
+        .expect("wire Sampler -> Synth Bus");
 
     (project, sampler_id)
 }
@@ -252,11 +234,11 @@ fn new_showcase_app(pad_sample: &Arc<SampleData>) -> (App, NodeId) {
     let mut app = App::from_project(project, Arc::new(CoreHostIo));
     app.install_sample_buffer(sampler_id, Arc::clone(pad_sample));
     app.set_playing_from_host(true);
-    app.sync_transport_clock(36, 0.0);
+    app.sync_transport_clock(22, 0.35);
     app.set_follow_from_host(true);
-    let drop_id = find_node_by_name(&app, "Drop");
-    app.set_active_section(drop_id);
-    app.commit_center(drop_id);
+    let verse_id = find_node_by_name(&app, "Verse");
+    app.set_active_section(verse_id);
+    app.commit_center(verse_id);
     (app, sampler_id)
 }
 
@@ -321,16 +303,16 @@ fn main() {
 
     let pad_sample = synthetic_pad_sample();
     let (ref_project, _) = build_showcase_project();
-    let base_snap = build_live_snapshot(&ref_project, 36);
+    let base_snap = build_live_snapshot(&ref_project, 22);
 
     let dark = Theme::cadence_dark();
     let light = Theme::studio_light();
     let neon = Theme::from_id(ThemeId::MidnightNeon);
 
-    // 1. Cluster Hub & Score Ribbon (`Acid Filter` centered with upstream/downstream ring).
+    // 1. Causal Starfield Map, Arrangement Ribbon & 4 Corner Moons (`Poly Filter` Hero).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let flt = find_node_by_name(&app, "Acid Filter");
+        let flt = find_node_by_name(&app, "Poly Filter");
         app.commit_center(flt);
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
@@ -345,10 +327,10 @@ fn main() {
         );
     }
 
-    // 2. Radial Parameter Sculpt Halo (`e` on `Acid Filter`).
+    // 2. Radial Parameter Sculpt Halo (`e` on `Poly Filter`).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let flt = find_node_by_name(&app, "Acid Filter");
+        let flt = find_node_by_name(&app, "Poly Filter");
         app.commit_center(flt);
         send_strokes(&mut app, &["e"]);
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
@@ -365,10 +347,10 @@ fn main() {
         );
     }
 
-    // 3. Flash Navigation Tags (`f` across Cluster cards & folded `Analog Kit`).
+    // 3. Flash Navigation Tags (`f` across Starfield cards).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let comp = find_node_by_name(&app, "Glue Comp");
+        let comp = find_node_by_name(&app, "Synth Duck");
         app.commit_center(comp);
         send_strokes(&mut app, &["f"]);
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
@@ -384,16 +366,16 @@ fn main() {
         );
     }
 
-    // 4. Contextual Leaf Drawer — `Notes` Piano Roll (`Lead Motif`).
+    // 4. Full-Stage `PhraseBloom` Lens — `Notes` Piano Roll (`Seed Motif`).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let notes = find_node_by_name(&app, "Lead Motif");
+        let notes = find_node_by_name(&app, "Seed Motif");
         app.commit_center(notes);
-        app.open_hub_drawer();
+        assert!(app.dive_active_lens());
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
-        assert!(view.drawer.is_some(), "Piano Roll drawer must be open");
+        assert!(view.lens.is_some(), "PhraseBloom Lens must be open");
         render_and_verify(
             &mut gpu,
             &mut dl,
@@ -404,16 +386,16 @@ fn main() {
         );
     }
 
-    // 5. Contextual Leaf Drawer — `Section` Ensemble Stave (`Drop`).
+    // 5. Full-Stage `ConductorOrbit` Lens — `Section` Orchestration (`Verse`).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let drop_id = find_node_by_name(&app, "Drop");
-        app.commit_center(drop_id);
-        app.open_hub_drawer();
+        let verse_id = find_node_by_name(&app, "Verse");
+        app.commit_center(verse_id);
+        assert!(app.dive_active_lens());
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
-        assert!(view.drawer.is_some(), "Ensemble Stave drawer must be open");
+        assert!(view.lens.is_some(), "ConductorOrbit Lens must be open");
         render_and_verify(
             &mut gpu,
             &mut dl,
@@ -424,16 +406,16 @@ fn main() {
         );
     }
 
-    // 6. Contextual Leaf Drawer — `Curve` Breakpoint Editor (`Rise Curve`).
+    // 6. Full-Stage `AdsrCurve` Lens — `Curve` Breakpoint Editor (`Rise Curve`).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
         let curve = find_node_by_name(&app, "Rise Curve");
         app.commit_center(curve);
-        app.open_hub_drawer();
+        assert!(app.dive_active_lens());
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
-        assert!(view.drawer.is_some(), "Curve drawer must be open");
+        assert!(view.lens.is_some(), "AdsrCurve Lens must be open");
         render_and_verify(
             &mut gpu,
             &mut dl,
@@ -444,19 +426,16 @@ fn main() {
         );
     }
 
-    // 7. Contextual Leaf Drawer — `Sampler` Waveform, Loop Crossfade & Slices (`Brass Pad`).
+    // 7. Full-Stage `WaveformSlice` Lens — `Sampler` Waveform, Loop & Slices (`Brass Pad`).
     {
         let (mut app, sampler_id) = new_showcase_app(&pad_sample);
         app.commit_center(sampler_id);
-        app.open_hub_drawer();
+        assert!(app.dive_active_lens());
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let mut tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         tel.sampler_playheads.insert(sampler_id, vec![18_400]);
         let view = app.workspace_view(&tel);
-        assert!(
-            view.drawer.is_some(),
-            "Sampler waveform drawer must be open"
-        );
+        assert!(view.lens.is_some(), "WaveformSlice Lens must be open");
         render_and_verify(
             &mut gpu,
             &mut dl,
@@ -467,16 +446,16 @@ fn main() {
         );
     }
 
-    // 8. Contextual Leaf Drawer — Console Strip & Dynamics GR (`Glue Comp` / `Master`).
+    // 8. Full-Stage `SoundstageMacro` Lens — Master Soundstage & Confluence (`Master`).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let comp = find_node_by_name(&app, "Glue Comp");
-        app.commit_center(comp);
-        app.open_hub_drawer();
+        let master = app.project().graph.master_bus_id().unwrap();
+        app.commit_center(master);
+        assert!(app.dive_active_lens());
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
-        assert!(view.drawer.is_some(), "Console strip drawer must be open");
+        assert!(view.lens.is_some(), "Master Soundstage Lens must be open");
         render_and_verify(
             &mut gpu,
             &mut dl,
@@ -487,12 +466,12 @@ fn main() {
         );
     }
 
-    // 9. Chromatic Jam HUD (`Ctrl+Shift+j`) with held chord triad.
+    // 9. Chromatic Jam HUD (`;`) with held chord triad.
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let vco = find_node_by_name(&app, "Lead Osc");
+        let vco = find_node_by_name(&app, "Poly VCO");
         app.commit_center(vco);
-        send_strokes(&mut app, &["Ctrl+Shift+j"]);
+        send_strokes(&mut app, &[";"]);
         for note in [62_u8, 65, 69] {
             let _ = app.handle_midi(MidiMessage::NoteOn {
                 channel: 0,
@@ -517,7 +496,7 @@ fn main() {
     // 10. Dual-Pane Sample & SubgraphPreset Browser Sheet (`g` -> `s`).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        send_strokes(&mut app, &["g", "s"]);
+        send_strokes(&mut app, &["g", "s", "Tab", "j"]);
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
@@ -535,7 +514,7 @@ fn main() {
     // 11. Audio & MIDI Devices Sheet (`:devices`) with MIDI CC mapping & live input telemetry.
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        let flt = find_node_by_name(&app, "Acid Filter");
+        let flt = find_node_by_name(&app, "Poly Filter");
         app.config_mut().midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
         app.config_mut().midi_out_port = Some("Arturia MiniLab 3 DAW".into());
         app.config_mut().midi_pad_mode = MidiPadMode::Sections;
@@ -601,13 +580,13 @@ fn main() {
         );
     }
 
-    // 13. Studio Light Theme (`StudioLight` Cluster + Console Drawer).
+    // 13. Studio Light Theme (`StudioLight` Starfield + Master Soundstage Lens).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
         app.config_mut().theme = ThemeId::StudioLight;
         let master = app.project().graph.master_bus_id().unwrap();
         app.commit_center(master);
-        app.open_hub_drawer();
+        assert!(app.dive_active_lens());
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);

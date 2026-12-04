@@ -1740,4 +1740,139 @@ fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
             .abs()
             < 1e-4
     );
+
+    // 1:1 4-Band EQ Handle Mapping (`0: HPF Hz X`, `1: Low Gain Y`, `2: (Mid Freq X, Mid Gain Y)`, `3: High Gain Y`).
+    let eq_id = app
+        .project()
+        .graph
+        .nodes()
+        .iter()
+        .find_map(|(&id, n)| matches!(n.body, NodeBody::Eq(_)).then_some(id))
+        .unwrap_or_else(|| {
+            let mut p = app.project().clone();
+            let id = p
+                .graph
+                .insert_node("Test EQ", NodeBody::Eq(EqPatch::default()))
+                .expect("insert Test EQ");
+            app = App::from_project(p, Arc::new(MemoryHostIo::new("/virtual/studio")));
+            id
+        });
+    assert!(app.dive_lens_to(eq_id));
+    let eq_view = app.workspace_view(&tel);
+    let Some(LensBodyView::BodeEq(eq_dsp)) = eq_view.lens.as_ref().map(|l| &l.body) else {
+        panic!("expected BodeEq Lens for EQ node");
+    };
+    assert_eq!(
+        eq_dsp.plot.handles.len(),
+        4,
+        "EQ must expose 4 band handles"
+    );
+
+    // Reset all 6 EQ params to known distinct baselines so cross-band leaks are impossible to miss.
+    let baseline = [0.10_f32, 0.50, 0.50, 0.45, 0.30, 0.50];
+    for (idx, &norm) in baseline.iter().enumerate() {
+        app.apply(Action::SetParam {
+            target: ParamTarget::node(eq_id, ParamId(idx as u16)),
+            value: cadence_app::ParamValueInput::Norm(norm),
+        })
+        .expect("seed EQ baseline");
+    }
+
+    // Handle 0 -> HPF Hz (`ParamId(0)` via X; Y jitter ignored, `Low` untouched!)
+    let _ = app.pointer_lens_action(LensPointerOp::Dsp2dDrag {
+        handle_index: 0,
+        x_norm: 0.64,
+        y_norm: 0.91,
+    });
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(0)))
+            .unwrap()
+            - 0.64)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(1)))
+            .unwrap()
+            - 0.50)
+            .abs()
+            < 1e-4
+    );
+
+    // Handle 1 -> Low Gain dB (`ParamId(1)` via Y; X jitter ignored, `Mid` untouched!)
+    let _ = app.pointer_lens_action(LensPointerOp::Dsp2dDrag {
+        handle_index: 1,
+        x_norm: 0.12,
+        y_norm: 0.78,
+    });
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(0)))
+            .unwrap()
+            - 0.64)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(1)))
+            .unwrap()
+            - 0.78)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(2)))
+            .unwrap()
+            - 0.50)
+            .abs()
+            < 1e-4
+    );
+
+    // Handle 2 -> Mid Freq Hz (`ParamId(3)` via X) + Mid Gain dB (`ParamId(2)` via Y); `Mid Q` untouched!
+    let _ = app.pointer_lens_action(LensPointerOp::Dsp2dDrag {
+        handle_index: 2,
+        x_norm: 0.73,
+        y_norm: 0.22,
+    });
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(3)))
+            .unwrap()
+            - 0.73)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(2)))
+            .unwrap()
+            - 0.22)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(4)))
+            .unwrap()
+            - 0.30)
+            .abs()
+            < 1e-4
+    );
+
+    // Handle 3 -> High Gain dB (`ParamId(5)` via Y; X jitter ignored, `Mid Q` untouched!)
+    let _ = app.pointer_lens_action(LensPointerOp::Dsp2dDrag {
+        handle_index: 3,
+        x_norm: 0.88,
+        y_norm: 0.84,
+    });
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(4)))
+            .unwrap()
+            - 0.30)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (app.read_param_norm(ParamTarget::node(eq_id, ParamId(5)))
+            .unwrap()
+            - 0.84)
+            .abs()
+            < 1e-4
+    );
 }

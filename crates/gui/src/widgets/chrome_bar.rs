@@ -1446,6 +1446,11 @@ pub fn draw_bottom_hints_bar(
         return;
     }
     let font_caption = metrics.font.caption;
+    let toast_text = view
+        .status_toast
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     dl.with_clip(rect, |dl| {
         let pill_h = (rect.h - FOOTER_PILL_INSET_Y).clamp(FOOTER_PILL_MIN_H, FOOTER_PILL_MAX_H);
@@ -1464,12 +1469,14 @@ pub fn draw_bottom_hints_bar(
             },
         };
 
-        // Optional compact amber status banner width.
+        // Optional compact amber status banner width (suppressed when identical to the active
+        // floating `status_toast` so `set_status_toast` renders strictly one floating pill).
         let banner_text = view
             .status_banner
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .filter(|&b| toast_text != Some(b));
         let banner_w = banner_text.map_or(0.0, |b| {
             let max_bw = (rect.w * FOOTER_BANNER_MAX_RATIO).max(FOOTER_BANNER_MIN_W);
             measure_capsule_w(b, font_caption, CHROME_PILL_PAD_X + 2.0, metrics).min(max_bw)
@@ -1631,12 +1638,7 @@ pub fn draw_bottom_hints_bar(
 
     // Render transient `view.status_toast` as a floating translucent glass pill cleanly above the
     // centered bottom hint pill (and above Jam HUD when open) so chrome geometry stays 100% invariant.
-    if let Some(toast) = view
-        .status_toast
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(toast) = toast_text {
         draw_floating_status_toast(dl, rect, toast, view.jam_hud.is_some(), metrics, theme);
     }
 }
@@ -1880,6 +1882,38 @@ mod tests {
         assert_eq!(
             fitted, "Canonical Open-Graph Studio",
             "title must render completely untruncated at 1440x900"
+        );
+    }
+
+    #[test]
+    fn duplicate_status_banner_is_suppressed_when_matching_floating_status_toast() {
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
+        let theme = Theme::cadence_dark();
+        let bottom = Rect::new(0.0, 900.0 - BOTTOM_CHROME_H, 1440.0, BOTTOM_CHROME_H);
+
+        let mut toast_only = sample_workspace_view();
+        toast_only.status_banner = None;
+        toast_only.status_toast = Some("Phrase Bloom: COMPOSE Mode".into());
+
+        let mut both_same = toast_only.clone();
+        both_same.status_banner = Some("  Phrase Bloom: COMPOSE Mode  ".into());
+
+        let mut dl_toast_only = DisplayList::new(1440.0, 900.0, 1.0);
+        draw_bottom_hints_bar(&mut dl_toast_only, bottom, &toast_only, &ui, &theme);
+
+        let mut dl_both_same = DisplayList::new(1440.0, 900.0, 1.0);
+        draw_bottom_hints_bar(&mut dl_both_same, bottom, &both_same, &ui, &theme);
+
+        assert_eq!(
+            dl_both_same.base.quads.len(),
+            dl_toast_only.base.quads.len(),
+            "matching status_banner must not emit a second inline pill alongside status_toast"
+        );
+        assert_eq!(
+            dl_both_same.base.glyphs.len(),
+            dl_toast_only.base.glyphs.len(),
+            "matching status_banner must not emit duplicate glyphs alongside status_toast"
         );
     }
 }
