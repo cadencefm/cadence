@@ -1,5 +1,5 @@
 // Separable 9-tap phosphor bloom blur and hardware-additive bloom composite shader.
-// Text is rendered via glyphon AFTER additive bloom so typography stays razor-sharp.
+// Selective emissive glow composites cleanly over opaque surfaces in painter's order.
 
 const EMISSIVE_DECODE_SCALE: f32 = 2.0;
 

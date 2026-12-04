@@ -4,7 +4,10 @@
 //! every visual element queries named semantic tokens from `&Theme`, making
 //! future theme switching or user-defined themes a single struct swap.
 
-/// Perceptual sRGB color with explicit conversion to linear GPU RGBA and `glyphon::Color`.
+use crate::font::global_slug_atlas;
+pub use crate::metrics::FontTokens;
+
+/// Perceptual sRGB color with explicit conversion to linear GPU RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
     pub r: u8,
@@ -71,15 +74,6 @@ impl Color {
             b: f64::from(b),
             a: f64::from(a),
         }
-    }
-
-    pub fn to_glyphon(self) -> glyphon::Color {
-        glyphon::Color::rgba(
-            self.r,
-            self.g,
-            self.b,
-            (self.a.clamp(0.0, 1.0) * 255.0).round() as u8,
-        )
     }
 }
 
@@ -204,15 +198,6 @@ pub struct GlowTokens {
     pub bloom_strength: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct FontTokens {
-    pub family: &'static str,
-    pub body: f32,
-    pub small: f32,
-    pub title: f32,
-    pub mono_advance_ratio: f32,
-}
-
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub name: &'static str,
@@ -332,13 +317,7 @@ impl Theme {
                 jam_border: 0.45,
                 bloom_strength: 0.42,
             },
-            font: FontTokens {
-                family: "JetBrains Mono",
-                body: 13.0,
-                small: 11.5,
-                title: 13.5,
-                mono_advance_ratio: 0.60,
-            },
+            font: FontTokens::from_metrics(global_slug_atlas().metrics(false), 1.0),
         }
     }
 

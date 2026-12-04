@@ -1118,6 +1118,6 @@ mod tests {
 
         assert_eq!(dl.clip_depth(), 1);
         assert!(!dl.base.quads.is_empty());
-        assert!(!dl.base.texts.is_empty());
+        assert!(!dl.base.glyphs.is_empty());
     }
 }

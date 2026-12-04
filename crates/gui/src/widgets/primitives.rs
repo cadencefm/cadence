@@ -6,13 +6,10 @@ use crate::display::{trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, T
 use crate::theme::{Color, Theme};
 use cadence_app::view::prelude::CHANNEL_GAIN_UNITY_NORM;
 
-/// Safety factor over nominal `0.60` monospace advance so `glyphon` never wraps single-line labels.
-const MONO_WIDTH_SLACK: f32 = 1.03;
-
-/// Single-cell advance width in logical pixels for `JetBrains Mono` at `font_size`.
+/// Single-cell advance width in logical pixels derived from `skrifa` font metrics at `font_size`.
 #[inline]
 pub fn mono_cell_width(font_size: f32, theme: &Theme) -> f32 {
-    (theme.char_width(font_size) * MONO_WIDTH_SLACK).max(1.0)
+    theme.char_width(font_size).max(1.0)
 }
 
 /// Exact horizontal width in logical pixels required to render `text` on one line without wrapping.
@@ -54,7 +51,7 @@ pub fn truncate_mono_path(
 }
 
 /// Emit a single-line `JetBrains Mono` run optically centered vertically inside `rect`
-/// and pre-truncated to `rect.w` so `glyphon` never soft-wraps onto a second line.
+/// and pre-truncated to `rect.w` using exact `skrifa` monospace metrics.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_mono_text(
     dl: &mut DisplayList,
@@ -73,10 +70,7 @@ pub fn draw_mono_text(
     if fitted.is_empty() {
         return;
     }
-    let line_h = (font_size * 1.28).ceil();
-    let y_off = ((rect.h - line_h) * 0.5).max(0.0);
-    let text_rect = Rect::new(rect.x, rect.y + y_off, rect.w, line_h.max(rect.h - y_off));
-    dl.text(text_rect, fitted, font_size, bold, color, align);
+    dl.text(rect, fitted, font_size, bold, color, align);
 }
 
 /// Shared visual styling for [`draw_pill`].
@@ -641,6 +635,6 @@ mod tests {
         );
         assert_eq!(dl.current_clip(), dl.viewport);
         assert!(!dl.base.quads.is_empty());
-        assert!(!dl.base.texts.is_empty());
+        assert!(!dl.base.glyphs.is_empty());
     }
 }

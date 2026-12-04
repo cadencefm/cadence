@@ -1,15 +1,18 @@
-//! GPU-accelerated keyboard-driven frontend for Cadence (`winit` + `wgpu` + `glyphon`).
+//! GPU-accelerated keyboard-driven frontend for Cadence (`winit` + `wgpu` + textureless `Slug`).
 //!
 //! Consumes immutable [`cadence_app::view::WorkspaceView`] snapshots and emits a single
-//! painter-ordered [`DisplayList`] rendered with `&Theme` semantic tokens, WGSL SDF/scope/bloom
-//! pipelines, and embedded hermetic `JetBrains Mono` typography.
+//! painter-ordered [`DisplayList`] rendered with `&Theme` semantic tokens, WGSL SDF/scope/Slug/bloom
+//! pipelines, co-emitted [`hit::HitMap`] targets, and embedded hermetic `JetBrains Mono` vector outlines.
 
 pub mod canvas;
 pub mod display;
+pub mod font;
 pub mod gpu;
 pub mod headless;
+pub mod hit;
 pub mod icon;
 pub mod keys;
+pub mod metrics;
 pub mod theme;
 pub mod widgets;
 

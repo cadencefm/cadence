@@ -281,7 +281,7 @@ fn render_and_verify(
         "{filename}: unbalanced DisplayList clip stack"
     );
     assert!(
-        !dl.base.quads.is_empty() && !dl.base.texts.is_empty(),
+        !dl.base.quads.is_empty() && !dl.base.glyphs.is_empty(),
         "{filename}: empty base DisplayList"
     );
     if let Some((ch, run)) = gpu.first_missing_glyph(dl, theme) {
