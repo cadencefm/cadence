@@ -6,8 +6,9 @@ use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{eval_quad_bezier, HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::bezier_wire::eval_cubic_bezier;
-use crate::widgets::primitives::{draw_meter_bar, draw_mono_text_ui, MeterBarSpec};
+use crate::widgets::primitives::{
+    draw_dashed_polyline, draw_meter_bar, draw_mono_text_ui, eval_cubic_bezier, MeterBarSpec,
+};
 use cadence_app::lens::LENS_HANDLE_FADER;
 use cadence_app::view::meter_db_scale_ticks;
 use cadence_app::view::prelude::{BusRole, CHANNEL_GAIN_UNITY_NORM};
@@ -251,19 +252,13 @@ pub(super) fn draw_dashed_quad_filament(
         pts.push(eval_quad_bezier(p0, ctrl, p2, t));
     }
     if !muted {
-        let under: Vec<(f32, f32)> = pts.iter().map(|&[x, y]| (x, y)).collect();
-        dl.polyline(
-            &under,
+        dl.stroke_pts(
+            &pts,
             if selected { 4.6 } else { 3.4 },
             color.with_alpha(if selected { 0.20 } else { 0.11 }),
             0.0,
-            None,
         );
     }
-    let dash_px = 5.5_f32;
-    let gap_px = 4.5_f32;
-    let period = dash_px + gap_px;
-    let mut acc = 0.0_f32;
     let alpha = if muted {
         0.30
     } else if selected {
@@ -272,39 +267,15 @@ pub(super) fn draw_dashed_quad_filament(
         0.78
     };
     let width = if selected { 1.85 } else { 1.4 };
-    for seg in pts.windows(2) {
-        let a = seg[0];
-        let b = seg[1];
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let slen = dx.hypot(dy);
-        if slen <= 1e-3 {
-            continue;
-        }
-        let ux = dx / slen;
-        let uy = dy / slen;
-        let mut cur = 0.0_f32;
-        while cur < slen {
-            let phase = (acc + cur) % period;
-            if phase < dash_px {
-                let take = (dash_px - phase).min(slen - cur);
-                dl.polyline(
-                    &[
-                        (a[0] + ux * cur, a[1] + uy * cur),
-                        (a[0] + ux * (cur + take), a[1] + uy * (cur + take)),
-                    ],
-                    width,
-                    color.with_alpha(alpha),
-                    if selected && !muted { 0.20 } else { 0.0 },
-                    None,
-                );
-                cur += take;
-            } else {
-                cur += (period - phase).min(slen - cur);
-            }
-        }
-        acc += slen;
-    }
+    draw_dashed_polyline(
+        dl,
+        &pts,
+        width,
+        color.with_alpha(alpha),
+        5.5,
+        4.5,
+        if selected && !muted { 0.20 } else { 0.0 },
+    );
 }
 
 #[inline]
@@ -322,13 +293,14 @@ fn meter_arc_color(norm: f32, hot: bool, clipped: bool, theme: &Theme) -> Color 
     }
 }
 
-/// Draw concentric `270°` L/R Peak+Hold arc-meters wrapping a Stereo Mix Medallion perimeter.
+/// Draw concentric `270°` L/R Peak+RMS+Hold arc-meters wrapping a Stereo Mix Medallion perimeter.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_concentric_lr_arc_meters(
     dl: &mut DisplayList,
     center: [f32; 2],
     core_r: f32,
     peak_lr: [f32; 2],
+    rms_lr: Option<[f32; 2]>,
     hold_lr: [f32; 2],
     hot: bool,
     clipped: bool,
@@ -336,12 +308,17 @@ pub(super) fn draw_concentric_lr_arc_meters(
     theme: &Theme,
 ) {
     let [cx, cy] = center;
-    for (ch, (pk_raw, hold_raw)) in [(peak_lr[0], hold_lr[0]), (peak_lr[1], hold_lr[1])]
-        .into_iter()
-        .enumerate()
+    let rms_vals = rms_lr.unwrap_or([0.0, 0.0]);
+    for (ch, (pk_raw, rms_raw, hold_raw)) in [
+        (peak_lr[0], rms_vals[0], hold_lr[0]),
+        (peak_lr[1], rms_vals[1], hold_lr[1]),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let r = core_r + 3.2 + ch as f32 * 3.1;
         let pk = if muted { 0.0 } else { pk_raw.clamp(0.0, 1.0) };
+        let rms = if muted { 0.0 } else { rms_raw.clamp(0.0, pk) };
         let col = meter_arc_color(pk, hot, clipped, theme);
         draw_dial_arc(
             dl,
@@ -351,9 +328,22 @@ pub(super) fn draw_concentric_lr_arc_meters(
             if pk > 0.015 { pk } else { 0.0 },
             2.2,
             theme.meter.track_bg.with_alpha(0.90),
-            col.with_alpha(0.88),
-            0.14,
+            col.with_alpha(if rms > 0.015 { 0.56 } else { 0.88 }),
+            0.10,
         );
+        if rms > 0.015 {
+            draw_dial_arc(
+                dl,
+                center,
+                r,
+                0.0,
+                rms,
+                2.2,
+                Color::TRANSPARENT,
+                col.with_alpha(0.95),
+                0.18,
+            );
+        }
         if !muted {
             let hold = hold_raw.clamp(0.0, 1.0);
             if hold > 0.03 {
@@ -373,7 +363,7 @@ pub(super) fn draw_concentric_lr_arc_meters(
     }
 }
 
-/// Render a Stereo Mix Medallion (radial aura, curved width wings, concentric `270°` L/R Peak+Hold
+/// Render a Stereo Mix Medallion (radial aura, curved width wings, concentric `270°` L/R Peak+RMS+Hold
 /// arc-meters, 2-stop glass core, center tag, and bottom-notch `M`/`S` micro-badges).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_living_stereo_medallion(
@@ -388,6 +378,7 @@ pub(super) fn draw_living_stereo_medallion(
     solo: bool,
     selected: bool,
     peak_lr: [f32; 2],
+    rms_lr: Option<[f32; 2]>,
     hold_lr: [f32; 2],
     hot: bool,
     clipped: bool,
@@ -429,7 +420,7 @@ pub(super) fn draw_living_stereo_medallion(
     );
 
     draw_concentric_lr_arc_meters(
-        dl, center, core_r, peak_lr, hold_lr, hot, clipped, muted, theme,
+        dl, center, core_r, peak_lr, rms_lr, hold_lr, hot, clipped, muted, theme,
     );
 
     if selected || solo {

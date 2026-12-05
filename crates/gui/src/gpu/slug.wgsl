@@ -29,6 +29,7 @@ const COVERAGE_WEIGHT_FLOOR: f32 = 1.0 / 65536.0;
 const COVERAGE_DISCARD_EPS: f32 = 0.002;
 
 // Theme-aware linear stem compensation at small physical sizes (< 16 px/em).
+const REC709_LUMA_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const SMALL_TEXT_PX_CUTOFF: f32 = 16.0;
 const SMALL_TEXT_RAMP_SPAN: f32 = 8.0;
 const BRIGHT_LUMA_LO: f32 = 0.08;
@@ -278,7 +279,7 @@ fn eval_slug_coverage(in: VsOut) -> f32 {
     }
 
     // Theme-aware linear stem compensation at small physical sizes (< SMALL_TEXT_PX_CUTOFF).
-    let luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let luma = dot(in.color.rgb, REC709_LUMA_WEIGHTS);
     let bright_t = smoothstep(BRIGHT_LUMA_LO, BRIGHT_LUMA_HI, luma);
     let small_t = clamp((SMALL_TEXT_PX_CUTOFF - in.px_em_emissive.x) / SMALL_TEXT_RAMP_SPAN, 0.0, 1.0);
     let gamma = mix(1.0, mix(LIGHT_THEME_STEM_GAMMA, DARK_THEME_STEM_GAMMA, bright_t), small_t);

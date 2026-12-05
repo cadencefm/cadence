@@ -3,9 +3,11 @@
 //! stereo meter bars, normalized modulation gauges, and domain-railed card frames.
 
 use crate::display::{trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use cadence_app::view::prelude::CHANNEL_GAIN_UNITY_NORM;
+use std::f32::consts::TAU;
 
 const MONO_SLACK_PX: f32 = 2.0;
 const SAFE_TAG_PAD_W_PX: f32 = 10.0;
@@ -38,6 +40,26 @@ pub fn mono_text_width_ui(text: &str, font_size: f32, ui: &UiMetrics) -> f32 {
     } else {
         (ui.text_width(text, font_size) + MONO_SLACK_PX).ceil()
     }
+}
+
+/// Measure horizontal width of a text capsule with symmetric `pad_x` using [`UiMetrics`].
+#[inline]
+pub fn measure_capsule_width_ui(text: &str, font_size: f32, pad_x: f32, ui: &UiMetrics) -> f32 {
+    (ui.text_width(text, font_size) + pad_x * 2.0 + MONO_SLACK_PX).ceil()
+}
+
+/// Truncate `text` with `…` to fit `avail_width_px` using [`UiMetrics`].
+#[inline]
+pub fn fit_mono_text_ui(text: &str, avail_width_px: f32, font_size: f32, ui: &UiMetrics) -> String {
+    let cols = ui.max_chars((avail_width_px - MONO_SLACK_PX).max(0.0), font_size);
+    trim_label(text, cols)
+}
+
+/// Tail-truncate a filesystem path to fit `avail_width_px` using [`UiMetrics`].
+#[inline]
+pub fn fit_mono_path_ui(path: &str, avail_width_px: f32, font_size: f32, ui: &UiMetrics) -> String {
+    let cols = ui.max_chars((avail_width_px - MONO_SLACK_PX).max(0.0), font_size);
+    trim_path_tail(path, cols)
 }
 
 /// Maximum number of monospace characters that fit cleanly inside `avail_width_px`.
@@ -105,8 +127,7 @@ pub fn draw_mono_text_ui(
     if rect.is_empty() || text.is_empty() {
         return;
     }
-    let cols = ui.max_chars((rect.w - MONO_SLACK_PX).max(0.0), font_size);
-    let fitted = trim_label(text, cols);
+    let fitted = fit_mono_text_ui(text, rect.w, font_size, ui);
     if !fitted.is_empty() {
         dl.text(rect, fitted, font_size, bold, color, align);
     }
@@ -279,6 +300,7 @@ pub fn draw_safe_tag_ui(
         font_size,
         active,
         accent,
+        Some(ui),
         theme,
     );
     w
@@ -306,11 +328,13 @@ pub fn draw_safe_tag(
         font_size,
         active,
         accent,
+        None,
         theme,
     );
     w
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_safe_tag_body(
     dl: &mut DisplayList,
     rect: Rect,
@@ -318,6 +342,7 @@ fn draw_safe_tag_body(
     font_size: f32,
     active: bool,
     accent: Color,
+    ui: Option<&UiMetrics>,
     theme: &Theme,
 ) {
     let (fill_top, fill_bot, border, bevel, text_col) = theme.keycap_colors(accent, active);
@@ -351,16 +376,29 @@ fn draw_safe_tag_body(
             1.0,
         );
     }
-    draw_mono_text(
-        dl,
-        rect,
-        tag,
-        font_size,
-        true,
-        text_col,
-        TextAlign::Center,
-        theme,
-    );
+    if let Some(ui) = ui {
+        draw_mono_text_ui(
+            dl,
+            rect,
+            tag,
+            font_size,
+            true,
+            text_col,
+            TextAlign::Center,
+            ui,
+        );
+    } else {
+        draw_mono_text(
+            dl,
+            rect,
+            tag,
+            font_size,
+            true,
+            text_col,
+            TextAlign::Center,
+            theme,
+        );
+    }
 }
 
 /// Authoritative normalized level-meter zone boundaries (matching studio dB taper scale).
@@ -690,6 +728,213 @@ pub fn draw_card_frame(dl: &mut DisplayList, rect: Rect, spec: CardFrameSpec, _t
             spec.emissive * 0.5,
         );
     }
+}
+
+/// Evaluate cubic Bezier `(p0, c1, c2, p3)` at parameter `t` in `[0.0, 1.0]`.
+#[inline]
+pub fn eval_cubic_bezier(
+    p0: [f32; 2],
+    c1: [f32; 2],
+    c2: [f32; 2],
+    p3: [f32; 2],
+    t: f32,
+) -> [f32; 2] {
+    let u = 1.0 - t;
+    let b0 = u * u * u;
+    let b1 = 3.0 * u * u * t;
+    let b2 = 3.0 * u * t * t;
+    let b3 = t * t * t;
+    [
+        b0 * p0[0] + b1 * c1[0] + b2 * c2[0] + b3 * p3[0],
+        b0 * p0[1] + b1 * c1[1] + b2 * c2[1] + b3 * p3[1],
+    ]
+}
+
+/// Draw a subtle 1 px top specular glass sheen line inset from the card's left/right corners.
+#[inline]
+pub fn draw_glass_top_sheen(dl: &mut DisplayList, rect: Rect, inset_x: f32, color: Color) {
+    if rect.w > inset_x * 2.0 + 4.0 {
+        dl.fill(
+            Rect::new(rect.x + inset_x, rect.y + 1.0, rect.w - inset_x * 2.0, 1.0),
+            color,
+        );
+    }
+}
+
+/// Shared `"LIVE PREVIEW"` accent pill width for floating sheets & preview headers.
+pub fn live_preview_pill_width(ui: &UiMetrics, pad_x: f32, dot_size: f32, gap: f32) -> f32 {
+    (ui.text_width("LIVE PREVIEW", ui.font.caption) + dot_size + gap + pad_x * 2.0 + MONO_SLACK_PX)
+        .ceil()
+}
+
+/// Shared `"LIVE PREVIEW"` audition pill rendered in Sheet header and preview cards.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_live_preview_pill(
+    dl: &mut DisplayList,
+    rect: Rect,
+    pad_x: f32,
+    dot_size: f32,
+    gap: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let (bg, border, text_col) = theme.pill_colors(theme.accent.audition, true);
+    dl.panel(
+        rect,
+        bg,
+        border.with_alpha(0.80),
+        theme.radii.pill,
+        1.0,
+        0.0,
+    );
+    let dot_rect = Rect::new(
+        rect.x + pad_x,
+        rect.y + (rect.h - dot_size) * 0.5,
+        dot_size,
+        dot_size,
+    );
+    dl.icon(dot_rect, IconId::Dot, theme.accent.audition, 0.0, 0.0);
+    let tx = dot_rect.right() + gap;
+    draw_mono_text_ui(
+        dl,
+        Rect::new(tx, rect.y, (rect.right() - pad_x - tx).max(0.0), rect.h),
+        "LIVE PREVIEW",
+        ui.font.caption,
+        true,
+        text_col,
+        TextAlign::Left,
+        ui,
+    );
+}
+
+/// Draw a single arc-length-parameterized dashed straight segment between `a` and `b`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_dashed_segment(
+    dl: &mut DisplayList,
+    a: [f32; 2],
+    b: [f32; 2],
+    width: f32,
+    color: Color,
+    dash_px: f32,
+    gap_px: f32,
+    emissive: f32,
+) {
+    draw_dashed_polyline(dl, &[a, b], width, color, dash_px, gap_px, emissive);
+}
+
+/// Draw an arc-length-parameterized dashed polyline with consistent dash/gap cadence across corners.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_dashed_polyline(
+    dl: &mut DisplayList,
+    pts: &[[f32; 2]],
+    width: f32,
+    color: Color,
+    dash_px: f32,
+    gap_px: f32,
+    emissive: f32,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let dash = dash_px.max(1.0);
+    let gap = gap_px.max(0.5);
+    let mut in_dash = true;
+    let mut rem_in_phase = dash;
+    for seg in pts.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let seg_len = dx.hypot(dy);
+        if !seg_len.is_finite() || seg_len <= 1e-3 {
+            continue;
+        }
+        let ux = dx / seg_len;
+        let uy = dy / seg_len;
+        let mut cursor = 0.0_f32;
+        while cursor < seg_len {
+            let take = rem_in_phase.min(seg_len - cursor);
+            let next_cursor = cursor + take;
+            if in_dash && take > 1e-3 {
+                let p0 = [a[0] + ux * cursor, a[1] + uy * cursor];
+                let p1 = [a[0] + ux * next_cursor, a[1] + uy * next_cursor];
+                dl.stroke_pts(&[p0, p1], width, color, emissive);
+            }
+            if next_cursor <= cursor {
+                break;
+            }
+            cursor = next_cursor;
+            rem_in_phase -= take;
+            if rem_in_phase <= 1e-4 {
+                in_dash = !in_dash;
+                rem_in_phase = if in_dash { dash } else { gap };
+            }
+        }
+    }
+}
+
+/// Draw a dashed rectangular perimeter outline.
+pub fn draw_dashed_rect_outline(
+    dl: &mut DisplayList,
+    rect: Rect,
+    width: f32,
+    color: Color,
+    dash_px: f32,
+    gap_px: f32,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let edges = [
+        ([rect.x, rect.y], [rect.right(), rect.y]),
+        ([rect.right(), rect.y], [rect.right(), rect.bottom()]),
+        ([rect.right(), rect.bottom()], [rect.x, rect.bottom()]),
+        ([rect.x, rect.bottom()], [rect.x, rect.y]),
+    ];
+    for (a, b) in edges {
+        draw_dashed_segment(dl, a, b, width, color, dash_px, gap_px, 0.0);
+    }
+}
+
+/// Draw a closed circular outline polyline tessellated into `steps` segments.
+pub fn draw_circle_outline(
+    dl: &mut DisplayList,
+    center: [f32; 2],
+    radius: f32,
+    width: f32,
+    color: Color,
+    steps: usize,
+) {
+    draw_arc_polyline(dl, center, radius, 0.0, TAU, width, color, 0.0, steps);
+}
+
+/// Draw a circular arc polyline from `start_rad` to `end_rad` tessellated into `steps` segments.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_arc_polyline(
+    dl: &mut DisplayList,
+    center: [f32; 2],
+    radius: f32,
+    start_rad: f32,
+    end_rad: f32,
+    width: f32,
+    color: Color,
+    emissive: f32,
+    steps: usize,
+) {
+    let n = steps.max(4);
+    let mut pts = Vec::with_capacity(n + 1);
+    let span = end_rad - start_rad;
+    for i in 0..=n {
+        let ang = start_rad + span * (i as f32 / n as f32);
+        pts.push([
+            center[0] + ang.cos() * radius,
+            center[1] + ang.sin() * radius,
+        ]);
+    }
+    dl.stroke_pts(&pts, width, color, emissive);
 }
 
 #[cfg(test)]

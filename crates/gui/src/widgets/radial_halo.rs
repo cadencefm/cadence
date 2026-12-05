@@ -4,16 +4,94 @@
 //! sleek rounded glass capsule petals, vector `IconId::ChevronRight` sub-ring indicators,
 //! `=` exact-input hint pill, and co-emitted [`HitShape::AnnulusArc`] marking-menu flick targets.
 
-use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
-use crate::hit::{HitShape, HitTarget};
+use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{eval_quad_bezier, HitShape, HitTarget};
 use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui, NormGaugeSpec, PillStyle,
+    draw_circle_outline, draw_dashed_polyline, draw_glass_top_sheen, draw_mono_text_ui,
+    draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui, fit_mono_text_ui, measure_capsule_width_ui,
+    NormGaugeSpec, PillStyle,
 };
 use cadence_app::view::{RadialHaloView, RadialPetalView};
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::time::Instant;
+
+/// Smooth eased bloom timer for Radial Halo open transitions.
+///
+/// Settles cleanly to `is_active() == false` within ~180 ms so the GUI event loop returns
+/// to zero-CPU idle with no spinning redraw loop.
+#[derive(Clone, Debug)]
+pub struct RadialBloomAnim {
+    radial_bloom: f32,
+    radial_was_open: bool,
+    last_tick: Option<Instant>,
+    active: bool,
+}
+
+impl Default for RadialBloomAnim {
+    fn default() -> Self {
+        Self {
+            radial_bloom: 1.0,
+            radial_was_open: false,
+            last_tick: None,
+            active: false,
+        }
+    }
+}
+
+impl RadialBloomAnim {
+    /// True while a radial bloom open transition is still in flight.
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Current eased radial bloom factor in `[0.0, 1.0]`.
+    #[inline]
+    pub fn radial_bloom(&self) -> f32 {
+        self.radial_bloom
+    }
+
+    /// Advance radial-halo bloom animation toward settled `1.0`.
+    pub fn step_radial(&mut self, now: Instant, radial_open: bool) {
+        const NOMINAL_DT_SECS: f32 = 1.0 / 60.0;
+        const MIN_DT_SECS: f32 = 0.001;
+        const MAX_DT_SECS: f32 = 0.05;
+        const BLOOM_RATE_PER_60HZ: f32 = 0.34;
+        const BLOOM_SETTLE_EPS: f32 = 0.015;
+        const BLOOM_ACTIVE_CEIL: f32 = 0.995;
+
+        let dt_secs = self.last_tick.map_or(NOMINAL_DT_SECS, |prev| {
+            now.saturating_duration_since(prev)
+                .as_secs_f32()
+                .clamp(MIN_DT_SECS, MAX_DT_SECS)
+        });
+        self.last_tick = Some(now);
+        let mut moving = false;
+        if radial_open {
+            if !self.radial_was_open {
+                self.radial_bloom = 0.0;
+                self.radial_was_open = true;
+                moving = true;
+            } else if self.radial_bloom < BLOOM_ACTIVE_CEIL {
+                let kr = 1.0 - (1.0 - BLOOM_RATE_PER_60HZ).powf(dt_secs * 60.0);
+                let nb = self.radial_bloom + (1.0 - self.radial_bloom) * kr;
+                if 1.0 - nb < BLOOM_SETTLE_EPS {
+                    self.radial_bloom = 1.0;
+                } else {
+                    self.radial_bloom = nb;
+                    moving = true;
+                }
+            }
+        } else {
+            self.radial_was_open = false;
+            self.radial_bloom = 1.0;
+        }
+        self.active = moving;
+    }
+}
 
 /// Named SPOT radial geometry, Hero/compact perimeter clearance, Bezier tether, marking-menu flick, and glass styling constants (logical px).
 const RADIAL_SCRIM_STRENGTH: f32 = 0.34;
@@ -67,33 +145,14 @@ const RADIAL_EXACT_BADGE_GAP: f32 = 6.0;
 const RADIAL_MARKING_FLICK_INNER_R: f32 = 38.0;
 const RADIAL_MARKING_FLICK_OUTER_PAD: f32 = 42.0;
 const RADIAL_GAUGE_H: f32 = 5.5;
+const RADIAL_UI_SCALE_MIN: f32 = 0.85;
+const RADIAL_UI_SCALE_MAX: f32 = 1.35;
 const SUBRING_TITLE_SEP: &str = " › ";
 const TEXT_SLACK_PX: f32 = 2.0;
 
 #[inline]
-fn fit_text(text: &str, avail_w: f32, font_size: f32, metrics: &UiMetrics) -> String {
-    let cols = metrics.max_chars((avail_w - TEXT_SLACK_PX).max(0.0), font_size);
-    trim_label(text, cols)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_fitted_text(
-    dl: &mut DisplayList,
-    rect: Rect,
-    text: &str,
-    font_size: f32,
-    bold: bool,
-    color: Color,
-    align: TextAlign,
-    metrics: &UiMetrics,
-) {
-    if rect.is_empty() || text.is_empty() {
-        return;
-    }
-    let fitted = fit_text(text, rect.w, font_size, metrics);
-    if !fitted.is_empty() {
-        dl.text(rect, fitted, font_size, bold, color, align);
-    }
+fn radial_scale(ui: &UiMetrics) -> f32 {
+    ui.ui_scale.clamp(RADIAL_UI_SCALE_MIN, RADIAL_UI_SCALE_MAX)
 }
 
 /// Detect composable sub-ring petals suffixed with `>` (e.g. `"Transform >"`, `"Score Jump >"`),
@@ -129,7 +188,7 @@ fn split_exact_input_title(title: &str, exact_active: bool) -> (&str, Option<&st
 
 /// Measure exact `skrifa`-derived width for one petal capsule so zero labels truncate.
 fn measure_petal_width(petal: &RadialPetalView, compact: bool, metrics: &UiMetrics) -> f32 {
-    let scale = metrics.ui_scale.clamp(0.85, 1.35);
+    let scale = radial_scale(metrics);
     let (base_min_w, base_max_w) = if compact {
         (RADIAL_COMPACT_PETAL_MIN_W, RADIAL_COMPACT_PETAL_MAX_W)
     } else {
@@ -186,16 +245,6 @@ fn draw_dashed_orbit_ring(
     }
 }
 
-/// Evaluate quadratic Bezier `(p0, p1, p2)` at parameter `t` in `[0.0, 1.0]`.
-#[inline]
-fn eval_quad_bezier(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], t: f32) -> [f32; 2] {
-    let u = 1.0 - t;
-    [
-        u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
-        u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
-    ]
-}
-
 /// Draw a glowing dashed quadratic Bezier tether + target anchor reticle linking `target_anchor`
 /// to the clamped radial perimeter `perim` whenever boundary clamping shifts the ring `> 8 px`.
 fn draw_glowing_bezier_tether(
@@ -226,16 +275,14 @@ fn draw_glowing_bezier_tether(
         ),
         QuadStyle::radial_glow(accent.with_alpha(0.36), RADIAL_TETHER_GLOW_R_PX, 0.0),
     );
-    let ring_steps = 24;
-    let mut ring_pts = Vec::with_capacity(ring_steps + 1);
-    for i in 0..=ring_steps {
-        let ang = (i as f32 / ring_steps as f32) * TAU;
-        ring_pts.push((
-            anch[0] + ang.cos() * RADIAL_TETHER_RING_R_PX,
-            anch[1] + ang.sin() * RADIAL_TETHER_RING_R_PX,
-        ));
-    }
-    dl.polyline(&ring_pts, 1.5, accent.with_alpha(0.92), 0.0, None);
+    draw_circle_outline(
+        dl,
+        anch,
+        RADIAL_TETHER_RING_R_PX,
+        1.5,
+        accent.with_alpha(0.92),
+        24,
+    );
     dl.rounded(
         Rect::new(anch[0] - 2.4, anch[1] - 2.4, 4.8, 4.8),
         accent,
@@ -267,39 +314,17 @@ fn draw_glowing_bezier_tether(
         curve_pts.push(eval_quad_bezier(p0, p1, p2, t));
     }
 
-    // Soft continuous optical under-glow along the Bezier tether.
-    let under_pairs: Vec<(f32, f32)> = curve_pts.iter().map(|&[x, y]| (x, y)).collect();
-    dl.polyline(&under_pairs, 4.2, accent.with_alpha(0.16), 0.0, None);
-
-    // Crisp equal-arc-length dashed core along the quadratic Bezier tether.
-    let period = RADIAL_TETHER_DASH_PX + RADIAL_TETHER_GAP_PX;
-    let mut acc = 0.0_f32;
-    for seg in curve_pts.windows(2) {
-        let a = seg[0];
-        let b = seg[1];
-        let sdx = b[0] - a[0];
-        let sdy = b[1] - a[1];
-        let slen = sdx.hypot(sdy);
-        if slen <= 1e-3 {
-            continue;
-        }
-        let sux = sdx / slen;
-        let suy = sdy / slen;
-        let mut cur = 0.0_f32;
-        while cur < slen {
-            let phase = (acc + cur) % period;
-            if phase < RADIAL_TETHER_DASH_PX {
-                let take = (RADIAL_TETHER_DASH_PX - phase).min(slen - cur);
-                let q0 = (a[0] + sux * cur, a[1] + suy * cur);
-                let q1 = (a[0] + sux * (cur + take), a[1] + suy * (cur + take));
-                dl.polyline(&[q0, q1], 1.65, accent.with_alpha(0.90), 0.0, None);
-                cur += take;
-            } else {
-                cur += (period - phase).min(slen - cur);
-            }
-        }
-        acc += slen;
-    }
+    // Soft continuous optical under-glow + equal-arc-length dashed core along the Bezier tether.
+    dl.stroke_pts(&curve_pts, 4.2, accent.with_alpha(0.16), 0.0);
+    draw_dashed_polyline(
+        dl,
+        &curve_pts,
+        1.65,
+        accent.with_alpha(0.90),
+        RADIAL_TETHER_DASH_PX,
+        RADIAL_TETHER_GAP_PX,
+        0.0,
+    );
 
     // Perimeter junction pip on the dashed orbital ring.
     dl.rounded(
@@ -338,17 +363,7 @@ fn draw_crown_title_capsule(
         },
     );
     let sheen_inset = (radius * 0.70).max(7.0);
-    if rect.w > sheen_inset * 2.0 + 4.0 {
-        dl.fill(
-            Rect::new(
-                rect.x + sheen_inset,
-                rect.y + 1.0,
-                rect.w - sheen_inset * 2.0,
-                1.0,
-            ),
-            theme.starfield.glass_highlight,
-        );
-    }
+    draw_glass_top_sheen(dl, rect, sheen_inset, theme.starfield.glass_highlight);
 
     let segments: Vec<&str> = base_title
         .split(SUBRING_TITLE_SEP)
@@ -360,7 +375,7 @@ fn draw_crown_title_capsule(
     let avail_w = (rect.w - inner_pad * 2.0).max(0.0);
 
     if segments.len() <= 1 {
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             rect.inset(inner_pad, 0.0),
             base_title,
@@ -384,7 +399,7 @@ fn draw_crown_title_capsule(
         if active_w + sep_w + 16.0 <= avail_w {
             let parent_joined = segments[..segments.len() - 1].join(SUBRING_TITLE_SEP);
             let parent_avail = (avail_w - active_w - sep_w).max(12.0);
-            let parent_fit = fit_text(&parent_joined, parent_avail + TEXT_SLACK_PX, fz, ui);
+            let parent_fit = fit_mono_text_ui(&parent_joined, parent_avail + TEXT_SLACK_PX, fz, ui);
             let pw = ui.text_width(&parent_fit, fz);
             let run_w = pw + sep_w + active_w;
             let mut tx = rect.x + (rect.w - run_w) * 0.5;
@@ -419,7 +434,7 @@ fn draw_crown_title_capsule(
                 TextAlign::Left,
             );
         } else {
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 rect.inset(inner_pad, 0.0),
                 active,
@@ -515,7 +530,7 @@ pub fn draw_radial_halo_with_tether(
     if safe_stage.is_empty() {
         return;
     }
-    let scale = ui.ui_scale.clamp(0.85, 1.35);
+    let scale = radial_scale(ui);
     let crown_h = (RADIAL_CROWN_H * scale).round();
     let hint_h = (RADIAL_HINT_H * scale).round();
 
@@ -569,16 +584,21 @@ pub fn draw_radial_halo_with_tether(
                 RADIAL_COMPACT_ORBIT_MIN_RY * scale,
             )
         } else {
-            // Generous elliptical radii strictly clearing the 270 x 140 px Living Hero perimeter.
+            // Generous elliptical radii strictly clearing the Living Hero perimeter at any UI scale.
             let (hrx, hry) = match (any_sculpt, n) {
-                (true, 0..=8) => (246.0, 152.0),
-                (true, 9..=12) => (272.0, 176.0),
-                (true, _) => (294.0, 198.0),
-                (false, 0..=8) => (232.0, 140.0),
-                (false, 9..=14) => (258.0, 168.0),
-                (false, _) => (284.0, 192.0),
+                (true, 0..=8) => (246.0 * scale, 152.0 * scale),
+                (true, 9..=12) => (272.0 * scale, 176.0 * scale),
+                (true, _) => (294.0 * scale, 198.0 * scale),
+                (false, 0..=8) => (232.0 * scale, 140.0 * scale),
+                (false, 9..=14) => (258.0 * scale, 168.0 * scale),
+                (false, _) => (284.0 * scale, 192.0 * scale),
             };
-            (hrx, hry, RADIAL_ORBIT_MIN_RX, RADIAL_ORBIT_MIN_RY)
+            (
+                hrx,
+                hry,
+                RADIAL_ORBIT_MIN_RX * scale,
+                RADIAL_ORBIT_MIN_RY * scale,
+            )
         };
 
         let ease = 1.0 - (1.0 - bloom.clamp(0.0, 1.0)).powi(3);
@@ -660,17 +680,15 @@ pub fn draw_radial_halo_with_tether(
         );
 
         let max_title_cap = (safe_stage.w * 0.56).max(160.0);
-        let title_w =
-            (ui.text_width(base_title, ui.font.small) + RADIAL_CROWN_PAD_X * 2.0 + TEXT_SLACK_PX)
-                .ceil()
-                .clamp(96.0, max_title_cap);
+        let title_w = measure_capsule_width_ui(base_title, ui.font.small, RADIAL_CROWN_PAD_X, ui)
+            .clamp(96.0, max_title_cap);
         let exact_pill_text = match &halo.value_input {
             Some(inp) => Some(format!("= {inp}▌")),
             None if any_sculpt => Some("[=] Exact".to_string()),
             None => None,
         };
         let exact_pill_w = exact_pill_text.as_deref().map_or(0.0, |txt| {
-            (ui.text_width(txt, ui.font.caption) + RADIAL_CROWN_PAD_X * 2.0 + TEXT_SLACK_PX).ceil()
+            measure_capsule_width_ui(txt, ui.font.caption, RADIAL_CROWN_PAD_X, ui)
         });
         let crown_total_w = title_w
             + if exact_pill_w > 0.0 {
@@ -712,7 +730,10 @@ pub fn draw_radial_halo_with_tether(
                 RADIAL_COMPACT_CLEAR_HALF_H * scale,
             )
         } else {
-            (RADIAL_HERO_CLEAR_HALF_W, RADIAL_HERO_CLEAR_HALF_H)
+            (
+                RADIAL_HERO_CLEAR_HALF_W * scale,
+                RADIAL_HERO_CLEAR_HALF_H * scale,
+            )
         };
         let ex_hw = clear_hw.min(rx * 0.80);
         let ex_hh = clear_hh.min(ry * 0.80);
@@ -906,21 +927,16 @@ fn draw_petal_card(
 
     // Subtle specular glass highlight along the top inner edge of each capsule.
     let sheen_inset = (capsule_radius * 0.65).max(8.0);
-    if rect.w > sheen_inset * 2.0 + 4.0 {
-        dl.fill(
-            Rect::new(
-                rect.x + sheen_inset,
-                rect.y + 1.0,
-                rect.w - sheen_inset * 2.0,
-                1.0,
-            ),
-            if selected {
-                accent.with_alpha(0.32)
-            } else {
-                theme.starfield.glass_highlight
-            },
-        );
-    }
+    draw_glass_top_sheen(
+        dl,
+        rect,
+        sheen_inset,
+        if selected {
+            accent.with_alpha(0.32)
+        } else {
+            theme.starfield.glass_highlight
+        },
+    );
 
     if selected && petal.is_sculpt {
         dl.rounded(
@@ -935,13 +951,14 @@ fn draw_petal_card(
         );
     }
 
+    let scale = radial_scale(metrics);
     let pad_x = if selected && petal.is_sculpt {
         RADIAL_PETAL_PAD_X + 2.0
     } else {
         RADIAL_PETAL_PAD_X
     };
     if petal.is_sculpt && rect.h >= 34.0 {
-        let top_h = (RADIAL_PETAL_TAG_H * metrics.ui_scale.clamp(0.85, 1.25)).round();
+        let top_h = (RADIAL_PETAL_TAG_H * scale).round();
         let top_y = rect.y + 5.0;
         let tag_w = draw_safe_tag_ui(
             dl,
@@ -962,7 +979,7 @@ fn draw_petal_card(
             (metrics.text_width(val_str, metrics.font.caption) + 4.0).min(rect.w * 0.44)
         };
         let lbl_w = (rect.right() - pad_x - val_w - lx - 4.0).max(0.0);
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(lx, top_y, lbl_w, top_h),
             clean_label,
@@ -973,7 +990,7 @@ fn draw_petal_card(
             metrics,
         );
         if val_w > 0.0 {
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(rect.right() - pad_x - val_w, top_y, val_w, top_h),
                 val_str,
@@ -1023,7 +1040,7 @@ fn draw_petal_card(
             );
         }
     } else {
-        let tag_h = (rect.h - 10.0).clamp(16.0, 22.0);
+        let tag_h = (rect.h - 10.0).clamp(16.0, (22.0 * scale).round());
         let tag_y = rect.y + (rect.h - tag_h) * 0.5;
         let tag_w = draw_safe_tag_ui(
             dl,
@@ -1043,7 +1060,7 @@ fn draw_petal_card(
             0.0
         };
         let lw = (rect.right() - pad_x - right_reserve - lx).max(0.0);
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(lx, tag_y, lw, tag_h),
             clean_label,

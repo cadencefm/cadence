@@ -32,11 +32,11 @@ pub use cadence_app::lens::{
 use cadence_app::view::prelude::{LensKind, MoonCorner, SignalKind};
 use cadence_app::view::{LensBodyView, LensView};
 pub use geometry::{
-    full_stage_dsp_plot_rect, lens_header_and_body_rects, lens_stage_rect,
-    master_soundstage_field_rect, workspace_lens_stage_rect, LENS_CORNER_RADIUS_PX,
-    LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE,
-    LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE, LENS_HANDLE_SCULPT,
-    LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION,
+    full_stage_dsp_plot_rect, lens_header_and_body_rects, lens_header_height, lens_stage_rect,
+    master_soundstage_field_rect, workspace_footer_height, workspace_lens_stage_rect,
+    LENS_CORNER_RADIUS_PX, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE,
+    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
+    LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION,
 };
 
 /// Frame-local lookup mapping `(target_kind, target_index)` handles emitted inside the active Lens
@@ -128,7 +128,7 @@ pub fn draw_lens_canvas(
         theme.starfield.glass_highlight,
     );
 
-    let (header, body) = lens_header_and_body_rects(stage);
+    let (header, body) = lens_header_and_body_rects(stage, ui);
     chrome::draw_lens_header(dl, header, lens, accent, anchors, ui, theme);
     dl.fill(
         Rect::new(

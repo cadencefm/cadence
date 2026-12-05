@@ -3,6 +3,8 @@
 // Supports both direct main rendering and half-res selective phosphor emissive passes.
 
 const EMISSIVE_ENCODE_SCALE: f32 = 0.5;
+const STROKE_AA_FEATHER_PX: f32 = 0.85;
+const COVERAGE_DISCARD_EPS: f32 = 0.002;
 
 struct Globals {
     viewport: vec2<f32>,
@@ -47,8 +49,13 @@ fn shade_rgba(in: VsOut) -> vec4<f32> {
     var cov = 1.0;
     if in.half_width > 0.0 {
         let dist_px = abs(in.edge) * in.half_width;
-        cov = 1.0 - smoothstep(max(in.half_width - 0.85, 0.0), in.half_width + 0.85, dist_px);
-        if cov <= 0.002 {
+        cov = 1.0
+            - smoothstep(
+                max(in.half_width - STROKE_AA_FEATHER_PX, 0.0),
+                in.half_width + STROKE_AA_FEATHER_PX,
+                dist_px,
+            );
+        if cov <= COVERAGE_DISCARD_EPS {
             discard;
         }
     }

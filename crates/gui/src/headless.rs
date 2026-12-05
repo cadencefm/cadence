@@ -5,14 +5,16 @@
 //! to assert zero WGSL/validation errors and non-empty rasterized output.
 use crate::display::DisplayList;
 use crate::gpu::GpuRenderer;
-use crate::populate_display_list;
 use crate::theme::{Color, Theme};
+use crate::{populate_display_list, MIN_GPU_TARGET_DIM_PX};
 use anyhow::{Context, Result};
 use cadence_app::view::WorkspaceView;
 
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Minimum per-channel sRGB delta distinguishing a non-background pixel from `canvas`.
+const DISTINCT_PIXEL_DELTA_THRESHOLD: i16 = 4;
 
-/// Fraction of RGBA8 pixels whose RGB differs from `canvas` by more than 4/255.
+/// Fraction of RGBA8 pixels whose RGB differs from `canvas` by more than `4/255`.
 pub fn distinct_pixel_ratio(rgba: &[u8], canvas: Color) -> f32 {
     let total = rgba.len() / 4;
     if total == 0 {
@@ -23,9 +25,9 @@ pub fn distinct_pixel_ratio(rgba: &[u8], canvas: Color) -> f32 {
         .0
         .iter()
         .filter(|px| {
-            (i16::from(px[0]) - i16::from(canvas.r)).abs() > 4
-                || (i16::from(px[1]) - i16::from(canvas.g)).abs() > 4
-                || (i16::from(px[2]) - i16::from(canvas.b)).abs() > 4
+            (i16::from(px[0]) - i16::from(canvas.r)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
+                || (i16::from(px[1]) - i16::from(canvas.g)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
+                || (i16::from(px[2]) - i16::from(canvas.b)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
         })
         .count();
     non_bg as f32 / total as f32
@@ -70,8 +72,8 @@ impl HeadlessGpu {
     }
 
     async fn new_async(width: u32, height: u32) -> Result<Self> {
-        let width = width.max(64);
-        let height = height.max(64);
+        let width = width.max(MIN_GPU_TARGET_DIM_PX);
+        let height = height.max(MIN_GPU_TARGET_DIM_PX);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -118,8 +120,8 @@ impl HeadlessGpu {
 
     /// Resize the offscreen render target and renderer bloom textures in place (no-op if unchanged).
     pub fn resize(&mut self, width: u32, height: u32) {
-        let width = width.max(64);
-        let height = height.max(64);
+        let width = width.max(MIN_GPU_TARGET_DIM_PX);
+        let height = height.max(MIN_GPU_TARGET_DIM_PX);
         if self.width == width && self.height == height {
             return;
         }

@@ -22,3 +22,4 @@ objc2-foundation.workspace = true
 
 [dev-dependencies]
 cadence-core.workspace = true
+tempfile.workspace = true

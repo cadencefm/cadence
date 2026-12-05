@@ -779,8 +779,13 @@ fn hit_target_json(target: Option<cadence_gui::hit::HitTarget>) -> serde_json::V
             "control_kind": kind,
             "index": index,
         }),
-        Some(HitTarget::ConfirmAction(confirm)) => {
-            serde_json::json!({ "kind": "confirm_action", "confirm": confirm })
+        Some(HitTarget::ConfirmAction(button)) => {
+            let action = match button {
+                cadence_app::ConfirmButton::Accept => "accept",
+                cadence_app::ConfirmButton::Cancel => "cancel",
+                cadence_app::ConfirmButton::SaveAndContinue => "save_and_continue",
+            };
+            serde_json::json!({ "kind": "confirm_action", "button": action })
         }
     }
 }

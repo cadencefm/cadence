@@ -17,11 +17,6 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 const EUCLID_RING_SEGMENTS: usize = 64;
 const EUCLID_STEP_DOT_R_PX: f32 = 11.0;
 
-/// Authoritative `EUCLID_SPECS` parameter indices (`0` = Pulses, `3` = Velocity, `5` = Gate).
-const EUCLID_PARAM_PULSES_IDX: u32 = 0;
-const EUCLID_PARAM_VELOCITY_IDX: u32 = 3;
-const EUCLID_PARAM_GATE_IDX: u32 = 5;
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_polyrhythm_matrix_lens(
     dl: &mut DisplayList,
@@ -234,55 +229,41 @@ pub(super) fn draw_polyrhythm_matrix_lens(
         );
     }
 
-    let stats_y = grid_top + rows as f32 * (cell_h + gap) + 18.0;
-    let row_h = ui.row_h.max(28.0);
-    let row_gap = ui.pad_xs.max(5.0);
-    let specs = [
-        (
-            EUCLID_PARAM_PULSES_IDX,
-            "Pulses",
-            format!("{} / {}", v.pulses, v.steps),
-            (f32::from(v.pulses) / 64.0).clamp(0.0, 1.0),
-        ),
-        (
-            EUCLID_PARAM_GATE_IDX,
-            "Gate",
-            format!("{:.0}%", v.gate * 100.0),
-            ((v.gate - 0.05) / 0.95).clamp(0.0, 1.0),
-        ),
-        (
-            EUCLID_PARAM_VELOCITY_IDX,
-            "Velocity",
-            format!("{:.0}%", v.velocity * 100.0),
-            v.velocity.clamp(0.0, 1.0),
-        ),
-    ];
-    for (slot, (param_idx, lbl, val, norm)) in specs.into_iter().enumerate() {
-        let sy = stats_y + slot as f32 * (row_h + row_gap);
-        if sy + row_h > ri.bottom() + 1.0 {
-            break;
+    let stats_y = grid_top + rows as f32 * (cell_h + gap) + 14.0;
+    let avail_h = (ri.bottom() - stats_y).max(0.0);
+    if avail_h >= 24.0 && !v.params.is_empty() {
+        let row_gap = ui.pad_xs.max(4.0);
+        let n = v.params.len();
+        let ideal_h = ui.row_h.max(26.0);
+        let fitted_h =
+            ((avail_h - row_gap * (n.saturating_sub(1) as f32)) / n as f32).clamp(22.0, ideal_h);
+        for (slot, pr) in v.params.iter().enumerate() {
+            let sy = stats_y + slot as f32 * (fitted_h + row_gap);
+            if sy + fitted_h > ri.bottom() + 1.0 {
+                break;
+            }
+            let rr = Rect::new(ri.x, sy, ri.w, fitted_h);
+            draw_lens_param_row(
+                dl,
+                rr,
+                &LensParamRowSpec {
+                    index: slot as u32,
+                    tag: (!pr.tag.is_empty()).then_some(pr.tag.as_str()),
+                    label: &pr.label,
+                    value_label: &pr.value_label,
+                    base_norm: pr.base_norm,
+                    effective_norm: pr.effective_norm,
+                    default_norm: Some(pr.default_norm),
+                    bipolar: pr.bipolar,
+                    modulated: pr.modulated,
+                    selected: pr.selected,
+                },
+                accent,
+                anchors,
+                ui,
+                theme,
+            );
         }
-        let rr = Rect::new(ri.x, sy, ri.w, row_h);
-        draw_lens_param_row(
-            dl,
-            rr,
-            &LensParamRowSpec {
-                index: param_idx,
-                tag: None,
-                label: lbl,
-                value_label: &val,
-                base_norm: norm,
-                effective_norm: norm,
-                default_norm: None,
-                bipolar: false,
-                modulated: false,
-                selected: false,
-            },
-            accent,
-            anchors,
-            ui,
-            theme,
-        );
     }
 
     [cx, cy]

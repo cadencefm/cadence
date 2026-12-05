@@ -5,19 +5,17 @@
 use crate::canvas::lenses::geometry::{
     curve_value_to_norm, lens_header_and_body_rects, master_soundstage_field_rect,
     resolve_curve_max_steps, workspace_lens_stage_rect, BusHubArcLayout, DspStageLayout,
-    PhraseBloomLayout, WaveformSliceLayout, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE,
-    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
-    LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION, MAX_MIDI_PITCH,
-    MIN_NOTE_VELOCITY, PHRASE_MIN_GATE_TICKS,
+    PhraseBloomLayout, WaveformSliceLayout, MAX_MIDI_PITCH, MIN_NOTE_VELOCITY,
 };
 use crate::canvas::starfield::StarfieldTransform;
 use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::hit::{eval_quad_bezier, HitMap, HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::Theme;
+use crate::widgets::primitives::draw_circle_outline;
 use crate::widgets::sheet::{
-    CONFIRM_HIT_SAVE_AND_CONTINUE, SHEET_HIT_AUDITION_TOGGLE, SHEET_HIT_CARD, SHEET_HIT_CLOSE,
-    SHEET_HIT_FILTER_ROW, SHEET_HIT_FORM_ROW, SHEET_HIT_SCOPE_TAB, SHEET_HIT_SEARCH, SHEET_HIT_TAB,
+    SHEET_HIT_AUDITION_TOGGLE, SHEET_HIT_CARD, SHEET_HIT_CLOSE, SHEET_HIT_FILTER_ROW,
+    SHEET_HIT_FORM_ROW, SHEET_HIT_SCOPE_TAB, SHEET_HIT_SEARCH, SHEET_HIT_TAB,
 };
 use cadence_app::keys::{CompassDir, KeyCode, KeyEvent, KeyModifiers};
 use cadence_app::lens::WAVEFORM_MAX_ZOOM_POWER;
@@ -26,18 +24,20 @@ pub use cadence_app::starfield::{
     CAM_ZOOM_STEP_FACTOR,
 };
 use cadence_app::view::prelude::{
-    BusRole, ClusterEndpoint, NodeId, SampleLoopMode, WorkspaceMode, LENS_HANDLE_2D_POINT,
-    LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_FADER,
-    LENS_HANDLE_LOOP_REGION, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR,
-    LENS_HANDLE_SLICE,
+    BusRole, ClusterEndpoint, NodeId, WorkspaceMode, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
+    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_FADER,
+    LENS_HANDLE_LOOP_REGION, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PARAM_ROW,
+    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
+    LENS_HANDLE_SCULPT, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_TUPLET_BACKDROP,
+    LENS_HANDLE_TUPLET_OPTION, MIN_DUR_TICKS,
 };
 use cadence_app::view::{
-    AudioTelemetry, ComposeContinuationView, DspPlotView, LensBodyView, SheetBodyView,
-    SoundstageMacroLensView, WaveformSliceLensView, WorkspaceView,
+    AudioTelemetry, ComposeContinuationView, DspPlotView, LensBodyView, SoundstageMacroLensView,
+    WaveformSliceLensView, WorkspaceView,
 };
 use cadence_app::{
-    Action, App, AppOutcome, ContextRadialTarget, LensPointerOp, PetalRole, RadialActivateResult,
-    RadialEffect,
+    App, AppOutcome, ConfirmButton, ContextRadialTarget, LensPointerOp, PetalRole,
+    RadialActivateResult, RadialEffect,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::{Duration, Instant};
@@ -89,14 +89,6 @@ const RADIAL_SCULPT_HORIZ_WEIGHT: f32 = 0.65;
 const RADIAL_SCULPT_SHIFT_DAMP: f32 = 0.8;
 /// Maximum discrete parameter nudges dispatched in a single pointer motion event.
 const MAX_PARAM_ROW_STEPS_PER_EVENT: u32 = 8;
-/// Toast time-to-live (`seconds`) for interactive Lens toolbar toggles.
-const LENS_TOGGLE_TOAST_TTL_SECS: f32 = 2.2;
-/// `SAMPLER_SPECS` parameter index for `Loop XFade` (`0..100 ms`).
-const SAMPLER_LOOP_XFADE_SPEC_INDEX: usize = 8;
-/// Maximum `Loop XFade` range in milliseconds (`100.0 ms`).
-const SAMPLER_LOOP_XFADE_MAX_MS: f32 = 100.0;
-/// Default `Loop XFade` fallback in milliseconds (`4.0 ms`).
-const DEFAULT_SAMPLER_LOOP_XFADE_MS: f32 = 4.0;
 
 /// Mouse button normalized across `winit` and `--ctl pointer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,16 +421,23 @@ impl PointerController {
     }
 
     /// Render active Marking-Menu Flick threshold/ray or Magnetic Patch Cord preview onto `Overlay`.
-    pub fn draw_overlays(&self, dl: &mut DisplayList, viewport: Rect, theme: &Theme) {
+    pub fn draw_overlays(
+        &self,
+        dl: &mut DisplayList,
+        viewport: Rect,
+        ui: &UiMetrics,
+        theme: &Theme,
+    ) {
         if viewport.is_empty() {
             return;
         }
+        let s = ui.ui_scale;
         match self.active {
-            Some(ActivePointerSession::MarkingFlick(s)) => {
-                let dx = s.cursor_pos[0] - s.flick_origin[0];
-                let dy = s.cursor_pos[1] - s.flick_origin[1];
+            Some(ActivePointerSession::MarkingFlick(s_flick)) => {
+                let dx = s_flick.cursor_pos[0] - s_flick.flick_origin[0];
+                let dy = s_flick.cursor_pos[1] - s_flick.flick_origin[1];
                 let dist = dx.hypot(dy);
-                if dist <= FLICK_RAY_MIN_DIST_PX && s.subrings_entered == 0 {
+                if dist <= FLICK_RAY_MIN_DIST_PX && s_flick.subrings_entered == 0 {
                     return;
                 }
                 dl.with_clip(viewport, |dl| {
@@ -450,64 +449,73 @@ impl PointerController {
                     };
                     let step = TAU / FLICK_RING_DASH_COUNT as f32;
                     let arc = step * FLICK_RING_DASH_DUTY;
+                    let ring_stroke = (1.35 * s).clamp(1.2, 2.0);
                     for i in 0..FLICK_RING_DASH_COUNT {
                         let a0 = -FRAC_PI_2 + i as f32 * step;
                         let a1 = a0 + arc * 0.5;
                         let a2 = a0 + arc;
                         let pts = [
-                            (
-                                s.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a0.cos(),
-                                s.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a0.sin(),
-                            ),
-                            (
-                                s.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a1.cos(),
-                                s.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a1.sin(),
-                            ),
-                            (
-                                s.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a2.cos(),
-                                s.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a2.sin(),
-                            ),
+                            [
+                                s_flick.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a0.cos(),
+                                s_flick.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a0.sin(),
+                            ],
+                            [
+                                s_flick.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a1.cos(),
+                                s_flick.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a1.sin(),
+                            ],
+                            [
+                                s_flick.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a2.cos(),
+                                s_flick.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a2.sin(),
+                            ],
                         ];
-                        dl.polyline(&pts, 1.35, ring_col, 0.0, None);
+                        dl.stroke_pts(&pts, ring_stroke, ring_col, 0.0);
                     }
 
                     // Origin anchor dot + glowing emerald ray to cursor.
                     let ray_col = theme.accent.playhead;
+                    let orig_r = (3.2 * s).clamp(2.8, 4.8);
                     dl.rounded(
-                        Rect::new(s.flick_origin[0] - 3.2, s.flick_origin[1] - 3.2, 6.4, 6.4),
+                        Rect::new(
+                            s_flick.flick_origin[0] - orig_r,
+                            s_flick.flick_origin[1] - orig_r,
+                            orig_r * 2.0,
+                            orig_r * 2.0,
+                        ),
                         ray_col.with_alpha(0.90),
-                        3.2,
+                        orig_r,
                     );
                     if dist > 1.5 {
-                        let seg = [
-                            (s.flick_origin[0], s.flick_origin[1]),
-                            (s.cursor_pos[0], s.cursor_pos[1]),
-                        ];
-                        dl.polyline(&seg, 4.8, ray_col.with_alpha(0.22), 0.0, None);
-                        dl.polyline(
+                        let seg = [s_flick.flick_origin, s_flick.cursor_pos];
+                        dl.stroke_pts(&seg, 4.8 * s.min(1.25), ray_col.with_alpha(0.22), 0.0);
+                        dl.stroke_pts(
                             &seg,
-                            2.0,
+                            2.0 * s.min(1.25),
                             ray_col.with_alpha(0.95),
                             theme.glow.playhead * 0.55,
-                            None,
                         );
                     }
                     if armed {
-                        let glow_r = 12.0;
+                        let glow_r = 12.0 * s.min(1.25);
                         dl.quad(
                             Rect::new(
-                                s.cursor_pos[0] - glow_r,
-                                s.cursor_pos[1] - glow_r,
+                                s_flick.cursor_pos[0] - glow_r,
+                                s_flick.cursor_pos[1] - glow_r,
                                 glow_r * 2.0,
                                 glow_r * 2.0,
                             ),
                             QuadStyle::radial_glow(ray_col.with_alpha(0.42), glow_r, 0.25),
                         );
                     }
+                    let tip_r = (4.0 * s).clamp(3.4, 5.6);
                     dl.rounded(
-                        Rect::new(s.cursor_pos[0] - 4.0, s.cursor_pos[1] - 4.0, 8.0, 8.0),
+                        Rect::new(
+                            s_flick.cursor_pos[0] - tip_r,
+                            s_flick.cursor_pos[1] - tip_r,
+                            tip_r * 2.0,
+                            tip_r * 2.0,
+                        ),
                         ray_col,
-                        4.0,
+                        tip_r,
                     );
                 });
             }
@@ -528,16 +536,15 @@ impl PointerController {
                             Rect::new(snap_pt[0] - r, snap_pt[1] - r, r * 2.0, r * 2.0),
                             QuadStyle::radial_glow(col.with_alpha(0.42), r, 0.28),
                         );
-                        let ring_r = 8.5;
-                        let mut ring_pts = Vec::with_capacity(25);
-                        for i in 0..=24 {
-                            let a = (i as f32 / 24.0) * TAU;
-                            ring_pts.push((
-                                snap_pt[0] + ring_r * a.cos(),
-                                snap_pt[1] + ring_r * a.sin(),
-                            ));
-                        }
-                        dl.polyline(&ring_pts, 1.6, col.with_alpha(0.95), 0.0, None);
+                        let ring_r = (8.5 * s).clamp(7.5, 11.5);
+                        draw_circle_outline(
+                            dl,
+                            snap_pt,
+                            ring_r,
+                            (1.6 * s).clamp(1.4, 2.2),
+                            col.with_alpha(0.95),
+                            24,
+                        );
                     }
 
                     // Glowing quadratic Bezier patch cord from source jack to cursor/snap point.
@@ -549,22 +556,26 @@ impl PointerController {
                     let mut pts = Vec::with_capacity(PATCH_CORD_BEZIER_STEPS + 1);
                     for i in 0..=PATCH_CORD_BEZIER_STEPS {
                         let t = i as f32 / PATCH_CORD_BEZIER_STEPS as f32;
-                        let [qx, qy] = eval_quad_bezier(p0, p1, p2, t);
-                        pts.push((qx, qy));
+                        pts.push(eval_quad_bezier(p0, p1, p2, t));
                     }
-                    dl.polyline(&pts, 5.2, col.with_alpha(0.24), 0.0, None);
-                    dl.polyline(
+                    dl.stroke_pts(&pts, 5.2 * s.min(1.25), col.with_alpha(0.24), 0.0);
+                    dl.stroke_pts(
                         &pts,
-                        2.2,
+                        2.2 * s.min(1.25),
                         col.with_alpha(0.96),
                         theme.glow.playhead * 0.55,
-                        None,
                     );
-                    dl.rounded(Rect::new(p0[0] - 4.0, p0[1] - 4.0, 8.0, 8.0), col, 4.0);
+                    let jack_r = (4.0 * s).clamp(3.4, 5.6);
                     dl.rounded(
-                        Rect::new(p2[0] - 4.2, p2[1] - 4.2, 8.4, 8.4),
+                        Rect::new(p0[0] - jack_r, p0[1] - jack_r, jack_r * 2.0, jack_r * 2.0),
+                        col,
+                        jack_r,
+                    );
+                    let end_r = (4.2 * s).clamp(3.6, 5.8);
+                    dl.rounded(
+                        Rect::new(p2[0] - end_r, p2[1] - end_r, end_r * 2.0, end_r * 2.0),
                         theme.text.primary.mix(col, 0.55),
-                        4.2,
+                        end_r,
                     );
                 });
             }
@@ -1532,25 +1543,24 @@ impl PointerController {
                     }
                 }
             }
-            Some(HitTarget::ConfirmAction(ok)) => {
-                let code = if ok { KeyCode::Enter } else { KeyCode::Esc };
-                let out = app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            Some(HitTarget::ConfirmAction(button)) => {
+                let out = app.pointer_confirm_button(button);
                 PointerDispatchResult {
                     outcome: out,
                     handled: true,
                     mutated: true,
                     redraw: true,
-                    effect: if ok {
-                        "confirm_accept"
-                    } else {
-                        "confirm_cancel"
+                    effect: match button {
+                        ConfirmButton::Accept => "confirm_accept",
+                        ConfirmButton::SaveAndContinue => "confirm_save_and_continue",
+                        ConfirmButton::Cancel => "confirm_cancel",
                     },
                     target: top_hit,
                     cursor_grab_change: None,
                 }
             }
             Some(HitTarget::SheetControl { kind, index }) => {
-                self.handle_sheet_control_click(kind, index, is_dbl, app, view, top_hit)
+                self.handle_sheet_control_click(kind, index, is_dbl, app, top_hit)
             }
             Some(HitTarget::ModalBackdrop) => {
                 if app.radial().is_some() {
@@ -2292,12 +2302,12 @@ impl PointerController {
                                 let rel_x = (pos[0] - origin_pos[0]) * prec;
                                 let raw_ddur = (rel_x / grid_w.max(40.0)) * (*total_ticks as f32);
                                 let raw_dur = (*init_dur_tick as f32 + raw_ddur)
-                                    .max(PHRASE_MIN_GATE_TICKS as f32)
+                                    .max(MIN_DUR_TICKS as f32)
                                     .round() as u32;
                                 let next_dur = if mods.shift {
                                     raw_dur
                                 } else {
-                                    let g = ((*grid_ticks) / 2).max(PHRASE_MIN_GATE_TICKS);
+                                    let g = ((*grid_ticks) / 2).max(MIN_DUR_TICKS);
                                     ((raw_dur + g / 2) / g).max(1) * g
                                 };
                                 out = app.pointer_lens_action(LensPointerOp::PhraseNoteDrag {
@@ -2376,178 +2386,54 @@ impl PointerController {
     ) -> PointerDispatchResult {
         let top_hit = Some(HitTarget::LensHandle { kind, index });
 
-        // 1. GUI-local immediate Lens toolbar/prompt capsule actions (never arm coordinate drags).
-        match kind {
-            LENS_HANDLE_SCULPT => {
-                let out = app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-                return PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "open_context_radial",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
-            }
-            LENS_HANDLE_PHRASE_GHOSTS => {
-                let next = !app.lens().phrase_ghosts_visible;
-                app.lens_mut().phrase_ghosts_visible = next;
-                app.set_status_toast(
-                    if next {
-                        "Phrase ghosts: ON"
-                    } else {
-                        "Phrase ghosts: OFF"
-                    },
-                    LENS_TOGGLE_TOAST_TTL_SECS,
-                );
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "toggle_phrase_ghosts",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
-            }
-            LENS_HANDLE_PHRASE_COMPOSE => {
-                let code = if app.lens().compose_mode {
-                    KeyCode::Esc
-                } else {
-                    KeyCode::Char('a')
-                };
-                let out = app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-                return PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "toggle_phrase_compose",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
-            }
-            LENS_HANDLE_TUPLET_OPTION => {
-                let code = match index {
-                    2 => KeyCode::Char('2'),
-                    3 => KeyCode::Char('3'),
-                    4 => KeyCode::Char('4'),
-                    5 => KeyCode::Char('5'),
-                    _ => KeyCode::Esc,
-                };
-                let out = app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-                return PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_tuplet_option",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
-            }
-            LENS_HANDLE_TUPLET_BACKDROP => {
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: false,
-                    effect: "tuplet_prompt_backdrop",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
-            }
-            LENS_HANDLE_SAMPLER_LOOP_MODE => {
-                if let Some(LensBodyView::WaveformSlice(wv)) = view.lens.as_ref().map(|l| &l.body) {
-                    let next_mode = match wv.loop_mode {
-                        SampleLoopMode::Off => SampleLoopMode::Forward,
-                        SampleLoopMode::Forward => SampleLoopMode::PingPong,
-                        SampleLoopMode::PingPong => SampleLoopMode::Off,
-                    };
-                    let xfade_ms = app
-                        .project()
-                        .graph
-                        .node(wv.node_id)
-                        .and_then(|n| {
-                            n.body
-                                .param_specs()
-                                .get(SAMPLER_LOOP_XFADE_SPEC_INDEX)
-                                .and_then(|s| n.body.read_param_norm(s.id))
-                        })
-                        .map_or(DEFAULT_SAMPLER_LOOP_XFADE_MS, |norm| {
-                            norm.clamp(0.0, 1.0) * SAMPLER_LOOP_XFADE_MAX_MS
-                        });
-                    let fallback_end = wv.sample_end.max(wv.total_frames);
-                    let loop_end = if wv.loop_end <= wv.loop_start && fallback_end > wv.loop_start {
-                        fallback_end
-                    } else {
-                        wv.loop_end
-                    };
-                    let out = app
-                        .apply(Action::SetSamplerRegion {
-                            node: wv.node_id,
-                            sample_start: wv.sample_start,
-                            sample_end: wv.sample_end,
-                            loop_mode: next_mode,
-                            loop_start: wv.loop_start,
-                            loop_end,
-                            loop_xfade_ms: xfade_ms,
-                        })
-                        .unwrap_or_else(|_| AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        });
-                    return PointerDispatchResult {
-                        outcome: out,
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: "cycle_sampler_loop_mode",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    };
-                }
-            }
-            LENS_HANDLE_CURVE_POINT_PILL => {
-                let out = app.pointer_lens_action(LensPointerOp::ClickHandle {
-                    kind: LENS_HANDLE_2D_POINT,
-                    index,
-                    double_click: is_dbl,
-                });
-                return PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: if is_dbl {
+        // 1. Immediate Lens toolbar/prompt capsule actions (dispatched directly via `cadence-app`
+        //    without arming coordinate drags).
+        if matches!(
+            kind,
+            LENS_HANDLE_SCULPT
+                | LENS_HANDLE_PHRASE_GHOSTS
+                | LENS_HANDLE_PHRASE_COMPOSE
+                | LENS_HANDLE_TUPLET_OPTION
+                | LENS_HANDLE_TUPLET_BACKDROP
+                | LENS_HANDLE_SAMPLER_LOOP_MODE
+                | LENS_HANDLE_CURVE_POINT_PILL
+        ) {
+            let out = app.pointer_lens_action(LensPointerOp::ClickHandle {
+                kind,
+                index,
+                double_click: is_dbl,
+            });
+            let (mutated, redraw, effect) = match kind {
+                LENS_HANDLE_SCULPT => (true, true, "open_context_radial"),
+                LENS_HANDLE_PHRASE_GHOSTS => (true, true, "toggle_phrase_ghosts"),
+                LENS_HANDLE_PHRASE_COMPOSE => (true, true, "toggle_phrase_compose"),
+                LENS_HANDLE_TUPLET_OPTION => (true, true, "click_tuplet_option"),
+                LENS_HANDLE_TUPLET_BACKDROP => (false, false, "tuplet_prompt_backdrop"),
+                LENS_HANDLE_SAMPLER_LOOP_MODE => (true, true, "cycle_sampler_loop_mode"),
+                LENS_HANDLE_CURVE_POINT_PILL => (
+                    true,
+                    true,
+                    if is_dbl {
                         "dblclick_lens_handle"
                     } else {
                         "click_lens_handle"
                     },
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
-            }
-            _ => {}
+                ),
+                _ => unreachable!(),
+            };
+            return PointerDispatchResult {
+                outcome: out,
+                handled: true,
+                mutated,
+                redraw,
+                effect,
+                target: top_hit,
+                cursor_grab_change: None,
+            };
         }
 
-        let app_kind = if kind == LENS_HANDLE_NOTE_GATE {
-            LENS_HANDLE_NOTE_EVENT
-        } else {
-            kind
-        };
         let out = app.pointer_lens_action(LensPointerOp::ClickHandle {
-            kind: app_kind,
+            kind,
             index,
             double_click: is_dbl,
         });
@@ -2585,7 +2471,7 @@ impl PointerController {
 
         let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
         let stage = workspace_lens_stage_rect(view, viewport, &ui);
-        let (_, lens_body) = lens_header_and_body_rects(stage);
+        let (_, lens_body) = lens_header_and_body_rects(stage, &ui);
         let region_rect = top_region.and_then(|r| match r.shape {
             HitShape::Rect(rc) => Some(rc),
             _ => None,
@@ -2745,12 +2631,11 @@ impl PointerController {
                         false,
                     ))
                 } else {
-                    let max_step = resolve_curve_max_steps(cv, Some(&view.starfield.nodes));
-                    let domain_lbl = cv.domain_label.as_deref();
+                    let max_step = resolve_curve_max_steps(cv);
                     let (sn, vn) = cv.points.get(idx).map_or((0.5, 0.5), |pt| {
                         (
                             (pt.step_pos / max_step).clamp(0.0, 1.0),
-                            curve_value_to_norm(pt.value, domain_lbl),
+                            curve_value_to_norm(pt.value, cv.value_bounds),
                         )
                     });
                     Some((
@@ -2871,7 +2756,7 @@ impl PointerController {
         };
         let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
         let stage = workspace_lens_stage_rect(view, viewport, &ui);
-        let (_, lens_body) = lens_header_and_body_rects(stage);
+        let (_, lens_body) = lens_header_and_body_rects(stage, &ui);
 
         match &lens.body {
             LensBodyView::PhraseBloom(pv) => {
@@ -3042,22 +2927,9 @@ impl PointerController {
         index: u32,
         is_dbl: bool,
         app: &mut App,
-        view: &WorkspaceView,
         top_hit: Option<HitTarget>,
     ) -> PointerDispatchResult {
         match kind {
-            CONFIRM_HIT_SAVE_AND_CONTINUE => {
-                let out = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "confirm_save_and_continue",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
-            }
             SHEET_HIT_CARD => PointerDispatchResult {
                 outcome: AppOutcome {
                     revision: app.revision(),
@@ -3087,197 +2959,60 @@ impl PointerController {
                     cursor_grab_change: None,
                 }
             }
-            SHEET_HIT_TAB => {
-                let mut out = AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                };
-                if let Some(ch) = char::from_u32(('1' as u32).saturating_add(index)) {
-                    if ('1'..='9').contains(&ch) {
-                        out = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT));
-                    }
-                }
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_sheet_control",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
-            }
-            SHEET_HIT_SEARCH => {
-                let already_focused = matches!(
-                    view.sheet.as_ref().map(|s| &s.body),
-                    Some(SheetBodyView::FilterList {
-                        query_focused: true,
-                        ..
-                    })
-                );
-                let out = if already_focused {
-                    AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    }
-                } else {
-                    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
-                };
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: !already_focused,
-                    redraw: true,
-                    effect: "click_sheet_control",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
-            }
-            SHEET_HIT_AUDITION_TOGGLE => {
-                let out = app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_sheet_control",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
-            }
-            SHEET_HIT_SCOPE_TAB => {
-                let mut out = AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                };
-                if let Some(SheetBodyView::FilterList {
-                    query_focused,
-                    scope_tabs,
-                    active_scope,
-                    ..
-                }) = view.sheet.as_ref().map(|s| &s.body)
-                {
-                    let n = scope_tabs.len();
-                    let target = index as usize;
-                    if n > 1 && target < n && target != *active_scope {
-                        if *query_focused {
-                            out.merge(
-                                app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-                            );
-                        }
-                        let steps = (target + n - *active_scope) % n;
-                        for _ in 0..steps {
-                            out.merge(
-                                app.handle_key(KeyEvent::new(
-                                    KeyCode::Char(']'),
-                                    KeyModifiers::NONE,
-                                )),
-                            );
-                        }
-                    }
-                }
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_sheet_control",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
-            }
-            SHEET_HIT_FILTER_ROW => {
-                let mut out = AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                };
-                if let Some(SheetBodyView::FilterList {
-                    selected, items, ..
-                }) = view.sheet.as_ref().map(|s| &s.body)
-                {
-                    let target = (index as usize).min(items.len().saturating_sub(1));
-                    if target == *selected || is_dbl {
-                        for _ in 0..items.len().max(1) {
-                            let Some(cur) = app.sheet().and_then(|s| match &s.body {
-                                cadence_app::SheetBody::FilterList { selected: c, .. } => Some(*c),
-                                _ => None,
-                            }) else {
-                                break;
-                            };
-                            if cur == target {
-                                break;
-                            }
-                            let code = if target > cur {
-                                KeyCode::Down
-                            } else {
-                                KeyCode::Up
-                            };
-                            out.merge(app.handle_key(KeyEvent::new(code, KeyModifiers::NONE)));
-                        }
-                        out.merge(
-                            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-                        );
-                    } else if target > *selected {
-                        for _ in 0..(target - *selected) {
-                            out.merge(
-                                app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
-                            );
-                        }
-                    } else {
-                        for _ in 0..(*selected - target) {
-                            out.merge(
-                                app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
-                            );
-                        }
-                    }
-                }
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_sheet_control",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
-            }
-            SHEET_HIT_FORM_ROW => {
-                let mut out = AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                };
-                if let Some(SheetBodyView::TaggedForm {
-                    rows, focused_row, ..
-                }) = view.sheet.as_ref().map(|s| &s.body)
-                {
-                    let target = index as usize;
-                    if let Some(row) = rows.get(target) {
-                        if target != *focused_row {
-                            out.merge(app.handle_key(KeyEvent::new(
-                                KeyCode::Char(row.tag.as_char()),
-                                KeyModifiers::NONE,
-                            )));
-                        }
-                        out.merge(
-                            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-                        );
-                    }
-                }
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_sheet_control",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
-            }
+            SHEET_HIT_TAB => PointerDispatchResult {
+                outcome: app.pointer_sheet_select_tab(index as usize),
+                handled: true,
+                mutated: true,
+                redraw: true,
+                effect: "click_sheet_control",
+                target: top_hit,
+                cursor_grab_change: None,
+            },
+            SHEET_HIT_SEARCH => PointerDispatchResult {
+                outcome: app.pointer_sheet_focus_search(),
+                handled: true,
+                mutated: true,
+                redraw: true,
+                effect: "click_sheet_control",
+                target: top_hit,
+                cursor_grab_change: None,
+            },
+            SHEET_HIT_AUDITION_TOGGLE => PointerDispatchResult {
+                outcome: app.pointer_sheet_toggle_auto_audition(),
+                handled: true,
+                mutated: true,
+                redraw: true,
+                effect: "click_sheet_control",
+                target: top_hit,
+                cursor_grab_change: None,
+            },
+            SHEET_HIT_SCOPE_TAB => PointerDispatchResult {
+                outcome: app.pointer_sheet_select_scope(index as usize),
+                handled: true,
+                mutated: true,
+                redraw: true,
+                effect: "click_sheet_control",
+                target: top_hit,
+                cursor_grab_change: None,
+            },
+            SHEET_HIT_FILTER_ROW => PointerDispatchResult {
+                outcome: app.pointer_sheet_click_filter_row(index as usize, is_dbl),
+                handled: true,
+                mutated: true,
+                redraw: true,
+                effect: "click_sheet_control",
+                target: top_hit,
+                cursor_grab_change: None,
+            },
+            SHEET_HIT_FORM_ROW => PointerDispatchResult {
+                outcome: app.pointer_sheet_click_form_row(index as usize, None),
+                handled: true,
+                mutated: true,
+                redraw: true,
+                effect: "click_sheet_control",
+                target: top_hit,
+                cursor_grab_change: None,
+            },
             _ => PointerDispatchResult::empty(app, "noop", top_hit),
         }
     }
@@ -3366,7 +3101,7 @@ impl PointerController {
         let zoom_delta: i8 = if dy > 0.0 { 1 } else { -1 };
         let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
         let stage = workspace_lens_stage_rect(view, viewport, &ui);
-        let (_, lens_body) = lens_header_and_body_rects(stage);
+        let (_, lens_body) = lens_header_and_body_rects(stage, &ui);
         let wave_inner = WaveformSliceLayout::compute(lens_body, wv.view_start, wv.view_end).inner;
         let u = if wave_inner.w > 1.0 {
             ((pos[0] - wave_inner.x) / wave_inner.w).clamp(0.0, 1.0)

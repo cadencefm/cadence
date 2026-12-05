@@ -18,6 +18,7 @@ const INITIAL_BASE_GLYPHS_CAP: usize = 4096;
 const INITIAL_BASE_COMMANDS_CAP: usize = 256;
 
 /// Typography and icon layout thresholds.
+const RECT_EMPTY_EPS_PX: f32 = 0.5;
 const MIN_TEXT_SIZE_PX: f32 = 0.5;
 const WRAP_WIDTH_SLOP_PX: f32 = 0.5;
 const WRAP_MIN_LINES_HEIGHT_RATIO: f32 = 1.9;
@@ -26,6 +27,7 @@ const MIN_ICON_CAP_HEIGHT_EM: f32 = 0.1;
 
 /// Polyline stroke, join, and peak-envelope rendering constants.
 const POLYLINE_DEDUP_DIST_SQ_PX: f32 = 1e-8;
+const POLYLINE_SEG_LEN_EPS: f32 = 1e-8;
 const POLYLINE_FILL_BOTTOM_ALPHA: f32 = 0.02;
 const POLYLINE_FILL_EMISSIVE_SCALE: f32 = 0.25;
 const POLYLINE_MIN_HALF_WIDTH_PX: f32 = 0.75;
@@ -157,7 +159,7 @@ impl Rect {
     }
 
     pub fn is_empty(self) -> bool {
-        self.w <= 0.5 || self.h <= 0.5
+        self.w <= RECT_EMPTY_EPS_PX || self.h <= RECT_EMPTY_EPS_PX
     }
 
     pub fn inset(self, dx: f32, dy: f32) -> Self {
@@ -703,10 +705,19 @@ impl DisplayList {
         );
     }
 
-    /// Convenience polyline wrapper accepting `[f32; 2]` point slices cleanly.
+    /// Zero-allocation polyline wrapper accepting `[f32; 2]` point slices directly into
+    /// `self.polyline_scratch`.
     pub fn stroke_pts(&mut self, pts: &[[f32; 2]], width: f32, color: Color, emissive: f32) {
-        let pairs: Vec<(f32, f32)> = pts.iter().map(|&[x, y]| (x, y)).collect();
-        self.polyline(&pairs, width, color, emissive, None);
+        if pts.len() < 2 {
+            return;
+        }
+        self.polyline_iter(
+            pts.iter().map(|&[x, y]| (x, y)),
+            width,
+            color,
+            emissive,
+            None,
+        );
     }
 
     /// Draw an antialiased GPU polyline with bevel/miter vertex joins and optional
@@ -719,7 +730,21 @@ impl DisplayList {
         emissive: f32,
         fill_to_y: Option<(f32, f32)>,
     ) {
-        if points.len() < 2 || !width.is_finite() || width <= 0.0 {
+        if points.len() < 2 {
+            return;
+        }
+        self.polyline_iter(points.iter().copied(), width, color, emissive, fill_to_y);
+    }
+
+    fn polyline_iter(
+        &mut self,
+        points: impl IntoIterator<Item = (f32, f32)>,
+        width: f32,
+        color: Color,
+        emissive: f32,
+        fill_to_y: Option<(f32, f32)>,
+    ) {
+        if !width.is_finite() || width <= 0.0 {
             return;
         }
         let clip = self.current_clip();
@@ -731,7 +756,7 @@ impl DisplayList {
 
         // Filter non-finite and consecutive near-duplicate points into reusable physical-pixel scratch buffer.
         self.polyline_scratch.clear();
-        for &(x, y) in points {
+        for (x, y) in points {
             if !x.is_finite() || !y.is_finite() {
                 continue;
             }
@@ -1314,24 +1339,32 @@ fn resolve_text_glyphs(
     (resolved, total_adv_em, missing)
 }
 
-/// Deterministic monospace word-wrapper splitting on explicit newlines and whitespace boundaries.
-fn wrap_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> Vec<&str> {
+/// Zero-allocation deterministic monospace word-wrapper driving both [`wrap_mono_lines`]
+/// and [`count_wrapped_mono_lines`].
+fn for_each_wrapped_mono_line<'a>(
+    text: &'a str,
+    max_cols: usize,
+    max_lines: usize,
+    mut emit: impl FnMut(&'a str),
+) {
     let max_cols = max_cols.max(1);
     let max_lines = max_lines.max(1);
-    let mut lines = Vec::new();
+    let mut emitted = 0_usize;
     for raw_para in text.split('\n') {
-        if lines.len() >= max_lines {
+        if emitted >= max_lines {
             break;
         }
         if raw_para.is_empty() {
-            lines.push("");
+            emit("");
+            emitted += 1;
             continue;
         }
         let mut rest = raw_para;
-        while !rest.is_empty() && lines.len() < max_lines {
+        while !rest.is_empty() && emitted < max_lines {
             let total_chars = rest.chars().count();
             if total_chars <= max_cols {
-                lines.push(rest);
+                emit(rest);
+                emitted += 1;
                 break;
             }
             // Find byte offset of the `max_cols`-th character and last ASCII space before it.
@@ -1347,18 +1380,37 @@ fn wrap_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> Vec<&str> {
                 }
             }
             if let Some(sp) = last_space_byte.filter(|&sp| sp > 0) {
-                lines.push(&rest[..sp]);
+                emit(&rest[..sp]);
+                emitted += 1;
                 rest = rest[sp + 1..].trim_start_matches(' ');
             } else {
-                lines.push(&rest[..split_byte]);
+                emit(&rest[..split_byte]);
+                emitted += 1;
                 rest = &rest[split_byte..];
             }
         }
     }
-    if lines.is_empty() {
-        lines.push("");
+    if emitted == 0 {
+        emit("");
     }
+}
+
+/// Deterministic monospace word-wrapper splitting on explicit newlines and whitespace boundaries.
+pub(crate) fn wrap_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> Vec<&str> {
+    let mut lines = Vec::new();
+    for_each_wrapped_mono_line(text, max_cols, max_lines, |line| lines.push(line));
     lines
+}
+
+/// Zero-allocation wrapped line counter matching [`wrap_mono_lines`] identically
+/// (returns `0` when `text.is_empty()`).
+pub(crate) fn count_wrapped_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut count = 0_usize;
+    for_each_wrapped_mono_line(text, max_cols, max_lines, |_| count += 1);
+    count
 }
 
 /// Maximum miter-to-half-width ratio before falling back to a bevel join.
@@ -1376,7 +1428,7 @@ fn seg_frame(p0: (f32, f32), p1: (f32, f32)) -> SegFrame {
     let dx = p1.0 - p0.0;
     let dy = p1.1 - p0.1;
     let len = (dx * dx + dy * dy).sqrt();
-    if !len.is_finite() || len <= 1e-8 {
+    if !len.is_finite() || len <= POLYLINE_SEG_LEN_EPS {
         return SegFrame {
             tangent: (1.0, 0.0),
             normal: (0.0, 1.0),

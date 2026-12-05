@@ -15,15 +15,16 @@ use cadence_app::view::prelude::{
 use cadence_app::view::{
     AudioTelemetry, LensBodyView, PhraseBloomLensView, SoundstageMacroLensView, WorkspaceView,
 };
-use cadence_app::{Action, App, MemoryHostIo, PetalRole, RadialEffect};
+use cadence_app::{
+    Action, App, ConfirmAction, ConfirmButton, MemoryHostIo, PetalRole, RadialEffect,
+};
 use cadence_core::graph::demo::canonical_open_graph_project;
 use cadence_core::graph::{NodeBody, Project};
 use cadence_core::rack::VcoModule;
 use cadence_gui::canvas::lenses::geometry::{
-    lens_header_and_body_rects, DspStageLayout, PhraseBloomLayout, LENS_HANDLE_CURVE_POINT_PILL,
-    LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS,
-    LENS_HANDLE_SAMPLER_LOOP_MODE, LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP,
-    LENS_HANDLE_TUPLET_OPTION, LENS_HEADER_H_PX,
+    DspStageLayout, PhraseBloomLayout, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE,
+    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
+    LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION, LENS_HEADER_H_PX,
 };
 use cadence_gui::canvas::starfield::StarfieldTransform;
 use cadence_gui::display::{DisplayList, Rect};
@@ -37,7 +38,7 @@ use cadence_gui::{
     populate_display_list_with_pointer, PointerButtonKind, PointerController, PointerMods,
     SyntheticPointerGesture,
 };
-use common::{active_lens_stage_rect, find_node, synth_stereo_sample};
+use common::{active_lens_body_rect, active_lens_stage_rect, find_node, synth_stereo_sample};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -2201,8 +2202,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
     assert!(app.dive_active_lens());
     let view = refresh_frame(&app, &telemetry, &mut dl, &ptr);
 
-    let stage = active_lens_stage_rect(&view, dl.viewport);
-    let (_, lens_body) = lens_header_and_body_rects(stage);
+    let lens_body = active_lens_body_rect(&view, dl.viewport);
     let LensBodyView::PhraseBloom(pv) = &view.lens.as_ref().unwrap().body else {
         panic!("expected PhraseBloom lens");
     };
@@ -2600,7 +2600,7 @@ fn curve_breakpoint_drag_honors_eight_and_thirty_two_step_lengths_and_selector_p
     })
     .expect("set Curve length_steps = 32");
     let view32 = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let (_, body32) = lens_header_and_body_rects(active_lens_stage_rect(&view32, dl.viewport));
+    let body32 = active_lens_body_rect(&view32, dl.viewport);
     let plot32 = DspStageLayout::compute(body32, false, false).plot;
     let bp1_pt = find_unobstructed_target_point(
         &dl,
@@ -2649,7 +2649,7 @@ fn curve_breakpoint_drag_honors_eight_and_thirty_two_step_lengths_and_selector_p
     })
     .expect("insert 8st CurvePoint");
     let view8 = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let (_, body8) = lens_header_and_body_rects(active_lens_stage_rect(&view8, dl.viewport));
+    let body8 = active_lens_body_rect(&view8, dl.viewport);
     let plot8 = DspStageLayout::compute(body8, false, false).plot;
     let bp0_pt = find_unobstructed_target_point(
         &dl,
@@ -2859,4 +2859,84 @@ fn master_medallion_outer_ring_drag_and_euclidean_param_row_scrub() {
         pulses_after > pulses_before,
         "dragging PolyrhythmMatrix Pulses row must scrub EuclidSpec.pulses ({pulses_before} -> {pulses_after})"
     );
+}
+
+#[test]
+fn pointer_click_dispatches_all_three_confirm_modal_buttons() {
+    let io = Arc::new(MemoryHostIo::new("/virtual/confirm"));
+    let mut app = App::from_project(canonical_open_graph_project(), io);
+    let telemetry = AudioTelemetry::default();
+    let mut dl = DisplayList::new(VP_W, VP_H, 1.0);
+    let mut ptr = PointerController::new();
+
+    // Mark dirty so Confirm surfaces Cancel, Accept, and Save & Continue [s].
+    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
+    assert!(app.dirty());
+
+    // 1. Cancel closes modal without quitting.
+    let _ = app.request_destructive(ConfirmAction::Quit);
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let cancel_pt =
+        find_unobstructed_target_point(&dl, HitTarget::ConfirmAction(ConfirmButton::Cancel));
+    let res_cancel = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: cancel_pt,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(res_cancel.effect, "confirm_cancel");
+    assert!(!res_cancel.outcome.quit);
+    assert!(app.workspace_view(&telemetry).confirm.is_none());
+
+    // 2. Save & Continue executes directly via O(1) pointer_confirm_button.
+    let _ = app.request_destructive(ConfirmAction::Quit);
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let save_pt = find_unobstructed_target_point(
+        &dl,
+        HitTarget::ConfirmAction(ConfirmButton::SaveAndContinue),
+    );
+    let res_save = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: save_pt,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(res_save.effect, "confirm_save_and_continue");
+    assert!(app.workspace_view(&telemetry).confirm.is_none());
+
+    // 3. Accept executes the pending destructive action.
+    app.apply(Action::SetTempo { bpm: 136.0 }).unwrap();
+    let _ = app.request_destructive(ConfirmAction::Quit);
+    let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
+    let accept_pt =
+        find_unobstructed_target_point(&dl, HitTarget::ConfirmAction(ConfirmButton::Accept));
+    let res_accept = ptr.dispatch_gesture(
+        SyntheticPointerGesture::Click {
+            pos: accept_pt,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &telemetry,
+        &mut dl,
+        VP_W,
+        VP_H,
+        1.0,
+    );
+    assert_eq!(res_accept.effect, "confirm_accept");
+    assert!(res_accept.outcome.quit);
 }

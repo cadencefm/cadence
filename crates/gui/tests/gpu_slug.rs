@@ -2,6 +2,8 @@
 //! `IconId` vector micro-icons, single-pass painter's-order occlusion, rotated/zoomed
 //! antialiasing, zero-allocation continuous zoom, and Dark/Light stem compensation.
 
+mod common;
+
 use cadence_gui::display::{DisplayList, DrawCmd, Rect, TextAlign};
 use cadence_gui::font::global_slug_atlas;
 use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
@@ -9,7 +11,7 @@ use cadence_gui::hit::{HitShape, HitTarget};
 use cadence_gui::icon::IconId;
 use cadence_gui::metrics::UiMetrics;
 use cadence_gui::theme::{Color, Theme};
-use std::path::PathBuf;
+use common::ScreenshotDir;
 
 fn px_rgb(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
     let idx = ((y * width + x) * 4) as usize;
@@ -580,13 +582,8 @@ fn build_slug_showcase_display_list(
 
 #[test]
 fn headless_metal_slug_renders_dark_and_light_1x_and_2x_showcase_pngs() {
-    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("target/gpu_slug_previews");
-    std::fs::create_dir_all(&out_dir).expect("create target/gpu_slug_previews");
+    let out = ScreenshotDir::new();
+    let out_dir = out.path();
 
     let logical_w = 1040.0_f32;
     let logical_h = 600.0_f32;

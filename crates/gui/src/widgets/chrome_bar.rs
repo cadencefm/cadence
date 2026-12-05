@@ -3,21 +3,19 @@
 //! and floating transient `status_toast` pill.
 
 use crate::canvas::waveform::draw_oscilloscope_box;
-use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::jam_hud::JAM_HUD_H;
-use crate::widgets::primitives::{draw_pill_ui, PillStyle};
+use crate::widgets::jam_hud::jam_hud_height;
+use crate::widgets::primitives::{
+    draw_glass_top_sheen, draw_mono_text_ui, draw_pill_ui, fit_mono_text_ui,
+    measure_capsule_width_ui, PillStyle,
+};
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::view::prelude::{CausalRank, WorkspaceMode};
 use cadence_app::view::{ChromeBarView, WorkspaceView};
-
-/// Exported logical height of the top floating workspace chrome zone.
-pub const TOP_CHROME_H: f32 = 36.0;
-/// Exported logical height of the bottom floating hint zone.
-pub const BOTTOM_CHROME_H: f32 = 28.0;
 
 /// Co-emitted [`HitTarget::ChromeControl`] slot identifiers for top chrome & breadcrumb interactions.
 pub const CHROME_HIT_MODE: u16 = 1;
@@ -117,43 +115,11 @@ const TOAST_BOTTOM_MARGIN: f32 = 10.0;
 const TOAST_MAX_WIDTH_RATIO: f32 = 0.56;
 const TOAST_MIN_W: f32 = 140.0;
 const TOAST_MAX_W: f32 = 620.0;
-const TOAST_RADIUS: f32 = 15.0;
 const TOAST_PAD_X: f32 = 12.0;
 const TOAST_RAIL_W: f32 = 2.5;
 const TOAST_RAIL_INSET_Y: f32 = 6.0;
 const TOAST_DOT_SIZE: f32 = 8.0;
-
-#[inline]
-fn measure_capsule_w(text: &str, font_size: f32, pad_x: f32, metrics: &UiMetrics) -> f32 {
-    (metrics.text_width(text, font_size) + pad_x * 2.0 + CHROME_TEXT_SLACK_PX).ceil()
-}
-
-#[inline]
-fn fit_text(text: &str, avail_w: f32, font_size: f32, metrics: &UiMetrics) -> String {
-    let cols = metrics.max_chars((avail_w - CHROME_TEXT_SLACK_PX).max(0.0), font_size);
-    trim_label(text, cols)
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn draw_fitted_text(
-    dl: &mut DisplayList,
-    rect: Rect,
-    text: &str,
-    font_size: f32,
-    bold: bool,
-    color: Color,
-    align: TextAlign,
-    metrics: &UiMetrics,
-) {
-    if rect.is_empty() || text.is_empty() {
-        return;
-    }
-    let fitted = fit_text(text, rect.w, font_size, metrics);
-    if !fitted.is_empty() {
-        dl.text(rect, fitted, font_size, bold, color, align);
-    }
-}
+const TOAST_JAM_MAX_H_FRAC: f32 = 0.42;
 
 /// Draw a floating obsidian-glass outer capsule shell with subtle shadow and specular top sheen.
 fn draw_floating_capsule(
@@ -185,17 +151,7 @@ fn draw_floating_capsule(
     );
 
     let sheen_inset = (radius * 0.72).max(8.0);
-    if rect.w > sheen_inset * 2.0 + 4.0 {
-        dl.fill(
-            Rect::new(
-                rect.x + sheen_inset,
-                rect.y + 1.0,
-                rect.w - sheen_inset * 2.0,
-                1.0,
-            ),
-            theme.starfield.glass_highlight,
-        );
-    }
+    draw_glass_top_sheen(dl, rect, sheen_inset, theme.starfield.glass_highlight);
 }
 
 #[inline]
@@ -262,7 +218,8 @@ fn draw_icon_capsule(
         style.border_width,
         style.emissive,
     );
-    let icon_sz = (rect.h * CHROME_ICON_SIZE_RATIO).clamp(CHROME_ICON_MIN_PX, CHROME_ICON_MAX_PX);
+    let icon_sz = (rect.h * CHROME_ICON_SIZE_RATIO)
+        .clamp(CHROME_ICON_MIN_PX, CHROME_ICON_MAX_PX * metrics.ui_scale);
     let text_w = metrics.text_width(label, style.font_size);
     let content_w = icon_sz + CHROME_ICON_GAP + text_w;
     let start_x = (rect.x + (rect.w - content_w) * 0.5).max(rect.x + style.pad_x * 0.55);
@@ -271,7 +228,7 @@ fn draw_icon_capsule(
 
     let text_x = icon_rect.right() + CHROME_ICON_GAP;
     let avail_text_w = (rect.right() - style.pad_x * 0.45 - text_x).max(0.0);
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
         Rect::new(text_x, rect.y, avail_text_w, rect.h),
         label,
@@ -460,13 +417,18 @@ pub fn draw_top_chrome_bar(
 
     dl.with_clip(rect, |dl| {
         let chrome: &ChromeBarView = &view.chrome;
-        let island_h =
-            (rect.h - CHROME_ISLAND_INSET_Y).clamp(CHROME_ISLAND_MIN_H, CHROME_ISLAND_MAX_H);
+        let scale = metrics.ui_scale;
+        let island_max_h = (CHROME_ISLAND_MAX_H * scale).round();
+        let pill_max_h = (CHROME_PILL_MAX_H * scale).round();
+        let icon_max_px = (CHROME_ICON_MAX_PX * scale).round();
+        let max_title_w = (CHROME_MAX_TITLE_W * scale).round();
+        let max_section_w = (CHROME_MAX_SECTION_W * scale).round();
+        let key_max_w = (CHROME_KEY_MAX_W * scale).round();
+        let island_h = (rect.h - CHROME_ISLAND_INSET_Y).clamp(CHROME_ISLAND_MIN_H, island_max_h);
         let island_y = rect.y + (rect.h - island_h) * 0.5;
-        let pill_h = (island_h - CHROME_PILL_INSET_Y).clamp(CHROME_PILL_MIN_H, CHROME_PILL_MAX_H);
+        let pill_h = (island_h - CHROME_PILL_INSET_Y).clamp(CHROME_PILL_MIN_H, pill_max_h);
         let pill_y = island_y + (island_h - pill_h) * 0.5;
-        let icon_sz =
-            (pill_h * CHROME_ICON_SIZE_RATIO).clamp(CHROME_ICON_MIN_PX, CHROME_ICON_MAX_PX);
+        let icon_sz = (pill_h * CHROME_ICON_SIZE_RATIO).clamp(CHROME_ICON_MIN_PX, icon_max_px);
 
         // ------------------------------------------------------------------
         // Pre-measure deterministic fixed-template widths for all 3 islands
@@ -475,39 +437,47 @@ pub fn draw_top_chrome_bar(
         let avail_total_w = (rect.w - CHROME_EDGE_PAD_X * 2.0).max(0.0);
 
         // Left Island fixed slot measurements.
-        let play_w =
-            (measure_capsule_w(TEMPLATE_PLAY_STOP, font_caption, CHROME_PILL_PAD_X, metrics)
-                + icon_sz
-                + CHROME_ICON_GAP)
-                .ceil();
+        let play_w = (measure_capsule_width_ui(
+            TEMPLATE_PLAY_STOP,
+            font_caption,
+            CHROME_PILL_PAD_X,
+            metrics,
+        ) + icon_sz
+            + CHROME_ICON_GAP)
+            .ceil();
         let rec_w = if chrome.record_armed {
-            (measure_capsule_w("REC", font_caption, CHROME_PILL_PAD_X, metrics)
+            (measure_capsule_width_ui("REC", font_caption, CHROME_PILL_PAD_X, metrics)
                 + icon_sz
                 + CHROME_ICON_GAP)
                 .ceil()
         } else {
             0.0
         };
-        let ph_w = measure_capsule_w(TEMPLATE_PLAYHEAD, font_caption, CHROME_PILL_PAD_X, metrics);
+        let ph_w =
+            measure_capsule_width_ui(TEMPLATE_PLAYHEAD, font_caption, CHROME_PILL_PAD_X, metrics);
         let tempo_lbl = format!(
             "{:.1} BPM · {}/{}",
             chrome.bpm, chrome.meter.numerator, chrome.meter.denominator
         );
         let tempo_w =
-            measure_capsule_w(TEMPLATE_BPM_METER, font_caption, CHROME_PILL_PAD_X, metrics).max(
-                measure_capsule_w(&tempo_lbl, font_caption, CHROME_PILL_PAD_X, metrics),
-            );
+            measure_capsule_width_ui(TEMPLATE_BPM_METER, font_caption, CHROME_PILL_PAD_X, metrics)
+                .max(measure_capsule_width_ui(
+                    &tempo_lbl,
+                    font_caption,
+                    CHROME_PILL_PAD_X,
+                    metrics,
+                ));
         let key_w = if chrome.key_scale_label.is_empty() {
             0.0
         } else {
-            measure_capsule_w(TEMPLATE_KEY_SCALE, font_caption, CHROME_PILL_PAD_X, metrics)
-                .max(measure_capsule_w(
+            measure_capsule_width_ui(TEMPLATE_KEY_SCALE, font_caption, CHROME_PILL_PAD_X, metrics)
+                .max(measure_capsule_width_ui(
                     &chrome.key_scale_label,
                     font_caption,
                     CHROME_PILL_PAD_X,
                     metrics,
                 ))
-                .min(CHROME_KEY_MAX_W)
+                .min(key_max_w)
         };
         let dot_reserve = CHROME_DIRTY_DOT_GAP + CHROME_DIRTY_DOT_SIZE + 2.0;
         let raw_title_w = (metrics.text_width(&chrome.title, font_small)
@@ -515,7 +485,7 @@ pub fn draw_top_chrome_bar(
             + dot_reserve
             + 2.0)
             .ceil()
-            .clamp(CHROME_MIN_TITLE_W, CHROME_MAX_TITLE_W);
+            .clamp(CHROME_MIN_TITLE_W, max_title_w);
 
         // Center Island fixed slot measurements.
         let (_, _, mode_w) = measure_mode_segmented_w(font_caption, metrics);
@@ -524,15 +494,16 @@ pub fn draw_top_chrome_bar(
             "§ {} · {}",
             chrome.active_section_name, chrome.active_pass_label
         );
-        let full_sec_w = measure_capsule_w(&sec_lbl, font_caption, CHROME_PILL_PAD_X, metrics)
-            .clamp(CHROME_MIN_SECTION_W, CHROME_MAX_SECTION_W);
-        let vamp_w = (measure_capsule_w("VAMP", font_caption, CHROME_PILL_PAD_X, metrics)
+        let full_sec_w =
+            measure_capsule_width_ui(&sec_lbl, font_caption, CHROME_PILL_PAD_X, metrics)
+                .clamp(CHROME_MIN_SECTION_W, max_section_w);
+        let vamp_w = (measure_capsule_width_ui("VAMP", font_caption, CHROME_PILL_PAD_X, metrics)
             + icon_sz
             + CHROME_ICON_GAP)
             .ceil();
-        let ribbon_w = measure_capsule_w("Ribbon", font_caption, CHROME_PILL_PAD_X, metrics);
+        let ribbon_w = measure_capsule_width_ui("Ribbon", font_caption, CHROME_PILL_PAD_X, metrics);
         let follow_w = if chrome.follow_enabled {
-            measure_capsule_w("FOLLOW", font_caption, CHROME_PILL_PAD_X, metrics)
+            measure_capsule_width_ui("FOLLOW", font_caption, CHROME_PILL_PAD_X, metrics)
         } else {
             0.0
         };
@@ -543,22 +514,23 @@ pub fn draw_top_chrome_bar(
         } else {
             chrome.audio_pill.as_str()
         };
-        let min_audio_w = measure_capsule_w(
+        let min_audio_w = measure_capsule_width_ui(
             TEMPLATE_AUDIO_HEALTH,
             font_caption,
             CHROME_PILL_PAD_X,
             metrics,
         );
         let audio_w = if chrome.xrun_warning {
-            (measure_capsule_w(audio_text, font_caption, CHROME_PILL_PAD_X, metrics)
+            (measure_capsule_width_ui(audio_text, font_caption, CHROME_PILL_PAD_X, metrics)
                 + icon_sz
                 + CHROME_ICON_GAP)
                 .max(min_audio_w)
         } else {
-            measure_capsule_w(audio_text, font_caption, CHROME_PILL_PAD_X, metrics).max(min_audio_w)
+            measure_capsule_width_ui(audio_text, font_caption, CHROME_PILL_PAD_X, metrics)
+                .max(min_audio_w)
         };
         let cpu_w = if chrome.cpu_load.is_some() {
-            measure_capsule_w(TEMPLATE_CPU, font_caption, CHROME_PILL_PAD_X, metrics)
+            measure_capsule_width_ui(TEMPLATE_CPU, font_caption, CHROME_PILL_PAD_X, metrics)
         } else {
             0.0
         };
@@ -570,7 +542,7 @@ pub fn draw_top_chrome_bar(
             0.0
         };
         let clip_w = if has_master {
-            measure_capsule_w(TEMPLATE_CLIP_SLOT, font_caption, CHROME_PILL_PAD_X, metrics)
+            measure_capsule_width_ui(TEMPLATE_CLIP_SLOT, font_caption, CHROME_PILL_PAD_X, metrics)
                 .max(CHROME_CLIP_SLOT_MIN_W)
         } else {
             0.0
@@ -901,7 +873,8 @@ pub fn draw_top_chrome_bar(
             lx += CHROME_DIVIDER_AFTER_PAD_X;
             let title_right = left_island.right() - CHROME_ISLAND_PAD_X;
             let max_title_text_w = (title_right - lx - dot_reserve).max(0.0);
-            let fitted_title = fit_text(&chrome.title, max_title_text_w, font_small, metrics);
+            let fitted_title =
+                fit_mono_text_ui(&chrome.title, max_title_text_w, font_small, metrics);
             let measured_title_w = metrics
                 .text_width(&fitted_title, font_small)
                 .min(max_title_text_w);
@@ -1106,8 +1079,8 @@ pub fn draw_top_chrome_bar(
         // 3c. Optional Mini Scope + StereoMeter + fixed-width dB + reserved `!CLIP` latch.
         if let Some([norm_l, norm_r]) = chrome.master_peak_norm {
             if show_scope {
-                let scope_h =
-                    (island_h - CHROME_SCOPE_INSET_Y).clamp(CHROME_SCOPE_MIN_H, CHROME_SCOPE_MAX_H);
+                let scope_h = (island_h - CHROME_SCOPE_INSET_Y)
+                    .clamp(CHROME_SCOPE_MIN_H, (CHROME_SCOPE_MAX_H * scale).round());
                 let scope_col = if chrome.audition_node.is_some() {
                     theme.accent.audition
                 } else {
@@ -1129,17 +1102,17 @@ pub fn draw_top_chrome_bar(
                 rx += CHROME_SCOPE_W + CHROME_CLUSTER_GAP;
             }
 
-            let meter_y = island_y + (island_h - CHROME_METER_H) * 0.5;
+            let meter_h = (CHROME_METER_H * scale)
+                .round()
+                .min(island_h - 6.0)
+                .max(CHROME_METER_H);
+            let meter_y = island_y + (island_h - meter_h) * 0.5;
             StereoMeter::new([norm_l, norm_r], [norm_l, norm_r])
                 .hot(chrome.master_hot)
                 .clipped(chrome.master_clipped)
                 .orientation(MeterOrientation::Horizontal)
                 .channel_gap(CHROME_METER_CHANNEL_GAP)
-                .draw(
-                    dl,
-                    Rect::new(rx, meter_y, CHROME_METER_W, CHROME_METER_H),
-                    theme,
-                );
+                .draw(dl, Rect::new(rx, meter_y, CHROME_METER_W, meter_h), theme);
             rx += CHROME_METER_W + CHROME_ITEM_GAP;
 
             let raw_db = chrome.master_peak_db_label.as_deref().unwrap_or("-inf dB");
@@ -1155,7 +1128,7 @@ pub fn draw_top_chrome_bar(
             } else {
                 theme.text.secondary
             };
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(rx, pill_y, db_w, pill_h),
                 db_str,
@@ -1200,7 +1173,7 @@ pub fn draw_top_chrome_bar(
         let mut badge_right = right_island.x - CHROME_ISLAND_GAP * 0.6;
         let badge_min_x = center_island.right() + CHROME_ISLAND_GAP * 0.6;
         let mut push_floating_badge = |label: &str, style: PillStyle| {
-            let w = measure_capsule_w(label, style.font_size, style.pad_x, metrics);
+            let w = measure_capsule_width_ui(label, style.font_size, style.pad_x, metrics);
             if badge_right - w >= badge_min_x {
                 badge_right -= w;
                 draw_pill_ui(
@@ -1267,12 +1240,12 @@ pub fn draw_breadcrumb_pill(
     if workspace.is_empty() {
         return;
     }
-    let scale = metrics.ui_scale.clamp(0.88, 1.12);
+    let scale = metrics.ui_scale;
     let h = (BREADCRUMB_BASE_H * scale).round();
     let x = workspace.x + CHROME_EDGE_PAD_X;
     let y = workspace.y + BREADCRUMB_TOP_OFFSET_Y;
 
-    let mut max_w = (workspace.w * 0.28).min(BREADCRUMB_MAX_W);
+    let mut max_w = (workspace.w * 0.28).min((BREADCRUMB_MAX_W * scale).round());
     if !ribbon_rect.is_empty() && ribbon_rect.y < y + h + 6.0 {
         max_w = max_w.min((ribbon_rect.x - x - BREADCRUMB_RIBBON_GAP).max(0.0));
     }
@@ -1363,7 +1336,7 @@ pub fn draw_breadcrumb_pill(
             .text_width(&lead, font_sz)
             .min((max_x - tx).max(0.0));
         if lead_w > 2.0 {
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(tx, pill.y, lead_w + CHROME_TEXT_SLACK_PX + 2.0, pill.h),
                 &lead,
@@ -1389,7 +1362,7 @@ pub fn draw_breadcrumb_pill(
             tx += sep_w;
 
             let mid_w = metrics.text_width(&mid, font_sz).min((max_x - tx).max(0.0));
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(tx, pill.y, mid_w + CHROME_TEXT_SLACK_PX + 2.0, pill.h),
                 &mid,
@@ -1414,7 +1387,7 @@ pub fn draw_breadcrumb_pill(
             tx += sep_w;
 
             let rem_w = (max_x - tx + CHROME_TEXT_SLACK_PX).max(0.0);
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(tx, pill.y, rem_w, pill.h),
                 &tail,
@@ -1442,9 +1415,6 @@ pub fn draw_bottom_hints_bar(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
-    if rect.is_empty() {
-        return;
-    }
     let font_caption = metrics.font.caption;
     let toast_text = view
         .status_toast
@@ -1452,192 +1422,203 @@ pub fn draw_bottom_hints_bar(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    dl.with_clip(rect, |dl| {
-        let pill_h = (rect.h - FOOTER_PILL_INSET_Y).clamp(FOOTER_PILL_MIN_H, FOOTER_PILL_MAX_H);
-        let pill_y = rect.y + (rect.h - pill_h) * 0.5;
-        let max_total_w = (rect.w - FOOTER_PILL_SIDE_MARGIN * 2.0).max(0.0);
+    if !rect.is_empty() {
+        dl.with_clip(rect, |dl| {
+            let pill_max_h = (FOOTER_PILL_MAX_H * metrics.ui_scale).round();
+            let pill_h = (rect.h - FOOTER_PILL_INSET_Y).clamp(FOOTER_PILL_MIN_H, pill_max_h);
+            let pill_y = rect.y + (rect.h - pill_h) * 0.5;
+            let max_total_w = (rect.w - FOOTER_PILL_SIDE_MARGIN * 2.0).max(0.0);
 
-        let accent = match view.mode_badge {
-            "CONFIRM" => theme.accent.warning_key,
-            "RADIAL" | "SHEET" | "FLASH" => theme.accent.edit,
-            "JAM" => theme.accent.jam,
-            b if b.starts_with("LENS") || b.starts_with("MOON") => theme.accent.edit,
-            b if b.starts_with("MAP") => theme.accent.focus,
-            _ => match view.chrome.mode {
-                WorkspaceMode::Map => theme.accent.focus,
-                WorkspaceMode::Lens => theme.accent.edit,
-            },
-        };
-
-        // Optional compact amber status banner width (suppressed when identical to the active
-        // floating `status_toast` so `set_status_toast` renders strictly one floating pill).
-        let banner_text = view
-            .status_banner
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .filter(|&b| toast_text != Some(b));
-        let banner_w = banner_text.map_or(0.0, |b| {
-            let max_bw = (rect.w * FOOTER_BANNER_MAX_RATIO).max(FOOTER_BANNER_MIN_W);
-            measure_capsule_w(b, font_caption, CHROME_PILL_PAD_X + 2.0, metrics).min(max_bw)
-        });
-        let banner_gap = if banner_w > 0.0 && view.show_key_hints {
-            CHROME_ISLAND_GAP
-        } else {
-            0.0
-        };
-
-        // Measure how many contextual hints fit gracefully inside the centered whisper-quiet glass pill.
-        let mode_lbl_owned: String;
-        let mode_lbl: &str = if view.mode_badge.is_empty()
-            || view.mode_badge == "CLUSTER"
-            || view.mode_badge == "MAP"
-        {
-            mode_lbl_owned = format!(
-                "{} {:.2}×",
-                view.mode.label(),
-                view.starfield.cam_zoom.clamp(0.10, 9.99)
-            );
-            &mode_lbl_owned
-        } else {
-            view.mode_badge
-        };
-        let sep_w = metrics.text_width("·", font_caption);
-        let max_hint_pill_w = (max_total_w - banner_w - banner_gap).clamp(0.0, FOOTER_PILL_MAX_W);
-
-        let mut fitted_hints: Vec<(&str, &str, f32, f32)> = Vec::new();
-        let mut hints_pill_w = 0.0_f32;
-        if view.show_key_hints && max_hint_pill_w >= 110.0 {
-            let mode_w = metrics.text_width(mode_lbl, font_caption);
-            let mut inner_w = FOOTER_PILL_PAD_X * 2.0
-                + FOOTER_MODE_DOT_SIZE
-                + 5.0
-                + mode_w
-                + CHROME_DIVIDER_GAP
-                + 2.0;
-
-            for hint in &view.footer_hints {
-                let kw = metrics.text_width(hint.keys, font_caption);
-                let lw = metrics.text_width(hint.label, font_caption);
-                let sep_extra = if fitted_hints.is_empty() {
-                    0.0
-                } else {
-                    FOOTER_HINT_SEP_GAP * 2.0 + sep_w
-                };
-                let needed = sep_extra + kw + FOOTER_HINT_PAIR_GAP + lw;
-                if inner_w + needed > max_hint_pill_w {
-                    break;
+            let accent = if view.confirm.is_some() {
+                theme.accent.warning_key
+            } else if view.radial.is_some() || view.sheet.is_some() || view.starfield.flash_active {
+                theme.accent.edit
+            } else if view.jam_hud.is_some() {
+                theme.accent.jam
+            } else {
+                match view.mode {
+                    WorkspaceMode::Map => theme.accent.focus,
+                    WorkspaceMode::Lens => theme.accent.edit,
                 }
-                inner_w += needed;
-                fitted_hints.push((hint.keys, hint.label, kw, lw));
-            }
-            if !fitted_hints.is_empty() {
-                hints_pill_w = inner_w.ceil();
-            }
-        }
+            };
 
-        let combined_w = banner_w
-            + if banner_w > 0.0 && hints_pill_w > 0.0 {
+            // Optional compact amber status banner width (suppressed when identical to the active
+            // floating `status_toast` so `set_status_toast` renders strictly one floating pill).
+            let banner_text = view
+                .status_banner
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .filter(|&b| toast_text != Some(b));
+            let banner_w = banner_text.map_or(0.0, |b| {
+                let max_bw = (rect.w * FOOTER_BANNER_MAX_RATIO).max(FOOTER_BANNER_MIN_W);
+                measure_capsule_width_ui(b, font_caption, CHROME_PILL_PAD_X + 2.0, metrics)
+                    .min(max_bw)
+            });
+            let banner_gap = if banner_w > 0.0 && view.show_key_hints {
                 CHROME_ISLAND_GAP
             } else {
                 0.0
-            }
-            + hints_pill_w;
-        if combined_w <= 0.0 {
-            return;
-        }
+            };
 
-        let mut cur_x = rect.x + (rect.w - combined_w) * 0.5;
+            // Measure how many contextual hints fit gracefully inside the centered whisper-quiet glass pill.
+            let mode_lbl_owned: String;
+            let mode_lbl: &str = if view.mode_badge.is_empty()
+                || (view.mode == WorkspaceMode::Map && view.mode_badge == "MAP")
+            {
+                mode_lbl_owned = format!(
+                    "{} {:.2}×",
+                    view.mode.label(),
+                    view.starfield.cam_zoom.clamp(0.10, 9.99)
+                );
+                &mode_lbl_owned
+            } else {
+                view.mode_badge
+            };
+            let sep_w = metrics.text_width("·", font_caption);
+            let max_hint_pill_w =
+                (max_total_w - banner_w - banner_gap).clamp(0.0, FOOTER_PILL_MAX_W);
 
-        if let Some(banner) = banner_text {
-            let mut st =
-                accent_capsule_style(theme.accent.warning_key, true, font_caption, pill_h, theme);
-            st.radius = pill_h * 0.5;
-            st.pad_x = CHROME_PILL_PAD_X + 2.0;
-            draw_pill_ui(
-                dl,
-                Rect::new(cur_x, pill_y, banner_w, pill_h),
-                banner,
-                st,
-                metrics,
-            );
-            cur_x += banner_w + CHROME_ISLAND_GAP;
-        }
+            let mut fitted_hints: Vec<(&str, &str, f32, f32)> = Vec::new();
+            let mut hints_pill_w = 0.0_f32;
+            if view.show_key_hints && max_hint_pill_w >= 110.0 {
+                let mode_w = metrics.text_width(mode_lbl, font_caption);
+                let mut inner_w = FOOTER_PILL_PAD_X * 2.0
+                    + FOOTER_MODE_DOT_SIZE
+                    + 5.0
+                    + mode_w
+                    + CHROME_DIVIDER_GAP
+                    + 2.0;
 
-        if hints_pill_w > 0.0 {
-            let hint_pill = Rect::new(cur_x, pill_y, hints_pill_w, pill_h);
-            draw_floating_capsule(
-                dl,
-                hint_pill,
-                0.86,
-                Some(theme.starfield.glass_border.with_alpha(0.36)),
-                theme,
-            );
-
-            let mut tx = hint_pill.x + FOOTER_PILL_PAD_X;
-            dl.rounded(
-                Rect::new(
-                    tx,
-                    hint_pill.y + (hint_pill.h - FOOTER_MODE_DOT_SIZE) * 0.5,
-                    FOOTER_MODE_DOT_SIZE,
-                    FOOTER_MODE_DOT_SIZE,
-                ),
-                accent,
-                FOOTER_MODE_DOT_SIZE * 0.5,
-            );
-            tx += FOOTER_MODE_DOT_SIZE + 5.0;
-
-            let mode_w = metrics.text_width(mode_lbl, font_caption);
-            dl.text(
-                Rect::new(tx, hint_pill.y, mode_w + 1.0, hint_pill.h),
-                mode_lbl,
-                font_caption,
-                true,
-                theme.muted_accent(accent),
-                TextAlign::Left,
-            );
-            tx += mode_w + CHROME_DIVIDER_GAP * 0.5;
-            draw_island_divider(dl, tx, hint_pill, theme);
-            tx += CHROME_DIVIDER_GAP * 0.5 + 2.0;
-
-            let sep_col = theme.dimmed(theme.text.muted, 0.55);
-            for (idx, (keys, label, kw, lw)) in fitted_hints.into_iter().enumerate() {
-                if idx > 0 {
-                    tx += FOOTER_HINT_SEP_GAP;
-                    dl.text(
-                        Rect::new(tx, hint_pill.y, sep_w + 1.0, hint_pill.h),
-                        "·",
-                        font_caption,
-                        false,
-                        sep_col,
-                        TextAlign::Center,
-                    );
-                    tx += sep_w + FOOTER_HINT_SEP_GAP;
+                for hint in &view.footer_hints {
+                    let kw = metrics.text_width(hint.keys, font_caption);
+                    let lw = metrics.text_width(hint.label, font_caption);
+                    let sep_extra = if fitted_hints.is_empty() {
+                        0.0
+                    } else {
+                        FOOTER_HINT_SEP_GAP * 2.0 + sep_w
+                    };
+                    let needed = sep_extra + kw + FOOTER_HINT_PAIR_GAP + lw;
+                    if inner_w + needed > max_hint_pill_w {
+                        break;
+                    }
+                    inner_w += needed;
+                    fitted_hints.push((hint.keys, hint.label, kw, lw));
                 }
+                if !fitted_hints.is_empty() {
+                    hints_pill_w = inner_w.ceil();
+                }
+            }
+
+            let combined_w = banner_w
+                + if banner_w > 0.0 && hints_pill_w > 0.0 {
+                    CHROME_ISLAND_GAP
+                } else {
+                    0.0
+                }
+                + hints_pill_w;
+            if combined_w <= 0.0 {
+                return;
+            }
+
+            let mut cur_x = rect.x + (rect.w - combined_w) * 0.5;
+
+            if let Some(banner) = banner_text {
+                let mut st = accent_capsule_style(
+                    theme.accent.warning_key,
+                    true,
+                    font_caption,
+                    pill_h,
+                    theme,
+                );
+                st.radius = pill_h * 0.5;
+                st.pad_x = CHROME_PILL_PAD_X + 2.0;
+                draw_pill_ui(
+                    dl,
+                    Rect::new(cur_x, pill_y, banner_w, pill_h),
+                    banner,
+                    st,
+                    metrics,
+                );
+                cur_x += banner_w + CHROME_ISLAND_GAP;
+            }
+
+            if hints_pill_w > 0.0 {
+                let hint_pill = Rect::new(cur_x, pill_y, hints_pill_w, pill_h);
+                draw_floating_capsule(
+                    dl,
+                    hint_pill,
+                    0.86,
+                    Some(theme.starfield.glass_border.with_alpha(0.36)),
+                    theme,
+                );
+
+                let mut tx = hint_pill.x + FOOTER_PILL_PAD_X;
+                dl.rounded(
+                    Rect::new(
+                        tx,
+                        hint_pill.y + (hint_pill.h - FOOTER_MODE_DOT_SIZE) * 0.5,
+                        FOOTER_MODE_DOT_SIZE,
+                        FOOTER_MODE_DOT_SIZE,
+                    ),
+                    accent,
+                    FOOTER_MODE_DOT_SIZE * 0.5,
+                );
+                tx += FOOTER_MODE_DOT_SIZE + 5.0;
+
+                let mode_w = metrics.text_width(mode_lbl, font_caption);
                 dl.text(
-                    Rect::new(tx, hint_pill.y, kw + 1.0, hint_pill.h),
-                    keys,
+                    Rect::new(tx, hint_pill.y, mode_w + 1.0, hint_pill.h),
+                    mode_lbl,
                     font_caption,
                     true,
-                    theme.text.secondary,
+                    theme.muted_accent(accent),
                     TextAlign::Left,
                 );
-                tx += kw + FOOTER_HINT_PAIR_GAP;
-                dl.text(
-                    Rect::new(tx, hint_pill.y, lw + 1.0, hint_pill.h),
-                    label,
-                    font_caption,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Left,
-                );
-                tx += lw;
-            }
-        }
-    });
+                tx += mode_w + CHROME_DIVIDER_GAP * 0.5;
+                draw_island_divider(dl, tx, hint_pill, theme);
+                tx += CHROME_DIVIDER_GAP * 0.5 + 2.0;
 
-    // Render transient `view.status_toast` as a floating translucent glass pill cleanly above the
-    // centered bottom hint pill (and above Jam HUD when open) so chrome geometry stays 100% invariant.
+                let sep_col = theme.dimmed(theme.text.muted, 0.55);
+                for (idx, (keys, label, kw, lw)) in fitted_hints.into_iter().enumerate() {
+                    if idx > 0 {
+                        tx += FOOTER_HINT_SEP_GAP;
+                        dl.text(
+                            Rect::new(tx, hint_pill.y, sep_w + 1.0, hint_pill.h),
+                            "·",
+                            font_caption,
+                            false,
+                            sep_col,
+                            TextAlign::Center,
+                        );
+                        tx += sep_w + FOOTER_HINT_SEP_GAP;
+                    }
+                    dl.text(
+                        Rect::new(tx, hint_pill.y, kw + 1.0, hint_pill.h),
+                        keys,
+                        font_caption,
+                        true,
+                        theme.text.secondary,
+                        TextAlign::Left,
+                    );
+                    tx += kw + FOOTER_HINT_PAIR_GAP;
+                    dl.text(
+                        Rect::new(tx, hint_pill.y, lw + 1.0, hint_pill.h),
+                        label,
+                        font_caption,
+                        false,
+                        theme.text.muted,
+                        TextAlign::Left,
+                    );
+                    tx += lw;
+                }
+            }
+        });
+    }
+
+    // Always render transient `view.status_toast` as a floating translucent glass pill cleanly above
+    // the centered bottom hint pill (or viewport floor when hints are hidden, and above Jam HUD
+    // when open) so chrome geometry stays 100% invariant.
     if let Some(toast) = toast_text {
         draw_floating_status_toast(dl, rect, toast, view.jam_hud.is_some(), metrics, theme);
     }
@@ -1655,9 +1636,12 @@ fn draw_floating_status_toast(
     if vp.is_empty() {
         return;
     }
+    let scale = metrics.ui_scale;
     let font_sz = metrics.font.small;
+    let toast_h = (TOAST_HEIGHT * scale).round();
+    let toast_radius = toast_h * 0.5;
     let max_w = (vp.w * TOAST_MAX_WIDTH_RATIO)
-        .min(TOAST_MAX_W)
+        .min((TOAST_MAX_W * scale).round())
         .min((vp.w - 32.0).max(TOAST_MIN_W));
     let content_w = TOAST_PAD_X * 2.0
         + TOAST_RAIL_W
@@ -1667,15 +1651,20 @@ fn draw_floating_status_toast(
         + metrics.text_width(toast, font_sz)
         + CHROME_TEXT_SLACK_PX;
     let toast_w = content_w.clamp(TOAST_MIN_W.min(max_w), max_w);
-    let jam_lift = if jam_open { JAM_HUD_H } else { 0.0 };
-    let toast_y = (bottom_bar.y - jam_lift - TOAST_HEIGHT - TOAST_BOTTOM_MARGIN)
-        .max(vp.y + TOP_CHROME_H + TOAST_BOTTOM_MARGIN);
-    let toast_rect = Rect::new(
-        vp.x + (vp.w - toast_w) * 0.5,
-        toast_y,
-        toast_w,
-        TOAST_HEIGHT,
-    );
+    let anchor_bottom_y = if bottom_bar.is_empty() {
+        vp.bottom()
+    } else {
+        bottom_bar.y
+    };
+    let jam_lift = if jam_open {
+        let body_h = (anchor_bottom_y - (vp.y + metrics.top_chrome_h)).max(0.0);
+        jam_hud_height(metrics).min(body_h * TOAST_JAM_MAX_H_FRAC)
+    } else {
+        0.0
+    };
+    let toast_y = (anchor_bottom_y - jam_lift - toast_h - TOAST_BOTTOM_MARGIN)
+        .max(vp.y + metrics.top_chrome_h + TOAST_BOTTOM_MARGIN);
+    let toast_rect = Rect::new(vp.x + (vp.w - toast_w) * 0.5, toast_y, toast_w, toast_h);
 
     dl.with_clip(vp, |dl| {
         let shadow = Rect::new(
@@ -1684,7 +1673,7 @@ fn draw_floating_status_toast(
             toast_rect.w + 2.0,
             toast_rect.h + 1.0,
         );
-        dl.rounded(shadow, theme.scrim(0.28), TOAST_RADIUS + 1.0);
+        dl.rounded(shadow, theme.scrim(0.28), toast_radius + 1.0);
 
         let (glass_top, glass_bot, _) = theme.glass_surface(0.96);
         dl.quad_full(
@@ -1692,7 +1681,7 @@ fn draw_floating_status_toast(
             QuadStyle {
                 color_top: glass_top,
                 color_bottom: glass_bot,
-                radius: TOAST_RADIUS,
+                radius: toast_radius,
                 border_color: theme.subtle_border(theme.accent.focus).with_alpha(0.55),
                 border_width: 1.0,
                 emissive: 0.0,
@@ -1721,7 +1710,7 @@ fn draw_floating_status_toast(
 
         let text_x = dot_rect.right() + CHROME_ICON_GAP;
         let text_w = (toast_rect.right() - TOAST_PAD_X - text_x).max(0.0);
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(text_x, toast_rect.y, text_w, toast_rect.h),
             toast,
@@ -1768,7 +1757,7 @@ mod tests {
         let theme = Theme::cadence_dark();
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
         let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
-        let bar = Rect::new(0.0, 0.0, 1440.0, TOP_CHROME_H);
+        let bar = Rect::new(0.0, 0.0, 1440.0, ui.top_chrome_h);
 
         let mut calm = sample_workspace_view();
         calm.chrome.playing = false;
@@ -1837,14 +1826,14 @@ mod tests {
             let mut dl = DisplayList::new(1440.0, 900.0, 1.0);
             let workspace = Rect::new(
                 0.0,
-                TOP_CHROME_H,
+                ui.top_chrome_h,
                 1440.0,
-                900.0 - TOP_CHROME_H - BOTTOM_CHROME_H,
+                900.0 - ui.top_chrome_h - ui.bottom_chrome_h,
             );
-            let ribbon = Rect::new(325.0, TOP_CHROME_H + 8.0, 790.0, 29.0);
+            let ribbon = Rect::new(325.0, ui.top_chrome_h + 8.0, 790.0, 29.0);
             draw_breadcrumb_pill(&mut dl, workspace, ribbon, &view, &ui, &theme);
 
-            let bottom = Rect::new(0.0, 900.0 - BOTTOM_CHROME_H, 1440.0, BOTTOM_CHROME_H);
+            let bottom = Rect::new(0.0, 900.0 - ui.bottom_chrome_h, 1440.0, ui.bottom_chrome_h);
             draw_bottom_hints_bar(&mut dl, bottom, &view, &ui, &theme);
             assert_eq!(dl.clip_depth(), 1);
             assert!(!dl.base.quads.is_empty());
@@ -1862,7 +1851,7 @@ mod tests {
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
         let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
         let theme = Theme::cadence_dark();
-        let bar = Rect::new(0.0, 0.0, 1440.0, TOP_CHROME_H);
+        let bar = Rect::new(0.0, 0.0, 1440.0, ui.top_chrome_h);
 
         let mut dl = DisplayList::new(1440.0, 900.0, 1.0);
         draw_top_chrome_bar(&mut dl, bar, &view, &ui, &theme);
@@ -1873,7 +1862,7 @@ mod tests {
         let title_hit = hit_rect_for(&dl, HitTarget::ChromeControl(CHROME_HIT_TITLE))
             .expect("project title hit target present at 1440x900");
         let dot_reserve = CHROME_DIRTY_DOT_GAP + CHROME_DIRTY_DOT_SIZE + 2.0;
-        let fitted = fit_text(
+        let fitted = fit_mono_text_ui(
             &view.chrome.title,
             title_hit.w - dot_reserve + CHROME_TEXT_SLACK_PX,
             ui.font.small,
@@ -1890,7 +1879,7 @@ mod tests {
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
         let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
         let theme = Theme::cadence_dark();
-        let bottom = Rect::new(0.0, 900.0 - BOTTOM_CHROME_H, 1440.0, BOTTOM_CHROME_H);
+        let bottom = Rect::new(0.0, 900.0 - ui.bottom_chrome_h, 1440.0, ui.bottom_chrome_h);
 
         let mut toast_only = sample_workspace_view();
         toast_only.status_banner = None;
@@ -1915,5 +1904,47 @@ mod tests {
             dl_toast_only.base.glyphs.len(),
             "matching status_banner must not emit duplicate glyphs alongside status_toast"
         );
+    }
+
+    #[test]
+    fn status_toast_renders_when_key_hints_hidden_and_footer_rect_is_empty() {
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
+        let theme = Theme::cadence_dark();
+
+        let mut view = sample_workspace_view();
+        view.show_key_hints = false;
+        view.status_banner = None;
+        view.status_toast = Some("Saved project cleanly".into());
+
+        // Case 1: zero-height footer rect (when workspace_footer_height == 0.0)
+        let mut dl_empty = DisplayList::new(1440.0, 900.0, 1.0);
+        draw_bottom_hints_bar(
+            &mut dl_empty,
+            Rect::new(0.0, 900.0, 1440.0, 0.0),
+            &view,
+            &ui,
+            &theme,
+        );
+        assert!(
+            !dl_empty.base.quads.is_empty() && !dl_empty.base.glyphs.is_empty(),
+            "status_toast must render visibly even when bottom_bar rect has zero height"
+        );
+
+        // Case 2: non-empty footer rect with show_key_hints == false (combined_w == 0.0)
+        let mut dl_hidden = DisplayList::new(1440.0, 900.0, 1.0);
+        draw_bottom_hints_bar(
+            &mut dl_hidden,
+            Rect::new(0.0, 900.0 - ui.bottom_chrome_h, 1440.0, ui.bottom_chrome_h),
+            &view,
+            &ui,
+            &theme,
+        );
+        assert!(
+            !dl_hidden.base.quads.is_empty() && !dl_hidden.base.glyphs.is_empty(),
+            "status_toast must render visibly even when key hints are hidden"
+        );
+        assert_eq!(dl_empty.clip_depth(), 1);
+        assert_eq!(dl_hidden.clip_depth(), 1);
     }
 }

@@ -3,13 +3,15 @@
 //! `ThemePreview`, `HelpDoc`, and `TakeJournal`.
 
 use crate::canvas::waveform::{draw_oscilloscope_box, draw_waveform_peaks_box};
-use crate::display::{trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign};
-use crate::icon::IconId;
+use crate::display::{count_wrapped_mono_lines, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::metrics::UiMetrics;
-use crate::theme::{Color, Theme};
+use crate::theme::Theme;
 use crate::widgets::primitives::{
-    draw_meter_bar, draw_pill_ui, draw_safe_tag_ui, MeterBarSpec, PillStyle,
+    draw_live_preview_pill, draw_meter_bar, draw_mono_text_ui, draw_pill_ui, draw_safe_tag_ui,
+    fit_mono_path_ui, fit_mono_text_ui, live_preview_pill_width, measure_capsule_width_ui,
+    MeterBarSpec, PillStyle,
 };
+use cadence_app::sheet::pluralize;
 use cadence_app::view::prelude::{SignalKind, ThemeId};
 use cadence_app::view::{
     AudioDiagCard, HelpDocCard, MidiMonitorCard, SamplePreviewCard, SheetPreviewView,
@@ -27,14 +29,11 @@ const PREVIEW_ROW_H: f32 = 22.0;
 const PREVIEW_LOG_ROW_H: f32 = 18.0;
 const PREVIEW_PILL_PAD_X: f32 = 8.0;
 const PREVIEW_LIVE_PREFIX: &str = "LIVE PREVIEW · ";
-const PREVIEW_LIVE_BADGE: &str = "LIVE PREVIEW";
 const PREVIEW_LIVE_DOT_SIZE: f32 = 7.0;
 const PREVIEW_LIVE_GAP: f32 = 5.0;
-const PREVIEW_TEXT_SLACK_PX: f32 = 2.0;
 const PREVIEW_KV_MIN_KEY_W: f32 = 88.0;
 const PREVIEW_KV_MAX_KEY_RATIO: f32 = 0.48;
 const PREVIEW_KV_GAP: f32 = 10.0;
-const AUDIO_METER_CARD_H: f32 = 126.0;
 const AUDIO_METER_ROW_STEP: f32 = 26.0;
 const AUDIO_METER_LABEL_W: f32 = 46.0;
 const AUDIO_METER_DB_W: f32 = 68.0;
@@ -49,48 +48,6 @@ const THEME_SWATCH_GAP: f32 = 8.0;
 const TAKE_META_CARD_H: f32 = 154.0;
 const SUBGRAPH_NODE_ROW_H: f32 = 22.0;
 const SUBGRAPH_NODE_ROW_STEP: f32 = 25.0;
-
-/// Format a count with grammatically accurate singular/plural nouns (`"1 slice"` vs `"4 slices"`).
-#[inline]
-pub(super) fn pluralize(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
-        format!("{count} {singular}")
-    } else {
-        format!("{count} {plural}")
-    }
-}
-
-#[inline]
-fn fit_mono(text: &str, avail_w: f32, font_size: f32, metrics: &UiMetrics) -> String {
-    let cols = metrics.max_chars((avail_w - PREVIEW_TEXT_SLACK_PX).max(0.0), font_size);
-    trim_label(text, cols)
-}
-
-#[inline]
-fn fit_path(path: &str, avail_w: f32, font_size: f32, metrics: &UiMetrics) -> String {
-    let cols = metrics.max_chars((avail_w - PREVIEW_TEXT_SLACK_PX).max(0.0), font_size);
-    trim_path_tail(path, cols)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_fitted_text(
-    dl: &mut DisplayList,
-    rect: Rect,
-    text: &str,
-    font_size: f32,
-    bold: bool,
-    color: Color,
-    align: TextAlign,
-    metrics: &UiMetrics,
-) {
-    if rect.is_empty() || text.is_empty() {
-        return;
-    }
-    let fitted = fit_mono(text, rect.w, font_size, metrics);
-    if !fitted.is_empty() {
-        dl.text(rect, fitted, font_size, bold, color, align);
-    }
-}
 
 /// Draw a quiet recessed glass inner card matching the Starfield / Lens aesthetic.
 fn draw_glass_inner_card(dl: &mut DisplayList, rect: Rect, theme: &Theme) {
@@ -131,56 +88,34 @@ fn draw_preview_header(
 ) {
     let mut title_w = rect.w;
     if live_preview {
-        let font_sz = metrics.font.caption;
-        let badge_w = (metrics.text_width(PREVIEW_LIVE_BADGE, font_sz)
-            + PREVIEW_LIVE_DOT_SIZE
-            + PREVIEW_LIVE_GAP
-            + PREVIEW_PILL_PAD_X * 2.0
-            + PREVIEW_TEXT_SLACK_PX)
-            .ceil();
+        let badge_w = live_preview_pill_width(
+            metrics,
+            PREVIEW_PILL_PAD_X,
+            PREVIEW_LIVE_DOT_SIZE,
+            PREVIEW_LIVE_GAP,
+        );
         if rect.w > badge_w + 64.0 {
-            let badge_h = 20.0_f32.min(rect.h);
+            let badge_h = (20.0 * metrics.ui_scale).round().min(rect.h);
             let badge_rect = Rect::new(
                 rect.right() - badge_w,
                 rect.y + (rect.h - badge_h) * 0.5,
                 badge_w,
                 badge_h,
             );
-            let (bg, border, text_col) = theme.pill_colors(theme.accent.audition, true);
-            dl.panel(
+            draw_live_preview_pill(
+                dl,
                 badge_rect,
-                bg,
-                border.with_alpha(0.80),
-                theme.radii.pill,
-                1.0,
-                0.0,
-            );
-            let dot_rect = Rect::new(
-                badge_rect.x + PREVIEW_PILL_PAD_X,
-                badge_rect.y + (badge_rect.h - PREVIEW_LIVE_DOT_SIZE) * 0.5,
+                PREVIEW_PILL_PAD_X,
                 PREVIEW_LIVE_DOT_SIZE,
-                PREVIEW_LIVE_DOT_SIZE,
-            );
-            dl.icon(dot_rect, IconId::Dot, theme.accent.audition, 0.0, 0.0);
-            let tx = dot_rect.right() + PREVIEW_LIVE_GAP;
-            dl.text(
-                Rect::new(
-                    tx,
-                    badge_rect.y,
-                    (badge_rect.right() - PREVIEW_PILL_PAD_X - tx).max(0.0),
-                    badge_rect.h,
-                ),
-                PREVIEW_LIVE_BADGE,
-                font_sz,
-                true,
-                text_col,
-                TextAlign::Left,
+                PREVIEW_LIVE_GAP,
+                metrics,
+                theme,
             );
             title_w = (badge_rect.x - rect.x - 8.0).max(24.0);
         }
     }
 
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
         Rect::new(rect.x, rect.y, title_w, rect.h),
         title,
@@ -229,20 +164,21 @@ fn draw_sample_preview(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let header_h = (PREVIEW_HEADER_H * metrics.ui_scale).round();
     let (clean_name, is_live) = match card.name.strip_prefix(PREVIEW_LIVE_PREFIX) {
         Some(rest) => (rest, true),
         None => (card.name.as_str(), false),
     };
     draw_preview_header(
         dl,
-        Rect::new(rect.x, rect.y, rect.w, PREVIEW_HEADER_H),
+        Rect::new(rect.x, rect.y, rect.w, header_h),
         &format!("SAMPLE · {clean_name}"),
         is_live,
         metrics,
         theme,
     );
 
-    let wave_y = rect.y + PREVIEW_HEADER_H + PREVIEW_HEADER_GAP;
+    let wave_y = rect.y + header_h + PREVIEW_HEADER_GAP;
     let wave_h = (rect.h * 0.48).clamp(110.0, 220.0);
     let wave_rect = Rect::new(rect.x, wave_y, rect.w, wave_h);
     draw_waveform_peaks_box(dl, wave_rect, &card.peaks, theme.accent.routing, theme);
@@ -298,20 +234,29 @@ fn draw_subgraph_preview(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let header_h = (PREVIEW_HEADER_H * scale).round();
+    let eyebrow_h = (PREVIEW_EYEBROW_H * scale).round();
+    let row_h = (PREVIEW_ROW_H * scale).round();
+    let node_row_h = (SUBGRAPH_NODE_ROW_H * scale).round();
+    let node_row_step = (SUBGRAPH_NODE_ROW_STEP * scale).round();
+    let pin_tag_h = (19.0 * scale).round();
+    let pin_step = (23.0 * scale).round();
+
     let (clean_cat, is_live) = match card.category.strip_prefix(PREVIEW_LIVE_PREFIX) {
         Some(rest) => (rest, true),
         None => (card.category.as_str(), false),
     };
     draw_preview_header(
         dl,
-        Rect::new(rect.x, rect.y, rect.w, PREVIEW_HEADER_H),
+        Rect::new(rect.x, rect.y, rect.w, header_h),
         &format!("{} · {clean_cat}", card.name),
         is_live,
         metrics,
         theme,
     );
 
-    let top_y = rect.y + PREVIEW_HEADER_H + PREVIEW_HEADER_GAP;
+    let top_y = rect.y + header_h + PREVIEW_HEADER_GAP;
     let top_box = Rect::new(rect.x, top_y, rect.w, (rect.h * 0.52).max(110.0));
     draw_glass_inner_card(dl, top_box, theme);
     let top_inner = top_box.inset(PREVIEW_CARD_PAD_X, PREVIEW_CARD_PAD_Y);
@@ -322,9 +267,9 @@ fn draw_subgraph_preview(
         pluralize(card.wire_count, "SmartWire", "SmartWires"),
         pluralize(card.group_count, "group", "groups"),
     );
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
-        Rect::new(top_inner.x, ny, top_inner.w, PREVIEW_EYEBROW_H),
+        Rect::new(top_inner.x, ny, top_inner.w, eyebrow_h),
         &summary,
         metrics.font.small,
         true,
@@ -332,9 +277,9 @@ fn draw_subgraph_preview(
         TextAlign::Left,
         metrics,
     );
-    ny += PREVIEW_EYEBROW_H + 6.0;
+    ny += eyebrow_h + 6.0;
     for lbl in card.node_labels.iter().take(6) {
-        if ny + SUBGRAPH_NODE_ROW_H > top_inner.bottom() + 0.5 {
+        if ny + node_row_h > top_inner.bottom() + 0.5 {
             break;
         }
         let mut pill_st = PillStyle::subtle(theme);
@@ -343,12 +288,12 @@ fn draw_subgraph_preview(
         pill_st.border = theme.border.subtle.mix(theme.border.hairline, 0.5);
         draw_pill_ui(
             dl,
-            Rect::new(top_inner.x, ny, top_inner.w, SUBGRAPH_NODE_ROW_H),
+            Rect::new(top_inner.x, ny, top_inner.w, node_row_h),
             lbl,
             pill_st,
             metrics,
         );
-        ny += SUBGRAPH_NODE_ROW_STEP;
+        ny += node_row_step;
     }
 
     let pin_y = top_box.bottom() + PREVIEW_SECTION_GAP;
@@ -358,9 +303,9 @@ fn draw_subgraph_preview(
     }
     draw_glass_inner_card(dl, pin_box, theme);
     let pin_inner = pin_box.inset(PREVIEW_CARD_PAD_X, PREVIEW_CARD_PAD_Y);
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
-        Rect::new(pin_inner.x, pin_inner.y, pin_inner.w, PREVIEW_EYEBROW_H),
+        Rect::new(pin_inner.x, pin_inner.y, pin_inner.w, eyebrow_h),
         "EXPOSED GROUP MACROS",
         metrics.font.caption,
         true,
@@ -368,11 +313,11 @@ fn draw_subgraph_preview(
         TextAlign::Left,
         metrics,
     );
-    let mut py = pin_inner.y + PREVIEW_EYEBROW_H + 6.0;
+    let mut py = pin_inner.y + eyebrow_h + 6.0;
     if card.macro_pins.is_empty() {
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(pin_inner.x, py, pin_inner.w, PREVIEW_ROW_H),
+            Rect::new(pin_inner.x, py, pin_inner.w, row_h),
             "No macro pins exposed on this preset.",
             metrics.font.small,
             false,
@@ -382,27 +327,27 @@ fn draw_subgraph_preview(
         );
     } else {
         for (tag, lbl) in card.macro_pins.iter().take(5) {
-            if py + PREVIEW_ROW_H > pin_inner.bottom() + 0.5 {
+            if py + row_h > pin_inner.bottom() + 0.5 {
                 break;
             }
             let tw = draw_safe_tag_ui(
                 dl,
                 pin_inner.x,
                 py,
-                19.0,
+                pin_tag_h,
                 &tag.as_char().to_string(),
                 false,
                 theme.accent.modulation,
                 metrics,
                 theme,
             );
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(
                     pin_inner.x + tw + 8.0,
                     py,
                     (pin_inner.w - tw - 8.0).max(16.0),
-                    19.0,
+                    pin_tag_h,
                 ),
                 lbl,
                 metrics.font.small,
@@ -411,7 +356,7 @@ fn draw_subgraph_preview(
                 TextAlign::Left,
                 metrics,
             );
-            py += 23.0;
+            py += pin_step;
         }
     }
 }
@@ -423,17 +368,26 @@ fn draw_audio_diag_preview(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let header_h = (PREVIEW_HEADER_H * scale).round();
+    let meter_row_step = (AUDIO_METER_ROW_STEP * scale).round();
+    let meter_label_h = (20.0 * scale).round();
+    let meter_label_w = (AUDIO_METER_LABEL_W * scale).round();
+    let meter_db_w = (AUDIO_METER_DB_W * scale).round();
+    let meter_card_h = (PREVIEW_CARD_PAD_Y * 2.0 + meter_row_step * 4.0 + 2.0).round();
+    let scope_h = (AUDIO_SCOPE_H * scale).round();
+
     draw_preview_header(
         dl,
-        Rect::new(rect.x, rect.y, rect.w, PREVIEW_HEADER_H),
+        Rect::new(rect.x, rect.y, rect.w, header_h),
         "LIVE AUDIO TELEMETRY",
         false,
         metrics,
         theme,
     );
 
-    let meter_y = rect.y + PREVIEW_HEADER_H + PREVIEW_HEADER_GAP;
-    let meter_card = Rect::new(rect.x, meter_y, rect.w, AUDIO_METER_CARD_H);
+    let meter_y = rect.y + header_h + PREVIEW_HEADER_GAP;
+    let meter_card = Rect::new(rect.x, meter_y, rect.w, meter_card_h);
     draw_glass_inner_card(dl, meter_card, theme);
     let inner = meter_card.inset(PREVIEW_CARD_PAD_X, PREVIEW_CARD_PAD_Y);
 
@@ -464,10 +418,10 @@ fn draw_audio_diag_preview(
         ),
     ];
     for (i, (lbl, norm, hot, db_lbl)) in rows.iter().enumerate() {
-        let ry = inner.y + i as f32 * AUDIO_METER_ROW_STEP;
-        draw_fitted_text(
+        let ry = inner.y + i as f32 * meter_row_step;
+        draw_mono_text_ui(
             dl,
-            Rect::new(inner.x, ry, AUDIO_METER_LABEL_W, 20.0),
+            Rect::new(inner.x, ry, meter_label_w, meter_label_h),
             lbl,
             metrics.font.small,
             true,
@@ -475,12 +429,12 @@ fn draw_audio_diag_preview(
             TextAlign::Left,
             metrics,
         );
-        let bar_w = (inner.w - AUDIO_METER_LABEL_W - AUDIO_METER_DB_W - 14.0).max(24.0);
+        let bar_w = (inner.w - meter_label_w - meter_db_w - 14.0).max(24.0);
         draw_meter_bar(
             dl,
             Rect::new(
-                inner.x + AUDIO_METER_LABEL_W + 4.0,
-                ry + 5.0,
+                inner.x + meter_label_w + 4.0,
+                ry + (meter_label_h - AUDIO_METER_BAR_H) * 0.5,
                 bar_w,
                 AUDIO_METER_BAR_H,
             ),
@@ -488,13 +442,13 @@ fn draw_audio_diag_preview(
                 level_norm: *norm,
                 hold_norm: *norm,
                 hot: *hot,
-                clipped: *hot && i < 2,
+                clipped: card.out_clipped && i < 2,
             },
             theme,
         );
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(inner.right() - AUDIO_METER_DB_W, ry, AUDIO_METER_DB_W, 20.0),
+            Rect::new(inner.right() - meter_db_w, ry, meter_db_w, meter_label_h),
             db_lbl,
             metrics.font.small,
             false,
@@ -508,7 +462,7 @@ fn draw_audio_diag_preview(
     if card.out_waveform.len() >= AUDIO_SCOPE_MIN_SAMPLES
         && rect.bottom() - diag_y > AUDIO_SCOPE_MIN_REMAINING_H
     {
-        let scope_rect = Rect::new(rect.x, diag_y, rect.w, AUDIO_SCOPE_H);
+        let scope_rect = Rect::new(rect.x, diag_y, rect.w, scope_h);
         draw_oscilloscope_box(
             dl,
             scope_rect,
@@ -555,17 +509,24 @@ fn draw_midi_monitor_preview(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let header_h = (PREVIEW_HEADER_H * scale).round();
+    let eyebrow_h = (PREVIEW_EYEBROW_H * scale).round();
+    let row_h = (PREVIEW_ROW_H * scale).round();
+    let log_row_h = (PREVIEW_LOG_ROW_H * scale).round();
+    let info_card_h = (MIDI_INFO_CARD_H * scale).round();
+
     draw_preview_header(
         dl,
-        Rect::new(rect.x, rect.y, rect.w, PREVIEW_HEADER_H),
+        Rect::new(rect.x, rect.y, rect.w, header_h),
         "MIDI MONITOR & BINDINGS",
         false,
         metrics,
         theme,
     );
 
-    let info_y = rect.y + PREVIEW_HEADER_H + PREVIEW_HEADER_GAP;
-    let info_card = Rect::new(rect.x, info_y, rect.w, MIDI_INFO_CARD_H);
+    let info_y = rect.y + header_h + PREVIEW_HEADER_GAP;
+    let info_card = Rect::new(rect.x, info_y, rect.w, info_card_h);
     draw_glass_inner_card(dl, info_card, theme);
     let specs = [
         ("Profile", card.profile.clone()),
@@ -602,9 +563,9 @@ fn draw_midi_monitor_preview(
     let log_card = Rect::new(rect.x, log_y, rect.w, (rect.bottom() - log_y).max(0.0));
     draw_glass_inner_card(dl, log_card, theme);
     let inner = log_card.inset(PREVIEW_CARD_PAD_X, PREVIEW_CARD_PAD_Y);
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
-        Rect::new(inner.x, inner.y, inner.w, PREVIEW_EYEBROW_H),
+        Rect::new(inner.x, inner.y, inner.w, eyebrow_h),
         &format!(
             "RECENT EVENTS ({}) · BINDINGS ({})",
             card.recent_events.len(),
@@ -617,11 +578,11 @@ fn draw_midi_monitor_preview(
         metrics,
     );
 
-    let mut ly = inner.y + PREVIEW_EYEBROW_H + 6.0;
+    let mut ly = inner.y + eyebrow_h + 6.0;
     if card.recent_events.is_empty() && card.bindings.is_empty() {
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(inner.x, ly, inner.w, PREVIEW_ROW_H),
+            Rect::new(inner.x, ly, inner.w, row_h),
             "Move a hardware knob, pad, or key to inspect MIDI…",
             metrics.font.small,
             false,
@@ -631,12 +592,12 @@ fn draw_midi_monitor_preview(
         );
     } else {
         for ev in card.recent_events.iter().rev().take(5) {
-            if ly + PREVIEW_LOG_ROW_H > inner.bottom() {
+            if ly + log_row_h > inner.bottom() {
                 break;
             }
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
-                Rect::new(inner.x, ly, inner.w, PREVIEW_LOG_ROW_H - 1.0),
+                Rect::new(inner.x, ly, inner.w, (log_row_h - 1.0).max(10.0)),
                 ev,
                 metrics.font.small,
                 false,
@@ -644,15 +605,15 @@ fn draw_midi_monitor_preview(
                 TextAlign::Left,
                 metrics,
             );
-            ly += PREVIEW_LOG_ROW_H;
+            ly += log_row_h;
         }
         for (_, src, dst) in card.bindings.iter().take(4) {
-            if ly + PREVIEW_LOG_ROW_H > inner.bottom() {
+            if ly + log_row_h > inner.bottom() {
                 break;
             }
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
-                Rect::new(inner.x, ly, inner.w, PREVIEW_LOG_ROW_H - 1.0),
+                Rect::new(inner.x, ly, inner.w, (log_row_h - 1.0).max(10.0)),
                 &format!("{src} -> {dst}"),
                 metrics.font.small,
                 false,
@@ -660,7 +621,7 @@ fn draw_midi_monitor_preview(
                 TextAlign::Left,
                 metrics,
             );
-            ly += PREVIEW_LOG_ROW_H;
+            ly += log_row_h;
         }
     }
 }
@@ -672,32 +633,28 @@ fn draw_theme_preview(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let header_h = (PREVIEW_HEADER_H * scale).round();
+    let swatch_h = (THEME_SWATCH_H * scale).round();
     draw_preview_header(
         dl,
-        Rect::new(rect.x, rect.y, rect.w, PREVIEW_HEADER_H),
+        Rect::new(rect.x, rect.y, rect.w, header_h),
         "THEME PALETTE & SESSION DEFAULTS",
         false,
         metrics,
         theme,
     );
 
-    let sw_y = rect.y + PREVIEW_HEADER_H + PREVIEW_HEADER_GAP;
+    let sw_y = rect.y + header_h + PREVIEW_HEADER_GAP;
     let sw_w = ((rect.w - THEME_SWATCH_GAP * 2.0) / 3.0).max(40.0);
-    for (i, tid) in [
-        ThemeId::CadenceDark,
-        ThemeId::MidnightNeon,
-        ThemeId::StudioLight,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, tid) in ThemeId::ALL.iter().copied().enumerate() {
         let sub_t = Theme::from_id(tid);
         let active = tid == card.theme;
         let sr = Rect::new(
             rect.x + i as f32 * (sw_w + THEME_SWATCH_GAP),
             sw_y,
             sw_w,
-            THEME_SWATCH_H,
+            swatch_h,
         );
         dl.quad_full(
             sr,
@@ -722,9 +679,14 @@ fn draw_theme_preview(
                 1.25,
             );
         }
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(sr.x + 10.0, sr.y + 8.0, (sr.w - 16.0).max(12.0), 18.0),
+            Rect::new(
+                sr.x + 10.0,
+                sr.y + 8.0,
+                (sr.w - 16.0).max(12.0),
+                (18.0 * scale).round(),
+            ),
             sub_t.name,
             metrics.font.small,
             true,
@@ -755,7 +717,7 @@ fn draw_theme_preview(
         }
     }
 
-    let meta_y = sw_y + THEME_SWATCH_H + PREVIEW_SECTION_GAP;
+    let meta_y = sw_y + swatch_h + PREVIEW_SECTION_GAP;
     let meta_card = Rect::new(rect.x, meta_y, rect.w, (rect.bottom() - meta_y).max(0.0));
     draw_glass_inner_card(dl, meta_card, theme);
     let specs = [
@@ -790,6 +752,8 @@ fn draw_help_doc_preview(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let header_h = (PREVIEW_HEADER_H * scale).round();
     let header_title = if card.scope.contains('/') || card.scope.contains('\\') {
         "FILE & WORKSPACE INSPECTOR"
     } else {
@@ -797,14 +761,14 @@ fn draw_help_doc_preview(
     };
     draw_preview_header(
         dl,
-        Rect::new(rect.x, rect.y, rect.w, PREVIEW_HEADER_H),
+        Rect::new(rect.x, rect.y, rect.w, header_h),
         header_title,
         false,
         metrics,
         theme,
     );
 
-    let doc_y = rect.y + PREVIEW_HEADER_H + PREVIEW_HEADER_GAP;
+    let doc_y = rect.y + header_h + PREVIEW_HEADER_GAP;
     let doc_box = Rect::new(rect.x, doc_y, rect.w, (rect.bottom() - doc_y).max(0.0));
     draw_glass_inner_card(dl, doc_box, theme);
     let inner = doc_box.inset(PREVIEW_CARD_PAD_X, PREVIEW_CARD_PAD_Y + 2.0);
@@ -813,7 +777,7 @@ fn draw_help_doc_preview(
     }
 
     let mut content_y = inner.y;
-    let badge_h = 24.0;
+    let badge_h = (24.0 * scale).round();
     let mut sx = inner.x;
     if !card.chord.is_empty() {
         let tw = draw_safe_tag_ui(
@@ -833,14 +797,14 @@ fn draw_help_doc_preview(
     let avail_scope_w = (inner.right() - sx).max(24.0);
     let is_path = card.scope.contains('/') || card.scope.contains('\\');
     let scope_display = if is_path {
-        fit_path(
+        fit_mono_path_ui(
             &card.scope,
             avail_scope_w - 16.0,
             metrics.font.small,
             metrics,
         )
     } else {
-        fit_mono(
+        fit_mono_text_ui(
             &card.scope,
             avail_scope_w - 16.0,
             metrics.font.small,
@@ -851,10 +815,9 @@ fn draw_help_doc_preview(
         let mut scope_st = PillStyle::badge(theme.accent.routing, theme);
         scope_st.font_size = metrics.font.small;
         scope_st.pad_x = PREVIEW_PILL_PAD_X;
-        let sw = (metrics.text_width(&scope_display, scope_st.font_size)
-            + scope_st.pad_x * 2.0
-            + PREVIEW_TEXT_SLACK_PX)
-            .min(avail_scope_w);
+        let sw =
+            measure_capsule_width_ui(&scope_display, scope_st.font_size, scope_st.pad_x, metrics)
+                .min(avail_scope_w);
         draw_pill_ui(
             dl,
             Rect::new(sx, content_y + 1.0, sw, badge_h - 2.0),
@@ -875,7 +838,7 @@ fn draw_help_doc_preview(
     let body_line_h = metrics.line_height(metrics.font.body);
     let max_cols = metrics.max_chars(inner.w, metrics.font.body).max(1);
     let max_lines = (avail_h / body_line_h).floor().max(1.0) as usize;
-    let est_lines = estimate_wrapped_lines(&card.summary, max_cols, max_lines);
+    let est_lines = count_wrapped_mono_lines(&card.summary, max_cols, max_lines);
     let desc_h = (est_lines as f32 * body_line_h + 2.0).min(avail_h);
     let desc_rect = Rect::new(inner.x, content_y + 4.0, inner.w, desc_h);
     dl.text(
@@ -888,53 +851,6 @@ fn draw_help_doc_preview(
     );
 }
 
-/// Deterministic word-wrap line counter shared with `sheet.rs` so single-line and multi-line
-/// text blocks top-align cleanly without vertical centering drift inside tall containers.
-pub(super) fn estimate_wrapped_lines(text: &str, max_cols: usize, max_lines: usize) -> usize {
-    if text.is_empty() {
-        return 0;
-    }
-    let max_cols = max_cols.max(1);
-    let max_lines = max_lines.max(1);
-    let mut lines = 0_usize;
-    for raw_para in text.split('\n') {
-        if lines >= max_lines {
-            break;
-        }
-        if raw_para.is_empty() {
-            lines += 1;
-            continue;
-        }
-        let mut rest = raw_para;
-        while !rest.is_empty() && lines < max_lines {
-            let total_chars = rest.chars().count();
-            if total_chars <= max_cols {
-                lines += 1;
-                break;
-            }
-            let mut split_byte = rest.len();
-            let mut last_space_byte: Option<usize> = None;
-            for (count, (byte_idx, ch)) in rest.char_indices().enumerate() {
-                if count == max_cols {
-                    split_byte = byte_idx;
-                    break;
-                }
-                if ch == ' ' {
-                    last_space_byte = Some(byte_idx);
-                }
-            }
-            if let Some(sp) = last_space_byte.filter(|&sp| sp > 0) {
-                lines += 1;
-                rest = rest[sp + 1..].trim_start_matches(' ');
-            } else {
-                lines += 1;
-                rest = &rest[split_byte..];
-            }
-        }
-    }
-    lines.max(1)
-}
-
 fn draw_take_journal_preview(
     dl: &mut DisplayList,
     rect: Rect,
@@ -942,17 +858,23 @@ fn draw_take_journal_preview(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let header_h = (PREVIEW_HEADER_H * scale).round();
+    let eyebrow_h = (PREVIEW_EYEBROW_H * scale).round();
+    let log_row_h = (PREVIEW_LOG_ROW_H * scale).round();
+    let meta_card_h = (TAKE_META_CARD_H * scale).round();
+
     draw_preview_header(
         dl,
-        Rect::new(rect.x, rect.y, rect.w, PREVIEW_HEADER_H),
+        Rect::new(rect.x, rect.y, rect.w, header_h),
         &format!("TAKE · {}", card.title),
         false,
         metrics,
         theme,
     );
 
-    let meta_y = rect.y + PREVIEW_HEADER_H + PREVIEW_HEADER_GAP;
-    let meta_h = TAKE_META_CARD_H.min((rect.bottom() - meta_y).max(80.0));
+    let meta_y = rect.y + header_h + PREVIEW_HEADER_GAP;
+    let meta_h = meta_card_h.min((rect.bottom() - meta_y).max(80.0));
     let meta_rect = Rect::new(rect.x, meta_y, rect.w, meta_h);
     draw_glass_inner_card(dl, meta_rect, theme);
     let specs = [
@@ -999,9 +921,9 @@ fn draw_take_journal_preview(
     }
     draw_glass_inner_card(dl, log_rect, theme);
     let inner = log_rect.inset(PREVIEW_CARD_PAD_X, PREVIEW_CARD_PAD_Y);
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
-        Rect::new(inner.x, inner.y, inner.w, PREVIEW_EYEBROW_H),
+        Rect::new(inner.x, inner.y, inner.w, eyebrow_h),
         "RECORDED PERFORMANCE EVENTS",
         metrics.font.caption,
         true,
@@ -1010,7 +932,7 @@ fn draw_take_journal_preview(
         metrics,
     );
 
-    let mut ly = inner.y + PREVIEW_EYEBROW_H + 6.0;
+    let mut ly = inner.y + eyebrow_h + 6.0;
     if card.event_highlights.is_empty() {
         let empty_msg = if card.empty_state {
             card.path.as_str()
@@ -1027,12 +949,12 @@ fn draw_take_journal_preview(
         );
     } else {
         for line in &card.event_highlights {
-            if ly + PREVIEW_LOG_ROW_H > inner.bottom() {
+            if ly + log_row_h > inner.bottom() {
                 break;
             }
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
-                Rect::new(inner.x, ly, inner.w, PREVIEW_LOG_ROW_H - 1.0),
+                Rect::new(inner.x, ly, inner.w, (log_row_h - 1.0).max(10.0)),
                 line,
                 metrics.font.small,
                 false,
@@ -1040,7 +962,7 @@ fn draw_take_journal_preview(
                 TextAlign::Left,
                 metrics,
             );
-            ly += PREVIEW_LOG_ROW_H;
+            ly += log_row_h;
         }
     }
 }
@@ -1055,20 +977,22 @@ fn draw_kv_rows(
     if rect.is_empty() || rows.is_empty() {
         return;
     }
+    let row_h = (PREVIEW_ROW_H * metrics.ui_scale).round();
+    let min_key_w = (PREVIEW_KV_MIN_KEY_W * metrics.ui_scale).round();
     let max_key_w = rows
         .iter()
         .map(|(k, _)| metrics.text_width(k, metrics.font.small) + 6.0)
-        .fold(PREVIEW_KV_MIN_KEY_W, f32::max);
-    let kw = max_key_w.min((rect.w * PREVIEW_KV_MAX_KEY_RATIO).max(PREVIEW_KV_MIN_KEY_W));
+        .fold(min_key_w, f32::max);
+    let kw = max_key_w.min((rect.w * PREVIEW_KV_MAX_KEY_RATIO).max(min_key_w));
 
     for (i, (k, v)) in rows.iter().enumerate() {
-        let ry = rect.y + i as f32 * PREVIEW_ROW_H;
-        if ry + PREVIEW_ROW_H > rect.bottom() + 2.0 {
+        let ry = rect.y + i as f32 * row_h;
+        if ry + row_h > rect.bottom() + 2.0 {
             break;
         }
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(rect.x, ry, kw, PREVIEW_ROW_H),
+            Rect::new(rect.x, ry, kw, row_h),
             k,
             metrics.font.small,
             false,
@@ -1076,13 +1000,13 @@ fn draw_kv_rows(
             TextAlign::Left,
             metrics,
         );
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(
                 rect.x + kw + PREVIEW_KV_GAP,
                 ry,
                 (rect.w - kw - PREVIEW_KV_GAP).max(16.0),
-                PREVIEW_ROW_H,
+                row_h,
             ),
             v,
             metrics.font.small,
@@ -1097,15 +1021,62 @@ fn draw_kv_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metrics::FontFamily;
 
     #[test]
-    fn pluralize_formats_singular_and_plural_cleanly() {
-        assert_eq!(pluralize(0, "slice", "slices"), "0 slices");
-        assert_eq!(pluralize(1, "slice", "slices"), "1 slice");
-        assert_eq!(pluralize(4, "slice", "slices"), "4 slices");
-        assert_eq!(pluralize(1, "xrun", "xruns"), "1 xrun");
-        assert_eq!(pluralize(0, "xrun", "xruns"), "0 xruns");
-        assert_eq!(pluralize(1, "bar", "bars"), "1 bar");
-        assert_eq!(pluralize(8, "bar", "bars"), "8 bars");
+    fn audio_diag_distinguishes_hot_headroom_from_master_clip_latch() {
+        let theme = Theme::cadence_dark();
+        let vp = Rect::new(0.0, 0.0, 480.0, 420.0);
+        let ui = UiMetrics::for_family(vp, 1.0, FontFamily::default());
+
+        let base = AudioDiagCard {
+            status_label: "48 kHz · 256".into(),
+            input_status_label: "Inactive".into(),
+            format_label: "48000 Hz · 256 fr".into(),
+            callback_ms: Some(5.33),
+            round_trip_ms: Some(12.0),
+            xruns: 0,
+            out_peak: [1.18, 0.70],
+            out_peak_norm: [0.88, 0.62],
+            out_peak_db: ["+1.5 dB".into(), "-3.0 dB".into()],
+            out_hot: [true, false],
+            out_clipped: false,
+            in_peak: [0.0, 0.0],
+            in_peak_norm: [0.0, 0.0],
+            in_peak_db: ["-inf dB".into(), "-inf dB".into()],
+            in_hot: [false, false],
+            out_waveform: vec![0.0; 32],
+            in_waveform: Vec::new(),
+        };
+
+        let mut dl_hot = DisplayList::new(vp.w, vp.h, 1.0);
+        draw_audio_diag_preview(&mut dl_hot, vp, &base, &ui, &theme);
+
+        let mut clipped_card = base.clone();
+        clipped_card.out_clipped = true;
+        let mut dl_clip = DisplayList::new(vp.w, vp.h, 1.0);
+        draw_audio_diag_preview(&mut dl_clip, vp, &clipped_card, &ui, &theme);
+
+        let has_color = |dl: &DisplayList, c: crate::theme::Color| {
+            let target = c.to_linear();
+            dl.base.quads.iter().any(|q| {
+                (q.color_top[0] - target[0]).abs() < 0.02
+                    && (q.color_top[1] - target[1]).abs() < 0.02
+                    && (q.color_top[2] - target[2]).abs() < 0.02
+            })
+        };
+
+        assert!(
+            has_color(&dl_hot, theme.meter.hot),
+            "hot non-clipping meter must render amber hot fill"
+        );
+        assert!(
+            !has_color(&dl_hot, theme.meter.clip),
+            "hot non-clipping meter must NOT report digital clip red"
+        );
+        assert!(
+            has_color(&dl_clip, theme.meter.clip),
+            "latched master clip must render clip red"
+        );
     }
 }

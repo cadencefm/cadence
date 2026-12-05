@@ -1,22 +1,26 @@
 //! Earned-Split Floating Stage Glass `Sheet` (`SinglePane` Spotlight/Linear card vs.
 //! `SplitPane` `55% / 45%` inspector stage) and dirty-state `Confirm` modal in the
-//! cohesive Starfield / Option A Lens glass visual language.
+//! cohesive Starfield / Lens glass visual language.
 
-use super::sheet_preview::{draw_sheet_preview, estimate_wrapped_lines, pluralize};
+use super::sheet_preview::draw_sheet_preview;
 use crate::display::{
-    centered_window_start, trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign,
+    centered_window_start, count_wrapped_mono_lines, DisplayList, QuadStyle, Rect, TextAlign,
 };
 use crate::hit::{HitShape, HitTarget};
 use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui, NormGaugeSpec, PillStyle,
+    draw_glass_top_sheen, draw_live_preview_pill, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui,
+    draw_safe_tag_ui, fit_mono_path_ui, fit_mono_text_ui, live_preview_pill_width,
+    measure_capsule_width_ui, NormGaugeSpec, PillStyle,
 };
+use cadence_app::sheet::pluralize;
 use cadence_app::view::prelude::{SheetLayout, ThemeId};
 use cadence_app::view::{
     ConfirmView, FilterItemView, FormControlView, FormRowView, SheetBodyView, SheetView,
 };
+use cadence_app::ConfirmButton;
 
 /// Co-emitted [`HitTarget::SheetControl`] kind identifiers for Sheet & Confirm interactions.
 pub const SHEET_HIT_CARD: u16 = 0;
@@ -27,7 +31,6 @@ pub const SHEET_HIT_SCOPE_TAB: u16 = 4;
 pub const SHEET_HIT_AUDITION_TOGGLE: u16 = 5;
 pub const SHEET_HIT_FILTER_ROW: u16 = 6;
 pub const SHEET_HIT_FORM_ROW: u16 = 7;
-pub const CONFIRM_HIT_SAVE_AND_CONTINUE: u16 = 8;
 
 /// Named SPOT glass stage geometry & layout constants (logical pixels).
 const STAGE_RADIUS: f32 = 12.0;
@@ -126,37 +129,13 @@ const CONFIRM_ICON_SIZE: f32 = 16.0;
 const TEXT_SLACK_PX: f32 = 2.0;
 
 #[inline]
-fn measure_pill_w(text: &str, font_size: f32, pad_x: f32, metrics: &UiMetrics) -> f32 {
-    (metrics.text_width(text, font_size) + pad_x * 2.0 + TEXT_SLACK_PX).ceil()
+fn form_row_base_h(metrics: &UiMetrics) -> f32 {
+    (FORM_ROW_BASE_H * metrics.ui_scale.clamp(0.92, 1.50))
+        .round()
+        .max(FORM_ROW_BASE_H)
 }
 
-#[inline]
-fn fit_text(text: &str, avail_w: f32, font_size: f32, metrics: &UiMetrics) -> String {
-    let cols = metrics.max_chars((avail_w - TEXT_SLACK_PX).max(0.0), font_size);
-    trim_label(text, cols)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_fitted_text(
-    dl: &mut DisplayList,
-    rect: Rect,
-    text: &str,
-    font_size: f32,
-    bold: bool,
-    color: Color,
-    align: TextAlign,
-    metrics: &UiMetrics,
-) {
-    if rect.is_empty() || text.is_empty() {
-        return;
-    }
-    let fitted = fit_text(text, rect.w, font_size, metrics);
-    if !fitted.is_empty() {
-        dl.text(rect, fitted, font_size, bold, color, align);
-    }
-}
-
-/// Draw the unified Starfield / Option A Lens floating glass card container with soft
+/// Draw the unified Starfield / Lens floating glass card container with soft
 /// elevation shadow, quiet 1 px hairline rim (`emissive: 0.0`), and subtle top glass sheen.
 fn draw_glass_stage(dl: &mut DisplayList, rect: Rect, rim_color: Color, theme: &Theme) {
     let shadow = Rect::new(
@@ -185,17 +164,12 @@ fn draw_glass_stage(dl: &mut DisplayList, rect: Rect, rim_color: Color, theme: &
     );
 
     let sheen_alpha = if theme.is_light() { 0.35 } else { 0.07 };
-    if rect.w > STAGE_SHEEN_INSET_X * 2.0 + 4.0 {
-        dl.fill(
-            Rect::new(
-                rect.x + STAGE_SHEEN_INSET_X,
-                rect.y + 1.0,
-                rect.w - STAGE_SHEEN_INSET_X * 2.0,
-                1.0,
-            ),
-            theme.text.primary.with_alpha(sheen_alpha),
-        );
-    }
+    draw_glass_top_sheen(
+        dl,
+        rect,
+        STAGE_SHEEN_INSET_X,
+        theme.text.primary.with_alpha(sheen_alpha),
+    );
 }
 
 /// Draw a quiet glass list or form row background with soft accent-tinted active fill
@@ -239,8 +213,14 @@ pub fn draw_sheet_modal(
     if viewport.is_empty() {
         return;
     }
+    let scale = metrics.ui_scale;
     let has_tabs = !sheet.tabs.is_empty();
-    let header_h = HEADER_TITLE_ROW_H + if has_tabs { HEADER_TAB_ROW_H } else { 0.0 };
+    let header_h = (HEADER_TITLE_ROW_H * scale).round()
+        + if has_tabs {
+            (HEADER_TAB_ROW_H * scale).round()
+        } else {
+            0.0
+        };
 
     dl.with_clip(viewport, |dl| {
         dl.fill(viewport, theme.scrim(1.0));
@@ -412,17 +392,23 @@ fn draw_sheet_header(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
-    let title_row = Rect::new(rect.x, rect.y, rect.w, HEADER_TITLE_ROW_H);
+    let scale = metrics.ui_scale;
+    let title_row_h = (HEADER_TITLE_ROW_H * scale).round();
+    let tab_row_h = (HEADER_TAB_ROW_H * scale).round();
+    let tab_pill_h = (HEADER_TAB_PILL_H * scale).round();
+    let esc_h = (HEADER_ESC_KEYCAP_H * scale).round();
+    let live_badge_h = (HEADER_LIVE_BADGE_H * scale).round();
+    let title_row = Rect::new(rect.x, rect.y, rect.w, title_row_h);
 
     // Right-aligned `[Esc]` close keycap + optional `Tab` hint when tabs are visible.
-    let esc_est_w = (metrics.text_width("Esc", metrics.font.caption) + 12.0).max(36.0);
+    let esc_est_w = (metrics.text_width("Esc", metrics.font.caption) + 12.0).max(36.0 * scale);
     let esc_x = title_row.right() - STAGE_PAD_X - esc_est_w;
-    let esc_y = title_row.y + (title_row.h - HEADER_ESC_KEYCAP_H) * 0.5;
+    let esc_y = title_row.y + (title_row.h - esc_h) * 0.5;
     let esc_w = draw_safe_tag_ui(
         dl,
         esc_x,
         esc_y,
-        HEADER_ESC_KEYCAP_H,
+        esc_h,
         "Esc",
         false,
         theme.text.muted,
@@ -434,7 +420,7 @@ fn draw_sheet_header(
             kind: SHEET_HIT_CLOSE,
             index: 0,
         },
-        HitShape::Rect(Rect::new(esc_x, esc_y, esc_w, HEADER_ESC_KEYCAP_H)),
+        HitShape::Rect(Rect::new(esc_x, esc_y, esc_w, esc_h)),
     );
 
     let mut right_limit = esc_x - 10.0;
@@ -460,7 +446,7 @@ fn draw_sheet_header(
     let title_needed_w = metrics.text_width(&sheet.title, metrics.font.title) + 6.0;
     let avail_title_w = (right_limit - title_x).max(40.0);
     let used_title_w = title_needed_w.min(avail_title_w);
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
         Rect::new(title_x, title_row.y, used_title_w, title_row.h),
         &sheet.title,
@@ -473,46 +459,18 @@ fn draw_sheet_header(
 
     if sheet.live_preview {
         let pill_x = title_x + used_title_w + 12.0;
-        let badge_txt = "LIVE PREVIEW";
-        let badge_font = metrics.font.caption;
-        let badge_w = (metrics.text_width(badge_txt, badge_font)
-            + HEADER_LIVE_DOT_SIZE
-            + 6.0
-            + HEADER_TAB_PAD_X * 2.0
-            + TEXT_SLACK_PX)
-            .ceil();
+        let badge_w = live_preview_pill_width(metrics, HEADER_TAB_PAD_X, HEADER_LIVE_DOT_SIZE, 6.0);
         if pill_x + badge_w <= right_limit {
-            let pill_y = title_row.y + (title_row.h - HEADER_LIVE_BADGE_H) * 0.5;
-            let pill_rect = Rect::new(pill_x, pill_y, badge_w, HEADER_LIVE_BADGE_H);
-            let (bg, border, text_col) = theme.pill_colors(theme.accent.audition, true);
-            dl.panel(
+            let pill_y = title_row.y + (title_row.h - live_badge_h) * 0.5;
+            let pill_rect = Rect::new(pill_x, pill_y, badge_w, live_badge_h);
+            draw_live_preview_pill(
+                dl,
                 pill_rect,
-                bg,
-                border.with_alpha(0.85),
-                theme.radii.pill,
-                1.0,
-                0.0,
-            );
-            let dot_rect = Rect::new(
-                pill_rect.x + HEADER_TAB_PAD_X,
-                pill_rect.y + (pill_rect.h - HEADER_LIVE_DOT_SIZE) * 0.5,
+                HEADER_TAB_PAD_X,
                 HEADER_LIVE_DOT_SIZE,
-                HEADER_LIVE_DOT_SIZE,
-            );
-            dl.icon(dot_rect, IconId::Dot, theme.accent.audition, 0.0, 0.0);
-            let tx = dot_rect.right() + 6.0;
-            dl.text(
-                Rect::new(
-                    tx,
-                    pill_rect.y,
-                    (pill_rect.right() - HEADER_TAB_PAD_X - tx).max(0.0),
-                    pill_rect.h,
-                ),
-                badge_txt,
-                badge_font,
-                true,
-                text_col,
-                TextAlign::Left,
+                6.0,
+                metrics,
+                theme,
             );
 
             let note_x = pill_rect.right() + 10.0;
@@ -537,20 +495,20 @@ fn draw_sheet_header(
             rect.x + STAGE_PAD_X,
             title_row.bottom() - 2.0,
             (rect.w - STAGE_PAD_X * 2.0).max(0.0),
-            HEADER_TAB_ROW_H,
+            tab_row_h,
         );
-        let tab_y = tab_row.y + (tab_row.h - HEADER_TAB_PILL_H) * 0.5 - 2.0;
+        let tab_y = tab_row.y + (tab_row.h - tab_pill_h) * 0.5 - 2.0;
         let mut tx = tab_row.x;
         let tab_font = metrics.font.small;
 
         for tab in &sheet.tabs {
             let lbl = format!("[{}] {}", tab.index + 1, tab.label);
-            let w = measure_pill_w(&lbl, tab_font, HEADER_TAB_PAD_X, metrics);
+            let w = measure_capsule_width_ui(&lbl, tab_font, HEADER_TAB_PAD_X, metrics);
             if tx + w > tab_row.right() + 0.5 && tx > tab_row.x {
                 break;
             }
             let clamped_w = w.min((tab_row.right() - tx).max(0.0));
-            let tr = Rect::new(tx, tab_y, clamped_w, HEADER_TAB_PILL_H);
+            let tr = Rect::new(tx, tab_y, clamped_w, tab_pill_h);
 
             if tab.active {
                 let fill = theme.tint_surface(theme.accent.focus, 0.42);
@@ -584,7 +542,7 @@ fn draw_sheet_header(
                 );
             }
 
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 tr.inset(HEADER_TAB_PAD_X * 0.5, 0.0),
                 &lbl,
@@ -656,11 +614,12 @@ fn pack_segmented_choices(options: &[String], avail_w: f32, metrics: &UiMetrics)
     } else {
         metrics.font.small
     };
-    let pill_h = if dense {
+    let pill_h = (if dense {
         FORM_CHOICE_DENSE_H
     } else {
         FORM_CHOICE_PILL_H
-    };
+    } * metrics.ui_scale)
+        .round();
     let pad_x = if dense {
         FORM_CHOICE_DENSE_PAD_X
     } else {
@@ -671,7 +630,7 @@ fn pack_segmented_choices(options: &[String], avail_w: f32, metrics: &UiMetrics)
     let mut row = 0_usize;
     let mut x = 0.0_f32;
     for (index, opt) in options.iter().enumerate() {
-        let w = measure_pill_w(opt, font_size, pad_x, metrics).clamp(24.0, max_w);
+        let w = measure_capsule_width_ui(opt, font_size, pad_x, metrics).clamp(24.0, max_w);
         if x > 0.0 && x + w > max_w + 0.5 {
             row += 1;
             x = 0.0;
@@ -693,9 +652,7 @@ fn pack_segmented_choices(options: &[String], avail_w: f32, metrics: &UiMetrics)
 }
 
 fn form_row_height(row: &FormRowView, row_w: f32, label_w: f32, metrics: &UiMetrics) -> f32 {
-    let base_h = (FORM_ROW_BASE_H * metrics.ui_scale.clamp(0.92, 1.35))
-        .round()
-        .max(FORM_ROW_BASE_H);
+    let base_h = form_row_base_h(metrics);
     match &row.control {
         FormControlView::SegmentedChoice { options, .. } if options.len() > 3 => {
             let ctrl_w = form_ctrl_width(row_w, label_w);
@@ -709,12 +666,7 @@ fn form_row_height(row: &FormRowView, row_w: f32, label_w: f32, metrics: &UiMetr
 }
 
 fn match_theme_id_label(label: &str) -> Option<ThemeId> {
-    match label {
-        "Cadence Dark" => Some(ThemeId::CadenceDark),
-        "Midnight Neon" => Some(ThemeId::MidnightNeon),
-        "Studio Light" => Some(ThemeId::StudioLight),
-        _ => None,
-    }
+    ThemeId::ALL.iter().copied().find(|t| t.label() == label)
 }
 
 fn draw_tagged_form(
@@ -727,7 +679,7 @@ fn draw_tagged_form(
     theme: &Theme,
 ) {
     if rows.is_empty() || rect.is_empty() {
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             rect,
             "No configurable parameters in this section.",
@@ -763,6 +715,8 @@ fn draw_tagged_form(
         start += 1;
     }
 
+    let base_h = form_row_base_h(metrics);
+    let tag_h = (FORM_TAG_H * metrics.ui_scale).round().min(base_h - 6.0);
     let mut ry = rect.y;
     for (row_idx, (row, &row_h)) in rows.iter().zip(heights.iter()).enumerate().skip(start) {
         if ry + row_h > rect.bottom() + 0.5 && ry > rect.y {
@@ -782,15 +736,15 @@ fn draw_tagged_form(
         };
         draw_glass_row_bg(dl, r_rect, row.focused, row_accent, theme);
 
-        let header_h = r_rect.h.min(FORM_ROW_BASE_H);
+        let header_h = r_rect.h.min(base_h);
         let mut lx = r_rect.x + FORM_ROW_PAD_X;
-        let tag_y = r_rect.y + (header_h - FORM_TAG_H) * 0.5;
+        let tag_y = r_rect.y + (header_h - tag_h) * 0.5;
         let tag_str = row.tag.as_char().to_string();
         let tag_w = draw_safe_tag_ui(
             dl,
             lx,
             tag_y,
-            FORM_TAG_H,
+            tag_h,
             &tag_str,
             row.focused,
             row_accent,
@@ -799,7 +753,7 @@ fn draw_tagged_form(
         );
         lx += tag_w + FORM_TAG_GAP;
 
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(lx, r_rect.y, label_w, header_h),
             &row.label,
@@ -873,7 +827,8 @@ fn draw_form_control(
             };
             st.font_size = metrics.font.small;
             let dot_extra = 12.0;
-            let w = (measure_pill_w(lbl, st.font_size, st.pad_x, metrics) + dot_extra).max(60.0);
+            let w = (measure_capsule_width_ui(lbl, st.font_size, st.pad_x, metrics) + dot_extra)
+                .max(60.0);
             let pill_rect = Rect::new(ctrl_rect.right() - w, ctrl_rect.y, w, ctrl_rect.h);
             dl.panel(
                 pill_rect,
@@ -917,8 +872,8 @@ fn draw_form_control(
             if options.is_empty() {
                 return;
             }
-            let is_theme_row =
-                row.label == "Theme" && options.iter().all(|o| match_theme_id_label(o).is_some());
+            let is_theme_row = options.len() == ThemeId::ALL.len()
+                && options.iter().all(|o| match_theme_id_label(o).is_some());
             if is_theme_row {
                 draw_theme_swatch_choices(dl, ctrl_rect, options, *selected, metrics, theme);
             } else if options.len() <= 3 {
@@ -990,7 +945,7 @@ fn draw_form_control(
                 },
                 theme,
             );
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 Rect::new(ctrl_rect.right() - val_w, ctrl_rect.y, val_w, ctrl_rect.h),
                 &row.value_label,
@@ -1034,7 +989,7 @@ fn draw_form_control(
                 0.0,
                 0.0,
             );
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 ctrl_rect.inset(22.0, 0.0),
                 &row.value_label,
@@ -1074,9 +1029,9 @@ fn draw_form_control(
             } else if text.is_empty() {
                 "(none)".into()
             } else if text.contains('/') || text.contains('\\') {
-                trim_path_tail(text, metrics.max_chars(inner.w, metrics.font.small))
+                fit_mono_path_ui(text, inner.w, metrics.font.small, metrics)
             } else {
-                fit_text(text, inner.w, metrics.font.small, metrics)
+                fit_mono_text_ui(text, inner.w, metrics.font.small, metrics)
             };
             if !shown.is_empty() {
                 dl.text(
@@ -1098,7 +1053,7 @@ fn draw_form_control(
                 (b, br.with_alpha(0.55), t)
             };
             dl.panel(ctrl_rect, bg, border, theme.radii.pill, 1.0, 0.0);
-            draw_fitted_text(
+            draw_mono_text_ui(
                 dl,
                 ctrl_rect.inset(8.0, 0.0),
                 action_label,
@@ -1188,7 +1143,7 @@ fn draw_theme_swatch_choices(
         }
 
         let avail_w = (pill_r.right() - 8.0 - tx).max(12.0);
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(tx, pill_r.y, avail_w, pill_r.h),
             opt,
@@ -1228,7 +1183,7 @@ fn draw_choice_pill(
         if selected { 1.25 } else { 1.0 },
         0.0,
     );
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
         rect.inset(4.0, 0.0),
         label,
@@ -1260,8 +1215,12 @@ fn draw_filter_list(
         return;
     }
 
+    let scale = metrics.ui_scale;
+    let search_bar_h = (SEARCH_BAR_H * scale).round();
+    let scope_chip_h = (SCOPE_CHIP_H * scale).round();
+
     // 1. Glass search input bar with grammatically accurate singular/plural item counter.
-    let search_rect = Rect::new(rect.x, rect.y, rect.w, SEARCH_BAR_H);
+    let search_rect = Rect::new(rect.x, rect.y, rect.w, search_bar_h);
     let search_border = if query_focused {
         theme.accent.focus
     } else {
@@ -1284,7 +1243,7 @@ fn draw_filter_list(
     );
 
     let count_str = pluralize(items.len(), "item", "items");
-    let count_w = (metrics.text_width(&count_str, metrics.font.small) + 8.0).max(64.0);
+    let count_w = (metrics.text_width(&count_str, metrics.font.small) + 8.0).max(64.0 * scale);
     let prompt = if query_focused {
         if query.is_empty() {
             "/ Type to filter…▌".to_string()
@@ -1296,13 +1255,13 @@ fn draw_filter_list(
     } else {
         format!("/ {query}")
     };
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
         Rect::new(
             search_rect.x + SEARCH_BAR_PAD_X,
             search_rect.y,
             (search_rect.w - count_w - SEARCH_BAR_PAD_X * 2.0 - 8.0).max(20.0),
-            SEARCH_BAR_H,
+            search_bar_h,
         ),
         &prompt,
         metrics.font.body,
@@ -1320,7 +1279,7 @@ fn draw_filter_list(
             search_rect.right() - count_w - SEARCH_BAR_PAD_X,
             search_rect.y,
             count_w,
-            SEARCH_BAR_H,
+            search_bar_h,
         ),
         &count_str,
         metrics.font.small,
@@ -1341,7 +1300,7 @@ fn draw_filter_list(
                 "AUDITION OFF"
             };
             let aud_font = metrics.font.caption;
-            let icon_sz = 10.0;
+            let icon_sz = (10.0 * scale).round();
             let aw = (metrics.text_width(aud_lbl, aud_font)
                 + icon_sz
                 + 5.0
@@ -1349,7 +1308,7 @@ fn draw_filter_list(
                 + TEXT_SLACK_PX)
                 .ceil();
             if rect.w > aw + 16.0 {
-                let aud_rect = Rect::new(rect.right() - aw, y, aw, SCOPE_CHIP_H);
+                let aud_rect = Rect::new(rect.right() - aw, y, aw, scope_chip_h);
                 let (bg, border, text_col) = if auto_audition {
                     let (b, br, t) = theme.pill_colors(theme.accent.audition, true);
                     (b, br.with_alpha(0.80), t)
@@ -1413,7 +1372,8 @@ fn draw_filter_list(
         let chip_font = metrics.font.caption;
         for (idx, sc) in scope_tabs.iter().enumerate() {
             let active = idx == active_scope;
-            let w = measure_pill_w(sc, chip_font, FORM_CHOICE_PAD_X + 1.0, metrics).min(rect.w);
+            let w = measure_capsule_width_ui(sc, chip_font, FORM_CHOICE_PAD_X + 1.0, metrics)
+                .min(rect.w);
             let limit = if on_first_line {
                 first_line_right
             } else {
@@ -1421,10 +1381,10 @@ fn draw_filter_list(
             };
             if sx > rect.x && sx + w > limit + 0.5 {
                 sx = rect.x;
-                cur_y += SCOPE_CHIP_H + SCOPE_LINE_GAP;
+                cur_y += scope_chip_h + SCOPE_LINE_GAP;
                 on_first_line = false;
             }
-            let chip_rect = Rect::new(sx, cur_y, w, SCOPE_CHIP_H);
+            let chip_rect = Rect::new(sx, cur_y, w, scope_chip_h);
             draw_choice_pill(dl, chip_rect, sc, active, chip_font, metrics, theme);
             dl.push_hit(
                 HitTarget::SheetControl {
@@ -1435,13 +1395,13 @@ fn draw_filter_list(
             );
             sx += w + SCOPE_PILL_GAP;
         }
-        y = cur_y + SCOPE_CHIP_H + 10.0;
+        y = cur_y + scope_chip_h + 10.0;
     }
 
     // 3. Filtered item list (wrapped zero-ellipsis rows on SinglePane; crisp fixed rows on SplitPane).
     let list_rect = Rect::new(rect.x, y, rect.w, (rect.bottom() - y).max(0.0));
     if items.is_empty() {
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             list_rect,
             "No matching entries.",
@@ -1465,13 +1425,13 @@ fn measure_badge_w(badge: &str, metrics: &UiMetrics) -> f32 {
     if badge.is_empty() {
         0.0
     } else {
-        measure_pill_w(
+        measure_capsule_width_ui(
             badge,
             metrics.font.caption,
             FORM_CHOICE_PAD_X + 1.0,
             metrics,
         )
-        .min(FILTER_BADGE_MAX_W)
+        .min((FILTER_BADGE_MAX_W * metrics.ui_scale).round())
     }
 }
 
@@ -1483,6 +1443,9 @@ fn draw_wrapped_filter_rows(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let title_h = (FILTER_TITLE_H * scale).round();
+    let badge_h = (FILTER_BADGE_H * scale).round();
     let sub_font = metrics.font.small;
     let sub_line_h = metrics.line_height(sub_font);
 
@@ -1496,12 +1459,12 @@ fn draw_wrapped_filter_rows(
             let lines = if item.subtitle.is_empty() {
                 0
             } else {
-                estimate_wrapped_lines(&item.subtitle, max_cols, FILTER_MAX_SUBTITLE_WRAP_LINES)
+                count_wrapped_mono_lines(&item.subtitle, max_cols, FILTER_MAX_SUBTITLE_WRAP_LINES)
                     .max(FILTER_MIN_SUBTITLE_WRAP_LINES)
             };
             let sub_h = lines as f32 * sub_line_h;
             let total_h = (FILTER_ROW_PAD_Y * 2.0
-                + FILTER_TITLE_H
+                + title_h
                 + if lines > 0 {
                     FILTER_TITLE_SUB_GAP + sub_h
                 } else {
@@ -1547,12 +1510,7 @@ fn draw_wrapped_filter_rows(
         let mut right_x = r.right() - FILTER_ROW_PAD_X;
         if bw > 0.0 {
             right_x -= bw;
-            let badge_r = Rect::new(
-                right_x,
-                r.y + FILTER_ROW_PAD_Y,
-                bw,
-                FILTER_BADGE_H.min(r.h - 4.0),
-            );
+            let badge_r = Rect::new(right_x, r.y + FILTER_ROW_PAD_Y, bw, badge_h.min(r.h - 4.0));
             draw_choice_pill(
                 dl,
                 badge_r,
@@ -1567,9 +1525,9 @@ fn draw_wrapped_filter_rows(
 
         let text_x = r.x + FILTER_ROW_PAD_X;
         let text_w = (right_x - text_x).max(24.0);
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(text_x, r.y + FILTER_ROW_PAD_Y, text_w, FILTER_TITLE_H),
+            Rect::new(text_x, r.y + FILTER_ROW_PAD_Y, text_w, title_h),
             &item.title,
             metrics.font.body,
             true,
@@ -1578,7 +1536,7 @@ fn draw_wrapped_filter_rows(
             metrics,
         );
         if lines > 0 {
-            let sub_y = r.y + FILTER_ROW_PAD_Y + FILTER_TITLE_H + FILTER_TITLE_SUB_GAP;
+            let sub_y = r.y + FILTER_ROW_PAD_Y + title_h + FILTER_TITLE_SUB_GAP;
             let sub_h = (r.bottom() - FILTER_ROW_PAD_Y - sub_y).max(sub_line_h);
             // Zero-ellipsis multi-line word-wrapped Slug text directly via `dl.text`.
             dl.text(
@@ -1614,24 +1572,24 @@ fn draw_compact_filter_rows(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
-    let vis = ((list_rect.h / (FILTER_FIXED_ROW_H + FILTER_ROW_GAP)).floor() as usize).max(1);
+    let scale = metrics.ui_scale;
+    let fixed_row_h = (FILTER_FIXED_ROW_H * scale).round();
+    let badge_h = (FILTER_BADGE_H * scale).round();
+    let title_h = (FILTER_TITLE_H * scale).round();
+    let sub_h = (16.0 * scale).round();
+    let vis = ((list_rect.h / (fixed_row_h + FILTER_ROW_GAP)).floor() as usize).max(1);
     let start = centered_window_start(selected, items.len(), vis);
 
     for (vi, item) in items.iter().skip(start).take(vis).enumerate() {
-        let ry = list_rect.y + vi as f32 * (FILTER_FIXED_ROW_H + FILTER_ROW_GAP);
-        let r = Rect::new(list_rect.x, ry, list_rect.w, FILTER_FIXED_ROW_H);
+        let ry = list_rect.y + vi as f32 * (fixed_row_h + FILTER_ROW_GAP);
+        let r = Rect::new(list_rect.x, ry, list_rect.w, fixed_row_h);
         draw_glass_row_bg(dl, r, item.selected, theme.accent.focus, theme);
 
         let mut right_x = r.right() - FILTER_ROW_PAD_X;
         let bw = measure_badge_w(&item.badge, metrics);
         if bw > 0.0 {
             right_x -= bw;
-            let badge_r = Rect::new(
-                right_x,
-                r.y + (r.h - FILTER_BADGE_H) * 0.5,
-                bw,
-                FILTER_BADGE_H,
-            );
+            let badge_r = Rect::new(right_x, r.y + (r.h - badge_h) * 0.5, bw, badge_h);
             draw_choice_pill(
                 dl,
                 badge_r,
@@ -1646,9 +1604,9 @@ fn draw_compact_filter_rows(
 
         let text_x = r.x + FILTER_ROW_PAD_X;
         let text_w = (right_x - text_x).max(24.0);
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(text_x, r.y + 4.0, text_w, 19.0),
+            Rect::new(text_x, r.y + 4.0, text_w, title_h),
             &item.title,
             metrics.font.body,
             true,
@@ -1661,16 +1619,13 @@ fn draw_compact_filter_rows(
             || item.subtitle.starts_with('~')
             || item.subtitle.contains(":\\")
         {
-            trim_path_tail(
-                &item.subtitle,
-                metrics.max_chars((text_w - TEXT_SLACK_PX).max(0.0), metrics.font.small),
-            )
+            fit_mono_path_ui(&item.subtitle, text_w, metrics.font.small, metrics)
         } else {
-            fit_text(&item.subtitle, text_w, metrics.font.small, metrics)
+            fit_mono_text_ui(&item.subtitle, text_w, metrics.font.small, metrics)
         };
         if !sub_display.is_empty() {
             dl.text(
-                Rect::new(text_x, r.y + 23.0, text_w, 16.0),
+                Rect::new(text_x, r.y + 4.0 + title_h, text_w, sub_h),
                 sub_display,
                 metrics.font.small,
                 false,
@@ -1705,7 +1660,11 @@ pub fn draw_confirm_modal(
     if viewport.is_empty() {
         return;
     }
+    let scale = metrics.ui_scale;
     let btn_font = metrics.font.small;
+    let btn_h = (CONFIRM_BTN_H * scale).round();
+    let confirm_base_h = (CONFIRM_BASE_H * scale).round();
+    let title_h = (24.0 * scale).round();
 
     dl.with_clip(viewport, |dl| {
         dl.fill(viewport, theme.scrim(1.0));
@@ -1715,11 +1674,12 @@ pub fn draw_confirm_modal(
             .save_and_continue_label
             .as_deref()
             .map_or(0.0, |lbl| {
-                measure_pill_w(lbl, btn_font, CONFIRM_BTN_PAD_X, metrics)
+                measure_capsule_width_ui(lbl, btn_font, CONFIRM_BTN_PAD_X, metrics)
             });
         let confirm_w =
-            measure_pill_w(&confirm.confirm_label, btn_font, CONFIRM_BTN_PAD_X, metrics);
-        let cancel_w = measure_pill_w(&confirm.cancel_label, btn_font, CONFIRM_BTN_PAD_X, metrics);
+            measure_capsule_width_ui(&confirm.confirm_label, btn_font, CONFIRM_BTN_PAD_X, metrics);
+        let cancel_w =
+            measure_capsule_width_ui(&confirm.cancel_label, btn_font, CONFIRM_BTN_PAD_X, metrics);
 
         let btn_count = if save_w > 0.0 { 3.0 } else { 2.0 };
         let buttons_row_w = save_w + confirm_w + cancel_w + CONFIRM_BTN_GAP * (btn_count - 1.0);
@@ -1730,7 +1690,7 @@ pub fn draw_confirm_modal(
             .max(min_needed_w)
             .min(CONFIRM_MAX_W.max(min_needed_w))
             .min(avail_w);
-        let mh = CONFIRM_BASE_H.min((viewport.h - STAGE_MARGIN_PX).max(120.0));
+        let mh = confirm_base_h.min((viewport.h - STAGE_MARGIN_PX).max(120.0));
         let modal = Rect::new(
             (viewport.x + (viewport.w - mw) * 0.5).round(),
             (viewport.y + (viewport.h - mh) * 0.5).round(),
@@ -1753,7 +1713,13 @@ pub fn draw_confirm_modal(
         let inner = modal.inset(CONFIRM_PAD_X, CONFIRM_PAD_Y);
 
         // Header with crisp vector Warning icon + bold title.
-        let icon_rect = Rect::new(inner.x, inner.y + 4.0, CONFIRM_ICON_SIZE, CONFIRM_ICON_SIZE);
+        let icon_sz = (CONFIRM_ICON_SIZE * scale).round();
+        let icon_rect = Rect::new(
+            inner.x,
+            inner.y + (title_h - icon_sz) * 0.5,
+            icon_sz,
+            icon_sz,
+        );
         dl.icon(
             icon_rect,
             IconId::Warning,
@@ -1761,13 +1727,13 @@ pub fn draw_confirm_modal(
             0.0,
             0.0,
         );
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(
                 icon_rect.right() + 8.0,
                 inner.y,
-                (inner.w - CONFIRM_ICON_SIZE - 8.0).max(20.0),
-                24.0,
+                (inner.w - icon_sz - 8.0).max(20.0),
+                title_h,
             ),
             &confirm.title,
             metrics.font.title,
@@ -1778,12 +1744,12 @@ pub fn draw_confirm_modal(
         );
 
         // Top-aligned multi-line wrapped confirmation body copy.
-        let msg_y = inner.y + 36.0;
-        let avail_msg_h = (inner.bottom() - CONFIRM_BTN_H - 14.0 - msg_y).max(22.0);
+        let msg_y = inner.y + title_h + 12.0;
+        let avail_msg_h = (inner.bottom() - btn_h - 14.0 - msg_y).max(22.0);
         let msg_line_h = metrics.line_height(metrics.font.body);
         let msg_cols = metrics.max_chars(inner.w, metrics.font.body).max(1);
         let msg_max_lines = (avail_msg_h / msg_line_h).floor().max(1.0) as usize;
-        let msg_lines = estimate_wrapped_lines(&confirm.message, msg_cols, msg_max_lines);
+        let msg_lines = count_wrapped_mono_lines(&confirm.message, msg_cols, msg_max_lines);
         let msg_h = (msg_lines as f32 * msg_line_h + 2.0).min(avail_msg_h);
         dl.text(
             Rect::new(inner.x, msg_y, inner.w, msg_h),
@@ -1796,28 +1762,25 @@ pub fn draw_confirm_modal(
 
         // Spaced action pills aligned right-to-left:
         // [Cancel [n / Esc]]  [Quit [y / Enter]]  [Save & Continue [s]]
-        let btn_y = inner.bottom() - CONFIRM_BTN_H;
+        let btn_y = inner.bottom() - btn_h;
         let mut rx = inner.right();
 
         if let Some(save_lbl) = &confirm.save_and_continue_label {
             rx -= save_w;
-            let save_rect = Rect::new(rx, btn_y, save_w, CONFIRM_BTN_H);
+            let save_rect = Rect::new(rx, btn_y, save_w, btn_h);
             let mut save_st = PillStyle::solid_accent(theme.accent.focus, 0.0, theme);
             save_st.font_size = btn_font;
             save_st.pad_x = CONFIRM_BTN_PAD_X;
             draw_pill_ui(dl, save_rect, save_lbl, save_st, metrics);
             dl.push_hit(
-                HitTarget::SheetControl {
-                    kind: CONFIRM_HIT_SAVE_AND_CONTINUE,
-                    index: 0,
-                },
+                HitTarget::ConfirmAction(ConfirmButton::SaveAndContinue),
                 HitShape::Rect(save_rect),
             );
             rx -= CONFIRM_BTN_GAP;
         }
 
         rx -= confirm_w;
-        let confirm_rect = Rect::new(rx, btn_y, confirm_w, CONFIRM_BTN_H);
+        let confirm_rect = Rect::new(rx, btn_y, confirm_w, btn_h);
         let (c_bg, c_border, c_text) = theme.pill_colors(theme.accent.warning_key, true);
         let confirm_st = PillStyle {
             fill: c_bg,
@@ -1837,16 +1800,22 @@ pub fn draw_confirm_modal(
             confirm_st,
             metrics,
         );
-        dl.push_hit(HitTarget::ConfirmAction(true), HitShape::Rect(confirm_rect));
+        dl.push_hit(
+            HitTarget::ConfirmAction(ConfirmButton::Accept),
+            HitShape::Rect(confirm_rect),
+        );
         rx -= CONFIRM_BTN_GAP;
 
         rx -= cancel_w;
-        let cancel_rect = Rect::new(rx, btn_y, cancel_w, CONFIRM_BTN_H);
+        let cancel_rect = Rect::new(rx, btn_y, cancel_w, btn_h);
         let mut cancel_st = PillStyle::subtle(theme);
         cancel_st.font_size = btn_font;
         cancel_st.pad_x = CONFIRM_BTN_PAD_X;
         draw_pill_ui(dl, cancel_rect, &confirm.cancel_label, cancel_st, metrics);
-        dl.push_hit(HitTarget::ConfirmAction(false), HitShape::Rect(cancel_rect));
+        dl.push_hit(
+            HitTarget::ConfirmAction(ConfirmButton::Cancel),
+            HitShape::Rect(cancel_rect),
+        );
     });
 }
 
@@ -1948,12 +1917,9 @@ mod tests {
 
         assert_eq!(dl2.hit_test(8.0, 8.0), Some(HitTarget::ModalBackdrop));
         for target in [
-            HitTarget::ConfirmAction(true),
-            HitTarget::ConfirmAction(false),
-            HitTarget::SheetControl {
-                kind: CONFIRM_HIT_SAVE_AND_CONTINUE,
-                index: 0,
-            },
+            HitTarget::ConfirmAction(ConfirmButton::Accept),
+            HitTarget::ConfirmAction(ConfirmButton::Cancel),
+            HitTarget::ConfirmAction(ConfirmButton::SaveAndContinue),
         ] {
             let rect = dl2
                 .hits

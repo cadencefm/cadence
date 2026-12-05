@@ -13,8 +13,10 @@ use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::bezier_wire::eval_cubic_bezier;
-use crate::widgets::primitives::{draw_mono_text, draw_pill_ui, measure_pill_width_ui, PillStyle};
+use crate::widgets::primitives::{
+    draw_arc_polyline, draw_circle_outline, draw_dashed_polyline, draw_dashed_rect_outline,
+    draw_mono_text_ui, draw_pill_ui, eval_cubic_bezier, measure_pill_width_ui, PillStyle,
+};
 use cadence_app::view::prelude::{
     CausalRank, ClusterEndpoint, LensKind, PortCoercion, SignalKind, WireRouteKind,
 };
@@ -272,7 +274,7 @@ impl DofContext {
         }
 
         let has_ribbon_hover = starfield.nodes.iter().any(|n| n.is_illuminated);
-        let is_light = theme.surface.canvas.luma() > 0.5;
+        let is_light = theme.is_light();
         Self {
             hero_ep,
             one_hop,
@@ -548,7 +550,7 @@ fn draw_floating_focus_action_tag(
     st.radius = (9.0 * hf).max(6.5);
     st.fill = theme.starfield.action_tag_fill;
     st.border = theme.accent.edit.with_alpha(0.88);
-    st.text_color = if theme.surface.canvas.luma() > 0.5 {
+    st.text_color = if theme.is_light() {
         theme.accent.edit
     } else {
         theme.accent.warning_key
@@ -721,7 +723,7 @@ fn draw_floating_region_watermarks(
         {
             return;
         }
-        draw_mono_text(dl, r, label, wm_font, true, col, TextAlign::Left, theme);
+        draw_mono_text_ui(dl, r, label, wm_font, true, col, TextAlign::Left, ui);
         drawn_rects.push(r);
     };
 
@@ -910,7 +912,7 @@ fn draw_starfield_wires(
                 );
             }
             if is_dashed {
-                draw_dashed_polyline(dl, &pts, base_w, col, emissive);
+                draw_dashed_polyline(dl, &pts, base_w, col, DASH_LEN_PX, DASH_GAP_PX, emissive);
             } else {
                 dl.stroke_pts(&pts, base_w, col, emissive);
             }
@@ -1262,7 +1264,7 @@ fn draw_living_hero_card(
         let text_w = (sr.right() - (sr.x + pad_x + 1.0) - spark_w - 6.0).max(20.0);
         let title_fz = (ui.font.small * scale.clamp(0.84, 1.05)).clamp(8.8, 12.0);
         let sub_fz = (ui.font.micro * scale.clamp(0.82, 1.02)).clamp(7.8, 10.0);
-        draw_mono_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(sr.x + pad_x + 1.0, sr.y + sr.h * 0.14, text_w, sr.h * 0.40),
             &node.title,
@@ -1270,10 +1272,10 @@ fn draw_living_hero_card(
             true,
             theme.text.primary,
             TextAlign::Left,
-            theme,
+            ui,
         );
         let sub_text = format_card_subtitle(node);
-        draw_mono_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(sr.x + pad_x + 1.0, sr.y + sr.h * 0.54, text_w, sr.h * 0.36),
             &sub_text,
@@ -1281,7 +1283,7 @@ fn draw_living_hero_card(
             false,
             theme.text.secondary,
             TextAlign::Left,
-            theme,
+            ui,
         );
         if show_spark {
             let spark_rect = Rect::new(
@@ -1317,10 +1319,26 @@ fn draw_living_hero_card(
     );
     draw_pill_ui(dl, badge_rect, &kind_badge, k_st, ui);
 
-    // Optional unhydrated Sampler `[NO SAMPLE]` amber pill
-    let is_unhydrated_sampler = node.lens_kind == Some(LensKind::WaveformSlice)
-        && node.summary_line.to_ascii_lowercase().contains("empty");
     let mut title_right = badge_rect.x - 6.0 * scale;
+
+    // Shared-Material `×N` consumer badge pill when 2+ downstream targets share this Material card.
+    if node.shared_consumer_count >= 2 {
+        let shared_lbl = format!("×{}", node.shared_consumer_count);
+        let mut sh_st = PillStyle::badge(theme.accent.modulation, theme);
+        sh_st.font_size = k_st.font_size;
+        sh_st.pad_x = (4.5 * scale).clamp(3.0, 5.5);
+        sh_st.radius = 4.0;
+        let sw = measure_pill_width_ui(&shared_lbl, sh_st, ui);
+        if title_right - sw > sr.x + pad_x + 42.0 {
+            let sh_rect = Rect::new(title_right - sw, badge_rect.y, sw, kh);
+            draw_pill_ui(dl, sh_rect, &shared_lbl, sh_st, ui);
+            title_right = sh_rect.x - 4.0 * scale;
+        }
+    }
+
+    // Optional unhydrated Sampler `[NO SAMPLE]` amber pill
+    let is_unhydrated_sampler =
+        node.lens_kind == Some(LensKind::WaveformSlice) && node.summary_line == "Sampler · Empty";
     if is_unhydrated_sampler {
         let mut ns = PillStyle::solid_accent(theme.starfield.no_sample_pill, 0.0, theme);
         ns.font_size = k_st.font_size;
@@ -1341,7 +1359,7 @@ fn draw_living_hero_card(
         (title_right - (sr.x + pad_x + 2.0)).max(24.0),
         header_h,
     );
-    draw_mono_text(
+    draw_mono_text_ui(
         dl,
         title_rect,
         &node.title,
@@ -1349,7 +1367,7 @@ fn draw_living_hero_card(
         true,
         theme.text.primary,
         TextAlign::Left,
-        theme,
+        ui,
     );
 
     // Embedded Living Mini Faceplate Graphic Viewport!
@@ -1398,7 +1416,7 @@ fn draw_living_hero_card(
         (foot_right - (sr.x + pad_x)).max(16.0),
         foot_h,
     );
-    draw_mono_text(
+    draw_mono_text_ui(
         dl,
         foot_rect,
         &footer_text,
@@ -1406,7 +1424,7 @@ fn draw_living_hero_card(
         false,
         theme.text.secondary,
         TextAlign::Left,
-        theme,
+        ui,
     );
 }
 
@@ -1489,80 +1507,17 @@ fn draw_hero_living_graphic(
     }
 
     let p0 = node.params.first().map_or(0.55, |p| p.effective_norm);
-    let p1 = node.params.get(1).map_or(0.35, |p| p.effective_norm);
-    let p2 = node.params.get(2).map_or(0.45, |p| p.effective_norm);
     let kind = node.lens_kind.unwrap_or(LensKind::BodeEq);
+    let curve = &node.faceplate_curve;
 
     match kind {
-        LensKind::BodeEq => {
-            // Smooth resonant Bode curve driven by Cutoff/Freq and Resonance/Q parameters!
-            let cut_norm = node
-                .params
-                .iter()
-                .find(|p| {
-                    let l = p.label.to_ascii_lowercase();
-                    l.contains("cut") || l.contains("freq")
-                })
-                .map_or(p1, |p| p.effective_norm);
-            let res_norm = node
-                .params
-                .iter()
-                .find(|p| {
-                    let l = p.label.to_ascii_lowercase();
-                    l.contains("res") || l == "q"
-                })
-                .map_or(p2, |p| p.effective_norm);
-            let cut = cut_norm.clamp(0.22, 0.82);
-            let res = res_norm.clamp(0.08, 0.92);
-            let steps = 32;
-            let mut pts = Vec::with_capacity(steps + 1);
-            let baseline_y = inner.y + inner.h * 0.44;
-            let floor_y = inner.bottom() - 2.0;
-            let peak_boost = res * inner.h * 0.40;
-            let mut peak_pt = [inner.x + cut * inner.w, baseline_y];
-            for i in 0..=steps {
-                let u = i as f32 / steps as f32;
-                let x = inner.x + u * inner.w;
-                let slope = 1.0 / (1.0 + ((u / cut).powf(5.5)));
-                let bump = (-((u - cut) / 0.075).powi(2)).exp() * peak_boost;
-                let y =
-                    (floor_y - slope * (floor_y - baseline_y) - bump).clamp(inner.y + 3.0, floor_y);
-                pts.push([x, y]);
-                if (u - cut).abs() < 0.5 / steps as f32 {
-                    peak_pt = [x, y];
-                }
-            }
-            // Translucent fill strips underneath Bode curve
-            let step_w = (inner.w / steps as f32).ceil() + 0.5;
-            for pt in &pts {
-                let fh = (floor_y - pt[1]).max(0.0);
-                if fh > 1.0 {
-                    dl.quad(
-                        Rect::new(pt[0] - step_w * 0.5, pt[1], step_w, fh),
-                        QuadStyle::solid(accent.with_alpha(0.14)),
-                    );
-                }
-            }
-            // Subtle vertical cutoff line
-            dl.stroke_pts(
-                &[[peak_pt[0], inner.y + 2.0], [peak_pt[0], floor_y]],
-                1.0,
-                accent.with_alpha(0.32),
-                0.0,
-            );
-            dl.stroke_pts(&pts, 2.0, accent, 0.40);
-            // Glowing white-rimmed cutoff handle dot
-            let hr = 3.6 * scale.clamp(0.8, 1.15);
-            dl.quad(
-                Rect::new(peak_pt[0] - hr, peak_pt[1] - hr, hr * 2.0, hr * 2.0),
-                QuadStyle::solid(theme.text.primary)
-                    .with_radius(hr)
-                    .with_border(accent, 1.4)
-                    .with_emissive(0.55),
+        LensKind::BodeEq if curve.len() >= 2 => {
+            draw_analytical_faceplate_curve(
+                dl, inner, curve, accent, 0.14, 2.0, 0.40, true, scale, theme,
             );
         }
         LensKind::SoundstageMacro => {
-            // Stereo L / R level bars (Bus) or macro fan-out bars (Macro) matching `final_step_498.png`!
+            // Stereo L / R level bars (Bus) or macro fan-out bars (Macro)
             let level = (0.34 + node.activity.clamp(0.0, 0.62).max(p0 * 0.48)).clamp(0.18, 0.94);
             let bar_h = (inner.h * 0.24).clamp(6.0, 12.0);
             let gap = (bar_h * 0.45).max(4.0);
@@ -1579,7 +1534,7 @@ fn draw_hero_living_graphic(
             .enumerate()
             {
                 let by = top_y + (idx as f32) * (bar_h + gap);
-                draw_mono_text(
+                draw_mono_text_ui(
                     dl,
                     Rect::new(inner.x, by, lbl_w - 2.0, bar_h),
                     ch_lbl,
@@ -1587,7 +1542,7 @@ fn draw_hero_living_graphic(
                     true,
                     theme.text.secondary,
                     TextAlign::Left,
-                    theme,
+                    ui,
                 );
                 dl.quad(
                     Rect::new(track_x, by, track_w, bar_h),
@@ -1599,52 +1554,15 @@ fn draw_hero_living_graphic(
                 );
             }
         }
-        LensKind::AdsrCurve => {
-            // Smooth shaded ADSR envelope or LFO curve
-            let a = (0.08 + p0 * 0.22).clamp(0.06, 0.30);
-            let d = (a + 0.16 + p1 * 0.24).clamp(a + 0.12, 0.62);
-            let s_level = p2.clamp(0.12, 0.88);
-            let r_start = 0.78_f32;
-            let floor_y = inner.bottom() - 2.0;
-            let peak_y = inner.y + 4.0;
-            let sus_y = floor_y - s_level * (floor_y - peak_y);
-            let pts = [
-                [inner.x, floor_y],
-                [inner.x + a * inner.w, peak_y],
-                [inner.x + d * inner.w, sus_y],
-                [inner.x + r_start * inner.w, sus_y],
-                [inner.right(), floor_y],
-            ];
-            dl.stroke_pts(&pts, 2.0, accent, 0.35);
-            for pt in &pts[1..4] {
-                let dr = 3.0;
-                dl.quad(
-                    Rect::new(pt[0] - dr, pt[1] - dr, dr * 2.0, dr * 2.0),
-                    QuadStyle::solid(theme.text.primary)
-                        .with_radius(dr)
-                        .with_border(accent, 1.2),
-                );
-            }
+        LensKind::AdsrCurve if curve.len() >= 2 => {
+            draw_analytical_faceplate_curve(
+                dl, inner, curve, accent, 0.12, 2.0, 0.35, false, scale, theme,
+            );
         }
-        LensKind::Oscilloscope => {
-            // Trigger-locked synth saw/sine wave with glowing phosphor stroke
-            let steps = 40;
-            let mut pts = Vec::with_capacity(steps + 1);
-            let mid_y = inner.center()[1];
-            let amp = inner.h * 0.38;
-            let is_noise = node.kind_label.eq_ignore_ascii_case("Noise");
-            for i in 0..=steps {
-                let u = i as f32 / steps as f32;
-                let x = inner.x + u * inner.w;
-                let v = if is_noise {
-                    (((i * 37 + 13) % 19) as f32 / 9.5 - 1.0) * 0.85
-                } else {
-                    let phase = (u * 3.0).fract();
-                    (1.0 - 2.0 * phase) * 0.72 + (u * 3.0 * TAU).sin() * 0.28
-                };
-                pts.push([x, mid_y - v * amp]);
-            }
-            dl.stroke_pts(&pts, 1.9, accent, 0.40);
+        LensKind::Oscilloscope if curve.len() >= 2 => {
+            draw_analytical_faceplate_curve(
+                dl, inner, curve, accent, 0.0, 1.9, 0.40, false, scale, theme,
+            );
         }
         LensKind::WaveformSlice => {
             // Symmetric peak waveform bars with slice ticks
@@ -1724,35 +1642,26 @@ fn draw_hero_living_graphic(
                 );
             }
         }
-        LensKind::TransferGr => {
-            // Smooth waveshaper / compressor transfer curve with unity diagonal
+        LensKind::TransferGr if curve.len() >= 2 => {
+            // Unity diagonal + real analytical waveshaper / dynamics transfer curve
             dl.stroke_pts(
                 &[[inner.x, inner.bottom()], [inner.right(), inner.y]],
                 0.9,
                 theme.border.hairline.with_alpha(0.55),
                 0.0,
             );
-            let drive = 1.4 + p0 * 3.2;
-            let steps = 24;
-            let mut pts = Vec::with_capacity(steps + 1);
-            for i in 0..=steps {
-                let u = i as f32 / steps as f32;
-                let x = inner.x + u * inner.w;
-                let s = (u * 2.0 - 1.0) * drive;
-                let y_norm = (s.tanh() / drive.tanh()) * 0.5 + 0.5;
-                let y = inner.bottom() - y_norm * inner.h;
-                pts.push([x, y]);
-            }
-            dl.stroke_pts(&pts, 2.0, accent, 0.35);
+            draw_analytical_faceplate_curve(
+                dl, inner, curve, accent, 0.0, 2.0, 0.35, false, scale, theme,
+            );
         }
-        LensKind::SpaceTapModal => {
-            // Decaying stereo tap / RT60 tail bars
-            let taps = 12;
+        LensKind::SpaceTapModal if curve.len() >= 2 => {
+            // Real analytical decaying tap / RT60 impulse bars projected by `cadence_app::view`
+            let taps = curve.len().min(12);
             let gap = 2.5;
             let bw = ((inner.w - gap * (taps - 1) as f32) / taps as f32).max(2.0);
             for i in 0..taps {
-                let u = i as f32 / (taps - 1) as f32;
-                let amp = (-u * (2.6 - p0 * 1.4)).exp();
+                let src_idx = (i * (curve.len() - 1)) / (taps - 1).max(1);
+                let amp = curve[src_idx].clamp(0.0, 1.0);
                 let h = (amp * inner.h * 0.90).max(2.0);
                 let x = inner.x + (i as f32) * (bw + gap);
                 dl.quad(
@@ -1774,6 +1683,117 @@ fn draw_hero_living_graphic(
             }
             dl.stroke_pts(&pts, 1.8, accent, 0.32);
         }
+        _ if curve.len() >= 2 => {
+            draw_analytical_faceplate_curve(
+                dl, inner, curve, accent, 0.10, 1.9, 0.35, false, scale, theme,
+            );
+        }
+        _ => {
+            // Flat zero-state reference line when no analytical curve samples exist.
+            let mid_y = inner.center()[1];
+            dl.stroke_pts(
+                &[[inner.x, mid_y], [inner.right(), mid_y]],
+                1.4,
+                accent.with_alpha(0.55),
+                0.0,
+            );
+        }
+    }
+}
+
+/// Plot a real `[0.0, 1.0]` analytical DSP curve projected by `cadence_app::view`
+/// inside a Starfield Living Hero faceplate viewport.
+#[allow(clippy::too_many_arguments)]
+fn draw_analytical_faceplate_curve(
+    dl: &mut DisplayList,
+    inner: Rect,
+    samples: &[f32],
+    accent: Color,
+    fill_alpha: f32,
+    stroke_w: f32,
+    emissive: f32,
+    highlight_peak: bool,
+    scale: f32,
+    theme: &Theme,
+) {
+    let n = samples.len();
+    if n < 2 || inner.is_empty() {
+        return;
+    }
+    let top_y = inner.y + 2.0;
+    let floor_y = inner.bottom() - 2.0;
+    let span_y = (floor_y - top_y).max(2.0);
+    let mut pts = Vec::with_capacity(n);
+    let mut peak_idx = 0_usize;
+    let mut peak_val = f32::NEG_INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    let mut min_v = f32::INFINITY;
+    for (i, &raw) in samples.iter().enumerate() {
+        let u = i as f32 / (n - 1) as f32;
+        let v = if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let x = inner.x + u * inner.w;
+        let y = (floor_y - v * span_y).clamp(top_y, floor_y);
+        pts.push([x, y]);
+        max_v = max_v.max(v);
+        min_v = min_v.min(v);
+        if i > 0 && i + 1 < n && v > peak_val + 1e-4 {
+            peak_val = v;
+            peak_idx = i;
+        }
+    }
+
+    if fill_alpha > 0.0 {
+        let step_w = (inner.w / (n - 1) as f32).ceil() + 0.5;
+        for pt in &pts {
+            let fh = (floor_y - pt[1]).max(0.0);
+            if fh > 1.0 {
+                dl.quad(
+                    Rect::new(pt[0] - step_w * 0.5, pt[1], step_w, fh),
+                    QuadStyle::solid(accent.with_alpha(fill_alpha)),
+                );
+            }
+        }
+    }
+
+    if highlight_peak {
+        let ends_max = samples[0]
+            .clamp(0.0, 1.0)
+            .max(samples[n - 1].clamp(0.0, 1.0));
+        let marker_idx = if peak_val > ends_max + 0.025 {
+            peak_idx
+        } else {
+            // Non-resonant rolloff shoulder: locate the sample closest to the -3..-6 dB transition knee.
+            let knee_target = max_v - (max_v - min_v) * 0.16;
+            (1..(n - 1))
+                .min_by(|&a, &b| {
+                    let da = (samples[a].clamp(0.0, 1.0) - knee_target).abs();
+                    let db = (samples[b].clamp(0.0, 1.0) - knee_target).abs();
+                    da.total_cmp(&db)
+                })
+                .unwrap_or(n / 2)
+        };
+        let marker = pts[marker_idx];
+        dl.stroke_pts(
+            &[[marker[0], top_y], [marker[0], floor_y]],
+            1.0,
+            accent.with_alpha(0.32),
+            0.0,
+        );
+        dl.stroke_pts(&pts, stroke_w, accent, emissive);
+        let hr = 3.6 * scale.clamp(0.8, 1.15);
+        dl.quad(
+            Rect::new(marker[0] - hr, marker[1] - hr, hr * 2.0, hr * 2.0),
+            QuadStyle::solid(theme.text.primary)
+                .with_radius(hr)
+                .with_border(accent, 1.4)
+                .with_emissive(0.55),
+        );
+    } else {
+        dl.stroke_pts(&pts, stroke_w, accent, emissive);
     }
 }
 
@@ -1877,7 +1897,7 @@ fn draw_resting_glass_card(
     if zoom < LOW_ZOOM_THRESHOLD {
         // Ultra-clean single-line Fit-zoom label so every node reads crisply with zero truncation!
         let fz = (ui.font.small * scale.clamp(0.78, 1.0)).clamp(8.5, 11.0);
-        draw_mono_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(
                 text_x,
@@ -1890,7 +1910,7 @@ fn draw_resting_glass_card(
             true,
             title_col,
             TextAlign::Left,
-            theme,
+            ui,
         );
         return;
     }
@@ -1903,37 +1923,61 @@ fn draw_resting_glass_card(
         0.0
     };
     let text_right = sr.right() - (8.0 * scale) - spark_w;
-    let text_w = (text_right - text_x).max(24.0);
+    let mut title_right = text_right;
+
+    // Compact `×N` shared-Material badge on resting Material/Control cards (`shared_consumer_count >= 2`).
+    if node.shared_consumer_count >= 2 {
+        let shared_lbl = format!("×{}", node.shared_consumer_count);
+        let mut sh_st = PillStyle::badge(theme.accent.modulation, theme);
+        sh_st.font_size = (ui.font.micro * 0.84 * scale.clamp(0.84, 1.06)).clamp(7.2, 9.2);
+        sh_st.pad_x = 4.0;
+        sh_st.radius = 4.0;
+        let sw = measure_pill_width_ui(&shared_lbl, sh_st, ui);
+        let sh = (sh_st.font_size + 4.0).clamp(11.0, 14.5);
+        if title_right - sw - 4.0 > text_x + 36.0 {
+            let sh_rect = Rect::new(
+                title_right - sw,
+                sr.y + sr.h * 0.14 + (sr.h * 0.40 - sh) * 0.5,
+                sw,
+                sh,
+            );
+            draw_pill_ui(dl, sh_rect, &shared_lbl, sh_st, ui);
+            title_right = sh_rect.x - 4.0;
+        }
+    }
+
+    let title_w = (title_right - text_x).max(24.0);
+    let sub_w = (text_right - text_x).max(24.0);
 
     let title_fz = (ui.font.small * scale.clamp(0.84, 1.05)).clamp(9.2, 12.2);
     let sub_fz = (ui.font.micro * scale.clamp(0.82, 1.02)).clamp(8.0, 10.2);
 
     // Top row: Crisp node title
-    draw_mono_text(
+    draw_mono_text_ui(
         dl,
-        Rect::new(text_x, sr.y + sr.h * 0.14, text_w, sr.h * 0.40),
+        Rect::new(text_x, sr.y + sr.h * 0.14, title_w, sr.h * 0.40),
         &display_title,
         title_fz,
         true,
         title_col,
         TextAlign::Left,
-        theme,
+        ui,
     );
 
     // Bottom row: Primary live parameter readout (or kind label)
     let sub_text = format_card_subtitle(node);
-    draw_mono_text(
+    draw_mono_text_ui(
         dl,
-        Rect::new(text_x, sr.y + sr.h * 0.54, text_w, sr.h * 0.36),
+        Rect::new(text_x, sr.y + sr.h * 0.54, sub_w, sr.h * 0.36),
         &sub_text,
         sub_fz,
         false,
         sub_col,
         TextAlign::Left,
-        theme,
+        ui,
     );
 
-    // Miniature inline graphic spark on right matching `final_step_498.png` & `step_518_shot_1`!
+    // Miniature inline graphic spark on right
     if show_spark {
         let spark_rect = Rect::new(
             sr.right() - spark_w - 6.0 * scale,
@@ -1968,7 +2012,7 @@ fn draw_resting_glass_card(
 
     // Compact M/S indicator dots on muted/soloed resting cards
     if node.muted {
-        draw_mono_text(
+        draw_mono_text_ui(
             dl,
             Rect::new(sr.right() - 16.0, sr.y + 2.0, 12.0, 12.0),
             "M",
@@ -1976,7 +2020,7 @@ fn draw_resting_glass_card(
             true,
             theme.accent.alert.with_alpha(alpha),
             TextAlign::Right,
-            theme,
+            ui,
         );
     }
 }
@@ -1992,29 +2036,27 @@ fn draw_inline_micro_spark(
     if r.w < 10.0 || r.h < 8.0 {
         return;
     }
+    if node.faceplate_curve.len() >= 2 {
+        let n = node.faceplate_curve.len();
+        let mut pts = Vec::with_capacity(n);
+        let top_y = r.y + 1.0;
+        let bot_y = r.bottom() - 1.0;
+        let span_y = (bot_y - top_y).max(2.0);
+        for (i, &raw) in node.faceplate_curve.iter().enumerate() {
+            let u = i as f32 / (n - 1) as f32;
+            let v = if raw.is_finite() {
+                raw.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            pts.push([r.x + u * r.w, bot_y - v * span_y]);
+        }
+        dl.stroke_pts(&pts, 1.35, col, 0.18);
+        return;
+    }
     let kind = node.lens_kind.unwrap_or(LensKind::SoundstageMacro);
     match kind {
-        LensKind::BodeEq => {
-            let pts = [
-                [r.x, r.y + r.h * 0.45],
-                [r.x + r.w * 0.42, r.y + r.h * 0.42],
-                [r.x + r.w * 0.56, r.y + r.h * 0.14],
-                [r.x + r.w * 0.72, r.bottom() - 1.0],
-                [r.right(), r.bottom() - 1.0],
-            ];
-            dl.stroke_pts(&pts, 1.35, col, 0.18);
-        }
-        LensKind::AdsrCurve => {
-            let pts = [
-                [r.x, r.bottom() - 1.0],
-                [r.x + r.w * 0.22, r.y + 1.5],
-                [r.x + r.w * 0.48, r.y + r.h * 0.50],
-                [r.x + r.w * 0.76, r.y + r.h * 0.50],
-                [r.right(), r.bottom() - 1.0],
-            ];
-            dl.stroke_pts(&pts, 1.35, col, 0.18);
-        }
-        LensKind::Oscilloscope | LensKind::WaveformSlice => {
+        LensKind::WaveformSlice => {
             let steps = 12;
             let mid_y = r.center()[1];
             let amp = r.h * 0.42;
@@ -2023,15 +2065,6 @@ fn draw_inline_micro_spark(
                 let u = i as f32 / steps as f32;
                 pts.push([r.x + u * r.w, mid_y - (u * TAU * 1.5).sin() * amp]);
             }
-            dl.stroke_pts(&pts, 1.35, col, 0.18);
-        }
-        LensKind::TransferGr => {
-            let pts = [
-                [r.x, r.bottom() - 1.0],
-                [r.x + r.w * 0.30, r.y + r.h * 0.65],
-                [r.x + r.w * 0.70, r.y + r.h * 0.30],
-                [r.right(), r.y + 1.5],
-            ];
             dl.stroke_pts(&pts, 1.35, col, 0.18);
         }
         LensKind::PhraseBloom | LensKind::TransformDiff => {
@@ -2047,7 +2080,7 @@ fn draw_inline_micro_spark(
             }
         }
         _ => {
-            // Clean circular radial arc gauge (Buses, Sections, Space FX, Polyrhythm)
+            // Clean circular radial arc gauge (Buses, Sections, Polyrhythm)
             let [cx, cy] = r.center();
             let rad = (r.w.min(r.h) * 0.42).clamp(4.5, 8.0);
             draw_circle_outline(
@@ -2067,134 +2100,14 @@ fn draw_inline_micro_spark(
                 dl,
                 [cx, cy],
                 rad,
-                [-PI * 0.5, -PI * 0.5 + norm * TAU],
+                -PI * 0.5,
+                -PI * 0.5 + norm * TAU,
                 1.6,
                 col,
+                0.16,
                 14,
             );
         }
-    }
-}
-
-fn draw_dashed_rect_outline(
-    dl: &mut DisplayList,
-    r: Rect,
-    width: f32,
-    color: Color,
-    dash: f32,
-    gap: f32,
-) {
-    let edges = [
-        ([r.x, r.y], [r.right(), r.y]),
-        ([r.right(), r.y], [r.right(), r.bottom()]),
-        ([r.right(), r.bottom()], [r.x, r.bottom()]),
-        ([r.x, r.bottom()], [r.x, r.y]),
-    ];
-    for (a, b) in edges {
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let len = dx.hypot(dy);
-        if len < 1.0 {
-            continue;
-        }
-        let ux = dx / len;
-        let uy = dy / len;
-        let mut d = 0.0;
-        while d < len {
-            let d1 = (d + dash).min(len);
-            dl.stroke_pts(
-                &[
-                    [a[0] + ux * d, a[1] + uy * d],
-                    [a[0] + ux * d1, a[1] + uy * d1],
-                ],
-                width,
-                color,
-                0.0,
-            );
-            d += dash + gap;
-        }
-    }
-}
-
-fn draw_circle_outline(
-    dl: &mut DisplayList,
-    center: [f32; 2],
-    radius: f32,
-    width: f32,
-    color: Color,
-    steps: usize,
-) {
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let ang = (i as f32 / steps as f32) * TAU;
-        pts.push([
-            center[0] + ang.cos() * radius,
-            center[1] + ang.sin() * radius,
-        ]);
-    }
-    dl.stroke_pts(&pts, width, color, 0.0);
-}
-
-fn draw_arc_polyline(
-    dl: &mut DisplayList,
-    center: [f32; 2],
-    radius: f32,
-    angles: [f32; 2],
-    width: f32,
-    color: Color,
-    steps: usize,
-) {
-    let [start_ang, end_ang] = angles;
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let u = i as f32 / steps as f32;
-        let ang = start_ang + (end_ang - start_ang) * u;
-        pts.push([
-            center[0] + ang.cos() * radius,
-            center[1] + ang.sin() * radius,
-        ]);
-    }
-    dl.stroke_pts(&pts, width, color, 0.16);
-}
-
-fn draw_dashed_polyline(
-    dl: &mut DisplayList,
-    pts: &[[f32; 2]],
-    width: f32,
-    color: Color,
-    emissive: f32,
-) {
-    if pts.len() < 2 {
-        return;
-    }
-    let period = DASH_LEN_PX + DASH_GAP_PX;
-    let mut dist_acc = 0.0_f32;
-    for seg in pts.windows(2) {
-        let a = seg[0];
-        let b = seg[1];
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let seg_len = dx.hypot(dy);
-        if seg_len <= 1e-3 {
-            continue;
-        }
-        let ux = dx / seg_len;
-        let uy = dy / seg_len;
-        let mut cursor = 0.0_f32;
-        while cursor < seg_len {
-            let phase = (dist_acc + cursor) % period;
-            if phase < DASH_LEN_PX {
-                let take = (DASH_LEN_PX - phase).min(seg_len - cursor);
-                let p0 = [a[0] + ux * cursor, a[1] + uy * cursor];
-                let p1 = [a[0] + ux * (cursor + take), a[1] + uy * (cursor + take)];
-                dl.stroke_pts(&[p0, p1], width, color, emissive);
-                cursor += take;
-            } else {
-                let skip = (period - phase).min(seg_len - cursor);
-                cursor += skip;
-            }
-        }
-        dist_acc += seg_len;
     }
 }
 
@@ -2256,7 +2169,7 @@ mod tests {
     #[test]
     fn starfield_canvas_co_emits_sky_nodes_ports_and_wires_in_hit_map() {
         let mut app = App::with_host_io(Arc::new(MemoryHostIo::new("/virtual")));
-        // Spawn a connected starter Synth Voice rig via `a -> l -> g -> v` without importing `cadence_core`.
+        // Spawn a connected starter Synth Voice rig via `a -> l -> g -> v` using app-only APIs.
         let seq = KeySequence::from_steps([
             KeyStep::stroke("a"),
             KeyStep::stroke("l"),

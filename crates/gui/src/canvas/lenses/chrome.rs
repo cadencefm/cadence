@@ -2,8 +2,8 @@
 //! leader-tethered pill placement, and `&UiMetrics`-scaled parameter rows.
 
 use super::geometry::{
-    DSP_PLOT_X_GUTTER_H_PX, DSP_PLOT_Y_GUTTER_W_PX, LENS_HANDLE_HIT_R_PX, LENS_HANDLE_SCULPT,
-    LENS_HEADER_H_PX,
+    lens_header_height, DSP_PLOT_X_GUTTER_H_PX, DSP_PLOT_Y_GUTTER_W_PX, LENS_HANDLE_HIT_R_PX,
+    LENS_HANDLE_SCULPT,
 };
 use super::LensAnchorRegistry;
 use crate::canvas::corner_moons::corner_moon_rect;
@@ -14,11 +14,11 @@ use crate::hit::{HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_mono_text_ui, draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui, measure_pill_width_ui,
-    mono_text_width_ui, NormGaugeSpec, PillStyle,
+    draw_dashed_segment, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui,
+    measure_pill_width_ui, mono_text_width_ui, NormGaugeSpec, PillStyle,
 };
 use crate::widgets::studio::{MeterOrientation, Oscilloscope, StereoMeter};
-use cadence_app::leaf::dsp_eval::{BODE_MAX_HZ, BODE_MIN_HZ};
+use cadence_app::lens::dsp_eval::{BODE_MAX_HZ, BODE_MIN_HZ};
 use cadence_app::lens::{
     LENS_HANDLE_2D_POINT, LENS_HANDLE_CLOSE, LENS_HANDLE_CORNER_MOON, LENS_HANDLE_FILTER_MODE,
     LENS_HANDLE_PARAM_ROW,
@@ -32,6 +32,7 @@ const FLASH_DIM_ALPHA: f32 = 0.22;
 const STAGE_PANEL_RADIUS_PX: f32 = 10.0;
 
 /// Draw a dashed straight line segment cleanly between `a` and `b`.
+#[inline]
 pub fn draw_dashed_line(
     dl: &mut DisplayList,
     a: [f32; 2],
@@ -41,33 +42,11 @@ pub fn draw_dashed_line(
     dash_px: f32,
     gap_px: f32,
 ) {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len = dx.hypot(dy);
-    if len < 1.0 {
-        return;
-    }
-    let ux = dx / len;
-    let uy = dy / len;
-    let step = (dash_px + gap_px).max(2.0);
-    let mut t = 0.0_f32;
-    while t < len {
-        let t1 = (t + dash_px).min(len);
-        dl.polyline(
-            &[
-                (a[0] + ux * t, a[1] + uy * t),
-                (a[0] + ux * t1, a[1] + uy * t1),
-            ],
-            width,
-            color,
-            0.0,
-            None,
-        );
-        t += step;
-    }
+    draw_dashed_segment(dl, a, b, width, color, dash_px, gap_px, 0.0);
 }
 
 /// Draw a delicate dashed rectangular perimeter (used for pitched sibling ghost capsules).
+#[inline]
 pub fn draw_dashed_rect_outline(
     dl: &mut DisplayList,
     rect: Rect,
@@ -76,19 +55,9 @@ pub fn draw_dashed_rect_outline(
     dash_px: f32,
     gap_px: f32,
 ) {
-    if rect.is_empty() {
-        return;
-    }
-    let tl = [rect.x, rect.y];
-    let tr = [rect.right(), rect.y];
-    let br = [rect.right(), rect.bottom()];
-    let bl = [rect.x, rect.bottom()];
-    draw_dashed_line(dl, tl, tr, stroke_w, color, dash_px, gap_px);
-    draw_dashed_line(dl, bl, br, stroke_w, color, dash_px, gap_px);
-    if rect.h >= 6.0 {
-        draw_dashed_line(dl, tl, bl, stroke_w, color, 3.0, 3.0);
-        draw_dashed_line(dl, tr, br, stroke_w, color, 3.0, 3.0);
-    }
+    crate::widgets::primitives::draw_dashed_rect_outline(
+        dl, rect, stroke_w, color, dash_px, gap_px,
+    );
 }
 
 /// Draw the unified dark glass plot/stage card inside a full-stage Lens.
@@ -474,11 +443,12 @@ pub fn draw_lens_flash_overlay(
 ) {
     let any_prefix_active = badges.iter().any(|b| b.prefix_matched);
     let safe_full = stage.inset(6.0, 6.0);
+    let hdr_h = lens_header_height(ui);
     let bounds = Rect::new(
         safe_full.x,
-        safe_full.y + LENS_HEADER_H_PX - 4.0,
+        safe_full.y + hdr_h - 4.0,
         safe_full.w,
-        (safe_full.h - LENS_HEADER_H_PX + 4.0).max(24.0),
+        (safe_full.h - hdr_h + 4.0).max(24.0),
     );
     let mut placed: Vec<Rect> = Vec::with_capacity(badges.len());
 

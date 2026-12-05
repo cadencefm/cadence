@@ -13,8 +13,9 @@ use crate::icon::IconId;
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_mono_text_ui, draw_pill_ui, measure_pill_width_ui, PillStyle,
+    draw_glass_top_sheen, draw_mono_text_ui, draw_pill_ui, measure_pill_width_ui, PillStyle,
 };
+use cadence_app::sheet::pluralize;
 use cadence_app::view::prelude::{MoonCorner, SignalKind};
 use cadence_app::view::{ArrangementRibbonView, ArrangementSpanView};
 
@@ -56,7 +57,7 @@ pub fn arrangement_ribbon_rect(workspace: Rect, tucked_moons: bool, ui: &UiMetri
     if avail_w < 80.0 {
         return Rect::default();
     }
-    let target_w = (RIBBON_MAX_W_PX * ui.ui_scale.clamp(0.85, 1.35))
+    let target_w = (RIBBON_MAX_W_PX * ui.ui_scale)
         .min(avail_w)
         .max(RIBBON_MIN_W_PX.min(avail_w));
     let x = left_bound + (avail_w - target_w) * 0.5;
@@ -134,16 +135,7 @@ pub fn draw_arrangement_ribbon(
                 hatch_period: 0.0,
             },
         );
-        // Subtle 1 px top glass specular edge.
-        dl.fill(
-            Rect::new(
-                rect.x + outer_r,
-                rect.y + 1.0,
-                (rect.w - outer_r * 2.0).max(1.0),
-                1.0,
-            ),
-            theme.starfield.glass_highlight,
-        );
+        draw_glass_top_sheen(dl, rect, outer_r, theme.starfield.glass_highlight);
 
         let inner = rect.inset(RIBBON_INNER_PAD_X, RIBBON_INNER_PAD_Y);
         if inner.is_empty() {
@@ -164,12 +156,13 @@ pub fn draw_arrangement_ribbon(
         }
 
         // Reserve compact right total-bars pill (`17b`) when width permits.
+        let total_badge_w = (RIBBON_TOTAL_BADGE_W_PX * ui.ui_scale).round();
         let show_total = inner.w >= 260.0 && ribbon.total_bars > 0;
         let track = if show_total {
             Rect::new(
                 inner.x,
                 inner.y,
-                (inner.w - RIBBON_TOTAL_BADGE_W_PX - RIBBON_TOTAL_BADGE_GAP_PX).max(60.0),
+                (inner.w - total_badge_w - RIBBON_TOTAL_BADGE_GAP_PX).max(60.0),
                 inner.h,
             )
         } else {
@@ -190,9 +183,9 @@ pub fn draw_arrangement_ribbon(
 
         if show_total {
             let badge_rect = Rect::new(
-                inner.right() - RIBBON_TOTAL_BADGE_W_PX,
+                inner.right() - total_badge_w,
                 inner.y + 1.0,
-                RIBBON_TOTAL_BADGE_W_PX,
+                total_badge_w,
                 (inner.h - 2.0).max(10.0),
             );
             let total_lbl = format!("{}b", ribbon.total_bars);
@@ -206,7 +199,7 @@ pub fn draw_arrangement_ribbon(
                 dl,
                 badge_rect,
                 &total_lbl,
-                ui.font.micro.clamp(8.0, 10.0),
+                ui.font.micro.min(badge_rect.h * 0.72),
                 true,
                 theme.accent.routing,
                 TextAlign::Center,
@@ -223,12 +216,7 @@ pub fn draw_arrangement_ribbon(
             } else {
                 String::new()
             };
-            let parts_n = span.slivers.len();
-            let parts_lbl = if parts_n == 1 {
-                "1 part".to_string()
-            } else {
-                format!("{parts_n} parts")
-            };
+            let parts_lbl = pluralize(span.slivers.len(), "part", "parts");
             let end_bar = span.start_bar + u32::from(span.bars);
             let bar_txt = if span.bars <= 1 {
                 format!("B{}", span.start_bar + 1)
@@ -240,14 +228,14 @@ pub fn draw_arrangement_ribbon(
                 span.pass, span.total_passes, span.display_label
             );
             let mut st = PillStyle::subtle(theme);
-            st.font_size = ui.font.micro.clamp(8.5, 10.0);
+            st.font_size = ui.font.micro;
             st.pad_x = 10.0;
             st.radius = 9.0;
             st.fill = theme.starfield.card_fill_top;
             st.border = theme.accent.routing.with_alpha(0.55);
             st.text_color = theme.text.primary;
             let pw = measure_pill_width_ui(&summary, st, ui).min(workspace.w - 32.0);
-            let ph = (st.font_size + 7.5).clamp(17.0, 21.0);
+            let ph = (st.font_size + 7.5).max(17.0);
             let pr = Rect::new(
                 (rect.center()[0] - pw * 0.5)
                     .clamp(workspace.x + 12.0, workspace.right() - pw - 12.0),
@@ -394,9 +382,9 @@ fn draw_arrangement_span(
             theme.text.secondary
         };
         let fz = if sr.w < 54.0 {
-            (ui.font.micro * 0.88).clamp(7.8, 9.2)
+            (ui.font.micro * 0.88).min(label_h * 0.72)
         } else {
-            ui.font.micro.clamp(8.5, 10.2)
+            ui.font.micro.min(label_h * 0.78)
         };
         draw_mono_text_ui(
             dl,

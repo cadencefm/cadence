@@ -19,7 +19,7 @@ use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::bezier_wire::eval_cubic_bezier;
+use crate::widgets::primitives::eval_cubic_bezier;
 use crate::widgets::primitives::{
     draw_meter_bar, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui, measure_pill_width_ui,
     mono_text_width_ui, MeterBarSpec, NormGaugeSpec, PillStyle,
@@ -903,6 +903,7 @@ fn draw_master_soundstage_console(
             strip.solo,
             strip.selected,
             [strip.peak_l, strip.peak_r],
+            Some([strip.rms_l, strip.rms_r]),
             [strip.peak_hold_l, strip.peak_hold_r],
             strip.hot,
             strip.clipped,
@@ -1989,6 +1990,7 @@ fn draw_bus_confluence_strip(
         p.solo,
         p.master_selected,
         p.peak_norm,
+        None,
         p.peak_hold_norm,
         p.hot,
         p.clipped,

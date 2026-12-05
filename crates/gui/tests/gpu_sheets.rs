@@ -6,14 +6,15 @@
 //! (`Split` drum kit + inline `[key]` hints), and Radial Halo across `CadenceDark`,
 //! `StudioLight`, `1440×900`, and `2560×1440`.
 
+mod common;
+
 use cadence_app::view::prelude::SheetLayout;
 use cadence_app::view::{AudioTelemetry, SheetBodyView, SheetPreviewView};
 use cadence_app::{
-    Action, App, AssetRootKind, ConfirmAction, KeySequence, KeyStep, MemoryHostIo, MidiSource,
-    MidiTarget, MidiValueMode, SubgraphPresetEntry,
+    Action, App, AssetRootKind, ConfirmAction, MemoryHostIo, MidiSource, MidiTarget, MidiValueMode,
+    SubgraphPresetEntry,
 };
 use cadence_core::config::ThemeId;
-use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::{
     serialize_project_json, InPort, MacroSpec, NodeBody, OutPort, ParamId, ParamTarget, Project,
     ScaleSpec, SplitSpec, SubgraphPreset, WirePayload,
@@ -23,10 +24,10 @@ use cadence_core::runtime::{
     AudioDeviceInfo, AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory,
     AudioStreamStatus,
 };
-use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata, SampleSlice, PEAK_BINS};
+use cadence_core::sampler::SampleLoopMode;
 use cadence_core::take::{Take, TakeChange, TakeEvent, TakeHeader};
-use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
-use cadence_gui::theme::Theme;
+use cadence_gui::headless::HeadlessGpu;
+use common::{press_steps, save_scene_png, synth_pitched_sample, ScreenshotDir};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,56 +35,6 @@ const WIN_W: u32 = 1440;
 const WIN_H: u32 = 900;
 const QHD_W: u32 = 2560;
 const QHD_H: u32 = 1440;
-
-fn synth_sample(name: &str, label: &str, base_hz: f32, frames: usize) -> Arc<SampleData> {
-    let sr = 48_000_u32;
-    let mut left = Vec::with_capacity(frames);
-    let mut right = Vec::with_capacity(frames);
-    for i in 0..frames {
-        let t = i as f32 / sr as f32;
-        let transient = (1.0 - ((i % 6_000) as f32 / 6_000.0)).powf(2.2);
-        let env = (1.0 - (i as f32 / frames as f32) * 0.4).max(0.18);
-        let s = (((t * base_hz * std::f32::consts::TAU).sin()
-            + 0.42 * (t * base_hz * 2.0 * std::f32::consts::TAU).sin()
-            + 0.20 * (t * base_hz * 0.5 * std::f32::consts::TAU).cos())
-            * transient
-            * env
-            * 0.85)
-            .clamp(-0.98, 0.98);
-        left.push(s);
-        right.push((s * 0.92 + 0.06 * (t * 7.0).sin()).clamp(-0.98, 0.98));
-    }
-    let lbox = left.into_boxed_slice();
-    let rbox = right.into_boxed_slice();
-    let peaks =
-        compute_waveform_peaks_window(&lbox, Some(&rbox), 0, frames, PEAK_BINS).into_boxed_slice();
-    let slices = (0..4)
-        .map(|idx| SampleSlice {
-            frame: (frames * idx) / 4,
-            label: Some(format!("S{}", idx + 1)),
-        })
-        .collect();
-    Arc::new(SampleData {
-        path_label: label.into(),
-        resolved_path: PathBuf::from(label),
-        name: name.into(),
-        sample_rate: sr,
-        channels: 2,
-        frames,
-        left: lbox,
-        right: Some(rbox),
-        peaks,
-        meta: SampleMetadata {
-            root_midi: 60,
-            has_root: true,
-            loop_mode: SampleLoopMode::Forward,
-            loop_start: frames / 8,
-            loop_end: (frames * 7) / 8,
-            slices,
-            ..SampleMetadata::default()
-        },
-    })
-}
 
 fn build_sheets_rig() -> (App, AudioTelemetry) {
     let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
@@ -126,29 +77,35 @@ fn build_sheets_rig() -> (App, AudioTelemetry) {
 
     io.insert_sample(
         "/virtual/studio/samples/analog_kick_01.wav",
-        synth_sample(
+        synth_pitched_sample(
             "analog_kick_01.wav",
             "/virtual/studio/samples/analog_kick_01.wav",
-            110.0,
             32_000,
+            110.0,
+            4,
+            SampleLoopMode::Forward,
         ),
     );
     io.insert_sample(
         "/virtual/studio/samples/break_128_loop.wav",
-        synth_sample(
+        synth_pitched_sample(
             "break_128_loop.wav",
             "/virtual/studio/samples/break_128_loop.wav",
-            220.0,
             48_000,
+            220.0,
+            4,
+            SampleLoopMode::Forward,
         ),
     );
     io.insert_sample(
         "/virtual/studio/samples/rimshot_crisp.wav",
-        synth_sample(
+        synth_pitched_sample(
             "rimshot_crisp.wav",
             "/virtual/studio/samples/rimshot_crisp.wav",
-            440.0,
             18_000,
+            440.0,
+            4,
+            SampleLoopMode::Forward,
         ),
     );
 
@@ -357,34 +314,15 @@ fn build_sheets_rig() -> (App, AudioTelemetry) {
     (app, telemetry)
 }
 
-fn press_steps(app: &mut App, steps: &[&str]) {
-    let seq = KeySequence::from_steps(steps.iter().map(|s| KeyStep::stroke(*s)))
-        .expect("valid key sequence");
-    app.handle_key_sequence(&seq);
-}
-
 fn render_png_size(
     gpu: &mut HeadlessGpu,
     view: &cadence_app::view::WorkspaceView,
     theme_id: ThemeId,
-    w: u32,
-    h: u32,
+    _w: u32,
+    _h: u32,
     out_path: &Path,
 ) {
-    let mut themed = view.clone();
-    themed.theme = theme_id;
-    let theme = Theme::from_id(theme_id);
-    let rgba = gpu
-        .render_rgba8(&themed, &theme)
-        .expect("GPU render_rgba8 succeeded");
-    assert_eq!(rgba.len(), (w * h * 4) as usize);
-    let ratio = distinct_pixel_ratio(&rgba, theme.surface.canvas);
-    assert!(
-        ratio > 0.05,
-        "rendered frame {} should contain rich UI content, got ratio={ratio:.4}",
-        out_path.display()
-    );
-    save_rgba8_png(out_path, w, h, &rgba).expect("write Metal GPU PNG");
+    save_scene_png(gpu, view, theme_id, out_path, 0.05);
 }
 
 fn render_png(
@@ -395,18 +333,13 @@ fn render_png(
     out_path: &Path,
 ) {
     let view = app.workspace_view(telemetry);
-    render_png_size(gpu, &view, theme_id, WIN_W, WIN_H, out_path);
+    save_scene_png(gpu, &view, theme_id, out_path, 0.05);
 }
 
 #[test]
 fn render_all_sheets_palette_and_confirm_dark_and_light() {
-    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("target/gpu_sheets_previews");
-    std::fs::create_dir_all(&out_dir).expect("create preview dir");
+    let out = ScreenshotDir::new();
+    let out_dir = out.path();
 
     let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("initialize headless Metal GPU");
     let (mut app, telemetry) = build_sheets_rig();

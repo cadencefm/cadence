@@ -16,7 +16,7 @@ use cadence_app::view::{
     AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry, LensBodyView,
     SoundstageMacroLensView, GROUP_BUS_CONTROLS_HINT, MASTER_OUT_CONTROLS_HINT,
 };
-use cadence_app::{App, KeySequence, KeyStep, MemoryHostIo};
+use cadence_app::{App, MemoryHostIo};
 use cadence_core::graph::demo::canonical_open_graph_project;
 use cadence_core::graph::{
     InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, PitchSpec, TupletGroup, WirePayload,
@@ -31,23 +31,17 @@ use cadence_gui::hit::HitTarget;
 use cadence_gui::metrics::UiMetrics;
 use cadence_gui::populate_display_list;
 use cadence_gui::theme::Theme;
-use common::{active_lens_stage_rect, find_node, synth_stereo_sample};
-use std::path::{Path, PathBuf};
+use common::{
+    active_lens_body_rect, find_node, press_steps, save_scene_png, synth_stereo_sample,
+    ScreenshotDir,
+};
+use std::path::Path;
 use std::sync::Arc;
 
 const WIN_W: u32 = 1440;
 const WIN_H: u32 = 900;
 const WIDE_W: u32 = 2560;
 const WIDE_H: u32 = 1440;
-
-fn preview_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("target/gpu_starfield_previews")
-}
 
 fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
     let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
@@ -415,12 +409,6 @@ fn build_canonical_rig() -> (App, AudioTelemetry, NodeId) {
     (app, telemetry, sampler_id)
 }
 
-fn press_steps(app: &mut App, steps: &[&str]) {
-    let seq = KeySequence::from_steps(steps.iter().map(|s| KeyStep::stroke(*s)))
-        .expect("valid key sequence");
-    app.handle_key_sequence(&seq);
-}
-
 fn render_and_save(
     gpu: &mut HeadlessGpu,
     app: &App,
@@ -428,21 +416,8 @@ fn render_and_save(
     theme_id: ThemeId,
     out_path: &Path,
 ) -> Vec<u8> {
-    let mut view = app.workspace_view(telemetry);
-    view.theme = theme_id;
-    let theme = Theme::from_id(theme_id);
-    let rgba = gpu
-        .render_rgba8(&view, &theme)
-        .unwrap_or_else(|e| panic!("GPU render_rgba8 failed for {}: {e:#}", out_path.display()));
-    assert_eq!(rgba.len(), (gpu.width() * gpu.height() * 4) as usize);
-    let ratio = distinct_pixel_ratio(&rgba, theme.surface.canvas);
-    assert!(
-        ratio > 0.06,
-        "rendered frame {} must contain rich Starfield/Lens geometry (ratio={ratio:.4})",
-        out_path.display()
-    );
-    save_rgba8_png(out_path, gpu.width(), gpu.height(), &rgba).expect("save PNG");
-    rgba
+    let view = app.workspace_view(telemetry);
+    save_scene_png(gpu, &view, theme_id, out_path, 0.06)
 }
 
 fn build_font_comparison_dl(logical_w: f32, logical_h: f32, theme: &Theme) -> DisplayList {
@@ -650,8 +625,8 @@ fn build_font_comparison_dl(logical_w: f32, logical_h: f32, theme: &Theme) -> Di
 
 #[test]
 fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
-    let out_dir = preview_dir();
-    std::fs::create_dir_all(&out_dir).expect("create target/gpu_starfield_previews");
+    let out = ScreenshotDir::new();
+    let out_dir = out.path();
 
     let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("initialize headless Metal GPU 1440x900");
     let (mut app, telemetry, sampler_id) = build_canonical_rig();
@@ -1404,10 +1379,10 @@ fn group_bus_confluence_auto_splits_more_than_six_feeders_into_two_columns_witho
 #[test]
 fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y() {
     use cadence_app::lens::{LENS_HANDLE_2D_POINT, LENS_HANDLE_PARAM_ROW};
-    use cadence_gui::canvas::lenses::{lens_header_and_body_rects, master_soundstage_field_rect};
+    use cadence_gui::canvas::lenses::master_soundstage_field_rect;
 
-    let out_dir = preview_dir();
-    std::fs::create_dir_all(&out_dir).expect("create target/gpu_starfield_previews");
+    let out = ScreenshotDir::new();
+    let out_dir = out.path();
     let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("initialize headless Metal GPU 1440x900");
 
     let (mut app, telemetry, _) = build_canonical_rig();
@@ -1467,8 +1442,7 @@ fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y(
     assert!(dl.first_missing_glyph().is_none());
 
     let vp = Rect::new(0.0, 0.0, WIN_W as f32, WIN_H as f32);
-    let stage = active_lens_stage_rect(&view, vp);
-    let (_, lens_body) = lens_header_and_body_rects(stage);
+    let lens_body = active_lens_body_rect(&view, vp);
     let field = master_soundstage_field_rect(lens_body);
 
     let mut centers: Vec<[f32; 2]> = Vec::with_capacity(5);
@@ -1617,4 +1591,96 @@ fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y(
     }
     press_steps(&mut app, &["Esc", "Esc"]);
     assert!(app.pop_lens());
+}
+
+#[test]
+fn starfield_shared_material_badge_faceplate_curves_and_hidden_hints_toast() {
+    let out = ScreenshotDir::new();
+    let out_dir = out.path();
+    let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("initialize headless Metal GPU 1440x900");
+    let (mut app, telemetry, sampler_id) = build_canonical_rig();
+
+    // Wire `Seed Motif` to a second downstream consumer (`Break Chop`) so its `×2` shared-Material
+    // badge renders cleanly alongside the `Poly Filter` Living Hero with its analytical DSP faceplate curve.
+    let seed_id = find_node(&app, "Seed Motif");
+    let poly_filter_id = find_node(&app, "Poly Filter");
+    app.apply(cadence_app::Action::ConnectWire {
+        from: (seed_id, OutPort::Out),
+        to: (sampler_id, InPort::Events),
+        payload: WirePayload::Events(cadence_core::graph::EventRoute::default()),
+    })
+    .expect("wire Seed Motif to second consumer");
+    app.commit_center(poly_filter_id);
+    press_steps(&mut app, &["0"]); // Fit whole constellation so both `Seed Motif` (`×2`) and `Poly Filter` Hero are visible.
+
+    let view = app.workspace_view(&telemetry);
+    let seed_view = view
+        .starfield
+        .nodes
+        .iter()
+        .find(|n| n.title == "Seed Motif")
+        .expect("Seed Motif projected in Starfield");
+    assert!(
+        seed_view.shared_consumer_count >= 2,
+        "Seed Motif should project shared_consumer_count >= 2 (got {})",
+        seed_view.shared_consumer_count
+    );
+    let filter_view = view
+        .starfield
+        .nodes
+        .iter()
+        .find(|n| n.title == "Poly Filter")
+        .expect("Poly Filter projected in Starfield");
+    assert!(
+        filter_view.faceplate_curve.len() >= 16,
+        "Poly Filter Hero must project real analytical faceplate_curve samples"
+    );
+
+    for (tid, suffix) in [
+        (ThemeId::CadenceDark, "dark"),
+        (ThemeId::StudioLight, "light"),
+    ] {
+        save_scene_png(
+            &mut gpu,
+            &view,
+            tid,
+            &out_dir.join(format!("starfield_shared_badge_and_faceplate_{suffix}.png")),
+            0.06,
+        );
+    }
+
+    // Verify `Seed Motif` focused as Hero also displays its `×N` shared badge cleanly!
+    app.commit_center(seed_id);
+    press_steps(&mut app, &["1", "Home"]);
+    let hero_seed_view = app.workspace_view(&telemetry);
+    save_scene_png(
+        &mut gpu,
+        &hero_seed_view,
+        ThemeId::CadenceDark,
+        &out_dir.join("starfield_hero_shared_material_dark.png"),
+        0.06,
+    );
+
+    // Verify floating `status_toast` renders visibly even when `show_key_hints == false`!
+    let mut no_hints_view = hero_seed_view.clone();
+    no_hints_view.show_key_hints = false;
+    no_hints_view.status_banner = None;
+    no_hints_view.status_toast = None;
+    let baseline_rgba = gpu
+        .render_rgba8(&no_hints_view, &Theme::cadence_dark())
+        .expect("render baseline without toast");
+
+    let mut toast_view = no_hints_view;
+    toast_view.status_toast = Some("Saved project · key hints hidden".into());
+    let toast_rgba = save_scene_png(
+        &mut gpu,
+        &toast_view,
+        ThemeId::CadenceDark,
+        &out_dir.join("toast_hidden_key_hints_dark.png"),
+        0.06,
+    );
+    assert_ne!(
+        toast_rgba, baseline_rgba,
+        "status_toast must visibly render on GPU even when show_key_hints == false"
+    );
 }

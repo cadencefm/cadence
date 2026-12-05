@@ -3,7 +3,7 @@
 
 use super::chrome::{draw_dashed_line, draw_dashed_rect_outline};
 use super::geometry::{
-    infer_bar_beat_grid, PhraseBloomLayout, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE,
+    bar_beat_grid, PhraseBloomLayout, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE,
     LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION,
     MIN_NOTE_VELOCITY, PHRASE_GUTTER_W_PX,
 };
@@ -12,7 +12,7 @@ use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{eval_quad_bezier, HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::bezier_wire::eval_cubic_bezier;
+use crate::widgets::primitives::eval_cubic_bezier;
 use crate::widgets::primitives::{
     draw_mono_text_ui, draw_pill_ui, draw_safe_tag_ui, measure_pill_width_ui, mono_text_width_ui,
     PillStyle,
@@ -275,7 +275,8 @@ pub(super) fn draw_phrase_bloom_lens(
 
     // Vertical grid lines and musical Bar/Beat ruler (`BAR 1 | 1.2 | 1.3 | ...`).
     let total_ticks = layout.total_ticks as f32;
-    let (bars, beats_per_bar, ticks_per_beat) = infer_bar_beat_grid(v.total_ticks, v.length_bars);
+    let (bars, beats_per_bar, ticks_per_beat) =
+        bar_beat_grid(v.total_ticks, v.length_bars, v.time_signature);
     let ticks_per_bar = (total_ticks / bars as f32).max(1.0);
     let grid_ticks = v.grid_ticks.max(1) as f32;
     let sub_divs = (total_ticks / grid_ticks).round().clamp(1.0, 128.0) as usize;

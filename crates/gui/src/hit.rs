@@ -6,6 +6,7 @@
 
 use crate::display::Rect;
 use cadence_app::view::prelude::NodeId;
+use cadence_app::ConfirmButton;
 use std::f32::consts::TAU;
 
 /// Angular comparison epsilon for annulus sweep checks.
@@ -50,8 +51,8 @@ pub enum HitTarget {
     LensStage,
     /// Sheet tab, list row, form control, or button (`kind`, `index`).
     SheetControl { kind: u16, index: u32 },
-    /// Confirm dialog button (`true` = confirm, `false` = cancel).
-    ConfirmAction(bool),
+    /// Confirm dialog button (`Accept`, `SaveAndContinue`, or `Cancel`).
+    ConfirmAction(ConfirmButton),
     /// Top or bottom chrome bar control (`slot_id`).
     ChromeControl(u16),
     /// Modal overlay backdrop scrim.

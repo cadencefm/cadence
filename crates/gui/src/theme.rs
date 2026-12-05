@@ -7,6 +7,11 @@
 use crate::font::global_slug_atlas;
 pub use crate::metrics::FontTokens;
 
+/// ITU-R BT.709 relative luminance channel weights `(R, G, B)`.
+pub const REC709_LUMA_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
+/// Perceptual canvas luma midpoint separating dark and light theme polarities.
+const LIGHT_THEME_LUMA_THRESHOLD: f32 = 0.5;
+
 /// Perceptual sRGB color with explicit conversion to linear GPU RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -31,7 +36,9 @@ impl Color {
     /// Relative perceptual luma in `0.0..=1.0` (used to distinguish dark vs light themes).
     #[inline]
     pub fn luma(self) -> f32 {
-        (0.2126 * f32::from(self.r) + 0.7152 * f32::from(self.g) + 0.0722 * f32::from(self.b))
+        (REC709_LUMA_WEIGHTS[0] * f32::from(self.r)
+            + REC709_LUMA_WEIGHTS[1] * f32::from(self.g)
+            + REC709_LUMA_WEIGHTS[2] * f32::from(self.b))
             / 255.0
     }
 
@@ -244,7 +251,7 @@ pub struct StarfieldTokens {
     pub port_ring: Color,
     /// Amber warning badge accent for unhydrated `Sampler` nodes (`[NO SAMPLE]`).
     pub no_sample_pill: Color,
-    /// Floating glass surface top gradient (Arrangement Ribbon, Corner Moons, Option A Lenses).
+    /// Floating glass surface top gradient (Arrangement Ribbon, Corner Moons, Full-Stage Lenses).
     pub glass_fill_top: Color,
     /// Floating glass surface bottom gradient.
     pub glass_fill_bottom: Color,
@@ -290,7 +297,7 @@ pub struct StarfieldTokens {
     pub card_sheen: Color,
     /// Delicate dashed crescent tether linking circular Corner Moons along a corner arc.
     pub moon_tether: Color,
-    /// Refined full-stage Option A Lens obsidian-glass top/bottom fills.
+    /// Refined full-stage Lens obsidian-glass top/bottom fills.
     pub lens_stage_top: Color,
     pub lens_stage_bottom: Color,
     /// Delicate translucent loop region wash (`~0.08` alpha) in Waveform & Slice Lens.
@@ -778,9 +785,7 @@ impl Theme {
     /// True when the active theme is a daylight/light polarity palette (`StudioLight`).
     #[inline]
     pub fn is_light(&self) -> bool {
-        let c = self.surface.canvas;
-        let luma = 0.2126 * f32::from(c.r) + 0.7152 * f32::from(c.g) + 0.0722 * f32::from(c.b);
-        luma > 128.0
+        self.surface.canvas.luma() > LIGHT_THEME_LUMA_THRESHOLD
     }
 
     /// Blend `accent` into the elevated surface with polarity-aware weight scaled by `emphasis` (`0.0..=1.0`).
@@ -982,14 +987,15 @@ mod tests {
 
     fn relative_luminance(c: Color) -> f32 {
         let [r, g, b, _] = c.to_linear();
-        0.2126 * r + 0.7152 * g + 0.0722 * b
+        REC709_LUMA_WEIGHTS[0] * r + REC709_LUMA_WEIGHTS[1] * g + REC709_LUMA_WEIGHTS[2] * b
     }
 
     fn contrast_ratio(a: Color, b: Color) -> f32 {
+        const WCAG_LUMINANCE_OFFSET: f32 = 0.05;
         let la = relative_luminance(a);
         let lb = relative_luminance(b);
         let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
+        (hi + WCAG_LUMINANCE_OFFSET) / (lo + WCAG_LUMINANCE_OFFSET)
     }
 
     fn color_distance(a: Color, b: Color) -> f32 {

@@ -1,5 +1,7 @@
 //! Hermetic Headless Metal/`wgpu` visual verification suite across all `WorkspaceView`
-//! surfaces, Leaf Drawers, Radial Halos, Dual-Pane Sheets, Jam HUD, and all 3 Themes.
+//! surfaces, Full-Stage Lenses, Radial Halos, Dual-Pane Sheets, Jam HUD, and all 3 Themes.
+
+mod common;
 
 use cadence_app::view::{AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry};
 use cadence_app::{
@@ -7,7 +9,6 @@ use cadence_app::{
     SubgraphPresetEntry,
 };
 use cadence_core::config::ThemeId;
-use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::{
     BusSpec, CurvePoint, CurveSpec, EuclidSpec, GroupScope, InPort, MacroSpec, NodeBody, NodeId,
     NoteSpan, NotesSpec, OutPort, ParamId, PitchSpec, Project, ScoreEdge, ScoreTransition,
@@ -21,11 +22,12 @@ use cadence_core::runtime::{
     AudioDeviceInfo, AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory,
     AudioStreamStatus, MidiMessage,
 };
-use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata, SampleSlice, PEAK_BINS};
-use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
+use cadence_core::sampler::{SampleLoopMode, SampleSlice};
+use cadence_gui::headless::{distinct_pixel_ratio, HeadlessGpu};
 use cadence_gui::theme::Theme;
+use common::{press_steps, save_scene_png, synth_pitched_sample, ScreenshotDir};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const WIN_W: u32 = 1440;
@@ -40,64 +42,6 @@ struct RichRig {
     acid_filter: NodeId,
     mod_curve: NodeId,
     sampler_node: NodeId,
-}
-
-fn synth_sample(
-    name: &str,
-    path: &str,
-    frames: usize,
-    freq_hz: f32,
-    slices: usize,
-    loop_mode: SampleLoopMode,
-) -> Arc<SampleData> {
-    let sr = 48_000_u32;
-    let mut left = Vec::with_capacity(frames);
-    let mut right = Vec::with_capacity(frames);
-    for i in 0..frames {
-        let t = i as f32 / sr as f32;
-        let beat_env = (1.0 - ((i % 6_000) as f32 / 6_000.0)).powf(2.2);
-        let global_env = (1.0 - (i as f32 / frames as f32) * 0.55).max(0.1);
-        let carrier = (t * freq_hz * std::f32::consts::TAU).sin();
-        let overtone = 0.45 * (t * freq_hz * 2.01 * std::f32::consts::TAU).sin();
-        let sub = 0.30 * (t * freq_hz * 0.5 * std::f32::consts::TAU).cos();
-        let s = ((carrier + overtone + sub) * beat_env * global_env * 0.85).clamp(-0.98, 0.98);
-        left.push(s);
-        right.push((s * 0.92 + 0.08 * (t * 7.0).sin()).clamp(-0.98, 0.98));
-    }
-    let left_box = left.into_boxed_slice();
-    let right_box = right.into_boxed_slice();
-    let peaks = compute_waveform_peaks_window(&left_box, Some(&right_box), 0, frames, PEAK_BINS)
-        .into_boxed_slice();
-    let slice_vec: Vec<SampleSlice> = (0..slices)
-        .map(|idx| SampleSlice {
-            frame: (frames * idx) / slices.max(1),
-            label: Some(format!("S{}", idx + 1)),
-        })
-        .collect();
-    Arc::new(SampleData {
-        path_label: path.to_string(),
-        resolved_path: PathBuf::from(path),
-        name: name.to_string(),
-        sample_rate: sr,
-        channels: 2,
-        frames,
-        left: left_box,
-        right: Some(right_box),
-        peaks,
-        meta: SampleMetadata {
-            root_midi: 60,
-            has_root: true,
-            fine_cents: 0.0,
-            low_midi: None,
-            high_midi: None,
-            low_vel: None,
-            high_vel: None,
-            loop_mode,
-            loop_start: frames / 6,
-            loop_end: (frames * 5) / 6,
-            slices: slice_vec,
-        },
-    })
 }
 
 fn build_rich_rig() -> RichRig {
@@ -174,7 +118,10 @@ fn build_rich_rig() -> RichRig {
             SampleLoopMode::Forward,
         ),
     ] {
-        io.insert_sample(path, synth_sample(name, path, frames, freq, slices, lm));
+        io.insert_sample(
+            path,
+            synth_pitched_sample(name, path, frames, freq, slices, lm),
+        );
     }
 
     let mut project = Project::default();
@@ -753,166 +700,112 @@ fn build_rich_rig() -> RichRig {
     }
 }
 
-fn save_scene_png(
-    gpu: &mut HeadlessGpu,
-    app: &App,
-    telemetry: &AudioTelemetry,
-    tmp_dir: &Path,
-    filename: &str,
-) -> Vec<u8> {
-    let view = app.workspace_view(telemetry);
-    let theme = Theme::from_id(view.theme);
-    let rgba = gpu
-        .render_rgba8(&view, &theme)
-        .unwrap_or_else(|e| panic!("GPU render failed for {filename}: {e:#}"));
-    let ratio = distinct_pixel_ratio(&rgba, theme.surface.canvas);
-    assert!(
-        ratio > 0.04,
-        "{filename}: expected rich non-blank GPU frame, got distinct_pixel_ratio={ratio:.4}"
-    );
-    let tmp_out = tmp_dir.join(filename);
-    save_rgba8_png(&tmp_out, gpu.width(), gpu.height(), &rgba).unwrap();
-    if let Some(artifact_dir) = std::env::var_os("CADENCE_SCREENSHOT_DIR") {
-        let dest = PathBuf::from(artifact_dir).join(filename);
-        save_rgba8_png(&dest, gpu.width(), gpu.height(), &rgba).unwrap();
-    }
-    rgba
-}
-
-struct TempPngDir(PathBuf);
-
-impl TempPngDir {
-    fn new() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "cadence-gui-gpu-test-{}-{seq}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempPngDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
     let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("HeadlessGpu 1440x900 must initialize");
-    let tmp = TempPngDir::new();
+    let out = ScreenshotDir::new();
 
-    // (a) 01_cluster_cross_port.png: Cluster centered on Cross-Port Modal Pluck with Bezier wires & Score Ribbon
+    // (a) 01_starfield_cross_port.png: Starfield centered on Cross-Port Modal Pluck with Bezier wires & Arrangement Ribbon
     {
         let mut rig = build_rich_rig();
         assert_eq!(rig.app.nav().center_id, rig.modal_pluck);
+        let dark_view = rig.app.workspace_view(&rig.telemetry);
         save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "01_cluster_cross_port.png",
+            &dark_view,
+            dark_view.theme,
+            &out.path().join("01_starfield_cross_port.png"),
+            0.04,
         );
         assert!(
             gpu.bloom_targets_allocated(),
             "emissive wires and playhead must exercise half-res phosphor bloom"
         );
         rig.app.config_mut().theme = ThemeId::StudioLight;
+        let light_view = rig.app.workspace_view(&rig.telemetry);
         save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "01_cluster_studio_light.png",
+            &light_view,
+            light_view.theme,
+            &out.path().join("01_starfield_studio_light.png"),
+            0.04,
         );
     }
 
     // (b) 02_radial_sculpt_halo.png: `e` Sculpt Radial Halo blooming around focused synth/filter card
     {
         let mut rig = build_rich_rig();
-        // Roam East onto `Acid Ladder` filter card and bloom `e` Sculpt Radial right around it!
-        rig.app
-            .handle_key_sequence(&KeySequence::from_steps(["l", "e"]).unwrap());
+        press_steps(&mut rig.app, &["l", "e"]);
         assert_eq!(rig.app.mode_name(), "RADIAL");
+        let dark_view = rig.app.workspace_view(&rig.telemetry);
         save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "02_radial_sculpt_halo.png",
+            &dark_view,
+            dark_view.theme,
+            &out.path().join("02_radial_sculpt_halo.png"),
+            0.04,
         );
         rig.app.config_mut().theme = ThemeId::StudioLight;
+        let light_view = rig.app.workspace_view(&rig.telemetry);
         save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "02_radial_sculpt_halo_light.png",
+            &light_view,
+            light_view.theme,
+            &out.path().join("02_radial_sculpt_halo_light.png"),
+            0.04,
         );
     }
 
-    // (c) 03_piano_roll_note_radial.png: Docked Piano Roll Drawer with ratchets/ghost dots + `e` Note Radial Halo
+    // (c) 03_phrase_bloom_note_radial.png: Phrase Bloom Full-Stage Lens + `e` Note Radial Halo
     {
         let mut rig = build_rich_rig();
         rig.app.commit_center(rig.pluck_notes);
-        rig.app.set_leaf_cursor(4, 72);
-        rig.app
-            .handle_key_sequence(&KeySequence::from_steps(["o", "e"]).unwrap());
+        assert!(rig.app.dive_active_lens());
+        press_steps(&mut rig.app, &["e"]);
         assert_eq!(rig.app.mode_name(), "RADIAL");
+        let view = rig.app.workspace_view(&rig.telemetry);
         save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "03_piano_roll_note_radial.png",
+            &view,
+            view.theme,
+            &out.path().join("03_phrase_bloom_note_radial.png"),
+            0.04,
         );
     }
 
     // (d) 04_sheet_settings_audio.png: `g,` Dual-Pane Settings / Audio Diagnostics Sheet
     {
         let mut rig = build_rich_rig();
-        rig.app
-            .handle_key_sequence(&KeySequence::from_steps(["g", ",", "2"]).unwrap());
+        press_steps(&mut rig.app, &["g", ",", "2"]);
         assert_eq!(rig.app.mode_name(), "SHEET");
+        let view = rig.app.workspace_view(&rig.telemetry);
         save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "04_sheet_settings_audio.png",
+            &view,
+            view.theme,
+            &out.path().join("04_sheet_settings_audio.png"),
+            0.04,
         );
     }
 
     // (e) 05_sheet_sample_browser.png: Dual-Pane Sample Browser Sheet with right-hand Waveform preview
     {
         let mut rig = build_rich_rig();
-        rig.app
-            .handle_key_sequence(&KeySequence::from_steps(["g", "s"]).unwrap());
+        press_steps(&mut rig.app, &["g", "s"]);
         assert_eq!(rig.app.mode_name(), "SHEET");
+        let view = rig.app.workspace_view(&rig.telemetry);
         save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "05_sheet_sample_browser.png",
+            &view,
+            view.theme,
+            &out.path().join("05_sheet_sample_browser.png"),
+            0.04,
         );
     }
 
-    // (f) 06_jam_hud_and_console.png: Jam Performance HUD + Console Meter Strip + MidnightNeon / StudioLight coverage
+    // (f) 06_jam_hud_and_soundstage.png: Jam Performance HUD + Soundstage Bus Lens + MidnightNeon / StudioLight coverage
     {
         let mut rig = build_rich_rig();
-        // Open Console Strip (`g -> b`), toggle Jam HUD (`Ctrl+Shift+J`), enable Triad chord latch (`0`), Accent (`'`), and hold degree `1` (`C4 + Eb4 + G4` triad across white & black keys)!
         rig.app.handle_key_sequence(
             &KeySequence::from_steps([
                 KeyStep::stroke("g"),
@@ -925,12 +818,13 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
             .unwrap(),
         );
         assert_eq!(rig.app.mode_name(), "JAM");
+        let dark_view = rig.app.workspace_view(&rig.telemetry);
         let dark_rgba = save_scene_png(
             &mut gpu,
-            &rig.app,
-            &rig.telemetry,
-            tmp.path(),
-            "06_jam_hud_and_console.png",
+            &dark_view,
+            dark_view.theme,
+            &out.path().join("06_jam_hud_and_soundstage.png"),
+            0.04,
         );
 
         // Verify `MidnightNeon` and `StudioLight` themes produce distinct, valid, zero-missing-glyph frames!
@@ -942,10 +836,13 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
             assert_ne!(themed_rgba, dark_rgba);
             assert!(distinct_pixel_ratio(&themed_rgba, theme.surface.canvas) > 0.04);
             if theme_id == ThemeId::StudioLight {
-                if let Some(artifact_dir) = std::env::var_os("CADENCE_SCREENSHOT_DIR") {
-                    let dest = PathBuf::from(artifact_dir).join("07_studio_light_jam_console.png");
-                    save_rgba8_png(&dest, gpu.width(), gpu.height(), &themed_rgba).unwrap();
-                }
+                save_scene_png(
+                    &mut gpu,
+                    &view,
+                    theme_id,
+                    &out.path().join("07_studio_light_jam_soundstage.png"),
+                    0.04,
+                );
             }
         }
     }
@@ -954,16 +851,15 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
 #[test]
 fn headless_metal_gpu_verifies_three_layer_painters_order_and_balanced_clips() {
     use cadence_gui::display::{DisplayList, Rect, TextAlign};
-    use cadence_gui::theme::Color;
 
     let mut gpu = HeadlessGpu::new(320, 200).expect("HeadlessGpu 320x200 must initialize");
     let theme = Theme::cadence_dark();
     let mut dl = DisplayList::new(320.0, 200.0, 1.0);
 
     // Layer 1 (`base`): blue fill + bright text across the entire band [20..300, 40..160].
-    let col_base = Color::rgb(30, 80, 200);
-    let col_float = Color::rgb(40, 190, 90);
-    let col_overlay = Color::rgb(220, 70, 50);
+    let col_base = theme.badges.pointer;
+    let col_float = theme.accent.playhead;
+    let col_overlay = theme.accent.alert;
 
     dl.with_clip(Rect::new(0.0, 0.0, 320.0, 200.0), |dl| {
         dl.fill(Rect::new(20.0, 40.0, 280.0, 120.0), col_base);
@@ -972,7 +868,7 @@ fn headless_metal_gpu_verifies_three_layer_painters_order_and_balanced_clips() {
             "WWWWWWWWWWWWWWWW",
             28.0,
             true,
-            Color::rgb(255, 255, 255),
+            theme.text.primary,
             TextAlign::Left,
         );
     });
@@ -1023,39 +919,37 @@ fn headless_metal_gpu_verifies_three_layer_painters_order_and_balanced_clips() {
 }
 
 #[test]
-fn headless_metal_gpu_covers_remaining_drawers_sheet_previews_and_resize() {
+fn headless_metal_gpu_covers_remaining_lenses_sheet_previews_and_resize() {
     let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).unwrap();
     let mut rig = build_rich_rig();
 
-    // 1. Section Ensemble Stave drawer (`o` on Intro section).
+    // 1. Section Conductor Lens (`Enter` on Intro section).
     rig.app.commit_center(rig.intro_sec);
-    rig.app
-        .handle_key_sequence(&KeySequence::from_steps(["o"]).unwrap());
+    assert!(rig.app.dive_active_lens());
     let v_stave = rig.app.workspace_view(&rig.telemetry);
     gpu.render_rgba8(&v_stave, &Theme::cadence_dark()).unwrap();
 
-    // 2. Breakpoint Curve drawer + `e` CurvePoint Radial (`o`, `e` on Morph Curve).
+    // 2. Breakpoint Curve Lens + `e` CurvePoint Radial (`Morph Curve`).
     rig.app.commit_center(rig.mod_curve);
-    rig.app
-        .handle_key_sequence(&KeySequence::from_steps(["e"]).unwrap());
+    assert!(rig.app.dive_active_lens());
+    press_steps(&mut rig.app, &["e"]);
     let v_curve = rig.app.workspace_view(&rig.telemetry);
     gpu.render_rgba8(&v_curve, &Theme::cadence_dark()).unwrap();
-    rig.app
-        .handle_key_sequence(&KeySequence::from_steps(["Esc"]).unwrap());
+    press_steps(&mut rig.app, &["Esc"]);
 
-    // 3. Analytical Filter Transfer Curve drawer (`Acid Ladder`).
+    // 3. Analytical Filter Bode Lens (`Acid Ladder`).
     rig.app.commit_center(rig.acid_filter);
+    assert!(rig.app.dive_active_lens());
     let v_flt = rig.app.workspace_view(&rig.telemetry);
     gpu.render_rgba8(&v_flt, &Theme::cadence_dark()).unwrap();
 
-    // 4. Sampler Waveform drawer + `e` Slice Radial.
+    // 4. Sampler Waveform & Slice Lens + `e` Slice Radial.
     rig.app.commit_center(rig.sampler_node);
-    rig.app
-        .handle_key_sequence(&KeySequence::from_steps(["Tab", "e"]).unwrap());
+    assert!(rig.app.dive_active_lens());
+    press_steps(&mut rig.app, &["Tab", "e"]);
     let v_wave = rig.app.workspace_view(&rig.telemetry);
     gpu.render_rgba8(&v_wave, &Theme::cadence_dark()).unwrap();
-    rig.app
-        .handle_key_sequence(&KeySequence::from_steps(["Esc", "o"]).unwrap());
+    press_steps(&mut rig.app, &["Esc", "Esc"]);
 
     // 5. Remaining SheetPreview variants: ThemePreview (`g,`), MidiMonitor (`g, -> 3`), SubgraphCard (`gs -> 2`), HelpDoc (`?`).
     let _ = rig.app.handle_midi(MidiMessage::NoteOn {
@@ -1074,8 +968,7 @@ fn headless_metal_gpu_covers_remaining_drawers_sheet_previews_and_resize() {
         vec!["Esc", "?"],
         vec!["Esc", "f", "f"],
     ] {
-        rig.app
-            .handle_key_sequence(&KeySequence::from_steps(steps).unwrap());
+        press_steps(&mut rig.app, &steps);
         let view = rig.app.workspace_view(&rig.telemetry);
         gpu.render_rgba8(&view, &Theme::cadence_dark()).unwrap();
     }
@@ -1087,271 +980,4 @@ fn headless_metal_gpu_covers_remaining_drawers_sheet_previews_and_resize() {
         .render_rgba8(&compact_view, &Theme::studio_light())
         .unwrap();
     assert_eq!(compact_rgba.len(), 800 * 520 * 4);
-}
-
-#[test]
-fn headless_metal_gpu_verifies_dense_8_east_3_south_windowing_and_inline_flash() {
-    use cadence_gui::canvas::cluster::ClusterViewportLayout;
-    use cadence_gui::display::Rect;
-
-    let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("HeadlessGpu 1440x900 must initialize");
-    let tmp = TempPngDir::new();
-    let io = Arc::new(MemoryHostIo::new("/virtual/dense"));
-
-    let mut project = Project::new("Dense Spatial Rig");
-    project.meta.bpm = 128.0;
-    let base_sec = project.start_section;
-    if let Some(n) = project.graph.node_mut(base_sec) {
-        n.name = "Drop 1".into();
-    }
-    let build_sec = project
-        .graph
-        .insert_node(
-            "Build",
-            NodeBody::Section(SectionSpec {
-                bars: 8,
-                ..SectionSpec::default()
-            }),
-        )
-        .unwrap();
-    let climax_sec = project
-        .graph
-        .insert_node(
-            "Drop 2 Climax",
-            NodeBody::Section(SectionSpec {
-                bars: 16,
-                base_section: Some(base_sec),
-                ..SectionSpec::default()
-            }),
-        )
-        .unwrap();
-
-    // Score timeline chain: Drop 1 -> Build -> Drop 2 Climax
-    project
-        .graph
-        .connect_wire(
-            (base_sec, OutPort::Out),
-            (build_sec, InPort::ScoreIn),
-            WirePayload::Score(ScoreEdge::default()),
-        )
-        .unwrap();
-    project
-        .graph
-        .connect_wire(
-            (build_sec, OutPort::Out),
-            (climax_sec, InPort::ScoreIn),
-            WirePayload::Score(ScoreEdge::default()),
-        )
-        .unwrap();
-
-    // 3 South outgoing transitions from climax_sec
-    for (i, name) in ["Breakdown", "Bridge", "Outro"].iter().enumerate() {
-        let next_sec = project
-            .graph
-            .insert_node(
-                *name,
-                NodeBody::Section(SectionSpec {
-                    bars: 8,
-                    ..SectionSpec::default()
-                }),
-            )
-            .unwrap();
-        let trans = if i == 0 {
-            ScoreTransition::Next
-        } else {
-            ScoreTransition::VoltaPass {
-                pass: (i + 1) as u8,
-            }
-        };
-        project
-            .graph
-            .connect_wire(
-                (climax_sec, OutPort::Out),
-                (next_sec, InPort::ScoreIn),
-                WirePayload::Score(ScoreEdge {
-                    transition: trans,
-                    pickup_steps: 0,
-                }),
-            )
-            .unwrap();
-    }
-
-    // 8 East active generators connected to climax_sec (dense stress case!)
-    let mut east_nodes = Vec::new();
-    for (idx, name) in [
-        "Kick 4x4",
-        "Euclid Hats",
-        "909 Backbeat",
-        "Sub Offbeat",
-        "Chord Cell",
-        "Sparkle Arp",
-        "Anthem Hook",
-        "Riser Lead",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let body = if idx % 2 == 0 {
-            NodeBody::Notes(NotesSpec::default())
-        } else {
-            NodeBody::Euclidean(EuclidSpec::default())
-        };
-        let nid = project.graph.insert_node(*name, body).unwrap();
-        project
-            .graph
-            .connect_wire(
-                (climax_sec, OutPort::Activate),
-                (nid, InPort::ScoreActivate),
-                WirePayload::Activate,
-            )
-            .unwrap();
-        east_nodes.push(nid);
-    }
-
-    let mut app = App::from_project(project, io);
-    app.commit_center(climax_sec);
-    let tel = AudioTelemetry::default();
-    let view = app.workspace_view(&tel);
-
-    assert_eq!(view.cluster.east.len(), 8);
-    assert_eq!(view.cluster.south.len(), 3);
-    assert!(
-        view.cluster.ghosts.is_empty(),
-        "resting cluster must not render ghost slots until `a` is armed"
-    );
-    assert!(
-        !view.cluster.transport_active,
-        "stopped transport must report transport_active == false (zero frozen wire orbs)"
-    );
-
-    // Verify mathematical zero-overlap & corner-collision immunity at full height AND drawer+jam height!
-    for cluster_rect in [
-        Rect::new(0.0, 82.0, 1440.0, 790.0),
-        Rect::new(0.0, 82.0, 1440.0, 400.0),
-        Rect::new(0.0, 82.0, 800.0, 390.0),
-    ] {
-        let layout = ClusterViewportLayout::compute(cluster_rect, &view.cluster);
-        assert!(
-            layout
-                .overflow_pills
-                .iter()
-                .any(|p| p.sector == cadence_app::CompassDir::East && p.label.starts_with("▼ +")),
-            "8 East cards must emit a clean `▼ +N` overflow pill for rect {cluster_rect:?}"
-        );
-        // Zero pairwise card bounding-box overlap across every placed card!
-        for i in 0..layout.placed_cards.len() {
-            for j in (i + 1)..layout.placed_cards.len() {
-                let a = layout.placed_cards[i].rect;
-                let b = layout.placed_cards[j].rect;
-                assert!(
-                    a.intersect(b).is_empty(),
-                    "Card overlap detected in {cluster_rect:?}: {:?} vs {:?}",
-                    layout.placed_cards[i],
-                    layout.placed_cards[j]
-                );
-            }
-        }
-        // North and South cards must stay strictly inside `[west_col_right + 24, east_col_left - 24]`!
-        let ns_min = layout.west_col_right + 24.0 - 0.1;
-        let ns_max = layout.east_col_left - 24.0 + 0.1;
-        for card in &layout.placed_cards {
-            if matches!(
-                card.sector,
-                Some(cadence_app::CompassDir::North | cadence_app::CompassDir::South)
-            ) {
-                assert!(
-                    card.rect.x >= ns_min && card.rect.right() <= ns_max,
-                    "North/South card {:?} violated corner clearance [{ns_min}, {ns_max}] in {cluster_rect:?}",
-                    card.rect
-                );
-            }
-        }
-    }
-
-    // Roam down to the 8th East card and verify focus-windowing brings it cleanly on screen with `▲ +N`!
-    app.handle_key_sequence(
-        &KeySequence::from_steps(["l", "j", "j", "j", "j", "j", "j", "j"]).unwrap(),
-    );
-    let scrolled_view = app.workspace_view(&tel);
-    let scrolled_layout =
-        ClusterViewportLayout::compute(Rect::new(0.0, 82.0, 1440.0, 790.0), &scrolled_view.cluster);
-    assert!(
-        scrolled_layout
-            .rect_for(cadence_app::view::prelude::ClusterEndpoint::Node(
-                east_nodes[7]
-            ))
-            .is_some(),
-        "8th East card must be windowed into view when focused"
-    );
-    assert!(
-        scrolled_layout
-            .overflow_pills
-            .iter()
-            .any(|p| p.sector == cadence_app::CompassDir::East && p.label.starts_with("▲ +")),
-        "Scrolling down into East must emit `▲ +N` upper overflow pill"
-    );
-
-    // Render dense 8-East + 3-South scene in both CadenceDark and StudioLight!
-    save_scene_png(
-        &mut gpu,
-        &app,
-        &tel,
-        tmp.path(),
-        "08_dense_windowed_cluster_dark.png",
-    );
-    app.config_mut().theme = ThemeId::StudioLight;
-    save_scene_png(
-        &mut gpu,
-        &app,
-        &tel,
-        tmp.path(),
-        "08_dense_windowed_cluster_light.png",
-    );
-
-    // Inline Flash (`f`) scene: zero Hub occlusion (`view.radial.is_none()`), tags stamped on BaseFloat!
-    app.config_mut().theme = ThemeId::CadenceDark;
-    app.handle_key_sequence(&KeySequence::from_steps(["f"]).unwrap());
-    let flash_view = app.workspace_view(&tel);
-    assert!(
-        flash_view.radial.is_none(),
-        "Inline Flash must NOT emit a center RadialHalo covering the Hub"
-    );
-    assert!(flash_view.cluster.flash_active);
-    assert!(
-        flash_view
-            .cluster
-            .east
-            .iter()
-            .any(|c| c.flash_tag.is_some()),
-        "Visible cluster cards must carry inline Flash SafeTags"
-    );
-    save_scene_png(
-        &mut gpu,
-        &app,
-        &tel,
-        tmp.path(),
-        "09_flash_inline_zero_occlusion_dark.png",
-    );
-    app.config_mut().theme = ThemeId::StudioLight;
-    save_scene_png(
-        &mut gpu,
-        &app,
-        &tel,
-        tmp.path(),
-        "09_flash_inline_zero_occlusion_light.png",
-    );
-
-    // On-demand `a` Attach armed ghost slots!
-    app.config_mut().theme = ThemeId::CadenceDark;
-    app.handle_key_sequence(&KeySequence::from_steps(["Esc", "a"]).unwrap());
-    let attach_view = app.workspace_view(&tel);
-    assert_eq!(attach_view.cluster.ghosts.len(), 4);
-    assert!(attach_view.cluster.ghosts.iter().all(|g| g.armed));
-    save_scene_png(
-        &mut gpu,
-        &app,
-        &tel,
-        tmp.path(),
-        "10_attach_armed_ghosts_dark.png",
-    );
 }

@@ -8,36 +8,16 @@ use crate::canvas::arrangement_ribbon::arrangement_ribbon_rect;
 use crate::canvas::corner_moons::corner_moon_rect;
 use crate::display::Rect;
 use crate::metrics::UiMetrics;
-use crate::widgets::jam_hud::JAM_HUD_H;
-use cadence_app::lens::{
-    DEFAULT_PHRASE_GRID_TICKS, PHRASE_DUR_QUARTER_TICKS, PHRASE_GRID_DUPLET_TICKS,
+use crate::widgets::jam_hud::jam_hud_height;
+use cadence_app::view::prelude::{MoonCorner, SampleLoopMode, TimeSignature};
+pub use cadence_app::view::prelude::{
+    LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE,
+    LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE, LENS_HANDLE_SCULPT,
+    LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION, MIN_DUR_TICKS,
 };
-use cadence_app::view::prelude::{ClusterEndpoint, MoonCorner, SampleLoopMode};
 use cadence_app::view::{
-    AdsrCurveLensView, PhraseBloomLensView, PhraseSpanView, StarfieldNodeView,
-    WaveformSliceLensView, WorkspaceView,
+    AdsrCurveLensView, PhraseBloomLensView, PhraseSpanView, WaveformSliceLensView, WorkspaceView,
 };
-
-// =============================================================================
-// GUI-Local Interactive Lens Handle Kinds (`>= 100`, disjoint from `0..=21`)
-// =============================================================================
-
-/// Lens header `[e] Sculpt` capsule button.
-pub const LENS_HANDLE_SCULPT: u16 = 100;
-/// `PhraseBloom` note right-edge gate resize zone (`gate_rect` right handle).
-pub const LENS_HANDLE_NOTE_GATE: u16 = 101;
-/// `WaveformSlice` toolbar `"Loop Off / Loop Fwd / Loop PingPong"` mode cycle pill.
-pub const LENS_HANDLE_SAMPLER_LOOP_MODE: u16 = 102;
-/// `PhraseBloom` toolbar `[B] Ghosts: ON/OFF` toggle pill.
-pub const LENS_HANDLE_PHRASE_GHOSTS: u16 = 103;
-/// `PhraseBloom` toolbar `[a] Compose` / `[Esc] Exit Compose` toggle pill.
-pub const LENS_HANDLE_PHRASE_COMPOSE: u16 = 104;
-/// `AdsrCurve` (`Curve`) top-bar breakpoint selector pill (selects without arming 2D drag).
-pub const LENS_HANDLE_CURVE_POINT_PILL: u16 = 105;
-/// `PhraseBloom` `/` Tuplet Subdivision Prompt option capsule (`index = 2..=5` or `0` for `Esc`).
-pub const LENS_HANDLE_TUPLET_OPTION: u16 = 106;
-/// `PhraseBloom` `/` Tuplet Subdivision Prompt bar backdrop (prevents click-through to piano roll).
-pub const LENS_HANDLE_TUPLET_BACKDROP: u16 = 107;
 
 // =============================================================================
 // Shared Stage & Lens Envelope Constants
@@ -116,8 +96,6 @@ const PHRASE_VEL_TOP_INSET_PX: f32 = 8.0;
 const PHRASE_VEL_TOTAL_INSET_H_PX: f32 = 14.0;
 /// Bottom status strip height inside `VEL` when `COMPOSE` radial is active.
 pub const PHRASE_VEL_COMPOSE_STATUS_H_PX: f32 = 16.0;
-/// Authoritative minimum note duration in ticks (`240 / 20 = 12`, matching `MIN_DUR_TICKS`).
-pub const PHRASE_MIN_GATE_TICKS: u32 = DEFAULT_PHRASE_GRID_TICKS / 20;
 /// Authoritative minimum note velocity clamp floor (`0.05`).
 pub const MIN_NOTE_VELOCITY: f32 = 0.05;
 /// Maximum MIDI note number (`127`).
@@ -156,8 +134,6 @@ pub const DSP_PLOT_X_GUTTER_H_PX: f32 = 20.0;
 pub const OSCILLOSCOPE_SPLIT_MIN_H_PX: f32 = 190.0;
 /// Top fraction allocated to the live zero-crossing oscilloscope when split.
 const OSCILLOSCOPE_TOP_FRAC: f32 = 0.56;
-/// Default fallback step horizon for `Curve` nodes when no explicit length metadata is present.
-const DEFAULT_CURVE_STEPS: f32 = 16.0;
 
 /// Width fraction of the `Master Out` console allocated to the 2D Soundstage & Confluence field.
 pub const MASTER_STAGE_W_FRAC: f32 = 0.655;
@@ -183,19 +159,43 @@ pub const BUS_HUB_PAN_ARC_SCALE: f32 = 0.82;
 // Workspace & Stage Envelope Helpers
 // =============================================================================
 
+/// Height reserved for the bottom chrome bar (`lib.rs` & `pointer.rs` SPOT).
+///
+/// Transient `status_toast` pills float cleanly above the footer and never reserve footer height,
+/// eliminating 26 px vertical workspace jitter when toasts appear or expire.
+#[inline]
+pub fn workspace_footer_height(view: &WorkspaceView, ui: &UiMetrics) -> f32 {
+    let toast = view
+        .status_toast
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_persistent_banner = view
+        .status_banner
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|b| !b.is_empty() && toast != Some(b));
+    if view.show_key_hints || has_persistent_banner {
+        ui.bottom_chrome_h
+    } else {
+        0.0
+    }
+}
+
+/// Scaled height of the Lens header bar (`44 px` at `ui_scale = 1.0`).
+#[inline]
+pub fn lens_header_height(ui: &UiMetrics) -> f32 {
+    (LENS_HEADER_H_PX * ui.ui_scale).round().max(36.0)
+}
+
 /// Compute the workspace body [`Rect`] inside `viewport` after subtracting top chrome,
 /// bottom status/hint chrome, and any open docked Jam HUD (`lib.rs` & `pointer.rs` SPOT).
 pub fn workspace_body_rect(view: &WorkspaceView, viewport: Rect, ui: &UiMetrics) -> Rect {
     let (_, rem) = viewport.split_top(ui.top_chrome_h);
-    let footer_h =
-        if view.show_key_hints || view.status_banner.is_some() || view.status_toast.is_some() {
-            ui.bottom_chrome_h
-        } else {
-            0.0
-        };
+    let footer_h = workspace_footer_height(view, ui);
     let (mut body_rect, _) = rem.split_bottom(footer_h);
     if view.jam_hud.is_some() {
-        let jh = JAM_HUD_H.min(body_rect.h * WORKSPACE_JAM_HUD_MAX_H_FRAC);
+        let jh = jam_hud_height(ui).min(body_rect.h * WORKSPACE_JAM_HUD_MAX_H_FRAC);
         body_rect = body_rect.split_bottom(jh).0;
     }
     body_rect
@@ -243,10 +243,10 @@ pub fn workspace_lens_stage_rect(view: &WorkspaceView, viewport: Rect, ui: &UiMe
     lens_stage_rect(body_rect, view.arrangement_ribbon.visible, ui)
 }
 
-/// Split `stage` into `(header_rect, padded_body_rect)`.
+/// Split `stage` into `(header_rect, padded_body_rect)` using `&UiMetrics`-scaled header height.
 #[inline]
-pub fn lens_header_and_body_rects(stage: Rect) -> (Rect, Rect) {
-    let (header, rest) = stage.split_top(LENS_HEADER_H_PX);
+pub fn lens_header_and_body_rects(stage: Rect, ui: &UiMetrics) -> (Rect, Rect) {
+    let (header, rest) = stage.split_top(lens_header_height(ui));
     (header, rest.inset(LENS_BODY_PAD_PX, LENS_BODY_PAD_PX))
 }
 
@@ -476,7 +476,7 @@ impl PhraseBloomLayout {
             nx,
             slot_w,
             gate_w,
-            eff_gate_ticks: eff_gate_f.round().max(PHRASE_MIN_GATE_TICKS as f32) as u32,
+            eff_gate_ticks: eff_gate_f.round().max(MIN_DUR_TICKS as f32) as u32,
             top_y,
             bot_y,
             lead_cy,
@@ -502,23 +502,16 @@ impl PhraseBloomLayout {
     }
 }
 
-/// Derive `(bars, beats_per_bar, ticks_per_beat)` cleanly across quarter-beat (`4/4`, `3/4`, `5/4`),
-/// eighth-beat (`5/8`, `7/8`, `9/8`, `11/8`), and sixteenth-beat meters without assuming `960.0`!
-pub fn infer_bar_beat_grid(total_ticks: u32, length_bars: u16) -> (usize, usize, f32) {
+/// Derive `(bars, beats_per_bar, ticks_per_beat)` directly from typed [`TimeSignature`]
+/// without string scraping or heuristic meter inference.
+#[inline]
+pub fn bar_beat_grid(
+    total_ticks: u32,
+    length_bars: u16,
+    time_signature: TimeSignature,
+) -> (usize, usize, f32) {
     let bars = usize::from(length_bars.max(1));
-    let ticks_per_bar = (total_ticks.max(1) / bars as u32).max(1);
-    let beat_ticks = if ticks_per_bar.is_multiple_of(PHRASE_DUR_QUARTER_TICKS) {
-        PHRASE_DUR_QUARTER_TICKS
-    } else if ticks_per_bar.is_multiple_of(PHRASE_GRID_DUPLET_TICKS) {
-        PHRASE_GRID_DUPLET_TICKS
-    } else if ticks_per_bar.is_multiple_of(DEFAULT_PHRASE_GRID_TICKS) {
-        DEFAULT_PHRASE_GRID_TICKS
-    } else {
-        PHRASE_DUR_QUARTER_TICKS
-    };
-    let beats_per_bar = ((ticks_per_bar as f32 / beat_ticks as f32)
-        .round()
-        .clamp(1.0, 16.0)) as usize;
+    let beats_per_bar = usize::from(time_signature.numerator.max(1));
     let ticks_per_beat = (total_ticks.max(1) as f32 / (bars * beats_per_bar) as f32).max(1.0);
     (bars, beats_per_bar, ticks_per_beat)
 }
@@ -697,129 +690,20 @@ pub fn full_stage_dsp_plot_rect(
     DspStageLayout::compute(lens_body, has_gr_strip, has_level_strip).plot
 }
 
-/// Parse an explicit `"<N> steps"` / `"<N>st"` token from a formatted label when present.
-pub fn parse_steps_from_label(label: &str) -> Option<f32> {
-    let tokens: Vec<&str> = label
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
-        .filter(|s| !s.is_empty())
-        .collect();
-    for (idx, tok) in tokens.iter().enumerate() {
-        if let Some(num_str) = tok.strip_suffix("steps").or_else(|| tok.strip_suffix("st")) {
-            if let Ok(v) = num_str.parse::<f32>() {
-                if v >= 1.0 && v.is_finite() {
-                    return Some(v);
-                }
-            }
-        }
-        if let Ok(v) = tok.parse::<f32>() {
-            if v >= 1.0 && v.is_finite() {
-                if let Some(next) = tokens.get(idx + 1) {
-                    if next.eq_ignore_ascii_case("step")
-                        || next.eq_ignore_ascii_case("steps")
-                        || next.eq_ignore_ascii_case("st")
-                    {
-                        return Some(v);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Resolve `(vmin, vmax)` value bounds for a `Curve` node from `domain_label`.
+/// Normalize a `Curve` breakpoint's native `value` into `[0.0, 1.0]` using typed `value_bounds`.
 #[inline]
-pub fn curve_domain_bounds(domain_label: Option<&str>) -> (f32, f32) {
-    match domain_label {
-        Some(lbl) if lbl.contains("deg") => (-12.0, 12.0),
-        Some(lbl) if lbl.starts_with('-') => (-1.0, 1.0),
-        _ => (0.0, 1.0),
-    }
-}
-
-/// Normalize a `Curve` breakpoint's native `value` into `[0.0, 1.0]` matching `CurveDomain::value_bounds`.
-#[inline]
-pub fn curve_value_to_norm(value: f32, domain_label: Option<&str>) -> f32 {
-    let (vmin, vmax) = curve_domain_bounds(domain_label);
+pub fn curve_value_to_norm(value: f32, value_bounds: (f32, f32)) -> f32 {
+    let (vmin, vmax) = value_bounds;
     let span = (vmax - vmin).max(1e-4);
     ((value - vmin) / span).clamp(0.0, 1.0)
 }
 
-/// Resolve the authoritative horizontal `length_steps` denominator for `AdsrCurveLensView` (`Curve`):
-/// 1. Parse step count from `cv.clock_label` if formatted (e.g. `"Section · 8 steps"` / `"32 steps"`).
-/// 2. Check `StarfieldNodeView` parameter chips (`ParamId(0)` = `"<N> steps"`) when `starfield_nodes` is available.
-/// 3. Match non-trivial breakpoint positions against `cv.curve_samples` (`t = step_pos / length_steps`).
-/// 4. Fall back cleanly to `max(DEFAULT_CURVE_STEPS, max_point_step)`.
-pub fn resolve_curve_max_steps(
-    cv: &AdsrCurveLensView,
-    starfield_nodes: Option<&[StarfieldNodeView]>,
-) -> f32 {
+/// Resolve the authoritative horizontal `length_steps` denominator directly from typed
+/// [`AdsrCurveLensView::length_steps`].
+#[inline]
+pub fn resolve_curve_max_steps(cv: &AdsrCurveLensView) -> f32 {
     let max_pt_step = cv.points.iter().map(|p| p.step_pos).fold(0.0_f32, f32::max);
-
-    if let Some(lbl) = cv.clock_label.as_deref() {
-        if let Some(steps) = parse_steps_from_label(lbl) {
-            return steps.max(max_pt_step).max(1.0);
-        }
-    }
-
-    if let Some(nodes) = starfield_nodes {
-        if let Some(sn) = nodes
-            .iter()
-            .find(|n| n.endpoint == ClusterEndpoint::Node(cv.node_id))
-        {
-            if let Some(steps) = sn
-                .params
-                .first()
-                .and_then(|p| parse_steps_from_label(&p.value_text))
-                .or_else(|| parse_steps_from_label(&sn.summary_line))
-            {
-                return steps.max(max_pt_step).max(1.0);
-            }
-        }
-    }
-
-    // Analytical curve-sample alignment check when `curve_samples` has non-flat variation.
-    if cv.curve_samples.len() >= 8 && cv.points.iter().any(|p| p.step_pos > 0.0) {
-        let ys: Vec<f32> = cv.curve_samples.iter().map(|s| s[1]).collect();
-        let y_min = ys.iter().copied().fold(f32::INFINITY, f32::min);
-        let y_max = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        if y_max - y_min > 0.04 {
-            let sample_at = |u: f32| -> f32 {
-                let pos = u.clamp(0.0, 1.0) * (cv.curve_samples.len() - 1) as f32;
-                let i0 = (pos.floor() as usize).min(cv.curve_samples.len() - 1);
-                let i1 = (i0 + 1).min(cv.curve_samples.len() - 1);
-                let frac = pos - i0 as f32;
-                cv.curve_samples[i0][1] * (1.0 - frac) + cv.curve_samples[i1][1] * frac
-            };
-            let min_cand = (max_pt_step.ceil() as u16).max(1);
-            let mut best: Option<(f32, u16)> = None;
-            for cand in [8_u16, 16, 32, 4, 12, 24, 48, 64, 128]
-                .into_iter()
-                .chain(min_cand..=64)
-            {
-                if (cand as f32) < max_pt_step - 1e-3 {
-                    continue;
-                }
-                let mut err = 0.0_f32;
-                for pt in &cv.points {
-                    let u = (pt.step_pos / f32::from(cand)).clamp(0.0, 1.0);
-                    let expected_y = curve_value_to_norm(pt.value, cv.domain_label.as_deref());
-                    let dy = (sample_at(u) - expected_y).abs();
-                    err += dy * dy;
-                }
-                if best.is_none_or(|(be, _)| err + 1e-5 < be) {
-                    best = Some((err, cand));
-                }
-            }
-            if let Some((err, cand)) = best {
-                if err < 0.0025 {
-                    return f32::from(cand);
-                }
-            }
-        }
-    }
-
-    max_pt_step.max(DEFAULT_CURVE_STEPS).max(1.0)
+    f32::from(cv.length_steps.max(1)).max(max_pt_step)
 }
 
 // =============================================================================

@@ -2,19 +2,26 @@
 //! (`z..m,`), `1..8` diatonic scale-degree pads with inline `[key]` Scale/Chord hints,
 //! `Poly` / `NodeBody::Split` drum kit target rig pill, octave, velocity, `Accent`, and `Record`.
 
-use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::icon::IconId;
 use crate::metrics::UiMetrics;
-use crate::theme::{Color, Theme};
+use crate::theme::Theme;
 use crate::widgets::primitives::{
-    draw_norm_gauge, draw_pill, draw_safe_tag, NormGaugeSpec, PillStyle,
+    draw_glass_top_sheen, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui,
+    measure_capsule_width_ui, NormGaugeSpec, PillStyle,
 };
 use cadence_app::view::prelude::ChordVoicing;
 use cadence_app::view::JamHudView;
 use cadence_app::CHROMATIC_JAM_KEYS;
 
-/// Exported logical height of the docked bottom Jam Performance Deck.
+/// Base logical height of the docked bottom Jam Performance Deck at `ui_scale == 1.0`.
 pub const JAM_HUD_H: f32 = 136.0;
+
+/// Compute the scaled logical height of the docked bottom Jam Performance Deck.
+#[inline]
+pub fn jam_hud_height(ui: &UiMetrics) -> f32 {
+    (JAM_HUD_H * ui.ui_scale).round()
+}
 
 /// Named SPOT geometry & styling constants (logical pixels).
 const DECK_OUTER_PAD_X: f32 = 10.0;
@@ -51,38 +58,11 @@ const RIG_ICON_SIZE: f32 = 11.0;
 const RIG_PILL_PAD_X: f32 = 8.0;
 const VEL_GAUGE_H: f32 = 8.0;
 const VEL_DEFAULT_NORM: f32 = 0.80;
-const TEXT_SLACK_PX: f32 = 2.0;
 
 const WHITE_SEMITONES: [u8; 8] = [0, 2, 4, 5, 7, 9, 11, 12];
 /// `(semitone_offset, preceding_white_key_index)`
 const BLACK_SEMITONES: [(u8, usize); 5] = [(1, 0), (3, 1), (6, 3), (8, 4), (10, 5)];
 const ROMAN_DEGREES: [&str; 8] = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
-
-#[inline]
-fn fit_text(text: &str, avail_w: f32, font_size: f32, metrics: &UiMetrics) -> String {
-    let cols = metrics.max_chars((avail_w - TEXT_SLACK_PX).max(0.0), font_size);
-    trim_label(text, cols)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_fitted_text(
-    dl: &mut DisplayList,
-    rect: Rect,
-    text: &str,
-    font_size: f32,
-    bold: bool,
-    color: Color,
-    align: TextAlign,
-    metrics: &UiMetrics,
-) {
-    if rect.is_empty() || text.is_empty() {
-        return;
-    }
-    let fitted = fit_text(text, rect.w, font_size, metrics);
-    if !fitted.is_empty() {
-        dl.text(rect, fitted, font_size, bold, color, align);
-    }
-}
 
 fn chord_voicing_label(v: ChordVoicing) -> &'static str {
     match v {
@@ -145,17 +125,12 @@ pub fn draw_jam_hud(
         );
         // Subtle top glass sheen + crisp left Jam accent rail.
         let sheen_alpha = if theme.is_light() { 0.35 } else { 0.06 };
-        if deck.w > DECK_SHEEN_INSET_X * 2.0 + 4.0 {
-            dl.fill(
-                Rect::new(
-                    deck.x + DECK_SHEEN_INSET_X,
-                    deck.y + 1.0,
-                    deck.w - DECK_SHEEN_INSET_X * 2.0,
-                    1.0,
-                ),
-                theme.text.primary.with_alpha(sheen_alpha),
-            );
-        }
+        draw_glass_top_sheen(
+            dl,
+            deck,
+            DECK_SHEEN_INSET_X,
+            theme.text.primary.with_alpha(sheen_alpha),
+        );
         dl.rounded(
             Rect::new(
                 deck.x + 2.5,
@@ -209,9 +184,12 @@ fn draw_chromatic_piano(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
     let base_midi = ((i16::from(jam.octave) + 1) * 12).clamp(0, 115) as u8;
     let white_w = ((rect.w - WHITE_KEY_GAP * 7.0) / 8.0).max(WHITE_KEY_MIN_W);
     let white_h = rect.h;
+    let key_cap_h = (16.0 * scale).round();
+    let note_lbl_h = (15.0 * scale).round();
 
     // Pass 1: 8 White keys (`C, D, E, F, G, A, B, C+1`).
     for (wi, &semi) in WHITE_SEMITONES.iter().enumerate() {
@@ -243,9 +221,14 @@ fn draw_chromatic_piano(
         dl.panel(kr, fill, border, theme.radii.note + 1.0, 1.0, glow);
 
         let key_ch = CHROMATIC_JAM_KEYS[semi as usize].to_string();
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(kr.x, kr.bottom() - 34.0, kr.w, 16.0),
+            Rect::new(
+                kr.x,
+                kr.bottom() - key_cap_h - note_lbl_h - 3.0,
+                kr.w,
+                key_cap_h,
+            ),
             &key_ch,
             metrics.font.small,
             true,
@@ -257,9 +240,9 @@ fn draw_chromatic_piano(
             TextAlign::Center,
             metrics,
         );
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(kr.x, kr.bottom() - 18.0, kr.w, 15.0),
+            Rect::new(kr.x, kr.bottom() - note_lbl_h - 3.0, kr.w, note_lbl_h),
             &jam.white_key_labels[wi],
             metrics.font.micro,
             is_root,
@@ -275,7 +258,7 @@ fn draw_chromatic_piano(
 
     // Pass 2: 5 Black keys (`C#, D#, F#, G#, A#`) strictly on top of white seams.
     let black_w = (white_w * BLACK_KEY_W_RATIO).max(BLACK_KEY_MIN_W);
-    let black_h = (white_h * BLACK_KEY_H_RATIO).max(BLACK_KEY_MIN_H);
+    let black_h = (white_h * BLACK_KEY_H_RATIO).max((BLACK_KEY_MIN_H * scale).min(white_h * 0.62));
     for &(semi, left_wi) in &BLACK_SEMITONES {
         let midi = base_midi.saturating_add(semi).min(127);
         let held = jam.held_midi_notes.contains(&midi);
@@ -294,9 +277,9 @@ fn draw_chromatic_piano(
         dl.panel(br, fill, border, theme.radii.note, 1.0, glow);
 
         let key_ch = CHROMATIC_JAM_KEYS[semi as usize].to_string();
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(br.x, br.bottom() - 20.0, br.w, 16.0),
+            Rect::new(br.x, br.bottom() - key_cap_h - 4.0, br.w, key_cap_h),
             &key_ch,
             metrics.font.caption,
             true,
@@ -318,6 +301,10 @@ fn draw_scale_degrees(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let hdr_h = (DEGREE_HDR_H * scale).round();
+    let keycap_h = (DEGREE_KEYCAP_H * scale).round();
+
     // Row 1: Clean SCALE + inline `[1..8]` hint and CHORD + inline `[/]` hint.
     let mut hx = rect.x;
     let font_cap = metrics.font.caption;
@@ -337,27 +324,28 @@ fn draw_scale_degrees(
             pad_x: RIG_PILL_PAD_X,
         }
     };
-    let scale_tag_est = (metrics.text_width("1..8", font_cap) + 12.0).max(38.0);
+    let scale_tag_est = (metrics.text_width("1..8", font_cap) + 12.0).max(38.0 * scale);
     let max_scale_w = (rect.w * 0.50 - scale_tag_est - 6.0).max(64.0);
-    let sw = (metrics.text_width(&scale_txt, font_cap) + RIG_PILL_PAD_X * 2.0 + TEXT_SLACK_PX)
-        .min(max_scale_w);
-    draw_pill(
+    let sw =
+        measure_capsule_width_ui(&scale_txt, font_cap, RIG_PILL_PAD_X, metrics).min(max_scale_w);
+    draw_pill_ui(
         dl,
-        Rect::new(hx, rect.y, sw, DEGREE_HDR_H),
+        Rect::new(hx, rect.y, sw, hdr_h),
         &scale_txt,
         scale_st,
-        theme,
+        metrics,
     );
     hx += sw + 5.0;
-    let tag_y = rect.y + (DEGREE_HDR_H - DEGREE_KEYCAP_H) * 0.5;
-    let used_scale_key = draw_safe_tag(
+    let tag_y = rect.y + (hdr_h - keycap_h) * 0.5;
+    let used_scale_key = draw_safe_tag_ui(
         dl,
         hx,
         tag_y,
-        DEGREE_KEYCAP_H,
+        keycap_h,
         "1..8",
         false,
         theme.badges.conductor,
+        metrics,
         theme,
     );
     hx += used_scale_key + 10.0;
@@ -384,37 +372,43 @@ fn draw_scale_degrees(
         st.pad_x = RIG_PILL_PAD_X;
         st
     };
-    let slash_est = 24.0;
+    let slash_est = (24.0 * scale).round();
     let avail_chord_w = (rect.right() - hx - slash_est - 5.0).max(0.0);
-    let cw = (metrics.text_width(&chord_lbl, font_cap) + RIG_PILL_PAD_X * 2.0 + TEXT_SLACK_PX)
-        .min(avail_chord_w);
+    let cw =
+        measure_capsule_width_ui(&chord_lbl, font_cap, RIG_PILL_PAD_X, metrics).min(avail_chord_w);
     if cw >= 62.0 {
-        draw_pill(
+        draw_pill_ui(
             dl,
-            Rect::new(hx, rect.y, cw, DEGREE_HDR_H),
+            Rect::new(hx, rect.y, cw, hdr_h),
             &chord_lbl,
             chord_st,
-            theme,
+            metrics,
         );
         hx += cw + 5.0;
         if hx + 18.0 <= rect.right() {
-            let _ = draw_safe_tag(
+            let _ = draw_safe_tag_ui(
                 dl,
                 hx,
                 tag_y,
-                DEGREE_KEYCAP_H,
+                keycap_h,
                 "/",
                 chord_active,
                 theme.accent.jam,
+                metrics,
                 theme,
             );
         }
     }
 
     // Row 2: 8 Glass Scale-Degree Pads (`1..8` + Roman numeral `I..VIII`).
-    let pads_y = rect.y + DEGREE_HDR_H + DEGREE_PADS_GAP_Y;
+    let pads_gap_y = (DEGREE_PADS_GAP_Y * scale).round();
+    let pads_y = rect.y + hdr_h + pads_gap_y;
     let pads_h = (rect.bottom() - pads_y).max(36.0);
     let pad_w = ((rect.w - DEGREE_PAD_GAP_X * 7.0) / 8.0).max(22.0);
+    let roman_h = (16.0 * scale).round();
+    let pad_num_top = (8.0 * scale)
+        .round()
+        .min((pads_h - keycap_h - roman_h - 4.0).max(4.0));
     for (i, roman) in ROMAN_DEGREES.iter().enumerate() {
         let px = rect.x + i as f32 * (pad_w + DEGREE_PAD_GAP_X);
         let pr = Rect::new(px, pads_y, pad_w, pads_h);
@@ -447,20 +441,21 @@ fn draw_scale_degrees(
             );
         }
         let num = (i + 1).to_string();
-        let tw = (pad_w - 10.0).clamp(18.0, 26.0);
-        let _ = draw_safe_tag(
+        let tw = (pad_w - 10.0).clamp(18.0, (26.0 * scale).round());
+        let _ = draw_safe_tag_ui(
             dl,
             pr.x + (pr.w - tw) * 0.5,
-            pr.y + 8.0,
-            DEGREE_KEYCAP_H,
+            pr.y + pad_num_top,
+            keycap_h,
             &num,
             is_tonic,
             theme.accent.jam,
+            metrics,
             theme,
         );
-        draw_fitted_text(
+        draw_mono_text_ui(
             dl,
-            Rect::new(pr.x, pr.bottom() - 22.0, pr.w, 16.0),
+            Rect::new(pr.x, pr.bottom() - roman_h - 6.0, pr.w, roman_h),
             roman,
             metrics.font.small,
             true,
@@ -482,20 +477,30 @@ fn draw_jam_rig_and_modifiers(
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
+    let scale = metrics.ui_scale;
+    let row1_h = (RIG_ROW1_H * scale).round();
+    let row2_h = (RIG_ROW2_H * scale).round();
+    let vel_row_h = (18.0 * scale).round();
+    let row_gap = (RIG_ROW_GAP * scale)
+        .round()
+        .min(((rect.h - row1_h - row2_h - vel_row_h) * 0.5).max(3.0));
+    let tab_h = (22.0 * scale).round().min(row1_h);
+
     // Row 1: Target Rig / Split Drum Kit pill + `[Tab]` keycap.
-    let tab_est_w = (metrics.text_width("Tab", metrics.font.caption) + 12.0).max(36.0);
+    let tab_est_w = (metrics.text_width("Tab", metrics.font.caption) + 12.0).max(36.0 * scale);
     let tab_x = rect.right() - tab_est_w;
-    let tab_w = draw_safe_tag(
+    let tab_w = draw_safe_tag_ui(
         dl,
         tab_x,
-        rect.y + 3.0,
-        22.0,
+        rect.y + (row1_h - tab_h) * 0.5,
+        tab_h,
         "Tab",
         false,
         theme.accent.jam,
+        metrics,
         theme,
     );
-    let rig_rect = Rect::new(rect.x, rect.y, (rect.w - tab_w - 8.0).max(60.0), RIG_ROW1_H);
+    let rig_rect = Rect::new(rect.x, rect.y, (rect.w - tab_w - 8.0).max(60.0), row1_h);
 
     let is_kit = jam.target_node.is_some() && jam.target_is_split;
     let (rig_icon, rig_kind_tag, rig_accent) = if jam.target_node.is_none() {
@@ -515,11 +520,12 @@ fn draw_jam_rig_and_modifiers(
         0.0,
     );
 
+    let icon_sz = (RIG_ICON_SIZE * scale).round();
     let icon_rect = Rect::new(
         rig_rect.x + RIG_PILL_PAD_X,
-        rig_rect.y + (rig_rect.h - RIG_ICON_SIZE) * 0.5,
-        RIG_ICON_SIZE,
-        RIG_ICON_SIZE,
+        rig_rect.y + (rig_rect.h - icon_sz) * 0.5,
+        icon_sz,
+        icon_sz,
     );
     dl.icon(icon_rect, rig_icon, rig_accent, 0.0, 0.0);
 
@@ -541,7 +547,7 @@ fn draw_jam_rig_and_modifiers(
     );
 
     let name_x = kind_rect.right() + 7.0;
-    draw_fitted_text(
+    draw_mono_text_ui(
         dl,
         Rect::new(
             name_x,
@@ -558,7 +564,7 @@ fn draw_jam_rig_and_modifiers(
     );
 
     // Row 2: Octave, Accent Latch, and Live Record pills.
-    let row2_y = rect.y + RIG_ROW1_H + RIG_ROW_GAP;
+    let row2_y = rect.y + row1_h + row_gap;
     let mut x = rect.x;
     let font_cap = metrics.font.caption;
 
@@ -566,13 +572,13 @@ fn draw_jam_rig_and_modifiers(
     let mut oct_st = PillStyle::subtle(theme);
     oct_st.font_size = font_cap;
     oct_st.pad_x = RIG_PILL_PAD_X;
-    let ow = (metrics.text_width(&oct_lbl, font_cap) + RIG_PILL_PAD_X * 2.0 + TEXT_SLACK_PX).ceil();
-    draw_pill(
+    let ow = measure_capsule_width_ui(&oct_lbl, font_cap, RIG_PILL_PAD_X, metrics);
+    draw_pill_ui(
         dl,
-        Rect::new(x, row2_y, ow, RIG_ROW2_H),
+        Rect::new(x, row2_y, ow, row2_h),
         &oct_lbl,
         oct_st,
-        theme,
+        metrics,
     );
     x += ow + 6.0;
 
@@ -600,14 +606,14 @@ fn draw_jam_rig_and_modifiers(
         st.pad_x = RIG_PILL_PAD_X;
         st
     };
-    let aw = (metrics.text_width(acc_lbl, font_cap) + RIG_PILL_PAD_X * 2.0 + TEXT_SLACK_PX).ceil();
+    let aw = measure_capsule_width_ui(acc_lbl, font_cap, RIG_PILL_PAD_X, metrics);
     if x + aw <= rect.right() {
-        draw_pill(
+        draw_pill_ui(
             dl,
-            Rect::new(x, row2_y, aw, RIG_ROW2_H),
+            Rect::new(x, row2_y, aw, row2_h),
             acc_lbl,
             acc_st,
-            theme,
+            metrics,
         );
         x += aw + 6.0;
     }
@@ -616,21 +622,20 @@ fn draw_jam_rig_and_modifiers(
         let mut rec_st = PillStyle::solid_accent(theme.accent.alert, theme.glow.clip * 0.45, theme);
         rec_st.font_size = font_cap;
         rec_st.pad_x = RIG_PILL_PAD_X;
-        let rw =
-            (metrics.text_width("● REC", font_cap) + RIG_PILL_PAD_X * 2.0 + TEXT_SLACK_PX).ceil();
+        let rw = measure_capsule_width_ui("● REC", font_cap, RIG_PILL_PAD_X, metrics);
         if x + rw <= rect.right() {
-            draw_pill(
+            draw_pill_ui(
                 dl,
-                Rect::new(x, row2_y, rw, RIG_ROW2_H),
+                Rect::new(x, row2_y, rw, row2_h),
                 "● REC",
                 rec_st,
-                theme,
+                metrics,
             );
         }
     }
 
     // Row 3: Base Velocity normalized gauge (`10%..100%`).
-    let row3_y = row2_y + RIG_ROW2_H + RIG_ROW_GAP + 2.0;
+    let row3_y = row2_y + row2_h + row_gap + 2.0;
     let vel_pct = (jam.base_velocity * 100.0).round() as u32;
     let eff_vel = if jam.accent_latch {
         1.0
@@ -639,10 +644,10 @@ fn draw_jam_rig_and_modifiers(
     };
     let vel_lbl = format!("VEL {vel_pct}% [-/=]");
     let lbl_w = (metrics.text_width(&vel_lbl, metrics.font.caption) + 6.0)
-        .clamp(92.0, (rect.w * 0.52).max(92.0));
-    draw_fitted_text(
+        .clamp(92.0 * scale, (rect.w * 0.54).max(92.0 * scale));
+    draw_mono_text_ui(
         dl,
-        Rect::new(rect.x, row3_y, lbl_w, 18.0),
+        Rect::new(rect.x, row3_y, lbl_w, vel_row_h),
         &vel_lbl,
         metrics.font.caption,
         true,
@@ -654,7 +659,7 @@ fn draw_jam_rig_and_modifiers(
         dl,
         Rect::new(
             rect.x + lbl_w + 8.0,
-            row3_y + (18.0 - VEL_GAUGE_H) * 0.5,
+            row3_y + (vel_row_h - VEL_GAUGE_H) * 0.5,
             (rect.w - lbl_w - 8.0).max(32.0),
             VEL_GAUGE_H,
         ),

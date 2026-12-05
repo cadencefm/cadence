@@ -1041,9 +1041,9 @@ pub(super) fn draw_adsr_curve_lens(
 
     draw_lens_stage_frame(dl, stage_rect, theme);
 
-    let domain_lbl = v.domain_label.as_deref();
-    let is_deg_curve = domain_lbl.is_some_and(|d| d.contains("deg"));
-    let is_bipolar_curve = is_deg_curve || domain_lbl.is_some_and(|d| d.starts_with('-'));
+    let (vmin, vmax) = v.value_bounds;
+    let is_deg_curve = (vmax - vmin) > 4.0;
+    let is_bipolar_curve = vmin < -1e-4;
     let y_ticks: &[(&str, f32)] = if is_deg_curve {
         &[
             ("+12°", 1.0),
@@ -1072,7 +1072,7 @@ pub(super) fn draw_adsr_curve_lens(
     let (gx, gw) = dsp_y_gutter_x_and_w(stage_rect);
     draw_y_axis_ticks(dl, plot, gx, gw, y_ticks, ui, theme);
 
-    let max_step = resolve_curve_max_steps(v, None);
+    let max_step = resolve_curve_max_steps(v);
     for col_idx in 0..=8 {
         let frac = col_idx as f32 / 8.0;
         let vx = plot.x + plot.w * frac;
@@ -1120,7 +1120,7 @@ pub(super) fn draw_adsr_curve_lens(
         .map(|(idx, pt)| PlotHandleSpec {
             index: idx as u32,
             x_norm: (pt.step_pos / max_step).clamp(0.0, 1.0),
-            y_norm: curve_value_to_norm(pt.value, domain_lbl),
+            y_norm: curve_value_to_norm(pt.value, v.value_bounds),
             label: point_labels[idx].as_str(),
             selected: pt.selected,
             show_label: true,

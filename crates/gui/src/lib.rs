@@ -1,8 +1,11 @@
 //! GPU-accelerated keyboard, mouse & trackpad frontend for Cadence (`winit` + `wgpu` + textureless `Slug`).
 //!
 //! Consumes immutable [`cadence_app::view::WorkspaceView`] snapshots and emits a single
-//! painter-ordered [`DisplayList`] rendered with `&Theme` semantic tokens, WGSL SDF/scope/Slug/bloom
-//! pipelines, co-emitted [`hit::HitMap`] targets, and embedded hermetic dual-font `Intel One Mono`
+//! painter-ordered [`DisplayList`] across three Z layers (`base`, `base_float`, `overlay`)
+//! for the Derived Causal Starfield, Floating Arrangement Ribbon, 4 Symmetrical Corner Moons,
+//! 11 Full-Stage Graphic Lenses, Radial Halo, Jam HUD, and Earned-Split Stage Glass Sheets,
+//! rendered with `&Theme` semantic tokens, `&UiMetrics` scaling, WGSL SDF/scope/Slug/bloom
+//! pipelines, co-emitted [`hit::HitMap`] targets, and embedded dual-font `Intel One Mono`
 //! (default) + `JetBrains Mono` Slug GPU vector outlines.
 
 pub mod canvas;
@@ -32,11 +35,12 @@ use cadence_app::view::prelude::{
 use cadence_app::view::{AudioTelemetry, WorkspaceView};
 use cadence_app::{App, AppOutcome, HostCommand};
 use canvas::arrangement_ribbon::draw_arrangement_ribbon;
-use canvas::cluster::ClusterAnimState;
 use canvas::corner_moons::draw_corner_moons;
 use canvas::lenses::draw_full_stage_lens;
+use canvas::lenses::geometry::{
+    lens_header_height, workspace_footer_height, WORKSPACE_JAM_HUD_MAX_H_FRAC,
+};
 use canvas::starfield::{draw_starfield_canvas, draw_starfield_float_layer};
-use canvas::{draw_leaf_drawer, preferred_drawer_height};
 use display::DisplayList;
 use gpu::GpuRenderer;
 use metrics::UiMetrics;
@@ -44,8 +48,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::Theme;
 use widgets::chrome_bar::{draw_bottom_hints_bar, draw_breadcrumb_pill, draw_top_chrome_bar};
-use widgets::jam_hud::{draw_jam_hud, JAM_HUD_H};
-use widgets::radial_halo::draw_radial_halo_with_tether;
+use widgets::jam_hud::{draw_jam_hud, jam_hud_height};
+use widgets::radial_halo::{draw_radial_halo_with_tether, RadialBloomAnim};
 use widgets::sheet::{draw_confirm_modal, draw_sheet_modal};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -57,10 +61,24 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode as PhysicalCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
 
-/// Lens header bar height cleared by element-anchored compact Lens radials (`44.0 px`).
-const LENS_RADIAL_HEADER_H_PX: f32 = 44.0;
-/// Safe stage inset keeping compact Lens radials comfortably inside the Lens stage border (`8.0 px`).
-const LENS_RADIAL_SAFE_INSET_PX: f32 = 8.0;
+/// Minimum physical GPU render target dimension in pixels (shared with [`headless`]).
+pub(crate) const MIN_GPU_TARGET_DIM_PX: u32 = 64;
+/// Base safe stage inset keeping compact Lens radials inside the Lens stage border (`8.0 px` at `1.0×`).
+const LENS_RADIAL_SAFE_INSET_BASE_PX: f32 = 8.0;
+/// Base corner-moon radial safe workspace inset (`10.0 px` at `1.0×`).
+const MOON_RADIAL_SAFE_INSET_BASE_PX: f32 = 10.0;
+/// Silence floor above which audio meters keep the GUI redraw loop active.
+const AUDIO_ACTIVITY_EPSILON: f32 = 1e-4;
+/// Sustained key-repeat hold thresholds & multipliers (`1× -> 2× -> 4×`).
+const REPEAT_ACCEL_MID_STREAK: u32 = 6;
+const REPEAT_ACCEL_HIGH_STREAK: u32 = 14;
+const REPEAT_ACCEL_MID_MULT: u32 = 2;
+const REPEAT_ACCEL_HIGH_MULT: u32 = 4;
+const REPEAT_MAX_QUEUED: u32 = 2;
+const REPEAT_MAX_STEPS: u32 = 4;
+/// Idle background poll cadence when hidden/occluded (`50 ms`, 20 Hz) vs visible idle (`120 ms`).
+const HIDDEN_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const VISIBLE_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(120);
 
 /// Project `WorkspaceView` into `DisplayList` across `base`, `base_float`, and `overlay` layers
 /// with balanced scissor clips and painter's order (settled static layout for headless & snapshots).
@@ -85,7 +103,7 @@ pub fn populate_display_list(
 }
 
 /// Project `WorkspaceView` into `DisplayList` with active [`UiMetrics`], dual-font Slug face,
-/// Causal Starfield, Slim Floating Arrangement Ribbon, 4 Corner Moons, and Full-Stage Option A Lenses.
+/// Causal Starfield, Slim Floating Arrangement Ribbon, 4 Corner Moons, and Full-Stage Graphic Lenses.
 pub fn populate_display_list_animated(
     dl: &mut DisplayList,
     view: &WorkspaceView,
@@ -93,7 +111,7 @@ pub fn populate_display_list_animated(
     logical_height: f32,
     scale: f32,
     theme: &Theme,
-    anim: Option<&mut ClusterAnimState>,
+    anim: Option<&mut RadialBloomAnim>,
 ) {
     populate_display_list_with_pointer(
         dl,
@@ -117,7 +135,7 @@ pub fn populate_display_list_with_pointer(
     logical_height: f32,
     scale: f32,
     theme: &Theme,
-    anim: Option<&mut ClusterAnimState>,
+    anim: Option<&mut RadialBloomAnim>,
     pointer: Option<&PointerController>,
 ) {
     let w = logical_width.max(1.0);
@@ -132,17 +150,12 @@ pub fn populate_display_list_with_pointer(
     dl.fill(viewport, frame_theme.starfield.sky_void);
 
     let (top_bar, rem) = viewport.split_top(ui.top_chrome_h);
-    let footer_h =
-        if view.show_key_hints || view.status_banner.is_some() || view.status_toast.is_some() {
-            ui.bottom_chrome_h
-        } else {
-            0.0
-        };
+    let footer_h = workspace_footer_height(view, &ui);
     let (workspace_area, bottom_bar) = rem.split_bottom(footer_h);
 
     let mut body_rect = workspace_area;
     let jam_rect = if view.jam_hud.is_some() {
-        let jh = JAM_HUD_H.min(body_rect.h * 0.36);
+        let jh = jam_hud_height(&ui).min(body_rect.h * WORKSPACE_JAM_HUD_MAX_H_FRAC);
         let (rest, jr) = body_rect.split_bottom(jh);
         body_rect = rest;
         Some(jr)
@@ -151,22 +164,10 @@ pub fn populate_display_list_with_pointer(
     };
 
     let lens_active = view.mode == WorkspaceMode::Lens && view.lens.is_some();
-    let drawer_rect = if !lens_active {
-        if let Some(drawer) = &view.drawer {
-            let dh = preferred_drawer_height(drawer, body_rect.h);
-            let (rest, dr) = body_rect.split_bottom(dh);
-            body_rect = rest;
-            Some(dr)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
 
     // Let the open obsidian night sky breathe edge-to-edge behind the floating top capsules
-    // and floating bottom hint pill (stopping above Jam HUD / Drawer when docked).
-    let sky_h = if jam_rect.is_some() || drawer_rect.is_some() {
+    // and floating bottom hint pill (stopping above Jam HUD when docked).
+    let sky_h = if jam_rect.is_some() {
         (body_rect.bottom() - viewport.y).max(0.0)
     } else {
         viewport.h
@@ -177,24 +178,13 @@ pub fn populate_display_list_with_pointer(
     let starfield_xform =
         draw_starfield_canvas(dl, starfield_rect, &view.starfield, &ui, &frame_theme);
 
-    let drawer_anchor = match (&view.drawer, drawer_rect) {
-        (Some(drawer), Some(dr)) => Some(draw_leaf_drawer(
-            dl,
-            dr,
-            drawer,
-            view.cluster.drawer_has_focus,
-            &frame_theme,
-        )),
-        _ => None,
-    };
-
     if let (Some(jam), Some(jr)) = (&view.jam_hud, jam_rect) {
         draw_jam_hud(dl, jr, jam, &ui, &frame_theme);
     }
 
     // 2. Floating layer (`base_float`): Starfield pills -> Full-Stage Lens ->
     //    Slim Floating Arrangement Ribbon -> 4 Symmetrical Corner Moons ->
-    //    Floating Top 3-Island Chrome, Top-Left Breadcrumb Pill & Bottom Hint Pill.
+    //    Floating Top 3-Island Chrome, Top-Left Breadcrumb Pill & Bottom Hint/Toast Pill.
     dl.begin_base_float();
     if !lens_active {
         draw_starfield_float_layer(
@@ -233,7 +223,7 @@ pub fn populate_display_list_with_pointer(
     draw_corner_moons(dl, body_rect, &view.moons, &ui, &frame_theme);
     draw_top_chrome_bar(dl, top_bar, view, &ui, &frame_theme);
     draw_breadcrumb_pill(dl, body_rect, ribbon_rect, view, &ui, &frame_theme);
-    if !bottom_bar.is_empty() {
+    if !bottom_bar.is_empty() || view.status_toast.is_some() {
         draw_bottom_hints_bar(dl, bottom_bar, view, &ui, &frame_theme);
     }
 
@@ -297,11 +287,12 @@ pub fn populate_display_list_with_pointer(
                         canvas::corner_moons::corner_moon_rect(body_rect, corner, lens_active, &ui)
                             .center()
                     });
+                let moon_inset = (MOON_RADIAL_SAFE_INSET_BASE_PX * ui.ui_scale).round();
                 draw_radial_halo_with_tether(
                     dl,
                     halo,
                     screen_anchor,
-                    body_rect.inset(10.0, 10.0),
+                    body_rect.inset(moon_inset, moon_inset),
                     true,
                     bloom,
                     &ui,
@@ -312,19 +303,20 @@ pub fn populate_display_list_with_pointer(
                     cadence_app::view::RadialAnchor::Cluster(_) => pointer
                         .and_then(PointerController::radial_screen_override)
                         .unwrap_or(starfield_xform.focus_screen_center),
-                    cadence_app::view::RadialAnchor::Drawer => lens_anchor
-                        .or(drawer_anchor)
-                        .unwrap_or_else(|| body_rect.center()),
+                    cadence_app::view::RadialAnchor::Drawer => {
+                        lens_anchor.unwrap_or_else(|| body_rect.center())
+                    }
                 };
                 if lens_active && matches!(halo.anchor, cadence_app::view::RadialAnchor::Drawer) {
+                    let safe_inset = (LENS_RADIAL_SAFE_INSET_BASE_PX * ui.ui_scale).round();
                     let safe_stage = canvas::lenses::lens_stage_rect(
                         body_rect,
                         view.arrangement_ribbon.visible,
                         &ui,
                     )
-                    .split_top(LENS_RADIAL_HEADER_H_PX)
+                    .split_top(lens_header_height(&ui))
                     .1
-                    .inset(LENS_RADIAL_SAFE_INSET_PX, LENS_RADIAL_SAFE_INSET_PX);
+                    .inset(safe_inset, safe_inset);
                     draw_radial_halo_with_tether(
                         dl,
                         halo,
@@ -356,7 +348,7 @@ pub fn populate_display_list_with_pointer(
             draw_confirm_modal(dl, viewport, confirm, &ui, &frame_theme);
         }
         if let Some(ptr) = pointer {
-            ptr.draw_overlays(dl, viewport, &frame_theme);
+            ptr.draw_overlays(dl, viewport, &ui, &frame_theme);
         }
     }
 }
@@ -466,7 +458,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         telemetry_for_redraw: false,
         telemetry_from_redraw: false,
         was_active_audio: false,
-        anim: ClusterAnimState::default(),
+        anim: RadialBloomAnim::default(),
         repeat_coalescer: RepeatCoalescer::default(),
         pointer: PointerController::default(),
         error: None,
@@ -589,14 +581,20 @@ impl WindowGpu {
         height_override: Option<u32>,
         pointer: Option<&PointerController>,
     ) -> Result<CapturedFrame> {
-        let surface_w = self.surface_config.width.max(64);
-        let surface_h = self.surface_config.height.max(64);
+        let surface_w = self.surface_config.width.max(MIN_GPU_TARGET_DIM_PX);
+        let surface_h = self.surface_config.height.max(MIN_GPU_TARGET_DIM_PX);
         let has_override = width_override.is_some() || height_override.is_some();
         let (phys_w, phys_h, scale) = if has_override {
             let (lw, lh) = self.logical_size();
-            let w = width_override.unwrap_or_else(|| (lw.round() as u32).max(64));
-            let h = height_override.unwrap_or_else(|| (lh.round() as u32).max(64));
-            (w.max(64), h.max(64), 1.0_f32)
+            let w =
+                width_override.unwrap_or_else(|| (lw.round() as u32).max(MIN_GPU_TARGET_DIM_PX));
+            let h =
+                height_override.unwrap_or_else(|| (lh.round() as u32).max(MIN_GPU_TARGET_DIM_PX));
+            (
+                w.max(MIN_GPU_TARGET_DIM_PX),
+                h.max(MIN_GPU_TARGET_DIM_PX),
+                1.0_f32,
+            )
         } else {
             (
                 surface_w,
@@ -712,8 +710,8 @@ impl FrameCapture for LiveFrameSurface<'_> {
                 app,
                 telemetry,
                 &mut gpu.display_list,
-                lw.max(64.0),
-                lh.max(64.0),
+                lw.max(MIN_GPU_TARGET_DIM_PX as f32),
+                lh.max(MIN_GPU_TARGET_DIM_PX as f32),
                 scale,
             ))
         } else {
@@ -813,17 +811,18 @@ impl RepeatCoalescer {
             self.hold_streak = 1;
         }
         let accel = if Self::is_acceleratable_key(key.code) {
-            if self.hold_streak >= 14 {
-                4
-            } else if self.hold_streak >= 6 {
-                2
+            if self.hold_streak >= REPEAT_ACCEL_HIGH_STREAK {
+                REPEAT_ACCEL_HIGH_MULT
+            } else if self.hold_streak >= REPEAT_ACCEL_MID_STREAK {
+                REPEAT_ACCEL_MID_MULT
             } else {
                 1
             }
         } else {
             1
         };
-        let steps = (queued.min(2).saturating_mul(accel)).clamp(1, 4);
+        let steps =
+            (queued.min(REPEAT_MAX_QUEUED).saturating_mul(accel)).clamp(1, REPEAT_MAX_STEPS);
         Some((key, steps))
     }
 }
@@ -845,7 +844,7 @@ struct GuiApp<'a> {
     telemetry_for_redraw: bool,
     telemetry_from_redraw: bool,
     was_active_audio: bool,
-    anim: ClusterAnimState,
+    anim: RadialBloomAnim,
     repeat_coalescer: RepeatCoalescer,
     pointer: PointerController,
     error: Option<anyhow::Error>,
@@ -1094,20 +1093,20 @@ impl GuiApp<'_> {
 
     fn is_audio_active(&self, t: &AudioTelemetry) -> bool {
         let active_input = t.input.capture_phase != CapturePhase::Idle
-            || t.input.peak[0] > 1e-4
-            || t.input.peak[1] > 1e-4
-            || t.input.peak_hold[0] > 1e-4
-            || t.input.peak_hold[1] > 1e-4
+            || t.input.peak[0] > AUDIO_ACTIVITY_EPSILON
+            || t.input.peak[1] > AUDIO_ACTIVITY_EPSILON
+            || t.input.peak_hold[0] > AUDIO_ACTIVITY_EPSILON
+            || t.input.peak_hold[1] > AUDIO_ACTIVITY_EPSILON
             || t.input.status == AudioInputStatus::Running;
         let active_buses = t.bus_meters.values().any(|m| {
-            m.output_peak[0] > 1e-4
-                || m.output_peak[1] > 1e-4
-                || m.input_peak[0] > 1e-4
-                || m.input_peak[1] > 1e-4
+            m.output_peak[0] > AUDIO_ACTIVITY_EPSILON
+                || m.output_peak[1] > AUDIO_ACTIVITY_EPSILON
+                || m.input_peak[0] > AUDIO_ACTIVITY_EPSILON
+                || m.input_peak[1] > AUDIO_ACTIVITY_EPSILON
         });
         t.playing
-            || t.master_peak[0] > 1e-4
-            || t.master_peak[1] > 1e-4
+            || t.master_peak[0] > AUDIO_ACTIVITY_EPSILON
+            || t.master_peak[1] > AUDIO_ACTIVITY_EPSILON
             || active_input
             || t.audition_active
             || self.app.has_live_activity()
@@ -1173,7 +1172,7 @@ impl GuiApp<'_> {
         } else {
             self.next_frame_at = None;
             self.cached_telemetry = Some(telemetry);
-            (false, now + Duration::from_millis(120))
+            (false, now + VISIBLE_IDLE_POLL_INTERVAL)
         }
     }
 }
@@ -1605,7 +1604,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             let wait = if active_audio {
                 ACTIVE_FRAME_INTERVAL
             } else {
-                Duration::from_millis(50)
+                HIDDEN_IDLE_POLL_INTERVAL
             };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));
             return;
@@ -1617,7 +1616,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             let delay = if active_audio || self.redraw_needed {
                 ACTIVE_FRAME_INTERVAL
             } else {
-                Duration::from_millis(50)
+                HIDDEN_IDLE_POLL_INTERVAL
             };
             let probe_at = self.next_surface_probe.unwrap_or_else(|| now + delay);
             if now >= probe_at {
@@ -1703,7 +1702,7 @@ mod tests {
             telemetry_for_redraw: false,
             telemetry_from_redraw: false,
             was_active_audio: false,
-            anim: ClusterAnimState::default(),
+            anim: RadialBloomAnim::default(),
             repeat_coalescer: RepeatCoalescer::default(),
             pointer: PointerController::default(),
             error: None,
@@ -1765,7 +1764,7 @@ mod tests {
             telemetry_for_redraw: false,
             telemetry_from_redraw: false,
             was_active_audio: false,
-            anim: ClusterAnimState::default(),
+            anim: RadialBloomAnim::default(),
             repeat_coalescer: RepeatCoalescer::default(),
             pointer: PointerController::default(),
             error: None,

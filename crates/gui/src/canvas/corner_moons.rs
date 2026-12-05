@@ -12,9 +12,11 @@ use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_mono_text_ui;
+use crate::widgets::primitives::{
+    draw_arc_polyline, draw_circle_outline, draw_dashed_segment, draw_mono_text_ui,
+};
 use cadence_app::view::prelude::MoonCorner;
-use cadence_app::view::{CornerMoonCardView, CornerMoonsView, TonnetzMoonView};
+use cadence_app::view::{CornerMoonCardView, CornerMoonsView, TonnetzMoonView, TransportMoonView};
 use std::f32::consts::{PI, TAU};
 
 /// Resting medallion radius in `Map` mode (`60 px` diameter glowing circular glass ring).
@@ -95,7 +97,7 @@ pub fn corner_moon_rect(
 /// Compute the bounding union rectangle of each corner's circular medallion arc `[TL, TR, BL, BR]`.
 /// Used by both rendering and layout invariant tests verifying `0.0 px` Lens overlap.
 pub fn corner_moon_rects(workspace_rect: Rect, tucked: bool, ui: &UiMetrics) -> [Rect; 4] {
-    let scale = ui.ui_scale.clamp(0.88, 1.15);
+    let scale = ui.ui_scale;
     [
         union_slots(&compute_arc_slots(
             workspace_rect,
@@ -161,10 +163,16 @@ fn compute_arc_slots(
     } else {
         MOON_RADIUS_MAP_PX
     };
-    let r = (base_r * ui_scale.clamp(0.90, 1.10)).clamp(18.0, 34.0);
+    let scale = if tucked {
+        ui_scale.clamp(0.85, 1.12)
+    } else {
+        ui_scale.clamp(0.85, 1.25)
+    };
+    let r = (base_r * scale).clamp(18.0, 38.0);
 
     // Relative `(dx, dy)` offsets from the chosen corner inward along a graceful quarter-circle arc.
-    // Tucked offsets strictly respect `dx + r < workspace_rect.w * 0.098` so centered Lenses never collide!
+    // Scaled with `scale` so medallions stay spaced without colliding at higher `ui_scale`,
+    // while tucked Lens offsets stay strictly clear of the centered stage.
     let offsets: &[(f32, f32)] = if tucked {
         if compact {
             match n {
@@ -199,7 +207,9 @@ fn compute_arc_slots(
     let mut slots: Vec<MedallionSlot> = offsets
         .iter()
         .take(n)
-        .map(|&(dx, dy)| {
+        .map(|&(base_dx, base_dy)| {
+            let dx = base_dx * scale;
+            let dy = base_dy * scale;
             let (cx, cy) = match corner {
                 MoonCorner::TopLeft => (workspace_rect.x + dx, workspace_rect.y + dy),
                 MoonCorner::TopRight => (workspace_rect.right() - dx, workspace_rect.y + dy),
@@ -237,10 +247,10 @@ pub fn draw_corner_moons(
     }
 
     dl.with_clip(workspace_rect, |dl| {
-        let tl_specs = build_tl_specs(&moons.top_left, theme);
+        let tl_specs = build_tl_specs(&moons.top_left, &moons.transport, theme);
         draw_corner_arc(dl, workspace_rect, &moons.top_left, &tl_specs, ui, theme);
 
-        let tr_specs = build_tr_specs(&moons.top_right, &moons.tonnetz, theme);
+        let tr_specs = build_tr_specs(&moons.top_right, &moons.transport, &moons.tonnetz, theme);
         draw_corner_arc(dl, workspace_rect, &moons.top_right, &tr_specs, ui, theme);
 
         let bl_specs = build_bl_specs(&moons.bottom_left, theme);
@@ -258,21 +268,21 @@ pub fn draw_corner_moons(
     });
 }
 
-fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<MedallionSpec<'a>> {
+fn build_tl_specs<'a>(
+    moon: &'a CornerMoonCardView,
+    transport: &TransportMoonView,
+    theme: &Theme,
+) -> Vec<MedallionSpec<'a>> {
     let mut specs = Vec::with_capacity(3);
     // 0: Active Section ring (`§ Intro` / `§ Verse¹` / `§ Sec 1`)
     let sec_lbl = format!("§ {}", compact_section_label(&moon.subtitle));
-    let transport_val = moon
-        .items
-        .first()
-        .map_or("READY", |it| it.value_text.as_str());
     specs.push(MedallionSpec {
         item_index: 0,
         accent: theme.accent.routing,
         selected: moon.items.first().is_some_and(|i| i.selected),
         glyph: MedallionGlyph::RadialDial {
             top: sec_lbl,
-            bottom: if transport_val.eq_ignore_ascii_case("PLAYING") {
+            bottom: if transport.is_playing {
                 "PLAY".into()
             } else {
                 "STOP".into()
@@ -284,7 +294,7 @@ fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
 
     // 1: Vamp / Volta ring
     if let Some(vamp) = moon.items.get(2) {
-        let vamp_on = vamp.value_text.eq_ignore_ascii_case("ON");
+        let vamp_on = transport.vamp_enabled;
         specs.push(MedallionSpec {
             item_index: 2,
             accent: if vamp_on {
@@ -295,7 +305,7 @@ fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
             selected: vamp.selected,
             glyph: MedallionGlyph::RadialDial {
                 top: "Vamp".into(),
-                bottom: vamp.value_text.clone(),
+                bottom: if vamp_on { "ON".into() } else { "OFF".into() },
                 norm: if vamp_on { 1.0 } else { 0.18 },
                 effective_norm: None,
             },
@@ -311,14 +321,18 @@ fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
             glyph: MedallionGlyph::RadialDial {
                 top: "Capo".into(),
                 bottom: compact_moon_value(&capo.value_text),
-                norm: 0.65,
+                norm: transport.capo_norm.clamp(0.04, 1.0),
                 effective_norm: None,
             },
         });
     } else if let Some(master) = moon.items.get(1) {
         specs.push(MedallionSpec {
             item_index: 1,
-            accent: theme.accent.focus,
+            accent: if transport.master_clipped {
+                theme.meter.clip
+            } else {
+                theme.accent.focus
+            },
             selected: master.selected,
             glyph: MedallionGlyph::RadialDial {
                 top: "Master".into(),
@@ -333,6 +347,7 @@ fn build_tl_specs<'a>(moon: &'a CornerMoonCardView, theme: &Theme) -> Vec<Medall
 
 fn build_tr_specs<'a>(
     moon: &'a CornerMoonCardView,
+    transport: &TransportMoonView,
     tonnetz: &'a TonnetzMoonView,
     theme: &Theme,
 ) -> Vec<MedallionSpec<'a>> {
@@ -342,13 +357,7 @@ fn build_tr_specs<'a>(
             tonnetz.p_label, tonnetz.l_label, tonnetz.r_label
         )
     });
-    // Swing normalized `0..0.5` -> `0..1`
-    let swing_pct: f32 = tonnetz
-        .swing_label
-        .trim_end_matches('%')
-        .parse::<f32>()
-        .unwrap_or(8.0);
-    let swing_norm = (swing_pct / 50.0).clamp(0.10, 1.0);
+    let swing_norm = transport.swing_norm.clamp(0.10, 1.0);
 
     vec![
         // 0: Live Neo-Riemannian Tonnetz Triangle ring
@@ -502,6 +511,7 @@ fn draw_corner_arc(
                 tether_col,
                 2.5,
                 5.5,
+                0.0,
             );
         }
     }
@@ -610,12 +620,13 @@ fn draw_single_medallion(
         QuadStyle::radial_glow(glow_col, glow_r, glow_emissive),
     );
     if is_sel {
-        draw_circle_ring(
+        draw_circle_outline(
             dl,
             [cx, cy],
             r + FOCUS_RING_EXPAND_PX * m_scale,
             1.6,
             theme.accent.edit.with_alpha(0.88 * alpha),
+            RING_SEGMENTS,
         );
     }
 
@@ -637,7 +648,7 @@ fn draw_single_medallion(
             ),
     );
     // Subtle inner upper crescent specular highlight along the top glass arc.
-    draw_arc(
+    draw_arc_polyline(
         dl,
         [cx, cy],
         (r - 1.5).max(4.0),
@@ -646,6 +657,7 @@ fn draw_single_medallion(
         1.0,
         theme.dimmed(theme.starfield.card_sheen, alpha),
         0.0,
+        ARC_SEGMENTS,
     );
 
     match &spec.glyph {
@@ -685,19 +697,21 @@ fn draw_single_medallion(
             let ocy = cy - 4.0 * m_scale;
             let r1 = 11.5 * m_scale;
             let r2 = 7.0 * m_scale;
-            draw_circle_ring(
+            draw_circle_outline(
                 dl,
                 [cx, ocy],
                 r1,
                 1.15,
                 spec.accent.with_alpha(0.55 * alpha),
+                RING_SEGMENTS,
             );
-            draw_circle_ring(
+            draw_circle_outline(
                 dl,
                 [cx, ocy],
                 r2,
                 1.0,
                 theme.accent.modulation.with_alpha(0.45 * alpha),
+                RING_SEGMENTS,
             );
             let ang = beat_phase.fract() * TAU - PI * 0.5;
             dl.stroke_pts(
@@ -737,7 +751,7 @@ fn draw_single_medallion(
             // `270°` radial progress arc gauge hugging the inner circumference!
             let gauge_r = (r - 3.6 * m_scale).max(10.0);
             let track_col = spec.accent.with_alpha(0.18 * alpha);
-            draw_arc(
+            draw_arc_polyline(
                 dl,
                 [cx, cy],
                 gauge_r,
@@ -746,9 +760,10 @@ fn draw_single_medallion(
                 2.2 * m_scale,
                 track_col,
                 0.0,
+                ARC_SEGMENTS,
             );
             let base_n = norm.clamp(0.04, 1.0);
-            draw_arc(
+            draw_arc_polyline(
                 dl,
                 [cx, cy],
                 gauge_r,
@@ -757,10 +772,11 @@ fn draw_single_medallion(
                 2.4 * m_scale,
                 spec.accent.with_alpha(alpha),
                 0.24,
+                ARC_SEGMENTS,
             );
             if let Some(eff) = effective_norm {
                 if (eff - norm).abs() > 0.015 {
-                    draw_arc(
+                    draw_arc_polyline(
                         dl,
                         [cx, cy],
                         (gauge_r - 3.2 * m_scale).max(6.0),
@@ -769,6 +785,7 @@ fn draw_single_medallion(
                         1.6 * m_scale,
                         theme.accent.modulation.with_alpha(alpha * 0.90),
                         0.28,
+                        ARC_SEGMENTS,
                     );
                 }
             }
@@ -906,74 +923,6 @@ fn short_moon_token(text: &str, max_chars: usize) -> String {
         text.to_string()
     } else {
         text.chars().take(max_chars).collect()
-    }
-}
-
-fn draw_circle_ring(dl: &mut DisplayList, center: [f32; 2], radius: f32, width: f32, color: Color) {
-    let mut pts = Vec::with_capacity(RING_SEGMENTS + 1);
-    for i in 0..=RING_SEGMENTS {
-        let ang = (i as f32 / RING_SEGMENTS as f32) * TAU;
-        pts.push([
-            center[0] + ang.cos() * radius,
-            center[1] + ang.sin() * radius,
-        ]);
-    }
-    dl.stroke_pts(&pts, width, color, 0.0);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_arc(
-    dl: &mut DisplayList,
-    center: [f32; 2],
-    radius: f32,
-    start_rad: f32,
-    end_rad: f32,
-    width: f32,
-    color: Color,
-    emissive: f32,
-) {
-    let mut pts = Vec::with_capacity(ARC_SEGMENTS + 1);
-    for i in 0..=ARC_SEGMENTS {
-        let u = i as f32 / ARC_SEGMENTS as f32;
-        let ang = start_rad + (end_rad - start_rad) * u;
-        pts.push([
-            center[0] + ang.cos() * radius,
-            center[1] + ang.sin() * radius,
-        ]);
-    }
-    dl.stroke_pts(&pts, width, color, emissive);
-}
-
-fn draw_dashed_segment(
-    dl: &mut DisplayList,
-    a: [f32; 2],
-    b: [f32; 2],
-    width: f32,
-    color: Color,
-    dash: f32,
-    gap: f32,
-) {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len = dx.hypot(dy);
-    if len < 1.0 {
-        return;
-    }
-    let ux = dx / len;
-    let uy = dy / len;
-    let mut d = 0.0;
-    while d < len {
-        let d1 = (d + dash).min(len);
-        dl.stroke_pts(
-            &[
-                [a[0] + ux * d, a[1] + uy * d],
-                [a[0] + ux * d1, a[1] + uy * d1],
-            ],
-            width,
-            color,
-            0.0,
-        );
-        d += dash + gap;
     }
 }
 

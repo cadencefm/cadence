@@ -4,9 +4,7 @@
 //! (`Poly`/`Kit`/`Visual`, fold/unfold, pin, unwrap), `y/p` Share Cord vs `Y/P` Clone,
 //! `x` / `X` Dissolve, `c` Section Cue, and `t -> u` Audition.
 
-use cadence_app::{
-    parse_key_stroke, Action, App, AppOutcome, ClusterSolver, KeySequence, PetalTag,
-};
+use cadence_app::{parse_key_stroke, Action, App, AppOutcome, KeySequence, PetalTag};
 use cadence_core::graph::{
     ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamId, ParamTarget,
     WirePayload, WIRE_PARAM_AMOUNT,
@@ -42,12 +40,13 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
     send_strokes(&mut app, &["a", "l", "n"]);
     let notes_id = find_node_by_kind(&app, |b| matches!(b, NodeBody::Notes(_)));
 
-    // Frozen Topology Invariant: roaming East with `l` moves `focus` to `Notes` WITHOUT changing `center_id`!
-    send_strokes(&mut app, &["l"]);
+    // Frozen Topology Invariant: roaming North from Score roadmap (`Section 1`) onto Material (`Notes`)
+    // moves `focus` to `Notes` WITHOUT changing `center_id`!
+    send_strokes(&mut app, &["k"]);
     assert_eq!(
         app.nav().center_id,
         sec1,
-        "`l` roam must never mutate center_id"
+        "`k` roam must never mutate center_id"
     );
     assert_eq!(app.nav().focus, ClusterEndpoint::Node(notes_id));
 
@@ -172,21 +171,18 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
         "`X` Dissolve must heal VCO -> VCA wire directly"
     );
 
-    // `x -> w` on focused neighbor unplugs wire cleanly via the Node Ops radial.
+    // `x -> w` on focused East neighbor unplugs wire cleanly via the Node Ops radial.
     app.commit_center(vco_id);
-    let solved = ClusterSolver::solve(app.project(), app.nav().center_id, app.nav().active_section);
-    if !solved.east.is_empty() {
-        send_strokes(&mut app, &["l", "x", "w"]);
-        assert!(
-            !app.project()
-                .graph
-                .wires()
-                .values()
-                .any(|w| w.from.0 == vco_id && w.to.0 == vca_id),
-            "`x -> w` must unplug VCO -> VCA wire"
-        );
-        send_strokes(&mut app, &["u"]); // Undo unplug
-    }
+    send_strokes(&mut app, &["l", "x", "w"]);
+    assert!(
+        !app.project()
+            .graph
+            .wires()
+            .values()
+            .any(|w| w.from.0 == vco_id && w.to.0 == vca_id),
+        "`x -> w` must unplug VCO -> VCA wire"
+    );
+    send_strokes(&mut app, &["u"]); // Undo unplug
     app.project().validate().unwrap();
 }
 
