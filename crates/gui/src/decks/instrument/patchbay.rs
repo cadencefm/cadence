@@ -6,6 +6,7 @@ use crate::decks::cable_graph::{
     CableNode,
 };
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{PatchbayCableKind, PatchbayDeckView};
 use cadence_core::rack::ModuleKindTag;
@@ -73,6 +74,16 @@ pub(super) fn draw_patchbay_tab(
                     cn.hot = node.hot;
                     cn.selected = node.selected;
                     cn.in_path = node.in_path;
+                    cn.hit = Some(HitTarget::Rack(RackHit::PatchbayNode {
+                        col: node.col,
+                        row: node.row,
+                        module_id: node.module_id,
+                    }));
+                    cn.port_hits = Some((
+                        node.module_id,
+                        !node.incoming_ports.is_empty(),
+                        node.has_output,
+                    ));
                     cn
                 })
                 .collect();
@@ -101,6 +112,9 @@ pub(super) fn draw_patchbay_tab(
             .with_selected(cable.selected)
             .with_activity(activity)
             .with_ports(0.5, cable.to_port_y)
+            .with_hit(Some(HitTarget::Rack(RackHit::PatchbayCable {
+                cable_id: cable.cable_id,
+            })))
         })
         .collect();
 

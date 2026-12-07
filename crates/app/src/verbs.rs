@@ -253,8 +253,34 @@ impl App {
         allow_negative_pickup: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
+        self.set_placement_span_with_lane_and_key(
+            id,
+            None,
+            start,
+            length,
+            moved_start,
+            allow_negative_pickup,
+            document::CoalesceKey::PlacementShape(id),
+            coalesce,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_placement_span_with_lane_and_key(
+        &mut self,
+        id: Id,
+        target_lane: Option<Id>,
+        start: i64,
+        length: i64,
+        moved_start: bool,
+        allow_negative_pickup: bool,
+        key: document::CoalesceKey,
+        coalesce: bool,
+    ) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
-        let lane = block.lane;
+        let lane = target_lane
+            .filter(|&lid| self.lane(lid).is_some())
+            .unwrap_or(block.lane);
         let home = block.home;
         ensure!(
             length >= 4,
@@ -342,12 +368,7 @@ impl App {
                 .context("The section this silence block belongs to is gone")?,
         };
         edits.push(edit);
-        let out = self.commit_coalesced(
-            edits,
-            label,
-            document::CoalesceKey::PlacementShape(id),
-            coalesce,
-        )?;
+        let out = self.commit_coalesced(edits, label, key, coalesce)?;
         let audible_start = start.max(0) as u32;
         let audible_last = (end_step - 1).max(0) as u32;
         if moved_start {
@@ -355,6 +376,7 @@ impl App {
         } else {
             self.arrange_ui.step = self.arrange_ui.step.clamp(audible_start, audible_last);
         }
+        self.selected_lane = Some(lane);
         self.selected_placement = Some(id);
         Ok(out)
     }

@@ -9,14 +9,17 @@ pub(crate) mod filter;
 mod reverb;
 mod time;
 
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::decks::object::{control_list_preferred_height, draw_control_list};
+use crate::chrome::{draw_deck_frame_with_badge_hit, DeckFrameSpec};
+use crate::decks::object::{
+    control_list_preferred_height, draw_control_list_for, ControlHitDomain,
+};
 pub(super) use crate::decks::vis::{
     draw_card_panel, draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid,
     draw_meter_bar_row,
 };
 pub(super) use crate::display::{build_curve_pts, sample_curve_y};
 use crate::display::{DisplayList, Rect, TextAlign};
+use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::{GrMeter, MeterOrientation};
 use cadence_app::view::{EffectDeckView, EffectVisualView, UiModeKind};
@@ -46,7 +49,7 @@ pub fn draw_effect(
         format!("{}  ·  {status_text}", view.kind_label)
     };
 
-    let inner = draw_deck_frame(
+    let inner = draw_deck_frame_with_badge_hit(
         dl,
         area,
         &DeckFrameSpec {
@@ -56,6 +59,7 @@ pub fn draw_effect(
             focused,
             mode,
         },
+        Some(HitTarget::Effect(EffectHit::BypassToggle)),
         theme,
     );
 
@@ -78,7 +82,14 @@ pub fn draw_effect(
 
         let bypassed = view.bypassed;
         if matches!(view.visual, EffectVisualView::Missing) {
-            draw_control_list(dl, body, &view.controls, view.control_cursor, theme);
+            draw_control_list_for(
+                dl,
+                body,
+                &view.controls,
+                view.control_cursor,
+                ControlHitDomain::Effect,
+                theme,
+            );
         } else {
             match &view.visual {
                 EffectVisualView::Eq { .. } => {
@@ -107,7 +118,14 @@ pub fn draw_effect(
                 }
                 EffectVisualView::Missing => unreachable!(),
             }
-            draw_control_list(dl, ctrl_area, &view.controls, view.control_cursor, theme);
+            draw_control_list_for(
+                dl,
+                ctrl_area,
+                &view.controls,
+                view.control_cursor,
+                ControlHitDomain::Effect,
+                theme,
+            );
         }
     });
 }
@@ -411,15 +429,13 @@ impl TransferPlot {
         } else {
             theme.accent.warning_key
         };
-        draw_control_handle(
-            dl,
-            self.px_of(kx),
-            self.py_of(ky),
-            accent,
-            true,
-            bypassed,
-            glow,
-            theme,
+        let px = self.px_of(kx);
+        let py = self.py_of(ky);
+        draw_control_handle(dl, px, py, accent, true, bypassed, glow, theme);
+        dl.push_hit_circle(
+            [px, py],
+            10.0,
+            HitTarget::Effect(EffectHit::DynamicsThresholdHandle),
         );
     }
 }

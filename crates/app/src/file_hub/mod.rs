@@ -208,6 +208,14 @@ pub(crate) struct FileHubState {
 }
 
 impl FileHubState {
+    pub(crate) fn row_count(&self) -> usize {
+        match self.tab {
+            FileHubTab::Quick | FileHubTab::Browse | FileHubTab::Import => self.entries.len(),
+            FileHubTab::Save => 6,
+            FileHubTab::Export => 5,
+        }
+    }
+
     pub(super) fn toggle_export_mode(&mut self, title: &str) {
         self.export_mode = self.export_mode.toggle();
         let slug = slugify(title);
@@ -541,12 +549,7 @@ impl App {
 
         // 3. Global File Hub keys: Esc clears active filter first then closes, H/L / Tab / 1-5 switch tabs,
         //    Space toggles transport, 0/$/G/End/PgUp/PgDn navigate rows, F native OS Finder.
-        let row_count = match hub.tab {
-            FileHubTab::Quick | FileHubTab::Browse | FileHubTab::Import => hub.entries.len(),
-            FileHubTab::Save => 6,
-            FileHubTab::Export => 5,
-        };
-        let max_row = row_count.saturating_sub(1);
+        let max_row = hub.row_count().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
                 if hub.editing_export {

@@ -6,6 +6,7 @@ use crate::decks::vis::{
     draw_zero_db_line,
 };
 use crate::display::{build_curve_pts, sample_curve_y, trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use cadence_core::params::format_pan;
 use cadence_core::sampler::SampleLoopMode;
@@ -251,6 +252,11 @@ pub(super) fn draw_filter_plot(
                 0.35,
                 theme,
             );
+            dl.push_hit_circle(
+                [base_x, base_y],
+                10.0,
+                HitTarget::Rack(RackHit::FilterHandle),
+            );
             draw_control_handle(
                 dl,
                 mod_x,
@@ -288,6 +294,7 @@ pub(super) fn draw_filter_plot(
                     0.56,
                     theme,
                 );
+                dl.push_hit_circle([mod_x, mod_y], 10.0, HitTarget::Rack(RackHit::FilterHandle));
             } else {
                 draw_control_handle(
                     dl,
@@ -298,6 +305,11 @@ pub(super) fn draw_filter_plot(
                     false,
                     0.45,
                     theme,
+                );
+                dl.push_hit_circle(
+                    [base_x, base_y],
+                    10.0,
+                    HitTarget::Rack(RackHit::FilterHandle),
                 );
             }
         }
@@ -485,7 +497,7 @@ pub(super) fn draw_env_plot(dl: &mut DisplayList, plot: Rect, curve: &[(f32, f32
 
         let min_dx = (plot.w * 0.035).clamp(6.0, 14.0);
         let nodes = extract_env_breakpoints(&pts, min_dx);
-        for &(px, py) in &nodes {
+        for (idx, &(px, py)) in nodes.iter().enumerate() {
             if base_y - py > 3.0 {
                 dl.fill(
                     Rect::new(px - 0.5, py, 1.0, (base_y - py).max(0.0)),
@@ -493,6 +505,7 @@ pub(super) fn draw_env_plot(dl: &mut DisplayList, plot: Rect, curve: &[(f32, f32
                 );
             }
             draw_control_handle(dl, px, py, theme.accent.playhead, false, false, 0.42, theme);
+            dl.push_hit_circle([px, py], 9.0, HitTarget::Rack(RackHit::EnvPoint(idx)));
         }
     });
 }

@@ -1,6 +1,7 @@
 //! Create / Workflow / Pattern Authoring draft, Value Input, and Confirm modal overlays.
 use super::{draw_modal_sheet, draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use cadence_app::authoring::{DraftField, DraftInput, DraftView};
 use cadence_app::ValueInputView;
@@ -220,6 +221,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                 {
                     let y = list_area.y + (idx - first) as f32 * row_h;
                     let row_rect = Rect::new(list_area.x, y, row_w, row_h - 2.0);
+                    dl.push_hit_rect(row_rect, HitTarget::Overlay(OverlayHit::Row(idx)));
                     let active = draft.selected == Some(idx);
                     let (row_bg, row_border, row_fg) = theme.row_colors(active, false);
                     if active {
@@ -473,14 +475,59 @@ pub(super) fn draw_confirm(
                 TextAlign::Left,
             );
         }
+        let foot_h = 22.0;
+        let foot_y = inner.bottom() - foot_h;
+        let cancel_w = 68.0_f32;
+        let confirm_w = 78.0_f32;
+        let btns_w = confirm_w + cancel_w + 8.0;
+        let hint_w = (inner.w - btns_w - 8.0).max(0.0);
+        if hint_w >= 80.0 {
+            let max_hint = (hint_w / theme.char_width(theme.font.small))
+                .floor()
+                .max(8.0) as usize;
+            dl.text(
+                Rect::new(inner.x, foot_y, hint_w, foot_h),
+                trim_label("y / Enter confirm  ·  Esc cancel", max_hint),
+                theme.font.small,
+                true,
+                theme.accent.warning_key,
+                TextAlign::Left,
+            );
+        }
+        let cancel_rect = Rect::new(inner.right() - cancel_w, foot_y, cancel_w, foot_h);
+        let confirm_rect = Rect::new(cancel_rect.x - confirm_w - 8.0, foot_y, confirm_w, foot_h);
+        let (ok_bg, ok_bdr, ok_fg) = theme.pill_colors(theme.accent.alert, true);
+        dl.panel(confirm_rect, ok_bg, ok_bdr, theme.radii.badge, 1.1, 0.16);
         dl.text(
-            Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0),
-            "y / Enter confirm  ·  Esc cancel",
+            confirm_rect,
+            "Confirm",
             theme.font.small,
             true,
-            theme.accent.warning_key,
-            TextAlign::Left,
+            ok_fg,
+            TextAlign::Center,
         );
+        dl.push_hit_rect(
+            confirm_rect,
+            HitTarget::Overlay(OverlayHit::ActionButton(0)),
+        );
+
+        dl.panel(
+            cancel_rect,
+            theme.surface.recessed,
+            theme.border.subtle,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            cancel_rect,
+            "Cancel",
+            theme.font.small,
+            false,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(cancel_rect, HitTarget::Overlay(OverlayHit::ActionButton(1)));
     });
 }
 

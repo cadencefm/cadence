@@ -2,7 +2,10 @@
 //! live `--ctl` control socket to `cadence-gui` through the single authoritative
 //! [`apply_outcome_with_hooks`] dispatcher.
 use super::ctl::CtlServer;
-use super::protocol::{CapturedScreenshot, ScreenshotCapture};
+use super::protocol::{
+    dispatch_pointer_on_frame, CapturedScreenshot, PointerDispatchResult, PointerRequest,
+    ScreenshotCapture, DEFAULT_SCREENSHOT_HEIGHT, DEFAULT_SCREENSHOT_WIDTH,
+};
 use super::{apply_outcome_with_hooks, HostRecorder, OutcomeHooks, RecoverySync};
 use anyhow::Result;
 use cadence_app::{App, FileDialogRequest, Outcome, RecordingHostCommand};
@@ -331,6 +334,50 @@ impl HostBridge for EngineBridge<'_> {
                     height: captured.height,
                     scale: captured.scale,
                 })
+            }
+
+            fn dispatch_pointer(
+                &mut self,
+                app_mut: &mut App,
+                snap: &AudioSnapshot,
+                req: &PointerRequest,
+            ) -> Result<Option<PointerDispatchResult>> {
+                if req.width.is_some() || req.height.is_some() {
+                    let live_size = self.capture.as_deref().map(|cap| {
+                        let (lw, lh, _) = cap.viewport_info();
+                        (lw.max(64.0), lh.max(64.0))
+                    });
+                    let (base_w, base_h) = live_size.unwrap_or((
+                        DEFAULT_SCREENSHOT_WIDTH as f32,
+                        DEFAULT_SCREENSHOT_HEIGHT as f32,
+                    ));
+                    let w = req.width.map_or(base_w, |v| v as f32);
+                    let h = req.height.map_or(base_h, |v| v as f32);
+                    let result =
+                        dispatch_pointer_on_frame(app_mut, snap, &self.status_label, req, w, h);
+                    if let Some((lw, lh)) = live_size {
+                        let viewport = cadence_gui::display::Rect::new(0.0, 0.0, lw, lh);
+                        let metrics = cadence_gui::layout::compute_pane_metrics_scaled(
+                            app_mut.layout(),
+                            viewport,
+                            app_mut.config.ui_scale,
+                        );
+                        app_mut.set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
+                    }
+                    return result.map(Some);
+                }
+                let gesture = req.to_synthetic_gesture()?;
+                let cap = self
+                    .capture
+                    .as_deref_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Live GPU window is not initialized yet"))?;
+                let frame_view = app_mut.frame_view(snap, &self.status_label);
+                let res = cap
+                    .apply_pointer_gesture(app_mut, &frame_view, gesture)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Live GUI frame capture does not support pointer dispatch")
+                    })?;
+                Ok(Some(PointerDispatchResult::from_gui_result(res)))
             }
         }
         self.engine

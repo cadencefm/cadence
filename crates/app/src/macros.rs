@@ -14,6 +14,21 @@ impl App {
         value: f32,
         coalesce: bool,
     ) -> Result<Outcome> {
+        self.commit_macro_value_with_key(
+            index,
+            value,
+            document::CoalesceKey::Macro(index),
+            coalesce,
+        )
+    }
+
+    pub(crate) fn commit_macro_value_with_key(
+        &mut self,
+        index: u8,
+        value: f32,
+        key: document::CoalesceKey,
+        coalesce: bool,
+    ) -> Result<Outcome> {
         ensure!(
             usize::from(index) < MAX_PROJECT_MACROS,
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
@@ -40,7 +55,7 @@ impl App {
         self.commit_coalesced(
             vec![Edit::SetMacroValue { index, value }],
             label,
-            document::CoalesceKey::Macro(index),
+            key,
             coalesce,
         )
     }

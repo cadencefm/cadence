@@ -8,6 +8,7 @@
 use crate::chrome::{draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec};
 use crate::decks::output::{dsp_cpu_color, fmt_db_fixed};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{DevicesHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
@@ -105,11 +106,24 @@ fn draw_devices_mode_bar(
             "H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · r rescan"
         }
     };
+    let tab_hits: Vec<HitTarget> = view
+        .tabs
+        .iter()
+        .map(|&(label, _)| {
+            let tab = if label == "Audio" {
+                DevicesTab::Audio
+            } else {
+                DevicesTab::Midi
+            };
+            HitTarget::Devices(DevicesHit::Tab(tab))
+        })
+        .collect();
     draw_deck_tab_bar(
         dl,
         bar,
         &DeckTabBarSpec {
             tabs: &view.tabs,
+            tab_hits: &tab_hits,
             active_accent,
             badge: None,
             right_hint: Some(hint),
@@ -138,7 +152,7 @@ fn draw_audio_tab(dl: &mut DisplayList, area: Rect, audio: &AudioDeckView, theme
 
 enum AudioInspectorItem<'a> {
     Header { title: &'static str, accent: Color },
-    Row(&'a AudioDeckRowView),
+    Row(usize, &'a AudioDeckRowView),
 }
 
 fn draw_audio_inspector_panel(
@@ -160,7 +174,7 @@ fn draw_audio_inspector_panel(
     let mut sel_bot = row_h;
     let mut last_group: Option<&'static str> = None;
 
-    for row in &audio.rows {
+    for (row_idx, row) in audio.rows.iter().enumerate() {
         let is_group_start = last_group != Some(row.group);
         let group_top = if is_group_start {
             if last_group.is_some() {
@@ -192,7 +206,7 @@ fn draw_audio_inspector_panel(
             sel_top = if is_group_start { group_top } else { y_acc };
             sel_bot = y_acc + row_h;
         }
-        items.push((y_acc, row_h, AudioInspectorItem::Row(row)));
+        items.push((y_acc, row_h, AudioInspectorItem::Row(row_idx, row)));
         y_acc += row_h + 3.0;
     }
 
@@ -233,8 +247,9 @@ fn draw_audio_inspector_panel(
                         TextAlign::Left,
                     );
                 }
-                AudioInspectorItem::Row(row) => {
+                AudioInspectorItem::Row(row_idx, row) => {
                     draw_audio_row(dl, r, row, cw, theme);
+                    dl.push_hit_rect(r, HitTarget::Devices(DevicesHit::Row(row_idx)));
                 }
             }
         }
@@ -1434,7 +1449,7 @@ enum InspectorItem<'a> {
         title: String,
         accent: Color,
     },
-    Device(&'a MidiDeviceRowView),
+    Device(usize, &'a MidiDeviceRowView),
     Mapping {
         idx: usize,
         row: &'a MidiMappingRowView,
@@ -1468,7 +1483,7 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     ));
     y_acc += hdr_h + 2.0;
 
-    for row in &view.device_rows {
+    for (dev_idx, row) in view.device_rows.iter().enumerate() {
         if row.selected {
             sel_top = if row.label == "IN" {
                 dev_group_top
@@ -1477,7 +1492,7 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
             };
             sel_bot = y_acc + dev_h;
         }
-        items.push((y_acc, dev_h, InspectorItem::Device(row)));
+        items.push((y_acc, dev_h, InspectorItem::Device(dev_idx, row)));
         y_acc += dev_h + 2.0;
     }
 
@@ -1553,11 +1568,16 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
                         TextAlign::Left,
                     );
                 }
-                InspectorItem::Device(row) => {
+                InspectorItem::Device(dev_idx, row) => {
                     draw_device_row(dl, r, row, cw, theme);
+                    dl.push_hit_rect(r, HitTarget::Devices(DevicesHit::Row(dev_idx)));
                 }
                 InspectorItem::Mapping { idx, row } => {
                     draw_mapping_row(dl, r, idx, row, cw, theme);
+                    dl.push_hit_rect(
+                        r,
+                        HitTarget::Devices(DevicesHit::Row(view.device_rows.len() + idx)),
+                    );
                 }
                 InspectorItem::EmptyMappings => {
                     let max_c = ((r.w - 12.0) / cw).max(16.0) as usize;

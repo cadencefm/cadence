@@ -30,6 +30,7 @@ pub struct ControlView {
     pub label: String,
     pub display: String,
     pub normalized: Option<f32>,
+    pub address: Option<ParamAddress>,
     pub controlled: bool,
     pub driver_pills: Vec<String>,
     pub pinned: bool,
@@ -420,90 +421,124 @@ pub(in crate::view) fn map_controls_with_cache(
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let (midi_badge, midi_learning, driver_pills, display, normalized, live_active) =
-                match c.target {
-                    crate::ControlTarget::Param(addr) => {
-                        let badge = app.midi_badge_for_param(addr);
-                        let learning = app.is_param_learning(addr);
-                        let drivers = app.param_driver_pills_cached(addr, live_cache);
-                        if let Some(live_norm) = query_time
-                            .and_then(|qt| app.evaluate_live_param_cached(addr, qt, live_cache))
-                        {
-                            let live_str = app.format_param_normalized_value(addr, live_norm);
-                            let disp = if live_str != c.display {
-                                format!("{} → {live_str}", c.display)
-                            } else {
-                                c.display.clone()
-                            };
-                            (badge, learning, drivers, disp, Some(live_norm), true)
+            let (
+                address,
+                midi_badge,
+                midi_learning,
+                driver_pills,
+                display,
+                normalized,
+                live_active,
+            ) = match c.target {
+                crate::ControlTarget::Param(addr) => {
+                    let badge = app.midi_badge_for_param(addr);
+                    let learning = app.is_param_learning(addr);
+                    let drivers = app.param_driver_pills_cached(addr, live_cache);
+                    if let Some(live_norm) = query_time
+                        .and_then(|qt| app.evaluate_live_param_cached(addr, qt, live_cache))
+                    {
+                        let live_str = app.format_param_normalized_value(addr, live_norm);
+                        let disp = if live_str != c.display {
+                            format!("{} → {live_str}", c.display)
                         } else {
-                            (
-                                badge,
-                                learning,
-                                drivers,
-                                c.display.clone(),
-                                c.normalized,
-                                false,
-                            )
-                        }
+                            c.display.clone()
+                        };
+                        (
+                            Some(addr),
+                            badge,
+                            learning,
+                            drivers,
+                            disp,
+                            Some(live_norm),
+                            true,
+                        )
+                    } else {
+                        (
+                            Some(addr),
+                            badge,
+                            learning,
+                            drivers,
+                            c.display.clone(),
+                            c.normalized,
+                            false,
+                        )
                     }
-                    crate::ControlTarget::Chain { node: node_id, .. } => {
-                        let mut pills: Vec<String> = Vec::new();
-                        let mut badge = None;
-                        let mut learning = false;
-                        let mut disp = c.display.clone();
-                        let mut norm = c.normalized;
-                        let mut live_active = false;
-                        if let Some(node) = project.node(node_id) {
-                            if node.body.is_bypassed() {
-                                pills.push("BYP".into());
-                                disp = disp.replace(" · bypassed", "");
-                            }
-                            if let Some(ptrs) = pointer_counts
-                                .as_ref()
-                                .and_then(|counts| counts.get(&node_id).copied())
-                                .filter(|&count| count >= 2)
-                            {
-                                pills.push(format!("×{ptrs}"));
-                                disp = disp.replace(&format!(" · {ptrs} pointers"), "");
-                            }
-                            if let Some(param) = node.body.primary_node_param() {
-                                let addr = ParamAddress::Node {
-                                    node: node_id,
-                                    param,
-                                };
-                                badge = app.midi_badge_for_param(addr);
-                                learning = app.is_param_learning(addr);
-                                pills.extend(app.param_driver_pills_cached(addr, live_cache));
-                                if let Some(live_norm) = query_time.and_then(|qt| {
-                                    app.evaluate_live_param_cached(addr, qt, live_cache)
-                                }) {
-                                    let live_str =
-                                        app.format_param_normalized_value(addr, live_norm);
-                                    if !disp.contains(&live_str) {
-                                        disp = format!("{disp} → {live_str}");
-                                    }
-                                    norm = Some(live_norm);
-                                    live_active = true;
-                                }
-                            }
-                        }
-                        (badge, learning, pills, disp, norm, live_active)
-                    }
-                    _ => (
-                        None,
-                        false,
-                        Vec::new(),
+                }
+                crate::ControlTarget::Macro(index) => {
+                    let addr = ParamAddress::Macro { index };
+                    let badge = app.midi_badge_for_param(addr);
+                    let learning = app.is_param_learning(addr);
+                    let drivers = app.param_driver_pills_cached(addr, live_cache);
+                    (
+                        Some(addr),
+                        badge,
+                        learning,
+                        drivers,
                         c.display.clone(),
                         c.normalized,
                         false,
-                    ),
-                };
+                    )
+                }
+                crate::ControlTarget::Chain { node: node_id, .. } => {
+                    let mut pills: Vec<String> = Vec::new();
+                    let mut address = None;
+                    let mut badge = None;
+                    let mut learning = false;
+                    let mut disp = c.display.clone();
+                    let mut norm = c.normalized;
+                    let mut live_active = false;
+                    if let Some(node) = project.node(node_id) {
+                        if node.body.is_bypassed() {
+                            pills.push("BYP".into());
+                            disp = disp.replace(" · bypassed", "");
+                        }
+                        if let Some(ptrs) = pointer_counts
+                            .as_ref()
+                            .and_then(|counts| counts.get(&node_id).copied())
+                            .filter(|&count| count >= 2)
+                        {
+                            pills.push(format!("×{ptrs}"));
+                            disp = disp.replace(&format!(" · {ptrs} pointers"), "");
+                        }
+                        if let Some(param) = node.body.primary_node_param() {
+                            let addr = ParamAddress::Node {
+                                node: node_id,
+                                param,
+                            };
+                            address = Some(addr);
+                            badge = app.midi_badge_for_param(addr);
+                            learning = app.is_param_learning(addr);
+                            pills.extend(app.param_driver_pills_cached(addr, live_cache));
+                            if let Some(live_norm) = query_time
+                                .and_then(|qt| app.evaluate_live_param_cached(addr, qt, live_cache))
+                            {
+                                let live_str = app.format_param_normalized_value(addr, live_norm);
+                                if !disp.contains(&live_str) {
+                                    disp = format!("{disp} → {live_str}");
+                                }
+                                norm = Some(live_norm);
+                                live_active = true;
+                            }
+                        }
+                    }
+                    (address, badge, learning, pills, disp, norm, live_active)
+                }
+                _ => (
+                    None,
+                    None,
+                    false,
+                    Vec::new(),
+                    c.display.clone(),
+                    c.normalized,
+                    false,
+                ),
+            };
             ControlView {
                 module: c.group,
                 label: c.label.clone(),
                 display,
                 normalized,
+                address,
                 controlled: c.controlled || live_active,
                 driver_pills,
                 pinned: false,

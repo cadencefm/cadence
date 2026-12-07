@@ -95,15 +95,13 @@ impl App {
         address: ParamAddress,
         norm: f32,
     ) -> Result<(Outcome, String, String)> {
-        let (native, short_name, value_str) =
-            self.resolve_param_normalized_display(address, norm)?;
-        // A knob on a parameter driven by a curve (or currently ridden live) rides it by hand.
-        if self.driven_target(address).is_some() || self.live.live_value(address).is_some() {
-            let out = self.ride(address, &short_name, norm.clamp(0.0, 1.0))?;
-            return Ok((out, short_name, value_str));
-        }
-        let label = self.describe_param(address, native);
-        let out = self.commit_param(address, native, label, true)?;
+        let out = self.set_param_normalized_with_key(
+            address,
+            norm,
+            Some(document::CoalesceKey::Param(address)),
+        )?;
+        let (_, short_name, value_str) =
+            self.resolve_param_normalized_display(address, norm.clamp(0.0, 1.0))?;
         Ok((out, short_name, value_str))
     }
 

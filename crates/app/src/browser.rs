@@ -337,7 +337,7 @@ impl App {
         out.merge(self.stop_preview_audition_silent());
         Ok(out)
     }
-    fn refresh_browser_selection(&mut self, force: bool) -> Result<()> {
+    pub(crate) fn refresh_browser_selection(&mut self, force: bool) -> Result<()> {
         if force {
             self.assets.library.invalidate_decoded_cache();
         }
@@ -511,7 +511,7 @@ impl App {
         self.submit_browser_job();
         Ok(out)
     }
-    fn browser_move(&mut self, delta: isize) -> Result<Outcome> {
+    pub(crate) fn browser_move(&mut self, delta: isize) -> Result<Outcome> {
         self.assets.library.move_cursor(delta);
         self.refresh_browser_selection(false)?;
         Ok(self.stop_preview_audition_silent())
@@ -530,7 +530,7 @@ impl App {
         self.refresh_browser_selection(false)?;
         Ok(self.stop_preview_audition_silent())
     }
-    fn close_browser(&mut self) -> Outcome {
+    pub(crate) fn close_browser(&mut self) -> Outcome {
         if let Some(loader) = &self.assets.browser_loader {
             loader.active.store(0, Ordering::Release);
         }
@@ -551,7 +551,7 @@ impl App {
         self.status = "Sample browsing cancelled · instrument unchanged".into();
         self.stop_preview_audition_silent()
     }
-    fn accept_browser_selection(&mut self) -> Result<Outcome> {
+    pub(crate) fn accept_browser_selection(&mut self) -> Result<Outcome> {
         let Some(state) = self.modal.browser_mut() else {
             return Ok(Outcome::default());
         };

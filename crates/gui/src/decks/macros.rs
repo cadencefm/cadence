@@ -4,6 +4,7 @@
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, MacroHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
@@ -291,6 +292,7 @@ fn draw_macro_card(
         }
         shell.draw(dl, rect, theme)
     };
+    dl.push_hit_rect(rect, HitTarget::Macros(MacroHit::Dial(slot.index)));
     if inner.w < 24.0 || inner.h < 34.0 {
         return;
     }
@@ -642,6 +644,13 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
                     automated,
                 },
                 theme,
+            );
+            dl.push_hit_rect(
+                r,
+                HitTarget::Macros(MacroHit::BindingRow {
+                    macro_index: slot.index,
+                    binding_index: first + vis_i,
+                }),
             );
         }
     });

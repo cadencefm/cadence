@@ -614,7 +614,7 @@ impl App {
         Some(voices[idx].slot)
     }
 
-    fn retrack_slot(&mut self, events: &[NoteEvent], slot: StepVoiceSlot) {
+    pub(crate) fn retrack_slot(&mut self, events: &[NoteEvent], slot: StepVoiceSlot) {
         let (root_midi, scale) = self.editing_key();
         let voices = step_voices_sorted_in_key(root_midi, scale, events);
         if let Some(pos) = voices.iter().position(|v| v.slot == slot) {
@@ -735,13 +735,21 @@ impl App {
         Ok(out)
     }
 
-    fn commit_step_coalesced(&mut self, events: Vec<NoteEvent>, coalesce: bool) -> Result<Outcome> {
+    pub(crate) fn commit_step_coalesced_with_key(
+        &mut self,
+        events: Vec<NoteEvent>,
+        key: document::CoalesceKey,
+        coalesce: bool,
+    ) -> Result<Outcome> {
         let edit = self.edits_for_current_notes(events)?;
-        let node = self.selected_node.unwrap_or(0);
         let label = format!("Edited step {}", self.cursor + 1);
-        self.commit_coalesced(
-            vec![edit],
-            label,
+        self.commit_coalesced(vec![edit], label, key, coalesce)
+    }
+
+    fn commit_step_coalesced(&mut self, events: Vec<NoteEvent>, coalesce: bool) -> Result<Outcome> {
+        let node = self.selected_node.unwrap_or(0);
+        self.commit_step_coalesced_with_key(
+            events,
             document::CoalesceKey::NodeStep {
                 node,
                 scope: self.scope,

@@ -7,7 +7,7 @@
 //! screenshots.
 use super::ctl::{resolve_ctl_socket, send_ctl_request};
 use super::protocol::{
-    read_bounded_line, HostRequest, ListenRequest, RequestLine, ScreenshotRequest,
+    read_bounded_line, HostRequest, ListenRequest, PointerRequest, RequestLine, ScreenshotRequest,
     DEFAULT_LISTEN_SAMPLE_RATE,
 };
 use anyhow::{bail, Context, Result};
@@ -150,7 +150,7 @@ fn handle_jsonrpc_message(
                         "name": "cadence",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Controls a live Cadence GUI session started with `--ctl`. Use `cadence_keys` to drive the keyboard UI with zero-delimiter strokes/text/events, `cadence_screenshot` to inspect the live rendered frame inline, `cadence_action` for typed mutations, `cadence_listen` to render/tap stereo audio with telemetry, and `cadence_state`/`cadence_meters` to inspect state and levels."
+                    "instructions": "Controls a live Cadence GUI session started with `--ctl`. Use `cadence_keys` to drive the keyboard UI with zero-delimiter strokes/text/events, `cadence_pointer` to dispatch mouse/trackpad gestures (move, click, double_click, right_click, drag, wheel, pinch) in logical coordinates, `cadence_screenshot` to inspect the live rendered frame inline, `cadence_action` for typed mutations, `cadence_listen` to render/tap stereo audio with telemetry, and `cadence_state`/`cadence_meters` to inspect state and levels."
                 }),
             ))
         }
@@ -247,6 +247,107 @@ fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["keys"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_pointer",
+            "description": "Dispatch a mouse or trackpad pointer gesture (move, click, double_click, right_click, drag, wheel, pinch) in logical viewport coordinates against the live Cadence GUI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["move", "click", "double_click", "right_click", "drag", "wheel", "pinch"],
+                        "description": "Pointer gesture kind."
+                    },
+                    "x": {
+                        "type": "number",
+                        "description": "Logical X coordinate (or drag start X)."
+                    },
+                    "y": {
+                        "type": "number",
+                        "description": "Logical Y coordinate (or drag start Y)."
+                    },
+                    "to_x": {
+                        "type": "number",
+                        "description": "Drag destination logical X coordinate (required for action='drag')."
+                    },
+                    "to_y": {
+                        "type": "number",
+                        "description": "Drag destination logical Y coordinate (required for action='drag')."
+                    },
+                    "button": {
+                        "type": "string",
+                        "enum": ["left", "right", "middle", "back", "forward"],
+                        "default": "left",
+                        "description": "Mouse button for click or drag gestures (default 'left')."
+                    },
+                    "delta_x": {
+                        "type": "number",
+                        "default": 0,
+                        "description": "Horizontal scroll delta in wheel lines (for action='wheel')."
+                    },
+                    "delta_y": {
+                        "type": "number",
+                        "default": 0,
+                        "description": "Vertical scroll delta in wheel lines (for action='wheel')."
+                    },
+                    "delta": {
+                        "type": "number",
+                        "default": 0,
+                        "description": "Pinch zoom delta (for action='pinch'; zoom factor is 1 + delta)."
+                    },
+                    "steps": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64,
+                        "description": "Optional drag interpolation steps (clamped 1..=64)."
+                    },
+                    "shift": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Hold Shift modifier (fine drag precision, horizontal wheel pan, or vertical zoom with Alt)."
+                    },
+                    "ctrl": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Hold Ctrl modifier (horizontal wheel zoom)."
+                    },
+                    "alt": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Hold Alt/Option modifier (vertical zoom with Shift+Wheel or Shift+Pinch)."
+                    },
+                    "meta": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Hold Meta/Command modifier (horizontal wheel zoom)."
+                    },
+                    "width": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 7680,
+                        "description": "Optional logical viewport width override (defaults to live window width or 1440 headless)."
+                    },
+                    "height": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 4320,
+                        "description": "Optional logical viewport height override (defaults to live window height or 900 headless)."
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Optional optimistic revision guard."
+                    },
+                    "compact": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Return compact UI state instead of full project JSON (default true)."
+                    }
+                },
+                "required": ["action", "x", "y"],
                 "additionalProperties": false
             }
         },
@@ -414,6 +515,33 @@ fn execute_tool_call(
                     expected_revision,
                     compact: !full,
                     keys: Some(keys),
+                    ..HostRequest::default()
+                }
+            }
+            "cadence_pointer" => {
+                let mut map = args
+                    .as_object()
+                    .cloned()
+                    .context("cadence_pointer requires an arguments object")?;
+                let expected_revision = match map.remove("expected_revision") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(v.as_u64().context(
+                        "cadence_pointer 'expected_revision' must be a non-negative integer",
+                    )?),
+                };
+                let compact = match map.remove("compact") {
+                    None | Some(Value::Null) => true,
+                    Some(v) => v
+                        .as_bool()
+                        .context("cadence_pointer 'compact' must be a boolean")?,
+                };
+                let pointer: PointerRequest = serde_json::from_value(Value::Object(map))
+                    .context("Decoding cadence_pointer arguments")?;
+                pointer.validate()?;
+                HostRequest {
+                    expected_revision,
+                    compact,
+                    pointer: Some(pointer),
                     ..HostRequest::default()
                 }
             }
@@ -697,6 +825,7 @@ mod tests {
                 "cadence_state",
                 "cadence_meters",
                 "cadence_keys",
+                "cadence_pointer",
                 "cadence_screenshot",
                 "cadence_action",
                 "cadence_listen",

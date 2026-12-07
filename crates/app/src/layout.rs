@@ -140,7 +140,7 @@ impl Deck {
 }
 
 /// Which deck has focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Spot {
     Pinned(usize),
     Working,

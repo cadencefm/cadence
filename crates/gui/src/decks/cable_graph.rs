@@ -13,6 +13,7 @@
 //! All colors come strictly from caller-provided [`Color`] tokens or [`Theme`] — zero
 //! hardcoded RGBA values live here. Scissor clips are scoped exclusively via [`DisplayList::with_clip`].
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_dashed_rect_outline, draw_glass_top_sheen, eval_cubic_bezier,
@@ -62,6 +63,10 @@ pub struct CableNode<'a> {
     pub in_path: bool,
     /// Visually indent the card slightly to the right (e.g., insert FX cards under a channel).
     pub indented: bool,
+    /// Optional pointer hit target co-emitted on this card's rendered rect.
+    pub hit: Option<HitTarget>,
+    /// Optional Patchbay port jack metadata `(module_id, has_input, has_output)` for left/right jack hits.
+    pub port_hits: Option<(u16, bool, bool)>,
 }
 
 impl<'a> CableNode<'a> {
@@ -81,6 +86,8 @@ impl<'a> CableNode<'a> {
             selected: false,
             in_path: false,
             indented: false,
+            hit: None,
+            port_hits: None,
         }
     }
 }
@@ -137,6 +144,8 @@ pub struct CableEdge<'a> {
     pub from_port_y: f32,
     /// Normalized vertical jack position on the target card (`0.0..=1.0`, default `0.5` = center).
     pub to_port_y: f32,
+    /// Optional pointer hit target co-emitted analytically along this cable curve.
+    pub hit: Option<HitTarget>,
 }
 
 impl<'a> CableEdge<'a> {
@@ -163,6 +172,7 @@ impl<'a> CableEdge<'a> {
             activity: 0.0,
             from_port_y: 0.5,
             to_port_y: 0.5,
+            hit: None,
         }
     }
 
@@ -196,6 +206,11 @@ impl<'a> CableEdge<'a> {
         self.to_port_y = to_port_y;
         self
     }
+
+    pub const fn with_hit(mut self, hit: Option<HitTarget>) -> Self {
+        self.hit = hit;
+        self
+    }
 }
 
 /// Complete multi-column node-and-cable graph scene specification.
@@ -207,6 +222,12 @@ pub struct CableGraph<'a> {
     pub selected_col: Option<usize>,
     /// Focused row inside `selected_col` used to center overflow scroll slices.
     pub selected_row: usize,
+    /// Optional background canvas hit target emitted before cables and node cards.
+    pub canvas_hit: Option<HitTarget>,
+    /// Horizontal column/gap zoom scale (`1.0` preserves default layout identically).
+    pub zoom_h: f32,
+    /// Vertical card height/gap zoom scale (`1.0` preserves default layout identically).
+    pub zoom_v: f32,
 }
 
 impl<'a> CableGraph<'a> {
@@ -221,7 +242,21 @@ impl<'a> CableGraph<'a> {
             edges,
             selected_col,
             selected_row,
+            canvas_hit: None,
+            zoom_h: 1.0,
+            zoom_v: 1.0,
         }
+    }
+
+    pub const fn with_canvas_hit(mut self, hit: Option<HitTarget>) -> Self {
+        self.canvas_hit = hit;
+        self
+    }
+
+    pub const fn with_zoom(mut self, zoom_h: f32, zoom_v: f32) -> Self {
+        self.zoom_h = zoom_h;
+        self.zoom_v = zoom_v;
+        self
     }
 }
 
@@ -372,7 +407,20 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         return;
     }
     dl.with_clip(canvas, |dl| {
+        if let Some(hit) = graph.canvas_hit {
+            dl.push_hit_rect(canvas, hit);
+        }
         let col_count = graph.columns.len();
+        let zoom_h = if graph.zoom_h.is_finite() {
+            graph.zoom_h.clamp(0.5, 2.5)
+        } else {
+            1.0
+        };
+        let zoom_v = if graph.zoom_v.is_finite() {
+            graph.zoom_v.clamp(0.5, 2.5)
+        } else {
+            1.0
+        };
         let usable_w = (canvas.w - RIGHT_GUTTER).max(160.0_f32.min(canvas.w));
         let col_ratio = if col_count > 5 {
             0.72 / col_count as f32
@@ -380,18 +428,37 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
             0.148
         };
         let max_per_col = ((usable_w - 40.0).max(32.0)) / col_count as f32;
-        let col_w = (usable_w * col_ratio).clamp(108.0, 210.0).min(max_per_col);
-        let gap_x = if col_count > 1 {
-            ((usable_w - col_count as f32 * col_w) / (col_count - 1) as f32).max(16.0)
+        let base_col_w = (usable_w * col_ratio).clamp(108.0, 210.0).min(max_per_col);
+        let base_gap_x = if col_count > 1 {
+            ((usable_w - col_count as f32 * base_col_w) / (col_count - 1) as f32).max(16.0)
         } else {
             0.0
+        };
+        let (col_w, gap_x, scroll_x) = if (zoom_h - 1.0).abs() <= 1e-4 {
+            (base_col_w, base_gap_x, 0.0)
+        } else {
+            let cw = (base_col_w * zoom_h).clamp(72.0, (usable_w * 0.65).max(120.0));
+            let gx = if col_count > 1 {
+                (base_gap_x * zoom_h).clamp(12.0, 220.0)
+            } else {
+                0.0
+            };
+            let total_w = col_count as f32 * cw + col_count.saturating_sub(1) as f32 * gx;
+            let sx = if total_w > usable_w {
+                let sel_c = graph.selected_col.unwrap_or(0).min(col_count - 1);
+                let sel_center = sel_c as f32 * (cw + gx) + cw * 0.5;
+                (sel_center - usable_w * 0.5).clamp(0.0, total_w - usable_w)
+            } else {
+                0.0
+            };
+            (cw, gx, sx)
         };
 
         // Precompute card rects and offscreen scroll slices for every column.
         let mut node_slots: Vec<Vec<NodeSlot>> = Vec::with_capacity(col_count);
         let mut col_layouts: Vec<ColLayout> = Vec::with_capacity(col_count);
         for (c, col) in graph.columns.iter().enumerate() {
-            let cx = canvas.x + c as f32 * (col_w + gap_x);
+            let cx = canvas.x + c as f32 * (col_w + gap_x) - scroll_x;
             let crect = Rect::new(cx, canvas.y, col_w, canvas.h);
             let has_inline_pills = col.nodes.iter().any(|n| !n.inline_pills.is_empty());
             let (layout, mut slots) = layout_column(
@@ -400,6 +467,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                 has_inline_pills,
                 graph.selected_col == Some(c),
                 graph.selected_row,
+                zoom_v,
             );
             for (slot, node) in slots.iter_mut().zip(&col.nodes) {
                 if node.indented {
@@ -588,6 +656,7 @@ fn layout_column(
     has_inline_pills: bool,
     is_selected_col: bool,
     selected_row: usize,
+    zoom_v: f32,
 ) -> (ColLayout, Vec<NodeSlot>) {
     let full_body = Rect::new(crect.x, crect.y + 22.0, crect.w, (crect.h - 26.0).max(1.0));
     let mut slots = vec![NodeSlot::OffscreenBelow; node_count];
@@ -604,9 +673,16 @@ fn layout_column(
         );
     }
 
-    let min_h = if has_inline_pills { 38.0 } else { 26.0 };
-    let max_h = if has_inline_pills { 64.0 } else { 46.0 };
-    let gap_y = 6.0;
+    let base_min_h = if has_inline_pills { 38.0 } else { 26.0 };
+    let base_max_h = if has_inline_pills { 64.0 } else { 46.0 };
+    let (min_h, max_h, gap_y) = if (zoom_v - 1.0).abs() <= 1e-4 {
+        (base_min_h, base_max_h, 6.0)
+    } else {
+        let mh = (base_min_h * zoom_v).clamp(18.0, 96.0);
+        let xh = (base_max_h * zoom_v).clamp(mh, 128.0);
+        let gy = (6.0 * zoom_v).clamp(3.0, 16.0);
+        (mh, xh, gy)
+    };
     let max_fit_all = ((full_body.h + gap_y) / (min_h + gap_y)).floor().max(1.0) as usize;
 
     let (cards_body, top_strip, bot_strip) = if node_count <= max_fit_all {
@@ -721,30 +797,64 @@ fn draw_visible_edge(
         let ly0 = from.y + from.h * 0.28;
         let ly1 = from.y + from.h * 0.72;
         let bow = (gap_x * 0.48).clamp(18.0, 32.0);
-        sample_cubic(
-            (x0, ly0),
-            (x0 + bow, from.y - 4.0),
-            (x0 + bow, from.bottom() + 4.0),
-            (x0, ly1),
-            16,
-        )
+        let p0 = (x0, ly0);
+        let c0 = (x0 + bow, from.y - 4.0);
+        let c1 = (x0 + bow, from.bottom() + 4.0);
+        let p3 = (x0, ly1);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 16)
     } else if edge.from_col == edge.to_col && edge.routing == CableRouting::InsertSpine {
         // Insert FX chain spine: crisp left-side bracket from owning Channel/Effect down into indented FX card.
         let spine_x = (to.x - 5.0).max(from.x + 4.0);
         let y0 = from.bottom();
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [spine_x, y0],
+                [spine_x, y0],
+                [spine_x, to_y],
+                [spine_x, to_y],
+                7.0,
+                hit,
+            );
+            dl.push_hit_cubic(
+                [spine_x, to_y],
+                [spine_x, to_y],
+                [to.x, to_y],
+                [to.x, to_y],
+                7.0,
+                hit,
+            );
+        }
         vec![(spine_x, y0), (spine_x, to_y), (to.x, to_y)]
     } else if edge.from_col == edge.to_col {
         // Same-column bus/derivation/modulation curve bows neatly out along the right shoulder.
         let x0 = from.right();
         let x1 = to.right();
         let bow = (gap_x * 0.48).clamp(14.0, 32.0);
-        sample_cubic(
-            (x0, from_y),
-            (x0 + bow, from_y),
-            (x1 + bow, to_y),
-            (x1, to_y),
-            14,
-        )
+        let p0 = (x0, from_y);
+        let c0 = (x0 + bow, from_y);
+        let c1 = (x1 + bow, to_y);
+        let p3 = (x1, to_y);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 14)
     } else {
         let forward = edge.to_col > edge.from_col;
         let x0 = if forward { from.right() } else { from.x };
@@ -771,7 +881,19 @@ fn draw_visible_edge(
         } else {
             (x1 + dx, to_y + arch)
         };
-        sample_cubic((x0, from_y), c0, c1, (x1, to_y), 16)
+        let p0 = (x0, from_y);
+        let p3 = (x1, to_y);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 16)
     };
 
     emit_edge_stroke(
@@ -854,7 +976,21 @@ fn draw_offscreen_edge(
         let vx = vis_rect.right();
         let px = strip.right();
         let bow = (gap_x * 0.48).clamp(14.0, 32.0);
-        let pts = sample_cubic((vx, vy), (vx + bow, vy), (px + bow, py), (px, py), 14);
+        let p0 = (vx, vy);
+        let c0 = (vx + bow, vy);
+        let c1 = (px + bow, py);
+        let p3 = (px, py);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        let pts = sample_cubic(p0, c0, c1, p3, 14);
         (vx, px, pts)
     } else {
         let to_right = off_col > vis_col;
@@ -875,7 +1011,19 @@ fn draw_offscreen_edge(
         } else {
             (px + dx, py)
         };
-        let pts = sample_cubic((vx, vy), c0, c1, (px, py), 16);
+        let p0 = (vx, vy);
+        let p3 = (px, py);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        let pts = sample_cubic(p0, c0, c1, p3, 16);
         (vx, px, pts)
     };
 
@@ -1362,6 +1510,32 @@ fn draw_node_cards(
                     },
                     TextAlign::Left,
                 );
+            }
+            if let Some(hit) = node.hit {
+                dl.push_hit_rect(rect, hit);
+            }
+            if let Some((module_id, has_in, has_out)) = node.port_hits {
+                let cy = rect.y + rect.h * 0.5;
+                if has_in {
+                    dl.push_hit_circle(
+                        [rect.x, cy],
+                        8.0,
+                        HitTarget::Rack(RackHit::PatchbayPort {
+                            module_id,
+                            is_output: false,
+                        }),
+                    );
+                }
+                if has_out {
+                    dl.push_hit_circle(
+                        [rect.right(), cy],
+                        8.0,
+                        HitTarget::Rack(RackHit::PatchbayPort {
+                            module_id,
+                            is_output: true,
+                        }),
+                    );
+                }
             }
         }
     }

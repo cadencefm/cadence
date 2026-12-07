@@ -21,9 +21,10 @@ mod zones;
 mod tests;
 
 use crate::chrome::{draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec};
-use crate::decks::object::draw_control_list;
+use crate::decks::object::{draw_control_list_for, ControlHitDomain};
 pub(super) use crate::decks::vis::{draw_card_panel, draw_dry_scope_card};
 use crate::display::{DisplayList, Rect};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::Oscilloscope;
 use cadence_app::view::{
@@ -67,7 +68,14 @@ pub fn draw_instrument(
             draw_rack_deck(dl, inner, view, rack, theme);
         }
         InstrumentVisualView::Missing => {
-            draw_control_list(dl, inner, &view.controls, view.control_cursor, theme);
+            draw_control_list_for(
+                dl,
+                inner,
+                &view.controls,
+                view.control_cursor,
+                ControlHitDomain::Rack,
+                theme,
+            );
         }
     });
 }
@@ -104,11 +112,24 @@ fn draw_rack_mode_bar(dl: &mut DisplayList, bar: Rect, rack: &RackDeckView, them
         RackTab::Patchbay => "H/L tab · hjkl node · w/b cable · e edit · c/C/x patch/amt/cut",
         RackTab::Zones => "H/L tab · h/l zone · j/k ctrl · e edit · a/d/x zone",
     };
+    let tab_hits: Vec<HitTarget> = rack
+        .tabs
+        .iter()
+        .map(|&(label, _)| {
+            let tab = match label {
+                "Panel" => RackTab::Panel,
+                "Patchbay" => RackTab::Patchbay,
+                _ => RackTab::Zones,
+            };
+            HitTarget::Rack(RackHit::Tab(tab))
+        })
+        .collect();
     draw_deck_tab_bar(
         dl,
         bar,
         &DeckTabBarSpec {
             tabs: &rack.tabs,
+            tab_hits: &tab_hits,
             active_accent: theme.accent.focus,
             badge: zone_badge.as_deref().map(|b| (b, theme.accent.modulation)),
             right_hint: Some(hint),

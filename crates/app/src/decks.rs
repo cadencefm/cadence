@@ -299,21 +299,33 @@ impl App {
         }
     }
 
-    /// The trail: the working decks back navigation returns through, then the
-    /// current one, with revisit cycles collapsed and bounded to recent entries.
-    pub fn trail(&self) -> Vec<String> {
+    /// The collapsed, bounded trail entries pairing each visible breadcrumb label with
+    /// its backing index in `self.back` (`None` for the current rightmost crumb).
+    pub(crate) fn trail_entries(&self) -> Vec<(String, Option<usize>)> {
         let raw = self
             .back
             .iter()
-            .filter_map(|n| n.layout.working().or(n.layout.focused()))
-            .chain(self.layout.working().or(self.layout.focused()));
-        let mut crumbs: Vec<String> = Vec::new();
-        for deck in raw {
+            .enumerate()
+            .filter_map(|(i, n)| {
+                n.layout
+                    .working()
+                    .or(n.layout.focused())
+                    .map(|deck| (deck, Some(i)))
+            })
+            .chain(
+                self.layout
+                    .working()
+                    .or(self.layout.focused())
+                    .map(|deck| (deck, None)),
+            );
+        let mut crumbs: Vec<(String, Option<usize>)> = Vec::new();
+        for (deck, back_idx) in raw {
             let label = self.deck_label(deck);
-            if let Some(pos) = crumbs.iter().position(|c| c == &label) {
+            if let Some(pos) = crumbs.iter().position(|(c, _)| c == &label) {
                 crumbs.truncate(pos + 1);
+                crumbs[pos].1 = back_idx;
             } else {
-                crumbs.push(label);
+                crumbs.push((label, back_idx));
             }
         }
         if crumbs.len() > MAX_TRAIL_CRUMBS {
@@ -323,8 +335,17 @@ impl App {
         crumbs
     }
 
+    /// The trail: the working decks back navigation returns through, then the
+    /// current one, with revisit cycles collapsed and bounded to recent entries.
+    pub fn trail(&self) -> Vec<String> {
+        self.trail_entries()
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect()
+    }
+
     /// Save the session's view state into the focused deck before focus moves.
-    fn stash_focused(&mut self) {
+    pub(crate) fn stash_focused(&mut self) {
         let state = DeckState {
             cursor: self.cursor,
             source_cursor: self.source_cursor,
@@ -353,7 +374,7 @@ impl App {
     }
 
     /// Load the focused deck's view state into the session.
-    fn load_focused(&mut self) {
+    pub(crate) fn load_focused(&mut self) {
         let Some(deck) = self.layout.focused().copied() else {
             return;
         };

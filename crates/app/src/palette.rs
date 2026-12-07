@@ -2015,6 +2015,10 @@ impl App {
         entries
     }
 
+    pub(crate) fn filtered_palette_count(&self, state: &PaletteState) -> usize {
+        self.filtered_palette_entries(state).len()
+    }
+
     fn filtered_palette_entries(&self, state: &PaletteState) -> Vec<PaletteEntry> {
         let mut ranked: Vec<(i32, usize, PaletteEntry)> = self
             .build_palette_entries()
@@ -2111,54 +2115,7 @@ impl App {
                 if repeat {
                     return Ok(Outcome::default());
                 }
-                let Some(state) = self.modal.take_palette() else {
-                    self.input.mode = Mode::Normal;
-                    return Ok(Outcome::default());
-                };
-                let entries = self.filtered_palette_entries(&state);
-                let resume = self.input.resume_mode.take();
-                self.input.mode = if resume == Some(Mode::Jam) {
-                    Mode::Jam
-                } else {
-                    Mode::Normal
-                };
-
-                if entries.is_empty() {
-                    if let Some(mode) = resume {
-                        self.input.mode = mode;
-                    }
-                    let q = state.query.trim();
-                    if !q.is_empty() {
-                        self.status = format!("No matching action for '{q}'");
-                    }
-                    return Ok(Outcome::default());
-                }
-
-                let idx = state.cursor.min(entries.len().saturating_sub(1));
-                let action = entries[idx].action.clone();
-                let result = self.execute_palette_action(action.clone());
-                if matches!(
-                    action,
-                    PaletteAction::OpenTutorial | PaletteAction::OpenHelp
-                ) && matches!(resume, Some(Mode::Edit | Mode::Jam))
-                {
-                    self.input.resume_mode = resume;
-                } else if resume == Some(Mode::Tutorial) {
-                    if let Ok(ref out) = result {
-                        if !out.quit {
-                            self.help_ui.tutorial_step = (self.help_ui.tutorial_step + 1)
-                                .min(TUTORIAL.len().saturating_sub(1));
-                            if matches!(self.input.mode, Mode::Normal | Mode::Tutorial) {
-                                self.input.mode = Mode::Tutorial;
-                            } else {
-                                self.input.resume_mode = Some(Mode::Tutorial);
-                            }
-                        }
-                    } else if self.input.mode == Mode::Normal {
-                        self.input.mode = Mode::Tutorial;
-                    }
-                }
-                result
+                self.activate_palette_selection()
             }
             KeyCode::Backspace => {
                 if let Some(p) = self.modal.palette_mut() {
@@ -2180,7 +2137,58 @@ impl App {
         }
     }
 
-    fn move_palette_cursor(&mut self, delta: isize) {
+    pub(crate) fn activate_palette_selection(&mut self) -> Result<Outcome> {
+        let Some(state) = self.modal.take_palette() else {
+            self.input.mode = Mode::Normal;
+            return Ok(Outcome::default());
+        };
+        let entries = self.filtered_palette_entries(&state);
+        let resume = self.input.resume_mode.take();
+        self.input.mode = if resume == Some(Mode::Jam) {
+            Mode::Jam
+        } else {
+            Mode::Normal
+        };
+
+        if entries.is_empty() {
+            if let Some(mode) = resume {
+                self.input.mode = mode;
+            }
+            let q = state.query.trim();
+            if !q.is_empty() {
+                self.status = format!("No matching action for '{q}'");
+            }
+            return Ok(Outcome::default());
+        }
+
+        let idx = state.cursor.min(entries.len().saturating_sub(1));
+        let action = entries[idx].action.clone();
+        let result = self.execute_palette_action(action.clone());
+        if matches!(
+            action,
+            PaletteAction::OpenTutorial | PaletteAction::OpenHelp
+        ) && matches!(resume, Some(Mode::Edit | Mode::Jam))
+        {
+            self.input.resume_mode = resume;
+        } else if resume == Some(Mode::Tutorial) {
+            if let Ok(ref out) = result {
+                if !out.quit {
+                    self.help_ui.tutorial_step =
+                        (self.help_ui.tutorial_step + 1).min(TUTORIAL.len().saturating_sub(1));
+                    if matches!(self.input.mode, Mode::Normal | Mode::Tutorial) {
+                        self.input.mode = Mode::Tutorial;
+                    } else {
+                        self.input.resume_mode = Some(Mode::Tutorial);
+                    }
+                }
+            } else if self.input.mode == Mode::Normal {
+                self.input.mode = Mode::Tutorial;
+            }
+        }
+        result
+    }
+
+    pub(crate) fn move_palette_cursor(&mut self, delta: isize) {
         let Some(state) = self.modal.palette() else {
             return;
         };

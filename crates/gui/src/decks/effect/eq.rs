@@ -4,6 +4,7 @@ use super::{
     draw_freq_ticks_and_grid, sample_curve_y,
 };
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{EffectHit, EqBandKind, HitTarget};
 use crate::theme::Theme;
 use cadence_app::view::EffectVisualView;
 use cadence_core::params::format_hz;
@@ -222,9 +223,9 @@ pub(super) fn draw_eq_visual(
         }
 
         // Band 2D control handle rings (HPF + Low/High shelves).
+        let hx = plot.x + plot.w * hpf_norm.clamp(0.0, 1.0);
+        let hy = sample_curve_y(curve_db, hpf_norm, bounds, plot);
         if hpf_active {
-            let hx = plot.x + plot.w * hpf_norm.clamp(0.0, 1.0);
-            let hy = sample_curve_y(curve_db, hpf_norm, bounds, plot);
             let col = if bypassed {
                 theme.text.muted
             } else {
@@ -232,15 +233,25 @@ pub(super) fn draw_eq_visual(
             };
             draw_control_handle(dl, hx, hy, col, false, bypassed, 0.42, theme);
         }
-        for (idx, col_base) in [
-            (0usize, theme.accent.routing),
-            (2usize, theme.accent.playhead),
+        dl.push_hit_circle(
+            [hx, hy],
+            10.0,
+            HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Hpf)),
+        );
+        for (idx, hit_band, col_base) in [
+            (0usize, EqBandKind::Low, theme.accent.routing),
+            (2usize, EqBandKind::High, theme.accent.playhead),
         ] {
             let bn = band_norms[idx];
             let bx = plot.x + plot.w * bn.clamp(0.0, 1.0);
             let by = sample_curve_y(curve_db, bn, bounds, plot);
             let col = if bypassed { theme.text.muted } else { col_base };
             draw_control_handle(dl, bx, by, col, false, bypassed, 0.38, theme);
+            dl.push_hit_circle(
+                [bx, by],
+                10.0,
+                HitTarget::Effect(EffectHit::EqBandHandle(hit_band)),
+            );
         }
 
         // Dedicated Mid-band 2D handle ring + Q bandwidth bracket + crisp badge.
@@ -255,6 +266,11 @@ pub(super) fn draw_eq_visual(
             dl.fill(Rect::new(qx1 - 1.5, bw_y - 4.0, 1.5, 8.0), cap_col);
         }
         draw_control_handle(dl, mid_x, mid_y, mid_col, true, bypassed, 0.55, theme);
+        dl.push_hit_circle(
+            [mid_x, mid_y],
+            10.0,
+            HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
+        );
 
         if plot.w >= 140.0 && plot.h >= 44.0 {
             let tag = if mid_db.abs() >= 0.05 {

@@ -4,6 +4,7 @@ use super::{
     draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
 };
 use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use cadence_app::PresetBrowserView;
 
@@ -91,7 +92,7 @@ pub(super) fn draw_preset_browser(
             let cat_row = Rect::new(top.x, top.y + 29.0, top.w, 22.0);
             dl.with_clip(cat_row, |dl| {
                 let mut cx = cat_row.x;
-                for &(label, active) in &view.categories {
+                for (cat_idx, &(label, active)) in view.categories.iter().enumerate() {
                     let pw = label.chars().count() as f32 * cw + 18.0;
                     if cx + pw > cat_row.right() {
                         break;
@@ -115,6 +116,7 @@ pub(super) fn draw_preset_browser(
                         if active { 0.16 } else { 0.0 },
                     );
                     dl.text(pr, label, theme.font.small, active, cfg, TextAlign::Center);
+                    dl.push_hit_rect(pr, HitTarget::Overlay(OverlayHit::Tab(cat_idx)));
                     cx += pw + 6.0;
                 }
                 let hint_w = (cat_row.right() - cx - 8.0).max(0.0);
@@ -221,6 +223,7 @@ pub(super) fn draw_preset_browser(
                 for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
                     let y = list_inner.y + (idx - first) as f32 * row_h;
                     let row_rect = Rect::new(list_inner.x, y, row_w, row_h - 2.0);
+                    dl.push_hit_rect(row_rect, HitTarget::Overlay(OverlayHit::Row(idx)));
                     let (row_bg, row_border, row_fg) = theme.row_colors(item.selected, false);
                     if item.selected {
                         dl.panel(row_rect, row_bg, row_border, theme.radii.badge, 1.2, 0.14);

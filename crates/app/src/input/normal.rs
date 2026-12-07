@@ -990,7 +990,7 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_effect_bypass(&mut self, device: Id) -> Result<Outcome> {
+    pub(crate) fn toggle_effect_bypass(&mut self, device: Id) -> Result<Outcome> {
         let bypassed = !self.effect(device).context("Effect missing")?.1.bypassed;
         self.apply(Action::SetEffectBypass { device, bypassed })
     }

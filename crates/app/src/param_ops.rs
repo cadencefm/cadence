@@ -937,6 +937,34 @@ impl App {
         }
     }
 
+    /// Single-point-of-truth normalized (`0.0..=1.0`) parameter write across pointer, MIDI,
+    /// and programmatic controllers.
+    ///
+    /// Validates finiteness, clamps to `0.0..=1.0`, rides live values when `address` is driven
+    /// by a direct curve or already ridden live, commits with optional Undo coalescing under
+    /// `key` (`Some(k)` coalesces under `k`; `None` creates a distinct Undo step), and appends
+    /// Macro-override context to `self.status`.
+    pub(crate) fn set_param_normalized_with_key(
+        &mut self,
+        address: ParamAddress,
+        norm: f32,
+        key: Option<document::CoalesceKey>,
+    ) -> Result<Outcome> {
+        ensure!(norm.is_finite(), "Parameter value must be finite");
+        let clamped = norm.clamp(0.0, 1.0);
+        let (native, short_name, _) = self.resolve_param_normalized_display(address, clamped)?;
+        if self.driven_target(address).is_some() || self.live.live_value(address).is_some() {
+            return self.ride(address, &short_name, clamped);
+        }
+        let label = self.describe_param(address, native);
+        let out = match key {
+            Some(k) => self.commit_param_with_key(address, native, label, k, true)?,
+            None => self.commit_param(address, native, label, false)?,
+        };
+        self.append_macro_override_status(address);
+        Ok(out)
+    }
+
     /// Nudge any `ParamAddress` (all 12 variants) by one fine/coarse step and commit cleanly.
     pub(crate) fn nudge_param(
         &mut self,
@@ -1567,5 +1595,118 @@ mod tests {
             "macro-bound nudge must explain overriding macro and live value, got: {}",
             app.status
         );
+    }
+
+    #[test]
+    fn set_param_normalized_with_key_validates_coalesces_rides_and_reports_macro_override() {
+        let mut app = App::new_in_memory(Project::demo(), "norm-write-spot.json".into()).unwrap();
+        let ch = ChannelRef::Channel(app.doc.project().mixer.channels[0].id);
+        let gain_addr = ParamAddress::Channel {
+            channel: ch,
+            param: ChannelParam::Gain,
+        };
+        let initial = app.read_param_normalized(gain_addr).unwrap();
+
+        // Non-finite inputs are rejected cleanly.
+        assert!(app
+            .set_param_normalized_with_key(gain_addr, f32::NAN, None)
+            .is_err());
+        assert!(app
+            .set_param_normalized_with_key(gain_addr, f32::INFINITY, None)
+            .is_err());
+
+        // `Some(key)` coalesces consecutive writes into one Undo transaction.
+        let drag_key = document::CoalesceKey::Param(gain_addr);
+        for v in [0.25_f32, 0.45, 0.65] {
+            app.set_param_normalized_with_key(gain_addr, v, Some(drag_key))
+                .unwrap();
+        }
+        assert!((app.read_param_normalized(gain_addr).unwrap() - 0.65).abs() < 1e-3);
+        app.apply(Action::Undo).unwrap();
+        assert!((app.read_param_normalized(gain_addr).unwrap() - initial).abs() < 1e-3);
+
+        // `None` creates distinct Undo transactions for sequential writes.
+        app.set_param_normalized_with_key(gain_addr, 0.30, None)
+            .unwrap();
+        let mid = app.read_param_normalized(gain_addr).unwrap();
+        app.set_param_normalized_with_key(gain_addr, 0.70, None)
+            .unwrap();
+        app.apply(Action::Undo).unwrap();
+        assert!((app.read_param_normalized(gain_addr).unwrap() - mid).abs() < 1e-3);
+        app.apply(Action::Undo).unwrap();
+        assert!((app.read_param_normalized(gain_addr).unwrap() - initial).abs() < 1e-3);
+
+        // Macro-bound parameter write appends macro override context to status.
+        let inst_id = app.doc.project().instruments[0].id;
+        let cutoff_addr = ParamAddress::Rack {
+            instrument: inst_id,
+            param: RackParam::Cutoff,
+        };
+        app.apply(Action::RenameMacro {
+            index: 0,
+            name: "Sweep".into(),
+        })
+        .unwrap();
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: cutoff_addr,
+            min: 0.1,
+            max: 0.9,
+        })
+        .unwrap();
+        app.set_param_normalized_with_key(cutoff_addr, 0.4, None)
+            .unwrap();
+        assert!(
+            app.status.contains("driven by M1 Sweep"),
+            "expected macro override status suffix, got: {}",
+            app.status
+        );
+
+        // Directly modulated parameter rides its live value without mutating base project.
+        let pan_addr = ParamAddress::Channel {
+            channel: ch,
+            param: ChannelParam::Pan,
+        };
+        let curve_id = app.doc.project().max_id() + 1;
+        app.apply(Action::Edit {
+            edit: Edit::PutNode {
+                node: Node::named(
+                    curve_id,
+                    "PanLfo",
+                    NodeBody::Values {
+                        unit: cadence_core::material::ValueUnit::Normalized,
+                        period: 16,
+                        mode: cadence_core::params::ValueMode::Ramp,
+                        points: vec![
+                            cadence_core::material::ValuePoint {
+                                step: 0,
+                                value: 0.2,
+                            },
+                            cadence_core::material::ValuePoint {
+                                step: 8,
+                                value: 0.8,
+                            },
+                        ],
+                    },
+                ),
+            },
+        })
+        .unwrap();
+        app.apply(Action::Edit {
+            edit: Edit::PutModulation {
+                modulation: cadence_core::material::Modulation {
+                    id: app.doc.project().max_id() + 1,
+                    name: "PanMod".into(),
+                    node: curve_id,
+                    target: pan_addr,
+                },
+            },
+        })
+        .unwrap();
+        let base_pan_before = app.read_param_native(pan_addr).unwrap();
+        app.set_param_normalized_with_key(pan_addr, 0.85, None)
+            .unwrap();
+        assert!((app.read_param_native(pan_addr).unwrap() - base_pan_before).abs() < 1e-6);
+        assert!((app.live.live_value(pan_addr).expect("live ride installed") - 0.85).abs() < 1e-5);
     }
 }

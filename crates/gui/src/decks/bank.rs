@@ -4,6 +4,7 @@
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::arrange::draw_dashed_rect;
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{BankHit, HitTarget};
 use crate::overlays::{draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::theme::Theme;
 use crate::widgets::primitives::draw_glass_top_sheen;
@@ -226,6 +227,7 @@ pub fn draw_bank(
                         fg,
                         TextAlign::Left,
                     );
+                    dl.push_hit_rect(r, HitTarget::Bank(BankHit::SectionPill(pill.index)));
                 }
             }
             if !section_window.rows.is_empty() {
@@ -315,11 +317,12 @@ pub fn draw_bank(
         let first = centered_window_start(sel_idx, total_pats, visible);
         let pill_font = (theme.font.small - 1.5).max(8.5);
         let pill_cw = theme.char_width(pill_font);
-        for pat in view.patterns.iter().skip(first).take(visible) {
+        for (vis_idx, pat) in view.patterns.iter().skip(first).take(visible).enumerate() {
             if y + item_h > inner.bottom() + 2.0 {
                 break;
             }
             let r = Rect::new(inner.x, y, row_w, item_h - 3.0);
+            dl.push_hit_rect(r, HitTarget::Bank(BankHit::MaterialRow(first + vis_idx)));
             let is_bypassed = pat.kind_label.contains("(bypassed)");
             let col = if is_bypassed {
                 theme.badges.bypass
@@ -599,6 +602,7 @@ fn draw_bank_parts_rows(
             draw_lane_part_cards(
                 dl,
                 strip,
+                li,
                 lane,
                 lane_sel,
                 focused && parts_active,
@@ -964,6 +968,7 @@ fn draw_lane_flag_badge(
 fn draw_lane_part_cards(
     dl: &mut DisplayList,
     strip: Rect,
+    lane_idx: usize,
     lane: &BankLaneGroup,
     lane_sel: bool,
     cursor_active: bool,
@@ -1064,8 +1069,13 @@ fn draw_lane_part_cards(
     for (idx, part) in visible.iter().enumerate() {
         let cx = cards_x + idx as f32 * (card_w + gap);
         let cr = Rect::new(cx, strip.y, card_w, strip.h);
-        let is_cur = cursor_active && lane_sel && part.slot_num.saturating_sub(1) == clamped_cursor;
+        let slot_idx = part.slot_num.saturating_sub(1);
+        let is_cur = cursor_active && lane_sel && slot_idx == clamped_cursor;
         draw_part_card(dl, cr, part, is_cur, zoomed, theme);
+        dl.push_hit_rect(
+            cr,
+            HitTarget::Bank(BankHit::LaunchSlot { lane_idx, slot_idx }),
+        );
     }
 }
 

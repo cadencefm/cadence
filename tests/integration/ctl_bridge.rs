@@ -6,7 +6,10 @@
 //!   `meters`, `action`, `keys`, `screenshot`, `expected_revision` conflicts, `u` Undo stack, `listen --bars`
 //!   with non-mutating `--solo` + per-bar telemetry, and non-blocking `listen --live` ring tap).
 use cadence::host::ctl::{send_ctl_request, CtlServer};
-use cadence::host::protocol::{HostRequest, ListenRequest};
+use cadence::host::protocol::{
+    execute_host_request, execute_host_request_bytes, HostRequest, HostRequestContext,
+    HostRequestOutcome, ListenRequest, PointerAction, PointerButton, PointerRequest,
+};
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
     load_project, load_project_with_io, workflow::SoundChoice, Action, App, ExportMode,
@@ -1082,6 +1085,77 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
             assert_eq!(&custom_png[..8], b"\x89PNG\r\n\x1a\n");
         }
 
+        // `cadence ctl pointer` round-trips over the live Unix socket (CPU hit-testing needs no GPU).
+        let (ok, arr_keys_resp) = run_ctl(&["keys", "g", "a"]);
+        assert!(ok, "ctl keys g a before pointer failed: {arr_keys_resp}");
+        let (play_pos, arrange_pos) = {
+            let mut probe_app =
+                App::new_in_memory(build_loud_synth_project().0, "probe.json".into()).unwrap();
+            for &k in cadence_app::KeySequence::from_steps(["g", "G", "v", "g", "a"])
+                .unwrap()
+                .decoded()
+            {
+                let _ = probe_app.dispatch_decoded_key(k).unwrap();
+            }
+            let probe_snap = cadence_core::runtime::AudioSnapshot::default();
+            let probe_frame = probe_app.frame_view(&probe_snap, "probe");
+            let theme = cadence_gui::theme::Theme::from_id(probe_frame.chrome.theme);
+            let dl =
+                cadence_gui::decks::build_display_list(&probe_frame, 1440.0, 900.0, 1.0, &theme);
+            let play = dl
+                .hits()
+                .find_target(cadence_gui::hit::HitTarget::Chrome(
+                    cadence_gui::hit::ChromeHit::PlayToggle,
+                ))
+                .expect("PlayToggle hit entry")
+                .shape
+                .anchor_point();
+            let arrange = dl
+                .hits()
+                .find_target(cadence_gui::hit::HitTarget::Arrange(
+                    cadence_gui::hit::ArrangeHit::TimelineBody,
+                ))
+                .expect("Arrange TimelineBody hit entry")
+                .shape
+                .anchor_point();
+            (play, arrange)
+        };
+        let px = format!("{:.1}", play_pos[0]);
+        let py = format!("{:.1}", play_pos[1]);
+        let ax = format!("{:.1}", arrange_pos[0]);
+        let ay = format!("{:.1}", arrange_pos[1]);
+
+        let (ok, ptr_click) = run_ctl(&["pointer", "click", &px, &py]);
+        assert!(ok, "ctl pointer click PlayToggle failed: {ptr_click}");
+        assert_eq!(ptr_click["ok"], true);
+        assert_eq!(ptr_click["pointer"]["cursor"], "pointer");
+        assert!(ptr_click["pointer"]["hovered"]
+            .as_str()
+            .is_some_and(|h| h.contains("PlayToggle")));
+        assert_eq!(ptr_click["pointer"]["redraw"], true);
+
+        let (ok, ptr_hzoom) = run_ctl(&["pointer", "wheel", &ax, &ay, "--dy", "2", "--ctrl"]);
+        assert!(ok, "ctl pointer wheel horizontal zoom failed: {ptr_hzoom}");
+        assert!(
+            ptr_hzoom["status"]
+                .as_str()
+                .is_some_and(|s| s.contains("Arrange zoom")),
+            "expected Arrange zoom status, got: {ptr_hzoom}"
+        );
+        assert_eq!(ptr_hzoom["pointer"]["redraw"], true);
+
+        let (ok, ptr_vzoom) = run_ctl(&[
+            "pointer", "wheel", &ax, &ay, "--dy", "2", "--shift", "--alt",
+        ]);
+        assert!(ok, "ctl pointer wheel vertical zoom failed: {ptr_vzoom}");
+        assert!(
+            ptr_vzoom["status"]
+                .as_str()
+                .is_some_and(|s| s.contains("Arrange vertical zoom")),
+            "expected Arrange vertical zoom status, got: {ptr_vzoom}"
+        );
+        assert_eq!(ptr_vzoom["pointer"]["redraw"], true);
+
         // Subprocess `cadence mcp --sock <SOCK>` end-to-end JSON-RPC 2.0 test!
         let mcp_png_path = dir.path().join("mcp-shot.png");
         let mcp_wav_path = dir.path().join("mcp-listen.wav");
@@ -1094,10 +1168,13 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_screenshot\",\"arguments\":{{\"out_path\":{},\"width\":800,\"height\":500}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_listen\",\"arguments\":{{\"mode\":\"bars\",\"start_bar\":1,\"end_bar\":2,\"sample_rate\":24000,\"out_path\":{}}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_action\",\"arguments\":{{\"action\":{{\"op\":\"set_tempo\",\"bpm\":132.0}},\"compact\":true}}}}}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"Entr\"]}}}}}}\n"
+                "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"Entr\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_pointer\",\"arguments\":{{\"action\":\"click\",\"x\":{},\"y\":{}}}}}}}\n"
             ),
             serde_json::to_string(mcp_png_path.to_str().unwrap()).unwrap(),
             serde_json::to_string(mcp_wav_path.to_str().unwrap()).unwrap(),
+            play_pos[0],
+            play_pos[1],
         );
         let mut child = Command::new(env!("CARGO_BIN_EXE_cadence"))
             .current_dir(dir.path())
@@ -1124,7 +1201,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(responses.len(), 7);
+        assert_eq!(responses.len(), 8);
         assert_eq!(responses[0]["id"], 1);
         assert_eq!(responses[0]["result"]["serverInfo"]["name"], "cadence");
         assert_eq!(responses[1]["id"], 2);
@@ -1140,6 +1217,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 "cadence_state",
                 "cadence_meters",
                 "cadence_keys",
+                "cadence_pointer",
                 "cadence_screenshot",
                 "cadence_action",
                 "cadence_listen",
@@ -1202,6 +1280,20 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         // Invalid stroke returns clean MCP tool error without crashing the server.
         assert_eq!(responses[6]["id"], 7);
         assert_eq!(responses[6]["result"]["isError"], true);
+        // `cadence_pointer` dispatches synthetic pointer gestures over MCP cleanly.
+        assert_eq!(responses[7]["id"], 8);
+        assert_eq!(responses[7]["result"]["isError"], false);
+        let ptr_payload: serde_json::Value = serde_json::from_str(
+            responses[7]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ptr_payload["ok"], true);
+        assert_eq!(ptr_payload["pointer"]["cursor"], "pointer");
+        assert!(ptr_payload["pointer"]["hovered"]
+            .as_str()
+            .is_some_and(|h| h.contains("PlayToggle")));
     }
 
     // 9. Shutdown server & verify `ctl.sock`, `ear.wav`, and `eye.png` are removed on drop!
@@ -1307,4 +1399,415 @@ fn rbs_header_peek_sanitizes_control_characters_in_title() {
             info.title
         );
     }
+}
+
+#[test]
+fn pointer_request_validation_rejects_invalid_payloads() {
+    let mut app = App::new_in_memory(Project::demo(), "pointer-val.json".into()).unwrap();
+    let mut ctx = HostRequestContext {
+        audio: None,
+        default_ear_path: "/virtual/ear.wav".into(),
+        default_eye_path: "/virtual/eye.png".into(),
+        live_tap_busy: None,
+        capture_screenshot: None,
+    };
+    let mut hooks = HeadlessOutcomeHooks;
+
+    // 1. Unknown field inside `pointer` rejected by `serde(deny_unknown_fields)`.
+    let unknown = execute_host_request_bytes(
+        &mut app,
+        br#"{"pointer":{"action":"click","x":10,"y":20,"extra_field":1}}"#,
+        &mut ctx,
+        &mut hooks,
+    );
+    let HostRequestOutcome::Immediate {
+        response, failed, ..
+    } = unknown
+    else {
+        panic!("expected immediate error for unknown pointer field");
+    };
+    assert!(failed);
+    assert_eq!(response["ok"], false);
+    assert!(response["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("unknown field `extra_field`")));
+
+    // 2. Drag missing `to_x`/`to_y` rejected cleanly.
+    let missing_drag_end = execute_host_request_bytes(
+        &mut app,
+        br#"{"pointer":{"action":"drag","x":100,"y":100}}"#,
+        &mut ctx,
+        &mut hooks,
+    );
+    let HostRequestOutcome::Immediate {
+        response, failed, ..
+    } = missing_drag_end
+    else {
+        panic!("expected immediate error for drag without to_x/to_y");
+    };
+    assert!(failed);
+    assert_eq!(response["ok"], false);
+    assert!(response["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("to_x") && e.contains("to_y")));
+
+    // 3. Non-finite coordinates and out-of-range viewport dimensions rejected cleanly.
+    let bad_requests = [
+        PointerRequest {
+            action: PointerAction::Click,
+            x: f32::NAN,
+            y: 10.0,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+        PointerRequest {
+            action: PointerAction::Move,
+            x: 10.0,
+            y: f32::INFINITY,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+        PointerRequest {
+            action: PointerAction::Wheel,
+            x: 10.0,
+            y: 10.0,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: f32::NAN,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+        PointerRequest {
+            action: PointerAction::Click,
+            x: 10.0,
+            y: 10.0,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: Some(32),
+            height: None,
+        },
+    ];
+    for bad in bad_requests {
+        let out = execute_host_request(
+            &mut app,
+            HostRequest {
+                pointer: Some(bad),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response, failed, ..
+        } = out
+        else {
+            panic!("expected immediate validation error");
+        };
+        assert!(failed);
+        assert_eq!(response["ok"], false);
+    }
+
+    // 4. Combining `pointer` with another op fails single-op validation.
+    let multi = execute_host_request(
+        &mut app,
+        HostRequest {
+            meters: true,
+            pointer: Some(PointerRequest {
+                action: PointerAction::Move,
+                x: 10.0,
+                y: 10.0,
+                to_x: None,
+                to_y: None,
+                button: PointerButton::Left,
+                delta_x: 0.0,
+                delta_y: 0.0,
+                delta: 0.0,
+                steps: None,
+                shift: false,
+                ctrl: false,
+                alt: false,
+                meta: false,
+                width: None,
+                height: None,
+            }),
+            ..HostRequest::default()
+        },
+        &mut ctx,
+        &mut hooks,
+    );
+    let HostRequestOutcome::Immediate {
+        response, failed, ..
+    } = multi
+    else {
+        panic!("expected immediate single-op conflict");
+    };
+    assert!(failed);
+    assert_eq!(response["ok"], false);
+
+    #[cfg(not(feature = "gui"))]
+    {
+        let no_gui = execute_host_request(
+            &mut app,
+            HostRequest {
+                pointer: Some(PointerRequest {
+                    action: PointerAction::Click,
+                    x: 10.0,
+                    y: 10.0,
+                    to_x: None,
+                    to_y: None,
+                    button: PointerButton::Left,
+                    delta_x: 0.0,
+                    delta_y: 0.0,
+                    delta: 0.0,
+                    steps: None,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    meta: false,
+                    width: None,
+                    height: None,
+                }),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response, failed, ..
+        } = no_gui
+        else {
+            panic!("expected immediate error without gui feature");
+        };
+        assert!(failed);
+        assert_eq!(response["ok"], false);
+        assert!(response["error"].as_str().is_some_and(
+            |e| e.contains("Pointer dispatch requires building with the 'gui' feature")
+        ));
+    }
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
+    let mut app = App::new_in_memory(Project::demo(), "headless-pointer.json".into()).unwrap();
+    assert!(!app.playing());
+
+    let snap = cadence_core::runtime::AudioSnapshot::default();
+    let frame = app.frame_view(&snap, "headless");
+    let theme = cadence_gui::theme::Theme::from_id(frame.chrome.theme);
+    let dl = cadence_gui::decks::build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let [px, py] = dl
+        .hits()
+        .find_target(cadence_gui::hit::HitTarget::Chrome(
+            cadence_gui::hit::ChromeHit::PlayToggle,
+        ))
+        .expect("chrome emits PlayToggle hit target")
+        .shape
+        .anchor_point();
+    let [ax, ay] = dl
+        .hits()
+        .find_target(cadence_gui::hit::HitTarget::Arrange(
+            cadence_gui::hit::ArrangeHit::TimelineBody,
+        ))
+        .expect("arrange emits TimelineBody hit target")
+        .shape
+        .anchor_point();
+
+    let mut ctx = HostRequestContext {
+        audio: None,
+        default_ear_path: "/virtual/ear.wav".into(),
+        default_eye_path: "/virtual/eye.png".into(),
+        live_tap_busy: None,
+        capture_screenshot: None,
+    };
+    let mut hooks = HeadlessOutcomeHooks;
+
+    let mut run_ptr = |app: &mut App, ctx: &mut HostRequestContext<'_, '_>, req: PointerRequest| {
+        let HostRequestOutcome::Immediate {
+            response,
+            mutated,
+            failed,
+            ..
+        } = execute_host_request(
+            app,
+            HostRequest {
+                compact: true,
+                pointer: Some(req),
+                ..HostRequest::default()
+            },
+            ctx,
+            &mut hooks,
+        )
+        else {
+            panic!("expected Immediate pointer outcome");
+        };
+        assert!(!failed, "pointer request failed: {response}");
+        assert_eq!(response["ok"], true);
+        (response, mutated)
+    };
+
+    // 1. Click Chrome PlayToggle -> starts playback, second click stops playback.
+    let click_play = PointerRequest {
+        action: PointerAction::Click,
+        x: px,
+        y: py,
+        to_x: None,
+        to_y: None,
+        button: PointerButton::Left,
+        delta_x: 0.0,
+        delta_y: 0.0,
+        delta: 0.0,
+        steps: None,
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        width: Some(1440),
+        height: Some(900),
+    };
+    let (resp1, mutated1) = run_ptr(&mut app, &mut ctx, click_play.clone());
+    assert!(mutated1);
+    assert!(app.playing());
+    assert_eq!(resp1["playing"], true);
+    assert_eq!(resp1["pointer"]["cursor"], "pointer");
+    assert_eq!(resp1["pointer"]["redraw"], true);
+    assert!(resp1["pointer"]["hovered"]
+        .as_str()
+        .is_some_and(|h| h.contains("PlayToggle")));
+
+    let (resp2, _) = run_ptr(&mut app, &mut ctx, click_play);
+    assert!(!app.playing());
+    assert_eq!(resp2["playing"], false);
+
+    // 2. Ctrl+Wheel over Arrange timeline zooms Arrange horizontally.
+    let h_zoom_before = app.arrange_ui.zoom;
+    let (h_resp, h_mutated) = run_ptr(
+        &mut app,
+        &mut ctx,
+        PointerRequest {
+            action: PointerAction::Wheel,
+            x: ax,
+            y: ay,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 2.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: true,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+    );
+    assert!(h_mutated);
+    assert_eq!(h_resp["pointer"]["redraw"], true);
+    assert!(
+        app.arrange_ui.zoom > h_zoom_before,
+        "Ctrl+Wheel must zoom Arrange horizontally ({} -> {})",
+        h_zoom_before,
+        app.arrange_ui.zoom
+    );
+
+    // 3. Shift+Alt+Wheel over Arrange timeline zooms Arrange vertically.
+    let v_zoom_before = app.arrange_ui.v_zoom;
+    let (v_resp, v_mutated) = run_ptr(
+        &mut app,
+        &mut ctx,
+        PointerRequest {
+            action: PointerAction::Wheel,
+            x: ax,
+            y: ay,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 2.0,
+            delta: 0.0,
+            steps: None,
+            shift: true,
+            ctrl: false,
+            alt: true,
+            meta: false,
+            width: None,
+            height: None,
+        },
+    );
+    assert!(v_mutated);
+    assert_eq!(v_resp["pointer"]["redraw"], true);
+    assert!(
+        app.arrange_ui.v_zoom > v_zoom_before,
+        "Shift+Alt+Wheel must zoom Arrange vertically ({} -> {})",
+        v_zoom_before,
+        app.arrange_ui.v_zoom
+    );
+
+    // 4. Right-click over Arrange timeline populates context_menu_target metadata.
+    let (rc_resp, _) = run_ptr(
+        &mut app,
+        &mut ctx,
+        PointerRequest {
+            action: PointerAction::RightClick,
+            x: ax,
+            y: ay,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Right,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+    );
+    assert!(rc_resp["pointer"]["context_menu_target"]
+        .as_str()
+        .is_some_and(|t| !t.is_empty()));
 }

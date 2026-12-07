@@ -1,5 +1,5 @@
 //! Single-lane evaluated chromatic/folded note roll for the GPU Arrange deck.
-use super::{draw_vertical_time_grid, TimelineGeom};
+use super::{draw_vertical_time_grid, normalize_arrange_v_zoom, TimelineGeom};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::primitives::draw_glass_top_sheen;
@@ -12,11 +12,18 @@ pub(super) fn draw_roll(
     view: &ArrangeDeckView,
     eval: &ArrangeEvaluatedView,
     geom: TimelineGeom,
+    v_zoom: f32,
     theme: &Theme,
 ) {
     let (lo, hi) = eval.pitch_range;
     let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
-    let row_h = (body.h / rows as f32).max(4.0);
+    let v_zoom = normalize_arrange_v_zoom(v_zoom);
+    let base_row_h = (body.h / rows as f32).max(4.0);
+    let row_h = if (v_zoom - 1.0).abs() <= 1e-4 {
+        base_row_h
+    } else {
+        (base_row_h * v_zoom).clamp(4.0, 48.0)
+    };
 
     // Pitch rows with subtle scale-degree tinting & note names in gutter.
     for i in 0..rows {

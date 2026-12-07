@@ -4,6 +4,7 @@ use super::{
     draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use cadence_app::view::{HelpEntry, HelpView};
 
@@ -208,7 +209,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
         let mut tx = tab_row.x;
         let cw = theme.char_width(theme.font.small);
         let filtering = !view.query.trim().is_empty();
-        for (label, active) in &view.tabs {
+        for (tab_idx, (label, active)) in view.tabs.iter().enumerate() {
             let tw = label.chars().count() as f32 * cw + 18.0;
             if tx + tw > tab_row.right() {
                 break;
@@ -240,6 +241,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
                 tfg,
                 TextAlign::Center,
             );
+            dl.push_hit_rect(tr, HitTarget::Overlay(OverlayHit::Tab(tab_idx)));
             tx += tw + 5.0;
         }
 
@@ -296,9 +298,11 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
                 {
                     let abs_idx = start + idx;
                     let row_h = layout.height;
+                    let row_rect = Rect::new(body.x, y + 1.0, row_bg_w, (row_h - 2.0).max(1.0));
+                    dl.push_hit_rect(row_rect, HitTarget::Overlay(OverlayHit::Row(abs_idx)));
                     if abs_idx % 2 == 1 {
                         dl.rounded(
-                            Rect::new(body.x, y + 1.0, row_bg_w, row_h - 2.0),
+                            row_rect,
                             theme.dimmed(theme.surface.recessed, 0.45),
                             theme.radii.badge,
                         );

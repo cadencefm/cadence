@@ -13,7 +13,7 @@ use super::plan::{
 use super::workflow::WorkflowDraft;
 use crate::*;
 
-const CREATE_CHOICES: &[(char, &str, &str)] = &[
+pub(crate) const CREATE_CHOICES: &[(char, &str, &str)] = &[
     ('p', "Placed lane", "Notes + sound + lane + placement"),
     ('n', "Notes", "Literal note/chord source"),
     ('r', "Rhythm", "Trigger source"),

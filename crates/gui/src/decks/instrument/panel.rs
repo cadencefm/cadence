@@ -2,8 +2,9 @@
 //! dedicated module visualizer pane, and normalized parameter control list.
 use super::module_tag_accent;
 use super::visuals::draw_module_visual;
-use crate::decks::object::draw_control_list;
+use crate::decks::object::{draw_control_list_for, ControlHitDomain};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{InstrumentDeckView, RackDeckView, RackModulePillView};
 
@@ -36,7 +37,14 @@ pub(super) fn draw_panel_tab(
     );
 
     draw_module_visual(dl, vis_area, &rack.visual, theme);
-    draw_control_list(dl, ctrl_area, &view.controls, view.control_cursor, theme);
+    draw_control_list_for(
+        dl,
+        ctrl_area,
+        &view.controls,
+        view.control_cursor,
+        ControlHitDomain::Rack,
+        theme,
+    );
 }
 
 fn draw_module_pill_strip(
@@ -151,6 +159,7 @@ fn draw_module_pill_strip(
                 );
             }
 
+            dl.push_hit_rect(pr, HitTarget::Rack(RackHit::ModulePill(idx)));
             x += pw + gap;
         }
 

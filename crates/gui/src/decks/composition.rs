@@ -10,6 +10,7 @@ use crate::decks::cable_graph::{
     draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
 };
 use crate::display::{DisplayList, Rect};
+use crate::hit::{GraphHit, HitTarget};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{
     CompositionDeckView, CompositionEdgeKind, CompositionNode, CompositionTarget, UiModeKind,
@@ -56,12 +57,46 @@ pub fn draw_composition(
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    draw_composition_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_composition_with_zoom(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &CompositionDeckView,
+    zoom_h: f32,
+    zoom_v: f32,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    let zh = if zoom_h.is_finite() {
+        zoom_h.clamp(0.5, 2.5)
+    } else {
+        1.0
+    };
+    let zv = if zoom_v.is_finite() {
+        zoom_v.clamp(0.5, 2.5)
+    } else {
+        1.0
+    };
+    let zoom_badge = if (zh - 1.0).abs() > 0.02 || (zv - 1.0).abs() > 0.02 {
+        format!(
+            "{} · H {:.0}% V {:.0}%",
+            view.selected_summary,
+            zh * 100.0,
+            zv * 100.0
+        )
+    } else {
+        view.selected_summary.clone()
+    };
     let inner = draw_deck_frame(
         dl,
         area,
         &DeckFrameSpec {
             title: "COMPOSITION GRAPH",
-            right_badge: Some(&view.selected_summary),
+            right_badge: Some(&zoom_badge),
             accent: theme.accent.focus,
             focused,
             mode,
@@ -104,12 +139,14 @@ pub fn draw_composition(
             .columns
             .iter()
             .zip(&card_pills)
-            .map(|(column, col_pills)| {
+            .enumerate()
+            .map(|(col_idx, (column, col_pills))| {
                 let nodes = column
                     .nodes
                     .iter()
                     .zip(col_pills)
-                    .map(|(node, pills)| {
+                    .enumerate()
+                    .map(|(row_idx, (node, pills))| {
                         let mut card = CableNode::new(
                             &node.name,
                             &node.badge,
@@ -126,6 +163,10 @@ pub fn draw_composition(
                         card.inline_pills = pills.as_slice();
                         card.selected = node.selected;
                         card.in_path = node.in_path;
+                        card.hit = Some(HitTarget::Graph(GraphHit::CompNode {
+                            col: col_idx,
+                            row: row_idx,
+                        }));
                         card
                     })
                     .collect();
@@ -152,7 +193,9 @@ pub fn draw_composition(
             })
             .collect();
 
-        let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
+        let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row)
+            .with_canvas_hit(Some(HitTarget::Graph(GraphHit::Canvas)))
+            .with_zoom(zh, zv);
         draw_cable_graph(dl, canvas, &graph, theme);
     });
 }

@@ -223,6 +223,228 @@ impl App {
         }
     }
 
+    /// Multiply horizontal zoom on a specific scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`)
+    /// by `factor`, clamping to the deck's valid zoom bounds and updating status.
+    pub fn zoom_deck_horizontal(&mut self, deck: crate::layout::DeckKind, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let snap_unity = |v: f32| if (v - 1.0).abs() < 0.01 { 1.0 } else { v };
+        match deck {
+            crate::layout::DeckKind::Arrange => {
+                let song_bars = self.doc.project().bars.max(1);
+                let max_visible_bars = self.arrange_max_visible_bars();
+                let default_bars = song_bars.min(16).min(max_visible_bars);
+                let min_zoom = default_bars as f32 / max_visible_bars as f32;
+                let max_zoom = default_bars as f32;
+                let cur = if self.arrange_ui.zoom.is_finite() && self.arrange_ui.zoom > 0.0 {
+                    self.arrange_ui.zoom
+                } else {
+                    1.0
+                };
+                self.arrange_ui.zoom = snap_unity((cur * factor).clamp(min_zoom, max_zoom));
+                self.arrange_ui.page_steps = None;
+                let visible = self.arrange_visible_bars();
+                let _ = self.arrange_view_page(self.transport.step, visible);
+                let pct = self.arrange_ui.zoom * 100.0;
+                let unit = if visible == 1 { "bar" } else { "bars" };
+                self.status = if visible == song_bars {
+                    format!("Arrange zoom {pct:.0}% · full song ({visible} {unit})")
+                } else {
+                    format!("Arrange zoom {pct:.0}% · {visible} {unit}")
+                };
+            }
+            crate::layout::DeckKind::Pattern => {
+                let length = self.current_length().max(1);
+                let max_steps = length.clamp(1, 64);
+                let min_steps = 4usize.min(max_steps);
+                let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+                let default_steps = max_steps.min(bar_steps);
+                let min_zoom = default_steps as f32 / max_steps as f32;
+                let max_zoom = default_steps as f32 / min_steps as f32;
+                let cur = if self.view_state.pattern_zoom.is_finite()
+                    && self.view_state.pattern_zoom > 0.0
+                {
+                    self.view_state.pattern_zoom
+                } else {
+                    1.0
+                };
+                self.view_state.pattern_zoom = snap_unity((cur * factor).clamp(min_zoom, max_zoom));
+                let visible = self.pattern_visible_steps(length);
+                let pct = self.view_state.pattern_zoom * 100.0;
+                let unit = if visible == 1 { "step" } else { "steps" };
+                self.status = if visible == length {
+                    format!("Pattern zoom {pct:.0}% · full pattern ({visible} {unit})")
+                } else {
+                    format!("Pattern zoom {pct:.0}% · {visible} {unit}")
+                };
+            }
+            crate::layout::DeckKind::Sample => {
+                let prev = self.sample_ui.zoom.clamp(
+                    crate::sample_deck::SAMPLE_ZOOM_MIN,
+                    crate::sample_deck::SAMPLE_ZOOM_MAX,
+                );
+                let next = (prev * factor).clamp(
+                    crate::sample_deck::SAMPLE_ZOOM_MIN,
+                    crate::sample_deck::SAMPLE_ZOOM_MAX,
+                );
+                self.sample_ui.zoom = snap_unity(next);
+                let frames = self
+                    .focused_sample_target()
+                    .or_else(|| self.resolve_sample_deck_target())
+                    .and_then(|(inst, zone, module)| self.loaded_sample_for(inst, zone, module))
+                    .map_or(0, |s| s.frames);
+                if frames > 0 {
+                    let vis = ((frames as f64) / f64::from(self.sample_ui.zoom))
+                        .round()
+                        .clamp(
+                            crate::sample_deck::SAMPLE_MIN_VISIBLE_FRAMES.min(frames) as f64,
+                            frames as f64,
+                        ) as usize;
+                    let half = vis / 2;
+                    let ideal_start = self
+                        .sample_ui
+                        .cursor_frame
+                        .saturating_sub(half)
+                        .min(frames.saturating_sub(vis));
+                    let (vs, _) = crate::sample_deck::sample_deck_window(
+                        self.sample_ui.cursor_frame,
+                        frames,
+                        self.sample_ui.zoom,
+                        ideal_start,
+                    );
+                    self.sample_ui.view_start_frame.set(vs);
+                }
+                self.status = format!("Sample zoom {:.1}×", self.sample_ui.zoom);
+            }
+            crate::layout::DeckKind::Graph => {
+                let prev = self
+                    .view_state
+                    .graph_zoom
+                    .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX);
+                let next = (prev * factor)
+                    .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX);
+                self.view_state.graph_zoom = snap_unity(next);
+                self.status = format!(
+                    "Graph horizontal zoom {:.0}%",
+                    self.view_state.graph_zoom * 100.0
+                );
+            }
+            _ => {
+                self.status =
+                    "Horizontal zoom applies to Arrange, Pattern, Sample, or Graph".into();
+            }
+        }
+    }
+
+    /// Multiply vertical zoom on a specific scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`)
+    /// by `factor`, clamping cleanly to the deck's valid vertical range and updating status.
+    pub fn zoom_deck_vertical(&mut self, deck: crate::layout::DeckKind, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let snap_unity = |v: f32| if (v - 1.0).abs() < 0.01 { 1.0 } else { v };
+        match deck {
+            crate::layout::DeckKind::Arrange => {
+                let prev = self.arrange_ui.v_zoom.clamp(
+                    crate::state::ARRANGE_V_ZOOM_MIN,
+                    crate::state::ARRANGE_V_ZOOM_MAX,
+                );
+                let next = snap_unity((prev * factor).clamp(
+                    crate::state::ARRANGE_V_ZOOM_MIN,
+                    crate::state::ARRANGE_V_ZOOM_MAX,
+                ));
+                self.arrange_ui.v_zoom = next;
+                self.status = format!("Arrange vertical zoom {:.0}%", next * 100.0);
+            }
+            crate::layout::DeckKind::Pattern => {
+                let prev = self.view_state.pattern_v_zoom.clamp(
+                    crate::state::PATTERN_V_ZOOM_MIN,
+                    crate::state::PATTERN_V_ZOOM_MAX,
+                );
+                let next = snap_unity((prev * factor).clamp(
+                    crate::state::PATTERN_V_ZOOM_MIN,
+                    crate::state::PATTERN_V_ZOOM_MAX,
+                ));
+                self.view_state.pattern_v_zoom = next;
+                self.status = format!("Pattern vertical zoom {:.0}%", next * 100.0);
+            }
+            crate::layout::DeckKind::Sample => {
+                let prev = self.sample_ui.v_zoom.clamp(
+                    crate::state::SAMPLE_V_ZOOM_MIN,
+                    crate::state::SAMPLE_V_ZOOM_MAX,
+                );
+                let next = snap_unity((prev * factor).clamp(
+                    crate::state::SAMPLE_V_ZOOM_MIN,
+                    crate::state::SAMPLE_V_ZOOM_MAX,
+                ));
+                self.sample_ui.v_zoom = next;
+                self.status = format!("Sample amplitude zoom {:.2}×", next);
+            }
+            crate::layout::DeckKind::Graph => {
+                let prev = self.view_state.graph_v_zoom.clamp(
+                    crate::state::GRAPH_V_ZOOM_MIN,
+                    crate::state::GRAPH_V_ZOOM_MAX,
+                );
+                let next = snap_unity((prev * factor).clamp(
+                    crate::state::GRAPH_V_ZOOM_MIN,
+                    crate::state::GRAPH_V_ZOOM_MAX,
+                ));
+                self.view_state.graph_v_zoom = next;
+                self.status = format!("Graph vertical zoom {:.0}%", next * 100.0);
+            }
+            _ => {
+                self.status = "Vertical zoom applies to Arrange, Pattern, Sample, or Graph".into();
+            }
+        }
+    }
+
+    /// Reset both horizontal and vertical zoom factors on `deck` back to `1.0`.
+    pub fn reset_deck_zoom(&mut self, deck: crate::layout::DeckKind) {
+        match deck {
+            crate::layout::DeckKind::Arrange => {
+                self.arrange_ui.zoom = 1.0;
+                self.arrange_ui.v_zoom = 1.0;
+                self.arrange_ui.page_steps = None;
+                let visible = self.arrange_visible_bars();
+                let _ = self.arrange_view_page(self.transport.step, visible);
+                let song_bars = self.doc.project().bars.max(1);
+                let unit = if visible == 1 { "bar" } else { "bars" };
+                self.status = if visible == song_bars {
+                    format!("Arrange zoom 100% · full song ({visible} {unit})")
+                } else {
+                    format!("Arrange zoom 100% · {visible} {unit}")
+                };
+            }
+            crate::layout::DeckKind::Pattern => {
+                self.view_state.pattern_zoom = 1.0;
+                self.view_state.pattern_v_zoom = 1.0;
+                let length = self.current_length().max(1);
+                let steps = self.pattern_visible_steps(length);
+                let unit = if steps == 1 { "step" } else { "steps" };
+                self.status = if steps == length {
+                    format!("Pattern zoom 100% · full pattern ({steps} {unit})")
+                } else {
+                    format!("Pattern zoom 100% · {steps} {unit}")
+                };
+            }
+            crate::layout::DeckKind::Sample => {
+                self.sample_ui.zoom = 1.0;
+                self.sample_ui.v_zoom = 1.0;
+                self.sample_ui.view_start_frame.set(0);
+                self.status = "Sample zoom 1.0× · full waveform".into();
+            }
+            crate::layout::DeckKind::Graph => {
+                self.view_state.graph_zoom = 1.0;
+                self.view_state.graph_v_zoom = 1.0;
+                self.status = "Graph zoom 100%".into();
+            }
+            _ => {
+                self.status = "Zoom reset applies to Arrange, Pattern, Sample, or Graph".into();
+            }
+        }
+    }
+
     /// The song position a transport step stands for (clamped to the last step
     /// past a continuing/stopping end when a numeric coordinate is required).
     pub fn song_position(&self, step: u64) -> u64 {

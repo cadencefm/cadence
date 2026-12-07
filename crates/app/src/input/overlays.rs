@@ -286,7 +286,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    fn activate_settings_row(&mut self, active: SettingsRowTarget) -> Result<Outcome> {
+    pub(crate) fn activate_settings_row(&mut self, active: SettingsRowTarget) -> Result<Outcome> {
         match active {
             SettingsRowTarget::Core(SettingsCoreRow::DefaultBpm) => {
                 return self.begin_settings_default_bpm_value_input(String::new());
@@ -368,7 +368,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(super) fn handle_confirm_overlay(
+    pub(crate) fn handle_confirm_overlay(
         &mut self,
         action: ConfirmAction,
         key: KeyEvent,

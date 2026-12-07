@@ -11,6 +11,7 @@ use crate::decks::cable_graph::{
     CableNode, CableRouting,
 };
 use crate::display::{DisplayList, Rect};
+use crate::hit::{GraphHit, HitTarget};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{GraphDeckView, GraphEdgeKind, GraphNode, GraphTarget, UiModeKind};
 
@@ -45,12 +46,46 @@ pub fn draw_graph(
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    draw_graph_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_graph_with_zoom(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &GraphDeckView,
+    zoom_h: f32,
+    zoom_v: f32,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    let zh = if zoom_h.is_finite() {
+        zoom_h.clamp(0.5, 2.5)
+    } else {
+        1.0
+    };
+    let zv = if zoom_v.is_finite() {
+        zoom_v.clamp(0.5, 2.5)
+    } else {
+        1.0
+    };
+    let zoom_badge = if (zh - 1.0).abs() > 0.02 || (zv - 1.0).abs() > 0.02 {
+        format!(
+            "{} · H {:.0}% V {:.0}%",
+            view.selected_summary,
+            zh * 100.0,
+            zv * 100.0
+        )
+    } else {
+        view.selected_summary.clone()
+    };
     let inner = draw_deck_frame(
         dl,
         area,
         &DeckFrameSpec {
             title: "SIGNAL GRAPH",
-            right_badge: Some(&view.selected_summary),
+            right_badge: Some(&zoom_badge),
             accent: theme.accent.routing,
             focused,
             mode,
@@ -80,11 +115,13 @@ pub fn draw_graph(
         let columns: Vec<CableColumn<'_>> = view
             .columns
             .iter()
-            .map(|col| {
+            .enumerate()
+            .map(|(col_idx, col)| {
                 let nodes = col
                     .nodes
                     .iter()
-                    .map(|node| {
+                    .enumerate()
+                    .map(|(row_idx, node)| {
                         let activity = match node.target {
                             GraphTarget::Instrument(_) | GraphTarget::Channel(_) => {
                                 audio_activity_norm(node.activity)
@@ -107,6 +144,10 @@ pub fn draw_graph(
                         cn.selected = node.selected;
                         cn.in_path = node.in_path;
                         cn.indented = node.is_effect;
+                        cn.hit = Some(HitTarget::Graph(GraphHit::SignalNode {
+                            col: col_idx,
+                            row: row_idx,
+                        }));
                         cn
                     })
                     .collect();
@@ -117,7 +158,8 @@ pub fn draw_graph(
         let edges: Vec<CableEdge<'_>> = view
             .edges
             .iter()
-            .map(|edge| {
+            .enumerate()
+            .map(|(edge_idx, edge)| {
                 let routing = if edge.kind == GraphEdgeKind::Signal {
                     CableRouting::InsertSpine
                 } else {
@@ -132,11 +174,14 @@ pub fn draw_graph(
                     edge.highlighted,
                 )
                 .with_routing(routing)
+                .with_hit(Some(HitTarget::Graph(GraphHit::SignalCable(edge_idx))))
             })
             .collect();
 
         let cable_graph =
-            CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
+            CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row)
+                .with_canvas_hit(Some(HitTarget::Graph(GraphHit::Canvas)))
+                .with_zoom(zh, zv);
         draw_cable_graph(dl, canvas, &cable_graph, theme);
     });
 }

@@ -1,6 +1,7 @@
 //! Global Settings & Project Live Timing (`g,`) modal overlay.
 use super::{draw_modal_sheet, draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 
 pub(super) fn draw_settings(
@@ -60,8 +61,9 @@ pub(super) fn draw_settings(
                             TextAlign::Left,
                         );
                     }
-                    super::GroupedListItem::Row(row) => {
+                    super::GroupedListItem::Row(row_idx, row) => {
                         let r = Rect::new(body.x, y, row_w, 42.0);
+                        dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(row_idx)));
                         let (row_bg, row_border, row_fg) = theme.row_colors(row.selected, false);
                         dl.panel(
                             r,

@@ -655,7 +655,7 @@ impl App {
         self.warm_file_hub_preview(hub);
     }
 
-    pub(super) fn warm_file_hub_preview(&self, hub: &mut FileHubState) {
+    pub(crate) fn warm_file_hub_preview(&self, hub: &mut FileHubState) {
         if let Some(entry) = hub.entries.get(hub.cursor) {
             let preview = self.preview_file_hub_entry(entry);
             hub.preview_cache

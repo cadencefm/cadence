@@ -329,18 +329,17 @@ impl App {
         }
     }
 
-    pub(crate) fn mixer_focused_insert(&self, idx: usize) -> Option<Id> {
-        match self.selected_channel {
-            ChannelRef::Master => self
-                .doc
-                .project()
-                .mixer
-                .master
-                .inserts
-                .get(idx)
-                .map(|d| d.id),
-            ChannelRef::Channel(id) => self.channel(id)?.inserts.get(idx).map(|d| d.id),
+    pub(crate) fn channel_inserts(&self, channel: ChannelRef) -> &[EffectDevice] {
+        match channel {
+            ChannelRef::Master => &self.doc.project().mixer.master.inserts,
+            ChannelRef::Channel(id) => self.channel(id).map_or(&[], |c| c.inserts.as_slice()),
         }
+    }
+
+    pub(crate) fn mixer_focused_insert(&self, idx: usize) -> Option<Id> {
+        self.channel_inserts(self.selected_channel)
+            .get(idx)
+            .map(|d| d.id)
     }
 
     pub(crate) fn mixer_focused_send(&self, idx: usize) -> Option<(Id, Id)> {

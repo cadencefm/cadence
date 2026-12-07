@@ -2,12 +2,15 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence::host::{
     self,
     ctl::{parse_listen_bars, resolve_ctl_socket, send_ctl_request},
-    protocol::{HostRequest, ListenRequest, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE},
+    protocol::{
+        HostRequest, ListenRequest, PointerAction, PointerButton, PointerRequest,
+        ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
+    },
 };
 use cadence_app::{load_document, Action, App, CoreHostIo, KeySequence, KeyStep};
 use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
 use cadence_engine::audio;
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::{
     fs::File,
     io::{self, BufReader},
@@ -183,6 +186,57 @@ struct CtlArgs {
     op: CtlCommand,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum CliPointerAction {
+    Move,
+    Click,
+    #[value(alias = "double-click")]
+    DoubleClick,
+    #[value(alias = "right-click")]
+    RightClick,
+    Drag,
+    Wheel,
+    Pinch,
+}
+
+impl From<CliPointerAction> for PointerAction {
+    fn from(action: CliPointerAction) -> Self {
+        match action {
+            CliPointerAction::Move => Self::Move,
+            CliPointerAction::Click => Self::Click,
+            CliPointerAction::DoubleClick => Self::DoubleClick,
+            CliPointerAction::RightClick => Self::RightClick,
+            CliPointerAction::Drag => Self::Drag,
+            CliPointerAction::Wheel => Self::Wheel,
+            CliPointerAction::Pinch => Self::Pinch,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum CliPointerButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+impl From<CliPointerButton> for PointerButton {
+    fn from(button: CliPointerButton) -> Self {
+        match button {
+            CliPointerButton::Left => Self::Left,
+            CliPointerButton::Right => Self::Right,
+            CliPointerButton::Middle => Self::Middle,
+            CliPointerButton::Back => Self::Back,
+            CliPointerButton::Forward => Self::Forward,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum CtlCommand {
     /// Fetch the live session state (omit full project JSON with `--compact`).
@@ -210,6 +264,73 @@ enum CtlCommand {
         /// Literal text typed verbatim before any trailing strokes (e.g. `--text "Shared Ground" Enter`).
         #[arg(long)]
         text: Option<String>,
+        /// Fail with a revision conflict if the live GUI revision does not match.
+        #[arg(long = "expected-revision")]
+        expected_revision: Option<u64>,
+        /// Return the full project JSON dump instead of compact UI state.
+        #[arg(long)]
+        full: bool,
+    },
+    /// Dispatch a synthetic mouse or trackpad pointer gesture against the live GUI session.
+    Pointer {
+        /// Gesture kind (`move`, `click`, `double_click`, `right_click`, `drag`, `wheel`, `pinch`).
+        #[arg(value_enum)]
+        action: CliPointerAction,
+        /// Logical X coordinate (or drag start X).
+        #[arg(allow_hyphen_values = true)]
+        x: f32,
+        /// Logical Y coordinate (or drag start Y).
+        #[arg(allow_hyphen_values = true)]
+        y: f32,
+        /// Drag destination logical X coordinate (required for `drag`).
+        #[arg(long = "to-x", allow_hyphen_values = true)]
+        to_x: Option<f32>,
+        /// Drag destination logical Y coordinate (required for `drag`).
+        #[arg(long = "to-y", allow_hyphen_values = true)]
+        to_y: Option<f32>,
+        /// Mouse button (`left`, `right`, `middle`, `back`, `forward`).
+        #[arg(long, value_enum, default_value_t = CliPointerButton::Left)]
+        button: CliPointerButton,
+        /// Horizontal scroll delta in wheel lines (for `wheel`).
+        #[arg(
+            long = "dx",
+            alias = "delta-x",
+            default_value_t = 0.0,
+            allow_hyphen_values = true
+        )]
+        dx: f32,
+        /// Vertical scroll delta in wheel lines (for `wheel`).
+        #[arg(
+            long = "dy",
+            alias = "delta-y",
+            default_value_t = 0.0,
+            allow_hyphen_values = true
+        )]
+        dy: f32,
+        /// Pinch zoom delta (for `pinch`; zoom factor = 1 + delta).
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        delta: f32,
+        /// Optional drag interpolation step count (`1..=64`).
+        #[arg(long)]
+        steps: Option<u8>,
+        /// Hold Shift modifier.
+        #[arg(long)]
+        shift: bool,
+        /// Hold Ctrl modifier.
+        #[arg(long)]
+        ctrl: bool,
+        /// Hold Alt/Option modifier.
+        #[arg(long)]
+        alt: bool,
+        /// Hold Meta/Command modifier.
+        #[arg(long)]
+        meta: bool,
+        /// Optional logical viewport width override (`64..=7680`).
+        #[arg(long)]
+        width: Option<u32>,
+        /// Optional logical viewport height override (`64..=4320`).
+        #[arg(long)]
+        height: Option<u32>,
         /// Fail with a revision conflict if the live GUI revision does not match.
         #[arg(long = "expected-revision")]
         expected_revision: Option<u64>,
@@ -346,6 +467,52 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
                 expected_revision,
                 compact: !full,
                 keys: Some(keys),
+                ..HostRequest::default()
+            }
+        }
+        CtlCommand::Pointer {
+            action,
+            x,
+            y,
+            to_x,
+            to_y,
+            button,
+            dx,
+            dy,
+            delta,
+            steps,
+            shift,
+            ctrl,
+            alt,
+            meta,
+            width,
+            height,
+            expected_revision,
+            full,
+        } => {
+            let pointer = PointerRequest {
+                action: action.into(),
+                x,
+                y,
+                to_x,
+                to_y,
+                button: button.into(),
+                delta_x: dx,
+                delta_y: dy,
+                delta,
+                steps,
+                shift,
+                ctrl,
+                alt,
+                meta,
+                width,
+                height,
+            };
+            pointer.validate()?;
+            HostRequest {
+                expected_revision,
+                compact: !full,
+                pointer: Some(pointer),
                 ..HostRequest::default()
             }
         }
@@ -1022,5 +1189,96 @@ mod cli_tests {
                 "expected clap conflict exit code 2 for {bad_args:?}, got {err}"
             );
         }
+    }
+
+    #[test]
+    fn ctl_pointer_flags_and_negative_deltas_parse_cleanly() {
+        let wheel = Args::try_parse_from([
+            "cadence", "ctl", "pointer", "wheel", "420.5", "310", "--dx", "-1.5", "--dy", "-2.0",
+            "--ctrl", "--shift", "--alt", "--meta", "--width", "1280", "--height", "800",
+        ])
+        .unwrap();
+        let Some(Command::Ctl(ctl)) = wheel.command else {
+            panic!("expected ctl command");
+        };
+        let CtlCommand::Pointer {
+            action,
+            x,
+            y,
+            dx,
+            dy,
+            shift,
+            ctrl,
+            alt,
+            meta,
+            width,
+            height,
+            ..
+        } = ctl.op
+        else {
+            panic!("expected pointer subcommand");
+        };
+        assert_eq!(action, CliPointerAction::Wheel);
+        assert_eq!(x, 420.5);
+        assert_eq!(y, 310.0);
+        assert_eq!(dx, -1.5);
+        assert_eq!(dy, -2.0);
+        assert!(shift && ctrl && alt && meta);
+        assert_eq!(width, Some(1280));
+        assert_eq!(height, Some(800));
+
+        let drag = Args::try_parse_from([
+            "cadence",
+            "ctl",
+            "pointer",
+            "drag",
+            "100",
+            "200",
+            "--to-x",
+            "150",
+            "--to-y",
+            "120",
+            "--button",
+            "middle",
+            "--steps",
+            "12",
+            "--expected-revision",
+            "4",
+        ])
+        .unwrap();
+        let Some(Command::Ctl(drag_ctl)) = drag.command else {
+            panic!("expected ctl command");
+        };
+        let CtlCommand::Pointer {
+            action,
+            to_x,
+            to_y,
+            button,
+            steps,
+            expected_revision,
+            ..
+        } = drag_ctl.op
+        else {
+            panic!("expected pointer drag subcommand");
+        };
+        assert_eq!(action, CliPointerAction::Drag);
+        assert_eq!(to_x, Some(150.0));
+        assert_eq!(to_y, Some(120.0));
+        assert_eq!(button, CliPointerButton::Middle);
+        assert_eq!(steps, Some(12));
+        assert_eq!(expected_revision, Some(4));
+
+        let pinch = Args::try_parse_from([
+            "cadence", "ctl", "pointer", "pinch", "500", "400", "--delta", "-0.25",
+        ])
+        .unwrap();
+        let Some(Command::Ctl(pinch_ctl)) = pinch.command else {
+            panic!("expected ctl command");
+        };
+        let CtlCommand::Pointer { action, delta, .. } = pinch_ctl.op else {
+            panic!("expected pointer pinch subcommand");
+        };
+        assert_eq!(action, CliPointerAction::Pinch);
+        assert_eq!(delta, -0.25);
     }
 }

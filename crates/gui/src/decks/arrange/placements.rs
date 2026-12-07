@@ -5,15 +5,28 @@ use super::{
     draw_vertical_time_grid, placement_rows, TimelineGeom,
 };
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{ArrangeHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::ArrangeDeckView;
 
+#[cfg(test)]
 pub(super) fn draw_placements(
     dl: &mut DisplayList,
     body: Rect,
     view: &ArrangeDeckView,
     geom: TimelineGeom,
+    theme: &Theme,
+) {
+    draw_placements_with_zoom(dl, body, view, geom, 1.0, theme);
+}
+
+pub(super) fn draw_placements_with_zoom(
+    dl: &mut DisplayList,
+    body: Rect,
+    view: &ArrangeDeckView,
+    geom: TimelineGeom,
+    v_zoom: f32,
     theme: &Theme,
 ) {
     if view.lanes.is_empty() {
@@ -29,7 +42,7 @@ pub(super) fn draw_placements(
     }
 
     let rows = placement_rows(view);
-    let scroll = compute_placements_scroll(view, &rows, body);
+    let scroll = compute_placements_scroll(view, &rows, body, v_zoom);
     let row_h = scroll.row_h;
     let visible = scroll.visible_rows;
     let first = scroll.first_row;
@@ -102,6 +115,10 @@ pub(super) fn draw_placements(
                 TextAlign::Left,
             );
         } else {
+            dl.push_hit_rect(
+                Rect::new(body.x, y, geom.gutter_w, row_h),
+                HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id: lane.id }),
+            );
             let mut gx = body.x + 4.0;
             if let Some(k) = lane.key_char {
                 let badge_w = if view.jam_active { 18.0 } else { 26.0 };
@@ -201,6 +218,10 @@ pub(super) fn draw_placements(
                 theme.accent.alert,
                 theme,
             );
+            dl.push_hit_rect(
+                m_rect,
+                HitTarget::Arrange(ArrangeHit::LaneMute { lane_id: lane.id }),
+            );
             draw_ms_pill(
                 dl,
                 s_rect,
@@ -209,6 +230,10 @@ pub(super) fn draw_placements(
                 lane.staged_solo,
                 theme.accent.warning_key,
                 theme,
+            );
+            dl.push_hit_rect(
+                s_rect,
+                HitTarget::Arrange(ArrangeHit::LaneSolo { lane_id: lane.id }),
             );
         }
 
@@ -459,6 +484,29 @@ pub(super) fn draw_placements(
                             pl.selected && !is_arr,
                             text_col,
                             TextAlign::Left,
+                        );
+                    }
+                }
+
+                if !is_arr {
+                    dl.push_hit_rect(
+                        r,
+                        HitTarget::Arrange(ArrangeHit::Placement {
+                            lane_id: lane.id,
+                            placement_id: pl.id,
+                            start_step: pl.start_step,
+                            length_steps: pl.length_steps,
+                        }),
+                    );
+                    if r.w >= 24.0 {
+                        dl.push_hit_rect(
+                            Rect::new(r.right() - 8.0, r.y, 8.0, r.h),
+                            HitTarget::Arrange(ArrangeHit::PlacementResizeRight {
+                                lane_id: lane.id,
+                                placement_id: pl.id,
+                                start_step: pl.start_step,
+                                length_steps: pl.length_steps,
+                            }),
                         );
                     }
                 }

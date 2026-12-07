@@ -27,7 +27,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn take_step_bar(&mut self, delta: isize) {
+    pub(crate) fn take_step_bar(&mut self, delta: isize) {
         let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
         if delta < 0 {
             self.takes.cursor_bar = self.takes.cursor_bar.saturating_sub(delta.unsigned_abs());
@@ -108,7 +108,7 @@ impl App {
 
     /// Move the shown graph's cursor horizontally (`col_delta`) or vertically (`row_delta`).
     /// Empty columns are stepped over.
-    pub(super) fn graph_move_cursor(&mut self, col_delta: isize, row_delta: isize) {
+    pub(crate) fn graph_move_cursor(&mut self, col_delta: isize, row_delta: isize) {
         let lengths = self.graph_column_lengths();
         let last = lengths.len().saturating_sub(1);
         let step_column = |from: usize, direction: isize| -> usize {
@@ -144,7 +144,7 @@ impl App {
     }
 
     /// Open the focused Composition Graph node (`Enter`).
-    pub(super) fn comp_graph_open_target(&mut self) -> Option<Result<Outcome>> {
+    pub(crate) fn comp_graph_open_target(&mut self) -> Option<Result<Outcome>> {
         use crate::view::CompositionTarget;
         let target = self.selected_composition_target()?;
         Some(match target {
@@ -209,7 +209,7 @@ impl App {
     }
 
     /// Open the focused Signal Graph node (`Enter`).
-    pub(super) fn signal_graph_open_target(&mut self) -> Option<Result<Outcome>> {
+    pub(crate) fn signal_graph_open_target(&mut self) -> Option<Result<Outcome>> {
         let target = self.selected_graph_target()?;
         let res = match target {
             crate::view::GraphTarget::Node(id) => self.select_node(id).map(|()| Outcome::default()),
@@ -362,7 +362,7 @@ impl App {
         Some((lane.id, lane.instrument, lane.launch.clone()))
     }
 
-    pub(super) fn bank_parts_step_lane(&mut self, delta: isize) {
+    pub(crate) fn bank_parts_step_lane(&mut self, delta: isize) {
         if self.bank_parts_empty_notice() {
             return;
         }
@@ -378,7 +378,7 @@ impl App {
         self.sync_bank_part_selection();
     }
 
-    pub(super) fn bank_parts_step_part(&mut self, delta: isize) {
+    pub(crate) fn bank_parts_step_part(&mut self, delta: isize) {
         let Some((_, _, slots)) = self.bank_parts_active_lane() else {
             return;
         };

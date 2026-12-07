@@ -134,6 +134,13 @@ pub(super) enum CoalesceKey {
         zone: u16,
         module: u16,
     },
+    SampleRegion {
+        instrument: Id,
+        zone: u16,
+        module: u16,
+    },
+    ParamPair(ParamAddress, ParamAddress),
+    PointerDrag(u64),
 }
 
 /// The authored document: the project and its compiled score, its live flags
@@ -1072,6 +1079,17 @@ impl App {
         label: String,
         coalesce: bool,
     ) -> Result<Outcome> {
+        self.commit_param_with_key(address, value, label, CoalesceKey::Param(address), coalesce)
+    }
+
+    pub(super) fn commit_param_with_key(
+        &mut self,
+        address: ParamAddress,
+        value: f32,
+        label: String,
+        key: CoalesceKey,
+        coalesce: bool,
+    ) -> Result<Outcome> {
         let focused_mixer_send = if let ParamAddress::Send {
             channel: ChannelRef::Channel(ch_id),
             target,
@@ -1103,7 +1121,7 @@ impl App {
             self.commit_inner(
                 vec![Edit::SetParam { address, value }],
                 label,
-                Some((CoalesceKey::Param(address), coalesce)),
+                Some((key, coalesce)),
                 None,
             )?
         };
@@ -1257,6 +1275,7 @@ impl App {
         self.view_state.macro_binding_cursor = None;
         self.rack_ui = RackUiState::default();
         self.sample_ui = SampleDeckUiState::default();
+        self.pointer_drag = PointerDragSession::default();
         self.selected_node = None;
         self.selected_lane = None;
         self.selected_placement = None;

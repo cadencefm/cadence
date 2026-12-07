@@ -3,6 +3,7 @@
 //! color-coded multi-use playheads.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, PatternHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::{
@@ -19,6 +20,22 @@ pub fn draw_pattern(
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    draw_pattern_with_zoom(dl, area, view, 1.0, mode, theme);
+}
+
+pub fn draw_pattern_with_zoom(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &PatternDeckView,
+    v_zoom: f32,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    let v_zoom = if v_zoom.is_finite() {
+        v_zoom.clamp(0.5, 2.5)
+    } else {
+        1.0
+    };
     let accent = if view.bypassed {
         theme.badges.bypass
     } else {
@@ -34,8 +51,13 @@ pub fn draw_pattern(
             String::new()
         };
         let byp_tag = if view.bypassed { " · BYP" } else { "" };
+        let v_tag = if (v_zoom - 1.0).abs() > 0.02 {
+            format!(" · V {:.0}%", v_zoom * 100.0)
+        } else {
+            String::new()
+        };
         format!(
-            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {:.0}% · {}",
+            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {:.0}%{v_tag} · {}",
             view.kind_label,
             view.scope_label,
             view.period,
@@ -136,6 +158,10 @@ pub fn draw_pattern(
                     chip.selected,
                     fg,
                     TextAlign::Left,
+                );
+                dl.push_hit_rect(
+                    r,
+                    HitTarget::Pattern(PatternHit::SourceChip { node_id: chip.id }),
                 );
                 sx += w + 6.0;
             }
@@ -307,6 +333,7 @@ pub fn draw_pattern(
                         sub_notes,
                         pitch_range: *pitch_range,
                         zone_labels,
+                        v_zoom,
                     },
                     accent,
                     theme,
@@ -376,6 +403,7 @@ struct NotesRollData<'a> {
     sub_notes: &'a [cadence_app::view::SubStepNoteView],
     pitch_range: (u8, u8),
     zone_labels: &'a [(u8, String)],
+    v_zoom: f32,
 }
 
 struct PatternSubHeader<'a> {
@@ -473,6 +501,7 @@ fn draw_notes_roll(
         sub_notes,
         pitch_range,
         zone_labels,
+        v_zoom,
     } = *data;
     let has_zones = !zone_labels.is_empty();
     let gutter_w = if has_zones {
@@ -560,6 +589,10 @@ fn draw_notes_roll(
 
     // Step numbers header.
     dl.fill(step_hdr, theme.surface.recessed);
+    dl.push_hit_rect(
+        Rect::new(grid.x, step_hdr.y, grid.w, step_hdr.h),
+        HitTarget::Pattern(PatternHit::StepRuler),
+    );
     let hdr_clip = Rect::new(
         step_hdr.x,
         step_hdr.y,
@@ -740,7 +773,12 @@ fn draw_notes_roll(
     // Pitch rows with scale-degree highlighting (or Kit pad-zone highlighting).
     let (lo, hi) = pitch_range;
     let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
-    let row_h = (grid.h / rows as f32).max(5.0);
+    let base_row_h = (grid.h / rows as f32).max(5.0);
+    let row_h = if (v_zoom - 1.0).abs() <= 1e-4 {
+        base_row_h
+    } else {
+        (base_row_h * v_zoom).clamp(5.0, 48.0)
+    };
     let active_zone_midi = if has_zones {
         steps.iter().find(|s| s.selected && s.active).map(|s| {
             s.voices
@@ -753,41 +791,43 @@ fn draw_notes_roll(
     };
     let root_zone_midi = zone_labels.first().map(|(m, _)| *m);
 
-    for r_idx in 0..rows {
-        let midi = hi.saturating_sub(r_idx as u8);
-        let y = grid.y + r_idx as f32 * row_h;
-        if y >= grid.bottom() {
-            break;
-        }
-        let pc = midi % 12;
-        let bg = if has_zones {
-            let has_zone = PatternContentView::zone_label_for(zone_labels, midi).is_some();
-            if active_zone_midi == Some(midi) {
-                theme.surface.key_root
-            } else if has_zone {
-                if r_idx.is_multiple_of(2) {
-                    theme.surface.key_scale
-                } else {
-                    theme.surface.key_white
-                }
-            } else {
-                theme.surface.key_black
+    dl.with_clip(grid, |dl| {
+        for r_idx in 0..rows {
+            let midi = hi.saturating_sub(r_idx as u8);
+            let y = grid.y + r_idx as f32 * row_h;
+            if y >= grid.bottom() {
+                break;
             }
-        } else if pc == view.root_pc {
-            theme.surface.key_root
-        } else if view.scale_pcs[pc as usize] {
-            theme.surface.key_scale
-        } else if matches!(pc, 1 | 3 | 6 | 8 | 10) {
-            theme.surface.key_black
-        } else {
-            theme.surface.key_white
-        };
-        dl.fill(Rect::new(grid.x, y, grid.w, row_h), bg);
-        dl.fill(
-            Rect::new(grid.x, y + row_h - 1.0, grid.w, 1.0),
-            theme.dimmed(theme.grid_line(false), 0.60),
-        );
-    }
+            let pc = midi % 12;
+            let bg = if has_zones {
+                let has_zone = PatternContentView::zone_label_for(zone_labels, midi).is_some();
+                if active_zone_midi == Some(midi) {
+                    theme.surface.key_root
+                } else if has_zone {
+                    if r_idx.is_multiple_of(2) {
+                        theme.surface.key_scale
+                    } else {
+                        theme.surface.key_white
+                    }
+                } else {
+                    theme.surface.key_black
+                }
+            } else if pc == view.root_pc {
+                theme.surface.key_root
+            } else if view.scale_pcs[pc as usize] {
+                theme.surface.key_scale
+            } else if matches!(pc, 1 | 3 | 6 | 8 | 10) {
+                theme.surface.key_black
+            } else {
+                theme.surface.key_white
+            };
+            dl.fill(Rect::new(grid.x, y, grid.w, row_h), bg);
+            dl.fill(
+                Rect::new(grid.x, y + row_h - 1.0, grid.w, 1.0),
+                theme.dimmed(theme.grid_line(false), 0.60),
+            );
+        }
+    });
 
     // Y-axis gutter labels, clipped strictly to the left of step 01.
     let gutter_clip = Rect::new(
@@ -892,6 +932,7 @@ fn draw_notes_roll(
 
     // Note pills: use fractional sub-step bars when sparse sub-step offsets/retriggers or algebra produce sub-step timing.
     dl.with_clip(grid, |dl| {
+        dl.push_hit_rect(grid, HitTarget::Pattern(PatternHit::PianoRollBody));
         if !sub_notes.is_empty() {
             let occluded = compute_sub_note_label_occlusion(sub_notes, lo, hi, grid.x, step_w);
             // Draw non-focused pills first, then the single focused sub-step pill last so its border/halo sits cleanly on top.
@@ -997,6 +1038,27 @@ fn draw_notes_roll(
                             TextAlign::Left,
                         );
                     }
+                    let voice = step_meta
+                        .and_then(|s| s.voices.iter().position(|v| v.midi == ev.midi))
+                        .unwrap_or(0);
+                    dl.push_hit_rect(
+                        nr,
+                        HitTarget::Pattern(PatternHit::NoteBar {
+                            step: ev.step_index,
+                            voice,
+                            midi: ev.midi,
+                        }),
+                    );
+                    if nr.w >= 18.0 {
+                        dl.push_hit_rect(
+                            Rect::new(nr.right() - 6.0, nr.y, 6.0, nr.h),
+                            HitTarget::Pattern(PatternHit::NoteResizeRight {
+                                step: ev.step_index,
+                                voice,
+                                midi: ev.midi,
+                            }),
+                        );
+                    }
                 }
             }
         } else {
@@ -1015,7 +1077,7 @@ fn draw_notes_roll(
                 let multi_voice = st.voices.len() > 1;
                 // Draw sibling voices first, then the selected voice last so its halo always sits cleanly on top.
                 for pass_selected in [false, true] {
-                    for v in &st.voices {
+                    for (voice_idx, v) in st.voices.iter().enumerate() {
                         if v.selected != pass_selected {
                             continue;
                         }
@@ -1106,6 +1168,24 @@ fn draw_notes_roll(
                                 TextAlign::Left,
                             );
                         }
+                        dl.push_hit_rect(
+                            nr,
+                            HitTarget::Pattern(PatternHit::NoteBar {
+                                step: st.step_index,
+                                voice: voice_idx,
+                                midi: v.midi,
+                            }),
+                        );
+                        if nr.w >= 18.0 {
+                            dl.push_hit_rect(
+                                Rect::new(nr.right() - 6.0, nr.y, 6.0, nr.h),
+                                HitTarget::Pattern(PatternHit::NoteResizeRight {
+                                    step: st.step_index,
+                                    voice: voice_idx,
+                                    midi: v.midi,
+                                }),
+                            );
+                        }
                     }
                 }
             }
@@ -1169,6 +1249,19 @@ fn draw_notes_roll(
                         col.brighten(0.32),
                         1.0,
                     );
+                    let voice = steps
+                        .get(ev.step_rel)
+                        .and_then(|s| s.voices.iter().position(|v| v.midi == ev.midi))
+                        .unwrap_or(0);
+                    let col_w = bar_w.max(10.0);
+                    let col_x = (stem.x + stem.w * 0.5 - col_w * 0.5).max(vgrid.x);
+                    dl.push_hit_rect(
+                        Rect::new(col_x, vgrid.y, col_w, vgrid.h),
+                        HitTarget::Pattern(PatternHit::VelocityStem {
+                            step: ev.step_index,
+                            voice,
+                        }),
+                    );
                 }
             } else {
                 for (i, st) in steps.iter().enumerate() {
@@ -1176,13 +1269,14 @@ fn draw_notes_roll(
                         continue;
                     }
                     let sx = vgrid.x + i as f32 * step_w;
-                    let voice_vel = if st.selected {
+                    let (voice_idx, voice_vel) = if st.selected {
                         st.voices
                             .iter()
-                            .find(|v| v.selected)
-                            .map_or(st.velocity, |v| v.velocity)
+                            .enumerate()
+                            .find(|(_, v)| v.selected)
+                            .map_or((0, st.velocity), |(vi, v)| (vi, v.velocity))
                     } else {
-                        st.velocity
+                        (0, st.velocity)
                     };
                     let bar_h = (vgrid.h - 4.0) * voice_vel.clamp(0.05, 1.0);
                     let bar_w = (step_w * 0.60).clamp(3.0, 14.0);
@@ -1213,6 +1307,13 @@ fn draw_notes_roll(
                         Rect::new(stem.x, stem.y, stem.w, 2.0_f32.min(stem.h)),
                         col.brighten(0.32),
                         1.0,
+                    );
+                    dl.push_hit_rect(
+                        Rect::new(sx, vgrid.y, step_w, vgrid.h),
+                        HitTarget::Pattern(PatternHit::VelocityStem {
+                            step: st.step_index,
+                            voice: voice_idx,
+                        }),
                     );
                 }
             }
@@ -1479,6 +1580,12 @@ fn draw_rhythm_pads(
         if st.active {
             draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
         }
+        dl.push_hit_rect(
+            r,
+            HitTarget::Pattern(PatternHit::RhythmPad {
+                step: st.step_index,
+            }),
+        );
         dl.text(
             Rect::new(r.x, r.bottom() + 4.0, r.w, 16.0),
             format!("{:02}", st.step_index + 1),
@@ -1602,6 +1709,7 @@ fn draw_value_curve(
             .with_border(theme.border.subtle, 1.0),
     );
     dl.with_clip(plot, |dl| {
+        dl.push_hit_rect(plot, HitTarget::Pattern(PatternHit::ValueCanvas));
         let (lo, hi) = range;
         let span = (hi - lo).max(1e-4);
         let count = view.page_steps.max(1) as f64;
@@ -1728,6 +1836,12 @@ fn draw_value_curve(
                 if is_cur || is_lit { 1.5 } else { 1.15 },
                 border,
                 glow * 0.65,
+            );
+            let step_idx = (view.page_start as f64 + rx).round().max(0.0) as usize;
+            dl.push_hit_circle(
+                [px, py],
+                9.0,
+                HitTarget::Pattern(PatternHit::ValuePoint { index: step_idx }),
             );
         }
 

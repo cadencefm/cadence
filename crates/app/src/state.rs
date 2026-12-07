@@ -17,6 +17,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
+/// Minimum and maximum vertical row-height zoom for the Arrange deck.
+pub const ARRANGE_V_ZOOM_MIN: f32 = 0.5;
+pub const ARRANGE_V_ZOOM_MAX: f32 = 2.5;
+/// Minimum and maximum vertical pitch-lane zoom for the Pattern deck.
+pub const PATTERN_V_ZOOM_MIN: f32 = 0.5;
+pub const PATTERN_V_ZOOM_MAX: f32 = 2.5;
+/// Minimum and maximum vertical waveform amplitude magnification for the Sample deck.
+pub const SAMPLE_V_ZOOM_MIN: f32 = 0.5;
+pub const SAMPLE_V_ZOOM_MAX: f32 = 4.0;
+/// Minimum and maximum horizontal and vertical zoom for the Graph deck.
+pub const GRAPH_ZOOM_MIN: f32 = 0.65;
+pub const GRAPH_ZOOM_MAX: f32 = 1.75;
+pub const GRAPH_V_ZOOM_MIN: f32 = 0.65;
+pub const GRAPH_V_ZOOM_MAX: f32 = 1.75;
+
 /// Creation workflow suspended while the Sample Browser picks an audio file.
 pub(crate) struct SuspendedWorkflow {
     pub draft: WorkflowDraft,
@@ -653,6 +668,8 @@ pub struct SampleDeckUiState {
     pub cursor_frame: usize,
     /// Horizontal waveform zoom (`1.0` = full sample, up to `128.0` = fine sample inspection).
     pub zoom: f32,
+    /// Vertical waveform amplitude magnification (`0.5..=4.0`, default `1.0`).
+    pub v_zoom: f32,
     /// Leftmost visible frame index for smooth horizontal scrolloff.
     pub view_start_frame: Cell<usize>,
     /// Transient detector sensitivity (`0.05..=1.0`, higher detects softer hits).
@@ -675,6 +692,7 @@ impl Default for SampleDeckUiState {
         Self {
             cursor_frame: 0,
             zoom: 1.0,
+            v_zoom: 1.0,
             view_start_frame: Cell::new(0),
             sensitivity: 0.55,
             min_gap_ms: 50.0,
@@ -705,6 +723,8 @@ pub struct ArrangeUiState {
     pub page_steps: Option<usize>,
     /// Horizontal zoom factor for Arrange (`1.0` = `song_bars.min(16)` bars, down to `0.125` for 128 bars).
     pub zoom: f32,
+    /// Vertical lane row-height zoom for Arrange (`0.5..=2.5`, default `1.0`).
+    pub v_zoom: f32,
     pub step: u32,
     /// Bar-aligned horizontal viewport anchor used for smooth scrolloff in Arrange.
     pub(crate) viewport_start_step: std::cell::Cell<usize>,
@@ -724,6 +744,7 @@ impl ArrangeUiState {
             view: ArrangeView::Placements,
             page_steps: None,
             zoom: 1.0,
+            v_zoom: 1.0,
             step: 0,
             viewport_start_step: std::cell::Cell::new(0),
             event: None,
@@ -741,6 +762,12 @@ impl ArrangeUiState {
 pub struct ViewState {
     /// Horizontal zoom factor for Pattern (`1.0` = `length.clamp(1, 16)` steps, bounded by `4..=64` steps).
     pub pattern_zoom: f32,
+    /// Vertical pitch/row zoom factor for Pattern (`0.5..=2.5`, default `1.0`).
+    pub pattern_v_zoom: f32,
+    /// Horizontal node-column scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
+    pub graph_zoom: f32,
+    /// Vertical node-row scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
+    pub graph_v_zoom: f32,
     /// Focused vertical row inside the selected Mixer channel strip (`Fader → Pan → Inserts → Sends → Output → Ducks`).
     pub mixer_slot: MixerSlot,
     /// Number of scrollable bank channel strips visible in the current Mixer viewport, supplied by the frontend.
@@ -780,6 +807,9 @@ impl Default for ViewState {
     fn default() -> Self {
         Self {
             pattern_zoom: 1.0,
+            pattern_v_zoom: 1.0,
+            graph_zoom: 1.0,
+            graph_v_zoom: 1.0,
             mixer_slot: MixerSlot::Fader,
             mixer_page_size: 4,
             mixer_detail_rows: 3,

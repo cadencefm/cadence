@@ -234,6 +234,8 @@ pub struct MixerChannelView {
     pub solo: bool,
     pub route_name: String,
     pub sends: Vec<(String, f32)>,
+    /// 1:1 with `sends`: parameter address for each send slot.
+    pub send_addresses: Vec<ParamAddress>,
     /// 1:1 with `sends`: true when modulated or bound to a Project Macro.
     pub send_controlled: Vec<bool>,
     pub inserts: Vec<(String, bool)>,
@@ -277,76 +279,89 @@ impl App {
             .iter()
             .enumerate()
             .map(|(index, &ch)| {
-                let (strip, role, route_name, sends, send_controlled, inserts, raw_inserts) =
-                    match ch {
-                        ChannelRef::Master => (
-                            project.mixer.master.strip,
-                            MixerRole::Master,
-                            "DAC / WAV output".into(),
-                            Vec::new(),
-                            Vec::new(),
-                            project
-                                .mixer
-                                .master
+                let (
+                    strip,
+                    role,
+                    route_name,
+                    sends,
+                    send_addresses,
+                    send_controlled,
+                    inserts,
+                    raw_inserts,
+                ) = match ch {
+                    ChannelRef::Master => (
+                        project.mixer.master.strip,
+                        MixerRole::Master,
+                        "DAC / WAV output".into(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        project
+                            .mixer
+                            .master
+                            .inserts
+                            .iter()
+                            .map(|d| (d.name.clone(), d.bypassed))
+                            .collect(),
+                        project.mixer.master.inserts.as_slice(),
+                    ),
+                    ChannelRef::Channel(id) => self.channel(id).map_or_else(
+                        || {
+                            (
+                                Default::default(),
+                                MixerRole::Audio,
+                                String::new(),
+                                Vec::new(),
+                                Vec::new(),
+                                Vec::new(),
+                                Vec::new(),
+                                &[][..],
+                            )
+                        },
+                        |c| {
+                            let role = match c.kind {
+                                ChannelKind::Audio => MixerRole::Audio,
+                                ChannelKind::Group => MixerRole::Group,
+                                ChannelKind::Return => MixerRole::Return,
+                            };
+                            let route = self.channel_name(c.output).to_string();
+                            let send_targets = self.channel_send_targets(id);
+                            let mut sends = Vec::with_capacity(send_targets.len());
+                            let mut send_addresses = Vec::with_capacity(send_targets.len());
+                            let mut send_controlled = Vec::with_capacity(send_targets.len());
+                            for (target, explicit) in send_targets {
+                                let addr = ParamAddress::Send {
+                                    channel: ch,
+                                    target,
+                                };
+                                let amount = self
+                                    .evaluate_live_param_at(addr, query_time)
+                                    .unwrap_or_else(|| explicit.unwrap_or(0.0));
+                                sends.push((
+                                    self.channel_name(ChannelRef::Channel(target)).to_string(),
+                                    amount,
+                                ));
+                                send_addresses.push(addr);
+                                send_controlled.push(self.param_is_controlled(addr));
+                            }
+                            let inserts = c
                                 .inserts
                                 .iter()
                                 .map(|d| (d.name.clone(), d.bypassed))
-                                .collect(),
-                            project.mixer.master.inserts.as_slice(),
-                        ),
-                        ChannelRef::Channel(id) => self.channel(id).map_or_else(
-                            || {
-                                (
-                                    Default::default(),
-                                    MixerRole::Audio,
-                                    String::new(),
-                                    Vec::new(),
-                                    Vec::new(),
-                                    Vec::new(),
-                                    &[][..],
-                                )
-                            },
-                            |c| {
-                                let role = match c.kind {
-                                    ChannelKind::Audio => MixerRole::Audio,
-                                    ChannelKind::Group => MixerRole::Group,
-                                    ChannelKind::Return => MixerRole::Return,
-                                };
-                                let route = self.channel_name(c.output).to_string();
-                                let send_targets = self.channel_send_targets(id);
-                                let mut sends = Vec::with_capacity(send_targets.len());
-                                let mut send_controlled = Vec::with_capacity(send_targets.len());
-                                for (target, explicit) in send_targets {
-                                    let addr = ParamAddress::Send {
-                                        channel: ch,
-                                        target,
-                                    };
-                                    let amount = self
-                                        .evaluate_live_param_at(addr, query_time)
-                                        .unwrap_or_else(|| explicit.unwrap_or(0.0));
-                                    sends.push((
-                                        self.channel_name(ChannelRef::Channel(target)).to_string(),
-                                        amount,
-                                    ));
-                                    send_controlled.push(self.param_is_controlled(addr));
-                                }
-                                let inserts = c
-                                    .inserts
-                                    .iter()
-                                    .map(|d| (d.name.clone(), d.bypassed))
-                                    .collect();
-                                (
-                                    c.strip,
-                                    role,
-                                    route,
-                                    sends,
-                                    send_controlled,
-                                    inserts,
-                                    c.inserts.as_slice(),
-                                )
-                            },
-                        ),
-                    };
+                                .collect();
+                            (
+                                c.strip,
+                                role,
+                                route,
+                                sends,
+                                send_addresses,
+                                send_controlled,
+                                inserts,
+                                c.inserts.as_slice(),
+                            )
+                        },
+                    ),
+                };
 
                 let gain_addr = ParamAddress::Channel {
                     channel: ch,
@@ -404,6 +419,7 @@ impl App {
                     solo: self.flags().channel_solo(ch),
                     route_name,
                     sends,
+                    send_addresses,
                     send_controlled,
                     inserts,
                     ducks,

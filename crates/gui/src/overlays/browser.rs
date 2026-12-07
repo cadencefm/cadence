@@ -5,6 +5,7 @@ use super::{
 use crate::display::{
     centered_window_start, trim_label, trim_path_tail, DisplayList, Rect, TextAlign,
 };
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use cadence_app::{BrowserView, PickerView};
 use cadence_core::music::note_name;
@@ -67,6 +68,7 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
         {
             let y = list_area.y + 6.0 + (idx - first) as f32 * row_h;
             let r = Rect::new(list_area.x, y, row_w, row_h - 2.0);
+            dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(idx)));
             let sel = idx == picker.cursor;
             let (row_bg, row_border, row_fg) = theme.row_colors(sel, false);
             if sel {
@@ -229,6 +231,7 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
             for (i, entry) in browser.entries.iter().enumerate().skip(first).take(visible) {
                 let y = list_inner.y + 4.0 + (i - first) as f32 * row_h;
                 let r = Rect::new(list_inner.x + 4.0, y, row_w, row_h - 1.0);
+                dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(entry.index)));
                 let (row_bg, row_border, row_fg) = theme.row_colors(entry.selected, false);
                 if entry.selected {
                     dl.panel(r, row_bg, row_border, theme.radii.badge, 1.0, 0.10);

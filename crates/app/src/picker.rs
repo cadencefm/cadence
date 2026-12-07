@@ -221,6 +221,24 @@ pub struct PickerView {
 }
 
 impl Picker {
+    pub(crate) fn visible_len(&self) -> usize {
+        self.visible().len()
+    }
+
+    pub(crate) fn set_cursor(&mut self, row: usize) {
+        let len = self.visible_len();
+        self.cursor = row.min(len.saturating_sub(1));
+    }
+
+    pub(crate) fn step_cursor(&mut self, delta: isize) {
+        let max = self.visible_len().saturating_sub(1);
+        self.cursor = if delta < 0 {
+            self.cursor.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.cursor.saturating_add(delta as usize).min(max)
+        };
+    }
+
     fn visible(&self) -> Vec<&(Id, String, String)> {
         let trimmed = self.query.trim().to_lowercase();
         if trimmed.is_empty() {
@@ -2173,7 +2191,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    fn choose_picked(&mut self, index: Option<usize>) -> Result<Outcome> {
+    pub(crate) fn choose_picked(&mut self, index: Option<usize>) -> Result<Outcome> {
         let chosen = {
             let Some(picker) = self.modal.picker() else {
                 self.input.mode = Mode::Normal;

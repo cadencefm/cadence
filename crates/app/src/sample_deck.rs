@@ -302,7 +302,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    fn update_sample_deck_status(&mut self, instrument: Id, zone: u16, module: u16) {
+    pub(crate) fn update_sample_deck_status(&mut self, instrument: Id, zone: u16, module: u16) {
         let Some(smp) = self.sampler_module_at(instrument, zone, module).cloned() else {
             return;
         };
@@ -339,7 +339,7 @@ impl App {
     }
 
     /// Snap `frame` to nearest zero-crossing inside `[min_frame, max_frame]` if `snap_zero` is enabled.
-    fn maybe_snap_frame(
+    pub(crate) fn maybe_snap_frame(
         &self,
         sample: &SampleData,
         frame: usize,
@@ -1317,7 +1317,7 @@ impl App {
 
     /// Helper mutating a single `SamplerModule` inside an instrument's `RackPatch`
     /// through the validated `Document::commit` pipeline.
-    fn commit_sampler_edit(
+    pub(crate) fn commit_sampler_edit(
         &mut self,
         instrument: Id,
         zone: u16,
@@ -1360,6 +1360,34 @@ impl App {
         loop_start: Option<usize>,
         loop_end: Option<usize>,
         loop_xfade_ms: Option<f32>,
+    ) -> Result<Outcome> {
+        self.set_sampler_region_with_coalesce(
+            instrument,
+            zone,
+            module,
+            sample_start,
+            sample_end,
+            loop_mode,
+            loop_start,
+            loop_end,
+            loop_xfade_ms,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_sampler_region_with_coalesce(
+        &mut self,
+        instrument: Id,
+        zone: u16,
+        module: u16,
+        sample_start: Option<usize>,
+        sample_end: Option<usize>,
+        loop_mode: Option<SampleLoopMode>,
+        loop_start: Option<usize>,
+        loop_end: Option<usize>,
+        loop_xfade_ms: Option<f32>,
+        coalesce: Option<(CoalesceKey, bool)>,
     ) -> Result<Outcome> {
         let frames = self
             .loaded_sample_for(instrument, zone, module)
@@ -1442,7 +1470,7 @@ impl App {
                 }
             },
             label,
-            None,
+            coalesce,
         )
     }
 

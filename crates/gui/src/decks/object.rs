@@ -2,6 +2,7 @@
 //! and live preview.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{EffectHit, HitTarget, ObjectHit, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_dashed_rect_outline;
 use crate::widgets::CardShell;
@@ -67,11 +68,19 @@ pub fn draw_object(
                 &view.controls,
                 view.control_cursor,
                 1,
+                ControlHitDomain::Object,
                 theme,
             );
             draw_object_preview(dl, right_rect, preview, theme);
         } else {
-            draw_control_list(dl, body, &view.controls, view.control_cursor, theme);
+            draw_control_list_for(
+                dl,
+                body,
+                &view.controls,
+                view.control_cursor,
+                ControlHitDomain::Object,
+                theme,
+            );
         }
     });
 }
@@ -492,6 +501,24 @@ pub(crate) fn control_list_preferred_height(controls: &[ControlView], width: f32
 }
 
 /// Shared keyboard-navigated parameter bar list (with module group headers and optional Quick
+/// Target domain for co-emitted `ControlRow(idx)` hits inside [`draw_control_list_for`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlHitDomain {
+    Object,
+    Rack,
+    Effect,
+}
+
+impl ControlHitDomain {
+    fn hit_target(self, idx: usize) -> HitTarget {
+        match self {
+            Self::Object => HitTarget::Object(ObjectHit::ControlRow(idx)),
+            Self::Rack => HitTarget::Rack(RackHit::ControlRow(idx)),
+            Self::Effect => HitTarget::Effect(EffectHit::ControlRow(idx)),
+        }
+    }
+}
+
 /// Panel pinned badges), used by Object, Instrument, and Effect decks.
 pub fn draw_control_list(
     dl: &mut DisplayList,
@@ -500,7 +527,19 @@ pub fn draw_control_list(
     cursor: usize,
     theme: &Theme,
 ) {
-    draw_control_list_with_max_cols(dl, area, controls, cursor, 2, theme);
+    draw_control_list_for(dl, area, controls, cursor, ControlHitDomain::Object, theme);
+}
+
+/// Draw a keyboard-navigated parameter bar list co-emitting `ControlRow(idx)` for `domain`.
+pub(crate) fn draw_control_list_for(
+    dl: &mut DisplayList,
+    area: Rect,
+    controls: &[ControlView],
+    cursor: usize,
+    domain: ControlHitDomain,
+    theme: &Theme,
+) {
+    draw_control_list_with_max_cols(dl, area, controls, cursor, 2, domain, theme);
 }
 
 /// Draw a keyboard-navigated parameter bar list capped to at most `max_cols` columns.
@@ -510,6 +549,7 @@ pub(crate) fn draw_control_list_with_max_cols(
     controls: &[ControlView],
     cursor: usize,
     max_cols: usize,
+    domain: ControlHitDomain,
     theme: &Theme,
 ) {
     if controls.is_empty() {
@@ -529,7 +569,7 @@ pub(crate) fn draw_control_list_with_max_cols(
     enum RowEntry<'a> {
         Header(&'static str),
         ContHeader(&'static str),
-        Control(&'a ControlView),
+        Control(usize, &'a ControlView),
     }
     let multi_group = controls.windows(2).any(|w| w[0].module != w[1].module);
     let mut entries: Vec<RowEntry<'_>> = Vec::with_capacity(controls.len() + 8);
@@ -544,7 +584,7 @@ pub(crate) fn draw_control_list_with_max_cols(
         if idx == sel {
             selected_entry_idx = entries.len();
         }
-        entries.push(RowEntry::Control(ctrl));
+        entries.push(RowEntry::Control(idx, ctrl));
     }
 
     let cols = control_list_columns(area.w, entries.len()).min(max_cols.max(1));
@@ -592,7 +632,7 @@ pub(crate) fn draw_control_list_with_max_cols(
             if matches!(page[split - 1], RowEntry::Header(_)) {
                 split -= 1;
             } else if multi_group {
-                if let RowEntry::Control(ctrl) = page[split] {
+                if let RowEntry::Control(_, ctrl) = page[split] {
                     // Try keeping the split group intact in column 1 if it starts after row 0
                     // and pulling it over does not overflow column 1's height.
                     let grp_start = page[..split]
@@ -662,10 +702,11 @@ pub(crate) fn draw_control_list_with_max_cols(
                     TextAlign::Left,
                 );
             }
-            RowEntry::Control(ctrl) => {
+            RowEntry::Control(ctrl_idx, ctrl) => {
                 let is_pinned = ctrl.pinned;
                 let is_bypassed = ctrl.driver_pills.iter().any(|p| p == "BYP");
                 let r = Rect::new(x, y, col_w, row_h - 3.0);
+                dl.push_hit_rect(r, domain.hit_target(ctrl_idx));
                 if ctrl.selected {
                     let (row_bg, row_bdr, _) = theme.row_colors(true, false);
                     dl.panel(r, row_bg, row_bdr, theme.radii.badge, 1.2, 0.12);
@@ -942,6 +983,7 @@ mod tests {
                 label: format!("Param A{i}"),
                 display: format!("{i}%"),
                 normalized: Some(i as f32 / 8.0),
+                address: None,
                 module: "OSC A",
                 selected: i == 0,
                 controlled: false,
@@ -956,6 +998,7 @@ mod tests {
                 label: format!("Param B{i}"),
                 display: format!("{i}%"),
                 normalized: Some(i as f32 / 3.0),
+                address: None,
                 module: "FILTER",
                 selected: false,
                 controlled: false,
@@ -986,6 +1029,7 @@ mod tests {
                 label: format!("O{i}"),
                 display: "0".into(),
                 normalized: Some(0.5),
+                address: None,
                 module: "OSC A",
                 selected: i == 0,
                 controlled: false,
@@ -1000,6 +1044,7 @@ mod tests {
                 label: format!("E{i}"),
                 display: "0".into(),
                 normalized: Some(0.5),
+                address: None,
                 module: "ENV",
                 selected: false,
                 controlled: false,
@@ -1014,6 +1059,7 @@ mod tests {
                 label: format!("L{i}"),
                 display: "0".into(),
                 normalized: Some(0.5),
+                address: None,
                 module: "LFO",
                 selected: false,
                 controlled: false,
@@ -1056,6 +1102,7 @@ mod tests {
                 label: format!("Row {i}"),
                 display: format!("val {i}"),
                 normalized: Some(0.5),
+                address: None,
                 controlled: false,
                 driver_pills: if i == 4 {
                     vec!["BYP".into(), "×3".into()]
@@ -1239,6 +1286,7 @@ mod tests {
                     label: format!("Control {i}"),
                     display: format!("{i}"),
                     normalized: Some(i as f32 / count.max(1) as f32),
+                    address: None,
                     controlled: false,
                     driver_pills: Vec::new(),
                     pinned: false,

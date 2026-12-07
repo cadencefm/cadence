@@ -1,0 +1,1102 @@
+//! Co-emitted immediate-mode pointer hit-testing map (`HitMap`).
+//!
+//! Recorded directly alongside [`crate::display::DisplayList`] draw commands in the same
+//! logical coordinate space, scissor clip stack, and 3-layer Z ordering
+//! (`Overlay > BaseFloat > Base`), ensuring zero geometric drift between rendered UI and
+//! pointer hit-testing.
+
+use crate::display::Rect;
+use crate::widgets::primitives::eval_cubic_bezier;
+use cadence_app::layout::{DeckKind, Spot};
+use cadence_app::view::{DevicesTab, MixerSlot, RackTab};
+use cadence_core::mixer::ChannelRef;
+
+/// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
+const QUAD_BEZIER_COARSE_SAMPLES: usize = 16;
+/// Coarse chord sample count bracketing all local minima along a cubic Bézier patch cable.
+const CUBIC_BEZIER_COARSE_SAMPLES: usize = 24;
+/// Golden-section refinement iterations narrowing Bézier closest-point distance to sub-pixel precision.
+const BEZIER_GOLDEN_ITERS: usize = 14;
+/// Inverse golden ratio `(sqrt(5) - 1) / 2`.
+const INV_PHI: f32 = 0.618_034;
+
+/// Painter's-order Z layer for hit-testing (`Overlay > BaseFloat > Base`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HitLayer {
+    Base = 0,
+    BaseFloat = 1,
+    Overlay = 2,
+}
+
+/// Interactive targets in the top transport bar, breadcrumb trail, and deck frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChromeHit {
+    PlayToggle,
+    ClipClear,
+    FollowToggle,
+    MacroBadge,
+    RecordBadge,
+    AuditionBadge,
+    TrailCrumb(usize),
+    DeckFrame(Spot),
+    DeckBody { spot: Spot, kind: DeckKind },
+}
+
+/// Interactive targets inside the Arrange timeline deck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArrangeHit {
+    Ruler,
+    SectionBand {
+        instance_id: u64,
+    },
+    LaneHeader {
+        lane_id: u64,
+    },
+    LaneMute {
+        lane_id: u64,
+    },
+    LaneSolo {
+        lane_id: u64,
+    },
+    Placement {
+        lane_id: u64,
+        placement_id: u64,
+        start_step: u32,
+        length_steps: u32,
+    },
+    PlacementResizeRight {
+        lane_id: u64,
+        placement_id: u64,
+        start_step: u32,
+        length_steps: u32,
+    },
+    TimelineBody,
+}
+
+/// Interactive targets inside the Pattern editor deck (Notes, Rhythm, Values, Sources).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PatternHit {
+    StepRuler,
+    PianoRollBody,
+    NoteBar { step: usize, voice: usize, midi: u8 },
+    NoteResizeRight { step: usize, voice: usize, midi: u8 },
+    VelocityStem { step: usize, voice: usize },
+    RhythmPad { step: usize },
+    ValuePoint { index: usize },
+    ValueCanvas,
+    SourceChip { node_id: u64 },
+}
+
+/// Interactive targets inside the modular Instrument / Rack deck (`Panel`, `Patchbay`, `Zones`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RackHit {
+    Tab(RackTab),
+    ModulePill(usize),
+    ZonePill(usize),
+    ZoneBlock {
+        zone_id: u16,
+    },
+    PatchbayNode {
+        col: usize,
+        row: usize,
+        module_id: u16,
+    },
+    PatchbayPort {
+        module_id: u16,
+        is_output: bool,
+    },
+    PatchbayCable {
+        cable_id: u16,
+    },
+    ControlRow(usize),
+    FilterHandle,
+    EnvPoint(usize),
+}
+
+/// Studio EQ interactive band handle identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EqBandKind {
+    Hpf,
+    Low,
+    Mid,
+    High,
+}
+
+/// Interactive targets inside the Effect deck (`Filter`, `EQ`, `Dynamics`, `Drive`, controls).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EffectHit {
+    FilterCutoffHandle,
+    EqBandHandle(EqBandKind),
+    DynamicsThresholdHandle,
+    DriveHandle,
+    ControlRow(usize),
+    BypassToggle,
+}
+
+/// Interactive targets inside the Mixer deck (channel strips, faders, pans, toggles, detail rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MixerHit {
+    Strip(ChannelRef),
+    Fader(ChannelRef),
+    Pan(ChannelRef),
+    Mute(ChannelRef),
+    Solo(ChannelRef),
+    DetailRow {
+        channel: ChannelRef,
+        slot: MixerSlot,
+    },
+}
+
+/// Interactive targets inside the Sample waveform & slice editor deck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SampleHit {
+    WaveformCanvas,
+    MinimapCanvas,
+    SliceFlag(usize),
+    CropStart,
+    CropEnd,
+    LoopStart,
+    LoopEnd,
+    ToolbarField(usize),
+}
+
+/// Interactive targets inside the Bank deck (section pills, live launch grid, material rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BankHit {
+    SectionPill(usize),
+    LaunchSlot { lane_idx: usize, slot_idx: usize },
+    MaterialRow(usize),
+}
+
+/// Interactive targets inside the Signal Graph and Composition Graph decks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GraphHit {
+    SignalNode { col: usize, row: usize },
+    SignalCable(usize),
+    CompNode { col: usize, row: usize },
+    Canvas,
+}
+
+/// Interactive targets inside the Project Macros deck (`M1..M8` dials and binding rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MacroHit {
+    Dial(u8),
+    BindingRow {
+        macro_index: u8,
+        binding_index: usize,
+    },
+}
+
+/// Interactive targets inside the unified Devices deck (`Audio` / `MIDI` tabs and rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DevicesHit {
+    Tab(DevicesTab),
+    Row(usize),
+}
+
+/// Interactive targets inside generic Object inspector decks (`Placement`, `Lane`, `Channel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectHit {
+    ControlRow(usize),
+}
+
+/// Interactive targets inside modal overlay cards, browsers, palettes, and dialogs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayHit {
+    Backdrop,
+    Card,
+    Close,
+    Tab(usize),
+    Search,
+    Row(usize),
+    ActionButton(usize),
+}
+
+/// Interactive targets inside floating context menus and inline parameter slider bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContextMenuHit {
+    Backdrop,
+    Card,
+    Item(usize),
+    ParamBar(usize),
+}
+
+/// Typed interactive target emitted alongside visual geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HitTarget {
+    Chrome(ChromeHit),
+    Arrange(ArrangeHit),
+    Pattern(PatternHit),
+    Rack(RackHit),
+    Effect(EffectHit),
+    Mixer(MixerHit),
+    Sample(SampleHit),
+    Bank(BankHit),
+    Graph(GraphHit),
+    Macros(MacroHit),
+    Devices(DevicesHit),
+    Object(ObjectHit),
+    Overlay(OverlayHit),
+    ContextMenu(ContextMenuHit),
+}
+
+#[inline]
+fn pt_is_finite(pt: [f32; 2]) -> bool {
+    pt[0].is_finite() && pt[1].is_finite()
+}
+
+#[inline]
+fn rect_is_finite(r: Rect) -> bool {
+    r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite()
+}
+
+/// Analytical 2D hit-test shape in logical viewport coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HitShape {
+    Rect(Rect),
+    Circle {
+        center: [f32; 2],
+        radius: f32,
+    },
+    QuadBezier {
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        /// Half-width hit tolerance in logical pixels (`<= 0` never hits).
+        half_tol: f32,
+    },
+    CubicBezier {
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        p3: [f32; 2],
+        /// Half-width hit tolerance in logical pixels (`<= 0` never hits).
+        half_tol: f32,
+    },
+}
+
+impl HitShape {
+    /// True when this shape has non-finite coordinates or non-positive extent and can never hit.
+    pub fn is_empty(&self) -> bool {
+        match *self {
+            HitShape::Rect(r) => !rect_is_finite(r) || r.is_empty(),
+            HitShape::Circle { center, radius } => {
+                !pt_is_finite(center) || !radius.is_finite() || radius <= 0.0
+            }
+            HitShape::QuadBezier {
+                p0,
+                p1,
+                p2,
+                half_tol,
+            } => {
+                !pt_is_finite(p0)
+                    || !pt_is_finite(p1)
+                    || !pt_is_finite(p2)
+                    || !half_tol.is_finite()
+                    || half_tol <= 0.0
+            }
+            HitShape::CubicBezier {
+                p0,
+                p1,
+                p2,
+                p3,
+                half_tol,
+            } => {
+                !pt_is_finite(p0)
+                    || !pt_is_finite(p1)
+                    || !pt_is_finite(p2)
+                    || !pt_is_finite(p3)
+                    || !half_tol.is_finite()
+                    || half_tol <= 0.0
+            }
+        }
+    }
+
+    /// Axis-aligned logical bounding box enclosing this shape (`Rect::ZERO` when degenerate).
+    pub fn bounds(&self) -> Rect {
+        if self.is_empty() {
+            return Rect::ZERO;
+        }
+        match *self {
+            HitShape::Rect(r) => r,
+            HitShape::Circle { center, radius } => Rect::new(
+                center[0] - radius,
+                center[1] - radius,
+                radius * 2.0,
+                radius * 2.0,
+            ),
+            HitShape::QuadBezier {
+                p0,
+                p1,
+                p2,
+                half_tol,
+            } => {
+                let min_x = p0[0].min(p1[0]).min(p2[0]) - half_tol;
+                let max_x = p0[0].max(p1[0]).max(p2[0]) + half_tol;
+                let min_y = p0[1].min(p1[1]).min(p2[1]) - half_tol;
+                let max_y = p0[1].max(p1[1]).max(p2[1]) + half_tol;
+                Rect::new(
+                    min_x,
+                    min_y,
+                    (max_x - min_x).max(0.0),
+                    (max_y - min_y).max(0.0),
+                )
+            }
+            HitShape::CubicBezier {
+                p0,
+                p1,
+                p2,
+                p3,
+                half_tol,
+            } => {
+                let min_x = p0[0].min(p1[0]).min(p2[0]).min(p3[0]) - half_tol;
+                let max_x = p0[0].max(p1[0]).max(p2[0]).max(p3[0]) + half_tol;
+                let min_y = p0[1].min(p1[1]).min(p2[1]).min(p3[1]) - half_tol;
+                let max_y = p0[1].max(p1[1]).max(p2[1]).max(p3[1]) + half_tol;
+                Rect::new(
+                    min_x,
+                    min_y,
+                    (max_x - min_x).max(0.0),
+                    (max_y - min_y).max(0.0),
+                )
+            }
+        }
+    }
+
+    /// True when logical point `(x, y)` lies within this analytical shape.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() || self.is_empty() {
+            return false;
+        }
+        match *self {
+            HitShape::Rect(r) => x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom(),
+            HitShape::Circle { center, radius } => {
+                let dx = x - center[0];
+                let dy = y - center[1];
+                dx * dx + dy * dy <= radius * radius
+            }
+            HitShape::QuadBezier {
+                p0,
+                p1,
+                p2,
+                half_tol,
+            } => {
+                let b = self.bounds();
+                if x < b.x || x > b.right() || y < b.y || y > b.bottom() {
+                    return false;
+                }
+                quad_bezier_min_dist_sq(p0, p1, p2, [x, y]) <= half_tol * half_tol
+            }
+            HitShape::CubicBezier {
+                p0,
+                p1,
+                p2,
+                p3,
+                half_tol,
+            } => {
+                let b = self.bounds();
+                if x < b.x || x > b.right() || y < b.y || y > b.bottom() {
+                    return false;
+                }
+                cubic_bezier_min_dist_sq(p0, p1, p2, p3, [x, y]) <= half_tol * half_tol
+            }
+        }
+    }
+
+    /// Representative logical anchor `[x, y]` for this shape (center for rects/circles, midpoint for curves).
+    pub fn anchor_point(&self) -> [f32; 2] {
+        match *self {
+            HitShape::Rect(r) => r.center(),
+            HitShape::Circle { center, .. } => center,
+            HitShape::QuadBezier { p0, p1, p2, .. } => eval_quad_bezier(p0, p1, p2, 0.5),
+            HitShape::CubicBezier { p0, p1, p2, p3, .. } => eval_cubic_bezier(p0, p1, p2, p3, 0.5),
+        }
+    }
+
+    /// Minimum Euclidean distance (`>= 0.0`) from logical point `(x, y)` to this shape (`0.0` when inside).
+    pub fn distance_to_point(&self, x: f32, y: f32) -> f32 {
+        if !x.is_finite() || !y.is_finite() || self.is_empty() {
+            return f32::INFINITY;
+        }
+        match *self {
+            HitShape::Rect(r) => {
+                let dx = (r.x - x).max(0.0).max(x - r.right());
+                let dy = (r.y - y).max(0.0).max(y - r.bottom());
+                dx.hypot(dy)
+            }
+            HitShape::Circle { center, radius } => {
+                ((x - center[0]).hypot(y - center[1]) - radius).max(0.0)
+            }
+            HitShape::QuadBezier {
+                p0,
+                p1,
+                p2,
+                half_tol,
+            } => (quad_bezier_min_dist_sq(p0, p1, p2, [x, y]).sqrt() - half_tol).max(0.0),
+            HitShape::CubicBezier {
+                p0,
+                p1,
+                p2,
+                p3,
+                half_tol,
+            } => (cubic_bezier_min_dist_sq(p0, p1, p2, p3, [x, y]).sqrt() - half_tol).max(0.0),
+        }
+    }
+}
+
+/// Recorded hit entry bound to its painter's-order layer, scissor clip, and logical shape bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitEntry {
+    pub layer: HitLayer,
+    pub shape: HitShape,
+    pub clip: Rect,
+    pub bounds: Rect,
+    pub target: HitTarget,
+}
+
+impl HitEntry {
+    /// True when logical point `(x, y)` passes both scissor clipping and the analytical shape test.
+    #[inline]
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() || !rect_is_finite(self.clip) || self.clip.is_empty() {
+            return false;
+        }
+        x >= self.clip.x
+            && x <= self.clip.right()
+            && y >= self.clip.y
+            && y <= self.clip.bottom()
+            && self.shape.contains(x, y)
+    }
+
+    /// Clamped normalized `[nx, ny]` coordinates of logical point `(x, y)` within `self.bounds`.
+    #[inline]
+    pub fn normalized_pos(&self, x: f32, y: f32) -> [f32; 2] {
+        let nx = if x.is_finite() && self.bounds.w.is_finite() && self.bounds.w > 0.0 {
+            ((x - self.bounds.x) / self.bounds.w).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ny = if y.is_finite() && self.bounds.h.is_finite() && self.bounds.h > 0.0 {
+            ((y - self.bounds.y) / self.bounds.h).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        [nx, ny]
+    }
+}
+
+/// Immediate-mode hit-testing catalog cleared and populated alongside [`crate::display::DisplayList`].
+#[derive(Clone, Debug, Default)]
+pub struct HitMap {
+    entries: Vec<HitEntry>,
+}
+
+impl HitMap {
+    /// Construct an empty `HitMap` with pre-allocated entry capacity.
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(cap),
+        }
+    }
+
+    /// Clear all recorded hit entries while retaining allocated capacity.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    #[inline]
+    pub fn entries(&self) -> &[HitEntry] {
+        &self.entries
+    }
+
+    /// Record a hit entry clipped by `clip` on `layer`.
+    /// Entries with an empty/non-finite clip or degenerate shape are ignored.
+    pub fn push(&mut self, layer: HitLayer, shape: HitShape, clip: Rect, target: HitTarget) {
+        if !rect_is_finite(clip) || clip.is_empty() || shape.is_empty() {
+            return;
+        }
+        let bounds = shape.bounds();
+        self.entries.push(HitEntry {
+            layer,
+            shape,
+            clip,
+            bounds,
+            target,
+        });
+    }
+
+    /// Deterministic topmost hit entry query at logical coordinates `(x, y)`.
+    ///
+    /// Layers resolve strictly `Overlay > BaseFloat > Base`; within the same layer,
+    /// later recorded entries (topmost painter's order) win cleanly.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<&HitEntry> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        for layer in [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base] {
+            for entry in self.entries.iter().rev() {
+                if entry.layer == layer && entry.contains(x, y) {
+                    return Some(entry);
+                }
+            }
+        }
+        None
+    }
+
+    /// Return all matching hit entries at `(x, y)` ordered strictly top-to-bottom
+    /// (`Overlay > BaseFloat > Base`, reverse insertion order within each layer).
+    pub fn hit_test_all(&self, x: f32, y: f32) -> Vec<&HitEntry> {
+        if !x.is_finite() || !y.is_finite() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for layer in [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base] {
+            for entry in self.entries.iter().rev() {
+                if entry.layer == layer && entry.contains(x, y) {
+                    out.push(entry);
+                }
+            }
+        }
+        out
+    }
+
+    /// Look up the topmost recorded [`HitEntry`] matching `target`
+    /// (`Overlay > BaseFloat > Base`, reverse insertion order within each layer).
+    pub fn find_target(&self, target: HitTarget) -> Option<&HitEntry> {
+        for layer in [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base] {
+            for entry in self.entries.iter().rev() {
+                if entry.layer == layer && entry.target == target {
+                    return Some(entry);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Evaluate quadratic Bézier `(p0, p1, p2)` at parameter `t` in `[0.0, 1.0]`.
+#[inline]
+pub fn eval_quad_bezier(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], t: f32) -> [f32; 2] {
+    let u = 1.0 - t;
+    [
+        u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
+        u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
+    ]
+}
+
+#[inline]
+fn point_segment_dist_sq(a: [f32; 2], b: [f32; 2], pt: [f32; 2]) -> f32 {
+    let abx = b[0] - a[0];
+    let aby = b[1] - a[1];
+    let apx = pt[0] - a[0];
+    let apy = pt[1] - a[1];
+    let ab_len_sq = abx * abx + aby * aby;
+    let t = if ab_len_sq > 1e-12 {
+        ((apx * abx + apy * aby) / ab_len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = a[0] + abx * t - pt[0];
+    let dy = a[1] + aby * t - pt[1];
+    dx * dx + dy * dy
+}
+
+fn refine_golden(eval_dist_sq: &impl Fn(f32) -> f32, mut lo: f32, mut hi: f32) -> f32 {
+    let mut best_d = eval_dist_sq(lo).min(eval_dist_sq(hi));
+    for _ in 0..BEZIER_GOLDEN_ITERS {
+        let m1 = hi - (hi - lo) * INV_PHI;
+        let m2 = lo + (hi - lo) * INV_PHI;
+        let d1 = eval_dist_sq(m1);
+        let d2 = eval_dist_sq(m2);
+        if d1 < d2 {
+            hi = m2;
+            if d1 < best_d {
+                best_d = d1;
+            }
+        } else {
+            lo = m1;
+            if d2 < best_d {
+                best_d = d2;
+            }
+        }
+    }
+    best_d.min(eval_dist_sq(0.5 * (lo + hi)))
+}
+
+/// Minimum squared Euclidean distance from `pt` to parametric curve `eval(t)` for `t ∈ [0, 1]`.
+///
+/// Scans `samples` coarse chord segments to bracket every local minimum (including S-curves,
+/// backward feedback drapes, and tight self-feedback loops), then refines each candidate
+/// bracket via golden-section search.
+fn curve_min_dist_sq(eval: impl Fn(f32) -> [f32; 2], samples: usize, pt: [f32; 2]) -> f32 {
+    let n = samples.max(1);
+    let step = 1.0 / n as f32;
+    let eval_dist_sq = |t: f32| -> f32 {
+        let [bx, by] = eval(t);
+        let dx = bx - pt[0];
+        let dy = by - pt[1];
+        dx * dx + dy * dy
+    };
+
+    let mut best_d = eval_dist_sq(0.0).min(eval_dist_sq(1.0));
+    let refine_segment = |seg_idx: usize, best: &mut f32| {
+        let lo = (seg_idx as f32 - 0.5).max(0.0) * step;
+        let hi = (seg_idx as f32 + 1.5).min(n as f32) * step;
+        let d = refine_golden(&eval_dist_sq, lo, hi);
+        if d < *best {
+            *best = d;
+        }
+    };
+
+    let mut p_prev = eval(0.0);
+    let mut d_prev = f32::INFINITY;
+    let mut d_curr = f32::INFINITY;
+    let mut min_seg_idx = 0_usize;
+    let mut min_seg_d = f32::INFINITY;
+    let mut last_refined: Option<usize> = None;
+
+    for i in 0..n {
+        let t_next = (i + 1) as f32 * step;
+        let p_next = eval(t_next);
+        let seg_d = point_segment_dist_sq(p_prev, p_next, pt);
+        p_prev = p_next;
+
+        if seg_d < min_seg_d {
+            min_seg_d = seg_d;
+            min_seg_idx = i;
+        }
+
+        if i > 0 && d_curr <= d_prev && d_curr <= seg_d {
+            refine_segment(i - 1, &mut best_d);
+            last_refined = Some(i - 1);
+        }
+        d_prev = d_curr;
+        d_curr = seg_d;
+    }
+    if d_curr <= d_prev {
+        refine_segment(n - 1, &mut best_d);
+        last_refined = Some(n - 1);
+    }
+    if last_refined != Some(min_seg_idx) {
+        refine_segment(min_seg_idx, &mut best_d);
+    }
+    best_d
+}
+
+/// Minimum squared Euclidean distance from point `pt` to quadratic Bézier `(p0, p1, p2)` for `t ∈ [0, 1]`.
+fn quad_bezier_min_dist_sq(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], pt: [f32; 2]) -> f32 {
+    curve_min_dist_sq(
+        |t| eval_quad_bezier(p0, p1, p2, t),
+        QUAD_BEZIER_COARSE_SAMPLES,
+        pt,
+    )
+}
+
+/// Minimum squared Euclidean distance from point `pt` to cubic Bézier `(p0, p1, p2, p3)` for `t ∈ [0, 1]`.
+fn cubic_bezier_min_dist_sq(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    pt: [f32; 2],
+) -> f32 {
+    curve_min_dist_sq(
+        |t| eval_cubic_bezier(p0, p1, p2, p3, t),
+        CUBIC_BEZIER_COARSE_SAMPLES,
+        pt,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::DisplayList;
+    use std::collections::HashSet;
+
+    #[test]
+    fn hit_map_enforces_three_layer_z_order_reverse_painters_order_and_clips() {
+        let mut map = HitMap::default();
+        let full = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let clip_left = Rect::new(0.0, 0.0, 150.0, 600.0);
+
+        let body = HitTarget::Arrange(ArrangeHit::TimelineBody);
+        let placement = HitTarget::Arrange(ArrangeHit::Placement {
+            lane_id: 1,
+            placement_id: 10,
+            start_step: 0,
+            length_steps: 16,
+        });
+        let hover_handle = HitTarget::Effect(EffectHit::FilterCutoffHandle);
+        let menu_item = HitTarget::ContextMenu(ContextMenuHit::Item(2));
+        let top_base = HitTarget::Chrome(ChromeHit::PlayToggle);
+
+        map.push(HitLayer::Base, HitShape::Rect(full), full, body);
+        map.push(
+            HitLayer::Base,
+            HitShape::Rect(Rect::new(100.0, 50.0, 120.0, 40.0)),
+            clip_left,
+            placement,
+        );
+        map.push(
+            HitLayer::BaseFloat,
+            HitShape::Circle {
+                center: [130.0, 70.0],
+                radius: 16.0,
+            },
+            full,
+            hover_handle,
+        );
+        map.push(
+            HitLayer::Overlay,
+            HitShape::Rect(Rect::new(130.0, 55.0, 30.0, 30.0)),
+            full,
+            menu_item,
+        );
+        // Emitted after BaseFloat & Overlay, but on Base layer — must NEVER beat higher layers.
+        map.push(
+            HitLayer::Base,
+            HitShape::Rect(Rect::new(100.0, 50.0, 120.0, 40.0)),
+            full,
+            top_base,
+        );
+
+        // Inside Overlay rect [130..160, 55..85]: Overlay beats BaseFloat and Base.
+        let hit_overlay = map.hit_test(140.0, 70.0).expect("overlay hit");
+        assert_eq!(hit_overlay.target, menu_item);
+        assert_eq!(hit_overlay.layer, HitLayer::Overlay);
+        assert_eq!(hit_overlay.bounds, Rect::new(130.0, 55.0, 30.0, 30.0));
+
+        // Left half of BaseFloat circle (x = 120, outside Overlay rect): BaseFloat beats Base.
+        let hit_float = map.hit_test(120.0, 70.0).expect("base_float hit");
+        assert_eq!(hit_float.target, hover_handle);
+        assert_eq!(hit_float.layer, HitLayer::BaseFloat);
+        assert_eq!(hit_float.bounds, Rect::new(114.0, 54.0, 32.0, 32.0));
+
+        // Inside clipped-out right half of placement (x = 180 > clip_left.right() = 150):
+        // placement is masked by its scissor clip, so top_base and body remain.
+        let stack_clipped: Vec<HitTarget> = map
+            .hit_test_all(180.0, 70.0)
+            .into_iter()
+            .map(|e| e.target)
+            .collect();
+        assert_eq!(stack_clipped, vec![top_base, body]);
+
+        // Inside unclipped left edge of placement (x = 105, y = 70):
+        // reverse insertion order within Base puts top_base before placement before body.
+        let stack_left: Vec<HitTarget> = map
+            .hit_test_all(105.0, 70.0)
+            .into_iter()
+            .map(|e| e.target)
+            .collect();
+        assert_eq!(stack_left, vec![top_base, placement, body]);
+
+        // Non-finite query coordinates safely return None / empty.
+        assert!(map.hit_test(f32::NAN, 70.0).is_none());
+        assert!(map.hit_test(100.0, f32::INFINITY).is_none());
+        assert!(map.hit_test_all(f32::NAN, 70.0).is_empty());
+    }
+
+    #[test]
+    fn hit_map_find_target_resolves_topmost_entry_and_skips_empty_clips() {
+        let mut map = HitMap::default();
+        let full = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let fader = HitTarget::Mixer(MixerHit::Fader(ChannelRef::Channel(3)));
+
+        // Empty clip and degenerate shape are ignored.
+        map.push(
+            HitLayer::Base,
+            HitShape::Rect(Rect::new(10.0, 10.0, 20.0, 100.0)),
+            Rect::ZERO,
+            fader,
+        );
+        map.push(
+            HitLayer::Base,
+            HitShape::Circle {
+                center: [20.0, 20.0],
+                radius: 0.0,
+            },
+            full,
+            fader,
+        );
+        assert!(map.is_empty());
+
+        let base_rect = Rect::new(10.0, 10.0, 20.0, 100.0);
+        let float_rect = Rect::new(50.0, 20.0, 24.0, 120.0);
+        map.push(HitLayer::Base, HitShape::Rect(base_rect), full, fader);
+        map.push(HitLayer::BaseFloat, HitShape::Rect(float_rect), full, fader);
+
+        let found = map.find_target(fader).expect("fader entry");
+        assert_eq!(found.layer, HitLayer::BaseFloat);
+        assert_eq!(found.bounds, float_rect);
+        assert_eq!(found.normalized_pos(62.0, 80.0), [0.5, 0.5]);
+        assert_eq!(found.normalized_pos(-10.0, 999.0), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn hit_shape_circle_and_quad_bezier_distance_and_bounds_are_accurate() {
+        let circle = HitShape::Circle {
+            center: [50.0, 80.0],
+            radius: 12.0,
+        };
+        assert_eq!(circle.bounds(), Rect::new(38.0, 68.0, 24.0, 24.0));
+        assert!(circle.contains(50.0, 80.0));
+        assert!(circle.contains(62.0, 80.0));
+        assert!(!circle.contains(62.1, 80.0));
+        assert!((circle.distance_to_point(70.0, 80.0) - 8.0).abs() < 1e-4);
+
+        // Symmetric quadratic arch from (0, 100) through control (100, 0) to (200, 100).
+        // Exact midpoint at t = 0.5 is (100, 50).
+        let wire = HitShape::QuadBezier {
+            p0: [0.0, 100.0],
+            p1: [100.0, 0.0],
+            p2: [200.0, 100.0],
+            half_tol: 8.0,
+        };
+        assert_eq!(wire.bounds(), Rect::new(-8.0, -8.0, 216.0, 116.0));
+        assert_eq!(wire.anchor_point(), [100.0, 50.0]);
+        assert!(wire.contains(100.0, 50.0));
+        assert!(wire.contains(100.0, 57.5));
+        assert!(wire.contains(100.0, 42.5));
+        assert!(!wire.contains(100.0, 58.5));
+        assert!(!wire.contains(100.0, 41.5));
+        // Control point (100, 0) is 50 px away from the curve.
+        assert!(!wire.contains(100.0, 0.0));
+        assert!((wire.distance_to_point(100.0, 0.0) - 42.0).abs() < 1e-2);
+        // Endpoints within tolerance hit cleanly.
+        assert!(wire.contains(0.0, 105.0));
+        assert!(wire.contains(204.0, 100.0));
+    }
+
+    #[test]
+    fn hit_shape_cubic_bezier_handles_s_curves_and_feedback_loops() {
+        // Standard left-to-right S-curve patch cable with exact inflection midpoint (50, 50).
+        let s_cable = HitShape::CubicBezier {
+            p0: [0.0, 0.0],
+            p1: [80.0, 0.0],
+            p2: [20.0, 100.0],
+            p3: [100.0, 100.0],
+            half_tol: 6.0,
+        };
+        assert_eq!(s_cable.bounds(), Rect::new(-6.0, -6.0, 112.0, 112.0));
+        assert_eq!(s_cable.anchor_point(), [50.0, 50.0]);
+        assert!(s_cable.contains(50.0, 50.0));
+        assert!(s_cable.contains(0.0, 4.0));
+        assert!(s_cable.contains(104.0, 100.0));
+
+        // Sample dense points along the exact cubic curve and verify both on-curve hits
+        // and off-curve misses at every quarter step.
+        for &t in &[0.12, 0.25, 0.37, 0.5, 0.63, 0.75, 0.88] {
+            let [cx, cy] =
+                eval_cubic_bezier([0.0, 0.0], [80.0, 0.0], [20.0, 100.0], [100.0, 100.0], t);
+            assert!(
+                s_cable.contains(cx, cy),
+                "expected on-curve point at t={t} ({cx}, {cy}) to hit"
+            );
+            assert!(s_cable.distance_to_point(cx, cy) <= 1e-3);
+        }
+        // Control points lie well off the curve.
+        assert!(!s_cable.contains(80.0, 0.0));
+        assert!(!s_cable.contains(20.0, 100.0));
+
+        // Self-feedback loop cable starting and ending on the same node with wide right loop.
+        let loop_cable = HitShape::CubicBezier {
+            p0: [100.0, 40.0],
+            p1: [180.0, 10.0],
+            p2: [180.0, 90.0],
+            p3: [100.0, 60.0],
+            half_tol: 5.0,
+        };
+        let apex = eval_cubic_bezier(
+            [100.0, 40.0],
+            [180.0, 10.0],
+            [180.0, 90.0],
+            [100.0, 60.0],
+            0.5,
+        );
+        assert!(loop_cable.contains(apex[0], apex[1]));
+        assert!(loop_cable.contains(apex[0] + 4.5, apex[1]));
+        assert!(!loop_cable.contains(apex[0] + 6.0, apex[1]));
+        // Center of the empty interior of the loop does not hit.
+        assert!(!loop_cable.contains(125.0, 50.0));
+
+        // Asymmetric tight S-drape with two distinct local minima relative to a point near the second lobe.
+        let drape = HitShape::CubicBezier {
+            p0: [0.0, 0.0],
+            p1: [200.0, 0.0],
+            p2: [0.0, 120.0],
+            p3: [200.0, 120.0],
+            half_tol: 4.0,
+        };
+        let near_lobe2 =
+            eval_cubic_bezier([0.0, 0.0], [200.0, 0.0], [0.0, 120.0], [200.0, 120.0], 0.82);
+        assert!(drape.contains(near_lobe2[0], near_lobe2[1] + 3.5));
+        assert!(!drape.contains(near_lobe2[0], near_lobe2[1] + 5.0));
+
+        // Degenerate zero-length Béziers behave like a point of radius `half_tol`.
+        let degen_quad = HitShape::QuadBezier {
+            p0: [40.0, 40.0],
+            p1: [40.0, 40.0],
+            p2: [40.0, 40.0],
+            half_tol: 5.0,
+        };
+        assert!(degen_quad.contains(43.0, 44.0));
+        assert!(!degen_quad.contains(46.0, 40.0));
+
+        let degen_cubic = HitShape::CubicBezier {
+            p0: [40.0, 40.0],
+            p1: [40.0, 40.0],
+            p2: [40.0, 40.0],
+            p3: [40.0, 40.0],
+            half_tol: 5.0,
+        };
+        assert!(degen_cubic.contains(43.0, 44.0));
+        assert!(!degen_cubic.contains(46.0, 40.0));
+    }
+
+    #[test]
+    fn non_finite_and_empty_shapes_never_hit_or_push() {
+        let mut dl = DisplayList::new(400.0, 300.0, 1.0);
+        let target = HitTarget::Graph(GraphHit::SignalCable(0));
+
+        dl.push_hit(HitShape::Rect(Rect::new(f32::NAN, 0.0, 50.0, 50.0)), target);
+        dl.push_hit_circle([10.0, 10.0], -2.0, target);
+        dl.push_hit_circle([f32::INFINITY, 10.0], 8.0, target);
+        dl.push_hit_quad([0.0, 0.0], [f32::NAN, 10.0], [20.0, 0.0], 5.0, target);
+        dl.push_hit_cubic(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [20.0, 10.0],
+            [30.0, 10.0],
+            0.0,
+            target,
+        );
+        // Disjoint scissor clip produces an empty clip -> skipped cleanly.
+        dl.with_clip(Rect::new(900.0, 900.0, 50.0, 50.0), |dl| {
+            dl.push_hit_rect(Rect::new(900.0, 900.0, 50.0, 50.0), target);
+        });
+        assert!(dl.hits().is_empty());
+
+        // Valid quadratic Bézier pushed via `push_hit_quad` resolves cleanly.
+        dl.push_hit_quad([0.0, 100.0], [100.0, 0.0], [200.0, 100.0], 6.0, target);
+        assert_eq!(dl.hits().len(), 1);
+        assert_eq!(dl.hit_test(100.0, 50.0).map(|e| e.target), Some(target));
+    }
+
+    #[test]
+    fn display_list_co_emits_hits_across_layers_clips_and_clears_on_reset() {
+        let mut dl = DisplayList::new(800.0, 600.0, 2.0);
+        assert_eq!(dl.current_hit_layer(), HitLayer::Base);
+        assert!(dl.hits().is_empty());
+
+        let base_target = HitTarget::Chrome(ChromeHit::DeckBody {
+            spot: Spot::Working,
+            kind: DeckKind::Arrange,
+        });
+        let cable_target = HitTarget::Rack(RackHit::PatchbayCable { cable_id: 7 });
+        let float_target = HitTarget::Rack(RackHit::FilterHandle);
+        let overlay_target = HitTarget::Overlay(OverlayHit::Row(1));
+
+        dl.push_hit_rect(Rect::new(0.0, 0.0, 800.0, 600.0), base_target);
+        dl.with_clip(Rect::new(100.0, 100.0, 100.0, 100.0), |dl| {
+            dl.push_hit_cubic(
+                [50.0, 150.0],
+                [120.0, 110.0],
+                [180.0, 190.0],
+                [250.0, 150.0],
+                7.0,
+                cable_target,
+            );
+        });
+        // Outside clip: point on cubic curve at x=50 is clipped out, falls back to base_target.
+        assert_eq!(
+            dl.hit_test(50.0, 150.0).map(|e| e.target),
+            Some(base_target)
+        );
+        // Inside clip: midpoint of cubic curve at (150, 150) hits cable_target.
+        assert_eq!(
+            dl.hit_test(150.0, 150.0).map(|e| e.target),
+            Some(cable_target)
+        );
+
+        dl.begin_base_float();
+        assert_eq!(dl.current_hit_layer(), HitLayer::BaseFloat);
+        dl.push_hit_circle([150.0, 150.0], 10.0, float_target);
+        assert_eq!(
+            dl.hit_test(150.0, 150.0).map(|e| e.target),
+            Some(float_target)
+        );
+
+        dl.begin_overlay();
+        assert_eq!(dl.current_hit_layer(), HitLayer::Overlay);
+        dl.push_hit_rect(Rect::new(140.0, 140.0, 40.0, 20.0), overlay_target);
+        assert_eq!(
+            dl.hit_test(150.0, 150.0).map(|e| e.target),
+            Some(overlay_target)
+        );
+
+        let cap_before = dl.hits().capacity();
+        assert_eq!(dl.hits().len(), 4);
+
+        dl.reset(1024.0, 768.0, 1.0);
+        assert!(dl.hits().is_empty());
+        assert_eq!(dl.current_hit_layer(), HitLayer::Base);
+        assert!(dl.hits().capacity() >= cap_before);
+        assert!(dl.hit_test(150.0, 150.0).is_none());
+    }
+
+    #[test]
+    fn hit_target_variants_are_copy_eq_and_hashable() {
+        let mut set = HashSet::new();
+        let targets = [
+            HitTarget::Chrome(ChromeHit::PlayToggle),
+            HitTarget::Chrome(ChromeHit::DeckFrame(Spot::Working)),
+            HitTarget::Chrome(ChromeHit::DeckFrame(Spot::Pinned(0))),
+            HitTarget::Chrome(ChromeHit::DeckBody {
+                spot: Spot::Pinned(1),
+                kind: DeckKind::Mixer,
+            }),
+            HitTarget::Arrange(ArrangeHit::Ruler),
+            HitTarget::Pattern(PatternHit::NoteBar {
+                step: 4,
+                voice: 0,
+                midi: 60,
+            }),
+            HitTarget::Rack(RackHit::Tab(RackTab::Patchbay)),
+            HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
+            HitTarget::Mixer(MixerHit::Fader(ChannelRef::Master)),
+            HitTarget::Sample(SampleHit::SliceFlag(3)),
+            HitTarget::Bank(BankHit::LaunchSlot {
+                lane_idx: 1,
+                slot_idx: 2,
+            }),
+            HitTarget::Graph(GraphHit::SignalNode { col: 0, row: 1 }),
+            HitTarget::Macros(MacroHit::Dial(0)),
+            HitTarget::Devices(DevicesHit::Tab(DevicesTab::Audio)),
+            HitTarget::Object(ObjectHit::ControlRow(0)),
+            HitTarget::Overlay(OverlayHit::Backdrop),
+            HitTarget::ContextMenu(ContextMenuHit::ParamBar(0)),
+        ];
+        for t in targets {
+            let copied: HitTarget = t;
+            assert_eq!(copied, t);
+            assert!(set.insert(t));
+        }
+        assert_eq!(set.len(), targets.len());
+    }
+}

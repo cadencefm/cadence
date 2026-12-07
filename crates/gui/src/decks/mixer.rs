@@ -6,6 +6,7 @@
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::output::{db_norm, db_to_meter_norm, fmt_db_fixed, METER_ZERO_DB_NORM};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, MixerHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{GrMeter, MeterOrientation, StereoMeter};
@@ -899,6 +900,13 @@ fn draw_detail_stack(
                         title_col,
                         TextAlign::Left,
                     );
+                    dl.push_hit_rect(
+                        rr,
+                        HitTarget::Mixer(MixerHit::DetailRow {
+                            channel: ch.channel,
+                            slot: row.slot,
+                        }),
+                    );
                 }
 
                 let show_audio_empty_hint = matches!(ch.role, MixerRole::Audio | MixerRole::Group)
@@ -1082,6 +1090,7 @@ fn draw_strip(
             }),
     );
     draw_glass_top_sheen(dl, rect, theme.radii.pill + 1.0, theme.glass.highlight);
+    dl.push_hit_rect(rect, HitTarget::Mixer(MixerHit::Strip(ch.channel)));
 
     let inner = rect.inset(6.0, 5.0);
     if inner.h < 64.0 {
@@ -1449,6 +1458,10 @@ fn draw_strip(
                 0.75,
             );
         }
+        dl.push_hit_rect(
+            Rect::new(fx - 4.0, cal_top, fader_w + 8.0, cal_h),
+            HitTarget::Mixer(MixerHit::Fader(ch.channel)),
+        );
 
         // Studio vertical dynamics GrMeter (0..-24 dB) + peak-hold tick.
         if show_gr_bar {
@@ -1615,6 +1628,15 @@ fn draw_strip(
             0.78,
         );
     }
+    dl.push_hit_rect(
+        Rect::new(
+            pan_track.x,
+            pan_track.y - 4.0,
+            pan_track.w,
+            pan_track.h + 8.0,
+        ),
+        HitTarget::Mixer(MixerHit::Pan(ch.channel)),
+    );
 
     // M / S pills.
     let half_w = ((bottom.w - 4.0) * 0.5).max(16.0);
@@ -1646,6 +1668,7 @@ fn draw_strip(
         m_fg,
         TextAlign::Center,
     );
+    dl.push_hit_rect(m_rect, HitTarget::Mixer(MixerHit::Mute(ch.channel)));
     let (s_bg, s_border, s_fg) = if ch.solo {
         let (bg, _, fg) = theme.pill_colors(theme.accent.warning_key, false);
         (bg, theme.focus_ring(theme.accent.warning_key), fg)
@@ -1672,6 +1695,7 @@ fn draw_strip(
         s_fg,
         TextAlign::Center,
     );
+    dl.push_hit_rect(s_rect, HitTarget::Mixer(MixerHit::Solo(ch.channel)));
 }
 
 #[cfg(test)]
@@ -1699,6 +1723,12 @@ mod tests {
             solo: false,
             route_name: "Master".into(),
             sends: (0..sends).map(|i| (format!("Ret{i}"), 0.25)).collect(),
+            send_addresses: (0..sends)
+                .map(|i| cadence_core::params::ParamAddress::Send {
+                    channel: ChannelRef::Channel(1),
+                    target: (i + 10) as u64,
+                })
+                .collect(),
             send_controlled: vec![false; sends],
             inserts: (0..inserts).map(|i| (format!("FX{i}"), i == 1)).collect(),
             ducks: (0..ducks).map(|i| format!("Duck{i}")).collect(),

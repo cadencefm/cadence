@@ -52,6 +52,36 @@ pub enum GraphEdgeKind {
     Sidechain,
 }
 
+impl GraphEdgeKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pattern => "Pattern",
+            Self::Signal => "Signal",
+            Self::Routing => "Routing",
+            Self::Modulation => "Modulation",
+            Self::Macro => "Macro",
+            Self::Sidechain => "Sidechain",
+        }
+    }
+}
+
+struct SignalGraphEdgeRecord {
+    from: GraphTarget,
+    to: GraphTarget,
+    from_col: usize,
+    from_row: usize,
+    to_col: usize,
+    to_row: usize,
+    kind: GraphEdgeKind,
+    color_index: usize,
+}
+
+struct SignalGraphTopology {
+    cols: Vec<Vec<GraphTarget>>,
+    raw_edges: Vec<(GraphTarget, GraphTarget, GraphEdgeKind)>,
+    edges: Vec<SignalGraphEdgeRecord>,
+}
+
 #[derive(Clone, Debug)]
 pub struct GraphNode {
     pub col: usize,
@@ -243,38 +273,36 @@ impl App {
         Some(list[self.view_state.graph_row.min(list.len() - 1)])
     }
 
-    pub(super) fn build_graph_view(&self, snapshot: &AudioSnapshot) -> GraphDeckView {
+    fn graph_target_label(&self, target: GraphTarget) -> String {
+        let project = self.project();
+        match target {
+            GraphTarget::Node(id) => project
+                .node(id)
+                .map_or_else(|| format!("Node {id}"), Node::display_name),
+            GraphTarget::Lane(id) => project
+                .lane(id)
+                .map_or_else(|| format!("Lane {id}"), |l| l.name.clone()),
+            GraphTarget::Macro(index) => project.macro_control(index).map_or_else(
+                || format!("M{}", usize::from(index) + 1),
+                |m| format!("M{} {}", usize::from(index) + 1, m.name),
+            ),
+            GraphTarget::Instrument(id) => project
+                .instrument(id)
+                .map_or_else(|| format!("Inst {id}"), |i| i.name.clone()),
+            GraphTarget::Channel(ch) => self.channel_name(ch).to_string(),
+            GraphTarget::Effect(id) => project
+                .device(id)
+                .map_or_else(|| format!("FX {id}"), |(_, d)| d.name.clone()),
+        }
+    }
+
+    /// Single source of truth for Signal Graph columns and indexed cables, shared by
+    /// `build_graph_view` and `PointerOp::SelectSignalCable`.
+    fn collect_signal_graph_topology(&self) -> SignalGraphTopology {
         let project = self.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
         let raw_cols = self.graph_target_columns();
-        let titles: Vec<&'static str> = if project.macros.is_empty() {
-            vec!["SOURCES", "DERIVED", "LANES", "INSTRUMENTS", "MIXER / FX"]
-        } else {
-            vec![
-                "SOURCES",
-                "DERIVED",
-                "LANES",
-                "MACROS",
-                "INSTRUMENTS",
-                "MIXER / FX",
-            ]
-        };
-
-        // Resolve valid clamped selection.
-        let mut sel_col = self
-            .view_state
-            .graph_col
-            .min(raw_cols.len().saturating_sub(1));
-        if raw_cols[sel_col].is_empty() {
-            sel_col = raw_cols.iter().position(|c| !c.is_empty()).unwrap_or(0);
-        }
-        let sel_row = if raw_cols[sel_col].is_empty() {
-            0
-        } else {
-            self.view_state.graph_row.min(raw_cols[sel_col].len() - 1)
-        };
-        let selected_target = raw_cols[sel_col].get(sel_row).copied();
 
         // Map every GraphTarget -> (col, row, color_index).
         let mut pos_map: HashMap<GraphTarget, (usize, usize, usize)> = HashMap::new();
@@ -447,6 +475,81 @@ impl App {
             );
         }
 
+        let mut resolved = Vec::with_capacity(raw_edges.len());
+        for &(from, to, kind) in &raw_edges {
+            let (Some(&(from_col, from_row, color_index)), Some(&(to_col, to_row, _))) =
+                (pos_map.get(&from), pos_map.get(&to))
+            else {
+                continue;
+            };
+            resolved.push(SignalGraphEdgeRecord {
+                from,
+                to,
+                from_col,
+                from_row,
+                to_col,
+                to_row,
+                kind,
+                color_index,
+            });
+        }
+        SignalGraphTopology {
+            cols: raw_cols,
+            raw_edges,
+            edges: resolved,
+        }
+    }
+
+    /// Focus the Signal Graph on the cable at `index` (matching `GraphDeckView::edges` order),
+    /// lighting its connected signal path and updating status with its source → target summary.
+    pub(crate) fn select_signal_graph_cable(&mut self, index: usize) {
+        self.view_state.graph_mode = crate::GraphMode::Signal;
+        let topology = self.collect_signal_graph_topology();
+        let Some(edge) = topology.edges.get(index) else {
+            return;
+        };
+        self.view_state.graph_col = edge.from_col;
+        self.view_state.graph_row = edge.from_row;
+        let from_name = self.graph_target_label(edge.from);
+        let to_name = self.graph_target_label(edge.to);
+        self.status = format!("{} cable · {from_name} → {to_name}", edge.kind.label());
+    }
+
+    pub(super) fn build_graph_view(&self, snapshot: &AudioSnapshot) -> GraphDeckView {
+        let project = self.project();
+        let SignalGraphTopology {
+            cols: raw_cols,
+            raw_edges,
+            edges: resolved_edges,
+        } = self.collect_signal_graph_topology();
+        let titles: Vec<&'static str> = if project.macros.is_empty() {
+            vec!["SOURCES", "DERIVED", "LANES", "INSTRUMENTS", "MIXER / FX"]
+        } else {
+            vec![
+                "SOURCES",
+                "DERIVED",
+                "LANES",
+                "MACROS",
+                "INSTRUMENTS",
+                "MIXER / FX",
+            ]
+        };
+
+        // Resolve valid clamped selection.
+        let mut sel_col = self
+            .view_state
+            .graph_col
+            .min(raw_cols.len().saturating_sub(1));
+        if raw_cols[sel_col].is_empty() {
+            sel_col = raw_cols.iter().position(|c| !c.is_empty()).unwrap_or(0);
+        }
+        let sel_row = if raw_cols[sel_col].is_empty() {
+            0
+        } else {
+            self.view_state.graph_row.min(raw_cols[sel_col].len() - 1)
+        };
+        let selected_target = raw_cols[sel_col].get(sel_row).copied();
+
         // The selected node's transitive upstream and downstream signal path.
         let path_nodes: HashSet<GraphTarget> = selected_target.map_or_else(HashSet::new, |sel| {
             let pairs: Vec<_> = raw_edges.iter().map(|&(a, b, _)| (a, b)).collect();
@@ -454,23 +557,18 @@ impl App {
         });
 
         // Build final edge structs.
-        let mut edges = Vec::with_capacity(raw_edges.len());
-        for (a, b, kind) in raw_edges {
-            let (Some(&(fc, fr, fcol)), Some(&(tc, tr, _))) = (pos_map.get(&a), pos_map.get(&b))
-            else {
-                continue;
-            };
-            let highlighted = path_nodes.contains(&a) && path_nodes.contains(&b);
-            edges.push(GraphEdge {
-                from_col: fc,
-                from_row: fr,
-                to_col: tc,
-                to_row: tr,
-                kind,
-                highlighted,
-                color_index: fcol,
-            });
-        }
+        let edges: Vec<GraphEdge> = resolved_edges
+            .into_iter()
+            .map(|e| GraphEdge {
+                from_col: e.from_col,
+                from_row: e.from_row,
+                to_col: e.to_col,
+                to_row: e.to_row,
+                kind: e.kind,
+                highlighted: path_nodes.contains(&e.from) && path_nodes.contains(&e.to),
+                color_index: e.color_index,
+            })
+            .collect();
 
         // Build columns with rich live metadata & meters.
         let query_time = self.live_query_time(snapshot);

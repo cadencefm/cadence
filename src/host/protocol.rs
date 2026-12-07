@@ -90,7 +90,242 @@ pub struct CapturedScreenshot {
     pub scale: f32,
 }
 
-/// Capability supplied by a live GPU host (`WindowGpu`) to render the active `FrameView` into a PNG.
+/// Mouse button targeted by a synthetic [`PointerRequest`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+#[cfg(feature = "gui")]
+impl PointerButton {
+    /// Convert into the GUI pointer controller's normalized button type.
+    pub const fn to_gui(self) -> cadence_gui::pointer::PointerButtonKind {
+        match self {
+            Self::Left => cadence_gui::pointer::PointerButtonKind::Left,
+            Self::Right => cadence_gui::pointer::PointerButtonKind::Right,
+            Self::Middle => cadence_gui::pointer::PointerButtonKind::Middle,
+            Self::Back => cadence_gui::pointer::PointerButtonKind::Back,
+            Self::Forward => cadence_gui::pointer::PointerButtonKind::Forward,
+        }
+    }
+}
+
+/// High-level pointer gesture kind supported by [`PointerRequest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerAction {
+    Move,
+    Click,
+    DoubleClick,
+    RightClick,
+    Drag,
+    Wheel,
+    Pinch,
+}
+
+/// Synthetic pointer gesture request dispatched against the live GUI or a headless frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointerRequest {
+    pub action: PointerAction,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_y: Option<f32>,
+    #[serde(default)]
+    pub button: PointerButton,
+    #[serde(default)]
+    pub delta_x: f32,
+    #[serde(default)]
+    pub delta_y: f32,
+    #[serde(default)]
+    pub delta: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u8>,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub meta: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+impl PointerRequest {
+    /// Validate coordinates, drag endpoints, deltas, and optional viewport dimensions.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.x.is_finite() && self.y.is_finite(),
+            "Pointer coordinates (x, y) must be finite"
+        );
+        ensure!(
+            self.delta_x.is_finite() && self.delta_y.is_finite(),
+            "Pointer wheel deltas (delta_x, delta_y) must be finite"
+        );
+        ensure!(self.delta.is_finite(), "Pointer pinch delta must be finite");
+        if let Some(to_x) = self.to_x {
+            ensure!(to_x.is_finite(), "Pointer drag to_x must be finite");
+        }
+        if let Some(to_y) = self.to_y {
+            ensure!(to_y.is_finite(), "Pointer drag to_y must be finite");
+        }
+        if self.action == PointerAction::Drag {
+            ensure!(
+                self.to_x.is_some() && self.to_y.is_some(),
+                "Pointer drag action requires both to_x and to_y"
+            );
+        }
+        if let Some(w) = self.width {
+            ensure!(
+                (MIN_SCREENSHOT_DIM..=MAX_SCREENSHOT_WIDTH).contains(&w),
+                "Pointer viewport width {w} must be between {MIN_SCREENSHOT_DIM} and {MAX_SCREENSHOT_WIDTH}"
+            );
+        }
+        if let Some(h) = self.height {
+            ensure!(
+                (MIN_SCREENSHOT_DIM..=MAX_SCREENSHOT_HEIGHT).contains(&h),
+                "Pointer viewport height {h} must be between {MIN_SCREENSHOT_DIM} and {MAX_SCREENSHOT_HEIGHT}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Convert this validated request into the GUI's [`cadence_gui::pointer::SyntheticPointerGesture`].
+    #[cfg(feature = "gui")]
+    pub fn to_synthetic_gesture(&self) -> Result<cadence_gui::pointer::SyntheticPointerGesture> {
+        const DEFAULT_DRAG_STEPS: u8 = 8;
+        const MIN_DRAG_STEPS: u8 = 1;
+        const MAX_DRAG_STEPS: u8 = 64;
+
+        self.validate()?;
+        let mods = cadence_gui::pointer::PointerMods {
+            shift: self.shift,
+            ctrl: self.ctrl,
+            alt: self.alt,
+            meta: self.meta,
+        };
+        Ok(match self.action {
+            PointerAction::Move => cadence_gui::pointer::SyntheticPointerGesture::Move {
+                x: self.x,
+                y: self.y,
+                mods,
+            },
+            PointerAction::Click => cadence_gui::pointer::SyntheticPointerGesture::Click {
+                x: self.x,
+                y: self.y,
+                button: self.button.to_gui(),
+                mods,
+            },
+            PointerAction::DoubleClick => {
+                cadence_gui::pointer::SyntheticPointerGesture::DoubleClick {
+                    x: self.x,
+                    y: self.y,
+                    mods,
+                }
+            }
+            PointerAction::RightClick => {
+                cadence_gui::pointer::SyntheticPointerGesture::RightClick {
+                    x: self.x,
+                    y: self.y,
+                    mods,
+                }
+            }
+            PointerAction::Drag => {
+                let to_x = self.to_x.context("Pointer drag action requires to_x")?;
+                let to_y = self.to_y.context("Pointer drag action requires to_y")?;
+                let steps = usize::from(
+                    self.steps
+                        .unwrap_or(DEFAULT_DRAG_STEPS)
+                        .clamp(MIN_DRAG_STEPS, MAX_DRAG_STEPS),
+                );
+                cadence_gui::pointer::SyntheticPointerGesture::Drag {
+                    from_x: self.x,
+                    from_y: self.y,
+                    to_x,
+                    to_y,
+                    button: self.button.to_gui(),
+                    mods,
+                    steps,
+                }
+            }
+            PointerAction::Wheel => cadence_gui::pointer::SyntheticPointerGesture::Wheel {
+                x: self.x,
+                y: self.y,
+                delta_x: self.delta_x,
+                delta_y: self.delta_y,
+                mods,
+            },
+            PointerAction::Pinch => cadence_gui::pointer::SyntheticPointerGesture::Pinch {
+                x: self.x,
+                y: self.y,
+                delta: self.delta,
+                mods,
+            },
+        })
+    }
+}
+
+/// Structured pointer feedback reported after dispatching a [`PointerRequest`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointerOutcomeReport {
+    pub cursor: String,
+    pub hovered: Option<String>,
+    pub context_menu_target: Option<String>,
+    pub redraw: bool,
+}
+
+/// Combined domain [`Outcome`] and pointer UI telemetry from live or headless gesture dispatch.
+#[derive(Clone, Debug, Default)]
+pub struct PointerDispatchResult {
+    pub outcome: Outcome,
+    pub report: PointerOutcomeReport,
+}
+
+#[cfg(feature = "gui")]
+fn pointer_cursor_label(cursor: cadence_gui::pointer::PointerCursorKind) -> &'static str {
+    match cursor {
+        cadence_gui::pointer::PointerCursorKind::Default => "default",
+        cadence_gui::pointer::PointerCursorKind::Pointer => "pointer",
+        cadence_gui::pointer::PointerCursorKind::EwResize => "ew_resize",
+        cadence_gui::pointer::PointerCursorKind::NsResize => "ns_resize",
+        cadence_gui::pointer::PointerCursorKind::Grab => "grab",
+        cadence_gui::pointer::PointerCursorKind::Grabbing => "grabbing",
+        cadence_gui::pointer::PointerCursorKind::Crosshair => "crosshair",
+    }
+}
+
+#[cfg(feature = "gui")]
+impl PointerDispatchResult {
+    /// Convert a `cadence-gui` [`PointerResult`](cadence_gui::pointer::PointerResult) into
+    /// protocol-level outcome + JSON telemetry.
+    pub fn from_gui_result(res: cadence_gui::pointer::PointerResult) -> Self {
+        Self {
+            outcome: res.outcome,
+            report: PointerOutcomeReport {
+                cursor: pointer_cursor_label(res.cursor).to_owned(),
+                hovered: res.hovered.map(|target| format!("{target:?}")),
+                context_menu_target: res.context_menu.map(|menu| format!("{:?}", menu.target)),
+                redraw: res.redraw,
+            },
+        }
+    }
+}
+
+/// Capability supplied by a live GPU host (`WindowGpu`) to render the active `FrameView` into a PNG
+/// and dispatch synthetic pointer gestures against the live window's `HitMap`.
 pub trait ScreenshotCapture {
     fn capture(
         &mut self,
@@ -100,6 +335,17 @@ pub trait ScreenshotCapture {
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<CapturedScreenshot>;
+
+    /// Dispatch a synthetic pointer gesture against the live window's pointer controller and hit map.
+    /// Returns `Ok(None)` when live pointer dispatch is unavailable (falling back to headless dispatch).
+    fn dispatch_pointer(
+        &mut self,
+        _app: &mut App,
+        _snapshot: &AudioSnapshot,
+        _req: &PointerRequest,
+    ) -> Result<Option<PointerDispatchResult>> {
+        Ok(None)
+    }
 }
 
 /// One unified request envelope shared by `--script`, `--stdio`, `--ctl`, and `cadence mcp`.
@@ -122,6 +368,8 @@ pub struct HostRequest {
     pub listen: Option<ListenRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<ScreenshotRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PointerRequest>,
 }
 
 /// Execution context passed into [`execute_host_request`].
@@ -607,6 +855,7 @@ struct StateResponseOptions {
     had_fatal_side_effect: bool,
     host_error: Option<String>,
     keys_meta: Option<(usize, bool)>,
+    pointer_meta: Option<(PointerOutcomeReport, bool)>,
 }
 
 /// Shared response-shaping tail for `keys` and `action` host requests.
@@ -659,6 +908,18 @@ fn finish_state_response(
     };
     if let Some((keys_sent, quit)) = opts.keys_meta {
         response["keys_sent"] = serde_json::json!(keys_sent);
+        response["quit"] = serde_json::json!(quit);
+        response["mode"] = serde_json::json!(app.mode_name());
+        response["workspace"] = serde_json::json!(app.workspace());
+        response["focused_deck"] = serde_json::json!(focused_deck_label(app));
+    }
+    if let Some((report, quit)) = opts.pointer_meta {
+        response["pointer"] = serde_json::json!({
+            "cursor": report.cursor,
+            "hovered": report.hovered,
+            "context_menu_target": report.context_menu_target,
+            "redraw": report.redraw,
+        });
         response["quit"] = serde_json::json!(quit);
         response["mode"] = serde_json::json!(app.mode_name());
         response["workspace"] = serde_json::json!(app.workspace());
@@ -768,6 +1029,72 @@ fn execute_screenshot(
     }
 }
 
+/// Build a CPU `DisplayList` + `HitMap` at `(logical_width, logical_height)` and dispatch one
+/// validated [`PointerRequest`] through a fresh `PointerController`.
+#[cfg(feature = "gui")]
+pub(crate) fn dispatch_pointer_on_frame(
+    app: &mut App,
+    snapshot: &AudioSnapshot,
+    audio_status: &str,
+    req: &PointerRequest,
+    logical_width: f32,
+    logical_height: f32,
+) -> Result<PointerDispatchResult> {
+    let gesture = req.to_synthetic_gesture()?;
+    let viewport = cadence_gui::display::Rect::new(0.0, 0.0, logical_width, logical_height);
+    let metrics = cadence_gui::layout::compute_pane_metrics_scaled(
+        app.layout(),
+        viewport,
+        app.config.ui_scale,
+    );
+    app.set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
+    let frame_view = app.frame_view(snapshot, audio_status);
+    let mut controller = cadence_gui::pointer::PointerController::new();
+    let res = cadence_gui::pointer::dispatch_pointer_gesture_on_frame(
+        &mut controller,
+        gesture,
+        app,
+        &frame_view,
+        logical_width,
+        logical_height,
+        1.0,
+    );
+    Ok(PointerDispatchResult::from_gui_result(res))
+}
+
+fn execute_pointer(
+    app: &mut App,
+    req: &PointerRequest,
+    ctx: &mut HostRequestContext<'_, '_>,
+) -> Result<PointerDispatchResult> {
+    req.validate()?;
+    let snapshot = ctx
+        .audio
+        .as_deref()
+        .map(AudioRuntime::snapshot)
+        .unwrap_or_default();
+    if let Some(capture) = ctx.capture_screenshot.as_deref_mut() {
+        if let Some(live_result) = capture.dispatch_pointer(app, &snapshot, req)? {
+            return Ok(live_result);
+        }
+    }
+    #[cfg(feature = "gui")]
+    {
+        let width = req.width.unwrap_or(DEFAULT_SCREENSHOT_WIDTH) as f32;
+        let height = req.height.unwrap_or(DEFAULT_SCREENSHOT_HEIGHT) as f32;
+        let audio_status = ctx
+            .audio
+            .as_deref()
+            .map_or("headless", AudioRuntime::description);
+        dispatch_pointer_on_frame(app, &snapshot, audio_status, req, width, height)
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        let _ = &snapshot;
+        bail!("Pointer dispatch requires building with the 'gui' feature")
+    }
+}
+
 /// Dispatch a parsed [`HostRequest`] against `app` using ONE unified SPOT shared by
 /// `--script`, `--stdio`, live GUI `--ctl`, and `cadence mcp`.
 pub fn execute_host_request(
@@ -782,13 +1109,14 @@ pub fn execute_host_request(
         + usize::from(request.keys.is_some())
         + usize::from(request.meters)
         + usize::from(request.listen.is_some())
-        + usize::from(request.screenshot.is_some());
+        + usize::from(request.screenshot.is_some())
+        + usize::from(request.pointer.is_some());
     if op_count == 0 {
         return HostRequestOutcome::Immediate {
             response: error_response(
                 id,
                 app.revision(),
-                "Request must specify one of: action, keys, meters, listen, or screenshot",
+                "Request must specify one of: action, keys, meters, listen, screenshot, or pointer",
             ),
             mutated: false,
             quit: false,
@@ -800,7 +1128,7 @@ pub fn execute_host_request(
             response: error_response(
                 id,
                 app.revision(),
-                "Request may specify only one of: action, keys, meters, listen, or screenshot",
+                "Request may specify only one of: action, keys, meters, listen, screenshot, or pointer",
             ),
             mutated: false,
             quit: false,
@@ -824,6 +1152,88 @@ pub fn execute_host_request(
                 failed: true,
             };
         }
+    }
+
+    if let Some(ptr_req) = request.pointer {
+        if let Err(err) = ptr_req.validate() {
+            return HostRequestOutcome::Immediate {
+                response: error_response(id, app.revision(), format!("{err:#}")),
+                mutated: false,
+                quit: false,
+                failed: true,
+            };
+        }
+        if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false) {
+            return HostRequestOutcome::Immediate {
+                response: error_response(
+                    id,
+                    app.revision(),
+                    format!("Browser settle before pointer failed: {err:#}"),
+                ),
+                mutated: false,
+                quit: false,
+                failed: true,
+            };
+        }
+        return match execute_pointer(app, &ptr_req, ctx) {
+            Ok(dispatched) => {
+                let outcome = dispatched.outcome;
+                let report = dispatched.report;
+                let mut host_error: Option<String> = None;
+                let had_fatal_side_effect = has_fatal_side_effect(&outcome);
+                let had_export = outcome.export.is_some();
+                let quit = outcome.quit;
+                let mutated = outcome.changed
+                    || outcome.samples_changed
+                    || !outcome.transport.is_empty()
+                    || report.redraw;
+
+                if let Err(err) =
+                    apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
+                {
+                    host_error = Some(format!("{err:#}"));
+                }
+                if !quit {
+                    if let Err(err) =
+                        settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
+                    {
+                        if host_error.is_none() {
+                            host_error = Some(format!("{err:#}"));
+                        }
+                    }
+                }
+
+                let (response, failed) = finish_state_response(
+                    app,
+                    ctx,
+                    hooks,
+                    StateResponseOptions {
+                        id,
+                        compact: request.compact,
+                        inspection: outcome.inspection.clone(),
+                        prefer_model_bpm: outcome.changed || !outcome.transport.is_empty(),
+                        had_export,
+                        had_fatal_side_effect,
+                        host_error,
+                        keys_meta: None,
+                        pointer_meta: Some((report, quit)),
+                    },
+                );
+
+                HostRequestOutcome::Immediate {
+                    response,
+                    mutated,
+                    quit,
+                    failed,
+                }
+            }
+            Err(err) => HostRequestOutcome::Immediate {
+                response: error_response(id, app.revision(), format!("{err:#}")),
+                mutated: false,
+                quit: false,
+                failed: true,
+            },
+        };
     }
 
     if let Some(shot_req) = request.screenshot {
@@ -940,6 +1350,7 @@ pub fn execute_host_request(
                 had_fatal_side_effect,
                 host_error,
                 keys_meta: Some((keys_sent, quit)),
+                pointer_meta: None,
             },
         );
 
@@ -1138,6 +1549,7 @@ pub fn execute_host_request(
                     had_fatal_side_effect,
                     host_error,
                     keys_meta: None,
+                    pointer_meta: None,
                 },
             );
 
@@ -1608,7 +2020,7 @@ mod tests {
         assert_eq!(empty_resp["ok"], false);
         assert_eq!(
             empty_resp["error"],
-            "Request must specify one of: action, keys, meters, listen, or screenshot"
+            "Request must specify one of: action, keys, meters, listen, screenshot, or pointer"
         );
 
         let multi = execute_host_request(
@@ -1632,7 +2044,7 @@ mod tests {
         assert!(multi_failed);
         assert_eq!(
             multi_resp["error"],
-            "Request may specify only one of: action, keys, meters, listen, or screenshot"
+            "Request may specify only one of: action, keys, meters, listen, screenshot, or pointer"
         );
 
         let unknown =
@@ -1799,6 +2211,7 @@ mod tests {
                 had_fatal_side_effect: has_fatal_side_effect(&in_outcome),
                 host_error: Some("input open failed".into()),
                 keys_meta: None,
+                pointer_meta: None,
             },
         );
         assert!(in_failed);

@@ -4,6 +4,7 @@ use super::{
     draw_freq_ticks_and_grid, draw_meter_bar_row, sample_curve_y, split_side_card,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
+use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{EffectVisualView, FilterEnvVisual};
 use cadence_core::mixer::EffectParam;
@@ -184,6 +185,11 @@ pub(super) fn draw_filter_visual(
                 } else {
                     draw_control_handle(dl, base_x, base_y, curve_col, true, bypassed, 0.45, theme);
                 }
+                dl.push_hit_circle(
+                    [base_x, base_y],
+                    10.0,
+                    HitTarget::Effect(EffectHit::FilterCutoffHandle),
+                );
             });
         }
     }

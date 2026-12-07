@@ -684,7 +684,7 @@ impl App {
         self.update_zone_tab_status(instrument_id);
     }
 
-    fn update_patchbay_status(&mut self, zone: &RackZone) {
+    pub(crate) fn update_patchbay_status(&mut self, zone: &RackZone) {
         if let Some(cid) = self.rack_ui.patchbay_cable_id {
             self.status = self.describe_patchbay_cable(zone, cid);
             return;
@@ -705,7 +705,7 @@ impl App {
         self.status = format!("Patchbay · {col_title}");
     }
 
-    fn update_zone_tab_status(&mut self, instrument_id: Id) {
+    pub(crate) fn update_zone_tab_status(&mut self, instrument_id: Id) {
         if let Some(inst) = self.instrument(instrument_id) {
             let idx = self.active_zone_index(&inst.rack);
             if let Some(z) = inst.rack.zones.get(idx) {

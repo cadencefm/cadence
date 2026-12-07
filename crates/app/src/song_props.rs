@@ -692,7 +692,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    fn activate_song_property(&mut self, active_row: SongPropRow) -> Result<Outcome> {
+    pub(crate) fn activate_song_property(&mut self, active_row: SongPropRow) -> Result<Outcome> {
         match active_row {
             SongPropRow::Title => {
                 let title = self.doc.project().title.clone();

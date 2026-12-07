@@ -4,6 +4,7 @@ use super::{
     draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
 };
 use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::{Color, Theme};
 use cadence_app::PaletteView;
 
@@ -80,6 +81,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                 for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
                     let y = list_box.y + (idx - first) as f32 * row_h;
                     let row = Rect::new(list_box.x, y, row_w, row_h - 2.0);
+                    dl.push_hit_rect(row, HitTarget::Overlay(OverlayHit::Row(idx)));
                     let cat_col = category_color(item.category, theme);
                     let (row_bg, row_border, row_fg) = theme.row_colors(item.selected, false);
 

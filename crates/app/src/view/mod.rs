@@ -84,12 +84,23 @@ use cadence_core::mixer::ChannelRef;
 use cadence_core::music::{note_name, scale_label, EndRule};
 use cadence_core::runtime::AudioSnapshot;
 
+/// Vertical and graph zoom factors for scalable decks (`Arrange`, `Pattern`, `Sample`, `Graph`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeckZoomView {
+    pub arrange_v: f32,
+    pub pattern_v: f32,
+    pub sample_v: f32,
+    pub graph_h: f32,
+    pub graph_v: f32,
+}
+
 /// Complete semantic snapshot of one Cadence frame.
 #[derive(Clone, Debug)]
 pub struct FrameView {
     pub chrome: ChromeView,
     pub zoomed: bool,
     pub focused: Spot,
+    pub deck_zoom: DeckZoomView,
     pub decks: Vec<DeckSlot>,
     pub jam_hud: Option<JamHudView>,
     pub lane_layer: Option<LaneLayerView>,
@@ -284,10 +295,33 @@ impl App {
         let jam_hud = self.is_jam().then(|| self.build_jam_hud());
         let lane_layer = self.build_lane_layer_hud();
         let overlay = self.build_overlay_view();
+        let deck_zoom = DeckZoomView {
+            arrange_v: self.arrange_ui.v_zoom.clamp(
+                crate::state::ARRANGE_V_ZOOM_MIN,
+                crate::state::ARRANGE_V_ZOOM_MAX,
+            ),
+            pattern_v: self.view_state.pattern_v_zoom.clamp(
+                crate::state::PATTERN_V_ZOOM_MIN,
+                crate::state::PATTERN_V_ZOOM_MAX,
+            ),
+            sample_v: self.sample_ui.v_zoom.clamp(
+                crate::state::SAMPLE_V_ZOOM_MIN,
+                crate::state::SAMPLE_V_ZOOM_MAX,
+            ),
+            graph_h: self
+                .view_state
+                .graph_zoom
+                .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX),
+            graph_v: self.view_state.graph_v_zoom.clamp(
+                crate::state::GRAPH_V_ZOOM_MIN,
+                crate::state::GRAPH_V_ZOOM_MAX,
+            ),
+        };
         FrameView {
             chrome,
             zoomed: layout.zoomed(),
             focused: focused_spot,
+            deck_zoom,
             decks,
             jam_hud,
             lane_layer,

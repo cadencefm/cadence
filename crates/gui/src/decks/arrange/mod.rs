@@ -7,6 +7,7 @@ mod roll;
 
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{ArrangeHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
@@ -52,11 +53,22 @@ pub(super) fn placement_rows(view: &ArrangeDeckView) -> Vec<(usize, bool)> {
     rows
 }
 
+/// Normalize vertical zoom factor for Arrange rows (`0.5..=2.5`, falling back to `1.0`).
+#[inline]
+pub(super) fn normalize_arrange_v_zoom(v_zoom: f32) -> f32 {
+    if v_zoom.is_finite() {
+        v_zoom.clamp(0.5, 2.5)
+    } else {
+        1.0
+    }
+}
+
 /// Compute the clamped vertical scroll window and hidden lane counts for Arrange Placements.
 pub(super) fn compute_placements_scroll(
     view: &ArrangeDeckView,
     rows: &[(usize, bool)],
     body: Rect,
+    v_zoom: f32,
 ) -> ArrangeScrollWindow {
     let total_rows = rows.len();
     if total_rows == 0 {
@@ -69,7 +81,13 @@ pub(super) fn compute_placements_scroll(
             below_lanes: 0,
         };
     }
-    let row_h = (body.h / total_rows as f32).clamp(24.0, 42.0);
+    let v_zoom = normalize_arrange_v_zoom(v_zoom);
+    let base_row_h = (body.h / total_rows as f32).clamp(24.0, 42.0);
+    let row_h = if (v_zoom - 1.0).abs() <= 1e-4 {
+        base_row_h
+    } else {
+        (base_row_h * v_zoom).clamp(16.0, 96.0)
+    };
     let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
     let sel_row = rows
         .iter()
@@ -90,7 +108,11 @@ pub(super) fn compute_placements_scroll(
 }
 
 /// Compute the clamped vertical scroll window and hidden lane counts for Arrange Overview.
-pub(super) fn compute_overview_scroll(view: &ArrangeDeckView, body: Rect) -> ArrangeScrollWindow {
+pub(super) fn compute_overview_scroll(
+    view: &ArrangeDeckView,
+    body: Rect,
+    v_zoom: f32,
+) -> ArrangeScrollWindow {
     let total_rows = view.lanes.len();
     if total_rows == 0 {
         return ArrangeScrollWindow {
@@ -102,7 +124,13 @@ pub(super) fn compute_overview_scroll(view: &ArrangeDeckView, body: Rect) -> Arr
             below_lanes: 0,
         };
     }
-    let row_h = (body.h / total_rows as f32).clamp(24.0, 72.0);
+    let v_zoom = normalize_arrange_v_zoom(v_zoom);
+    let base_row_h = (body.h / total_rows as f32).clamp(24.0, 72.0);
+    let row_h = if (v_zoom - 1.0).abs() <= 1e-4 {
+        base_row_h
+    } else {
+        (base_row_h * v_zoom).clamp(16.0, 96.0)
+    };
     let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
     let sel_row = view.lanes.iter().position(|l| l.selected).unwrap_or(0);
     let first_row = centered_window_start(sel_row, total_rows, visible_rows);
@@ -410,6 +438,18 @@ pub fn draw_arrange(
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    draw_arrange_with_zoom(dl, area, view, 1.0, mode, theme);
+}
+
+pub fn draw_arrange_with_zoom(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &ArrangeDeckView,
+    v_zoom: f32,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    let v_zoom = normalize_arrange_v_zoom(v_zoom);
     let clock = if view.solo_audition {
         "solo audition".into()
     } else if let Some(pos) = view.playhead_step {
@@ -440,11 +480,20 @@ pub fn draw_arrange(
     } else {
         format!("{} end", if view.playing { "▶" } else { "∥" })
     };
-    let badge = format!(
-        "{} · zoom {:.0}% · {clock}",
-        view.mode.label(),
-        view.zoom * 100.0
-    );
+    let badge = if (v_zoom - 1.0).abs() > 0.02 {
+        format!(
+            "{} · zoom {:.0}% · V {:.0}% · {clock}",
+            view.mode.label(),
+            view.zoom * 100.0,
+            v_zoom * 100.0
+        )
+    } else {
+        format!(
+            "{} · zoom {:.0}% · {clock}",
+            view.mode.label(),
+            view.zoom * 100.0
+        )
+    };
     let inner = draw_deck_frame(
         dl,
         area,
@@ -492,9 +541,9 @@ pub fn draw_arrange(
         let scroll = match view.mode {
             ArrangeView::Placements => {
                 let rows = placement_rows(view);
-                Some(compute_placements_scroll(view, &rows, body))
+                Some(compute_placements_scroll(view, &rows, body, v_zoom))
             }
-            ArrangeView::Overview => Some(compute_overview_scroll(view, body)),
+            ArrangeView::Overview => Some(compute_overview_scroll(view, body, v_zoom)),
             ArrangeView::Roll => None,
         };
 
@@ -506,20 +555,26 @@ pub fn draw_arrange(
         // 2. Bar ruler + active/pending loop bands + pending edit markers + lane scroll badge.
         draw_bar_ruler(dl, ruler_row, inner, view, geom, scroll, theme);
 
+        // Co-emit TimelineBody hit BEFORE sub-view items so placements & controls sit on top.
+        dl.push_hit_rect(
+            Rect::new(geom.timeline_x, body.y, geom.timeline_w, body.h),
+            HitTarget::Arrange(ArrangeHit::TimelineBody),
+        );
+
         // 3. Body by mode (each view paints its row backgrounds, then vertical bar/beat/step grid,
         //    then foreground blocks/notes so opaque row fills never cover the time grid).
         match view.mode {
             ArrangeView::Placements => {
-                placements::draw_placements(dl, body, view, geom, theme);
+                placements::draw_placements_with_zoom(dl, body, view, geom, v_zoom, theme);
             }
             ArrangeView::Overview => {
                 if let Some(eval) = &view.evaluated {
-                    overview::draw_overview(dl, body, view, eval, geom, theme);
+                    overview::draw_overview_with_zoom(dl, body, view, eval, geom, v_zoom, theme);
                 }
             }
             ArrangeView::Roll => {
                 if let Some(eval) = &view.evaluated {
-                    roll::draw_roll(dl, body, view, eval, geom, theme);
+                    roll::draw_roll(dl, body, view, eval, geom, v_zoom, theme);
                 }
             }
         }
@@ -732,6 +787,12 @@ fn draw_section_strip(
             if emphasized {
                 draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
             }
+            dl.push_hit_rect(
+                r,
+                HitTarget::Arrange(ArrangeHit::SectionBand {
+                    instance_id: sec.instance,
+                }),
+            );
             if let Some(lbl_rect) = geom.visible_label_rect(r, 4.0) {
                 let prefix = if sec.staged { "◇ " } else { "" };
                 let name_lbl = match sec.key_char {
@@ -898,6 +959,10 @@ fn draw_bar_ruler(
     theme: &Theme,
 ) {
     dl.fill(ruler_row, theme.surface.recessed);
+    dl.push_hit_rect(
+        Rect::new(geom.timeline_x, ruler_row.y, geom.timeline_w, ruler_row.h),
+        HitTarget::Arrange(ArrangeHit::Ruler),
+    );
     let badge_text = scroll.and_then(ArrangeScrollWindow::badge_label);
     let badge_font = theme.font.small - 1.5;
     let badge_w = badge_text.as_deref().map_or(0.0, |b| {

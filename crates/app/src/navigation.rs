@@ -788,9 +788,7 @@ impl App {
                 self.selected_lane = Some(lane_id);
             }
         }
-        let max_step = (self.doc.project().bars as u32)
-            .saturating_mul(16)
-            .saturating_sub(1);
+        let max_step = self.doc.project().arrangement_steps().saturating_sub(1) as u32;
         self.arrange_ui.step = step.min(max_step);
         self.select_at_cursor();
     }

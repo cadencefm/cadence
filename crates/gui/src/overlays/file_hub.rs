@@ -5,6 +5,7 @@ use super::{
 use crate::display::{
     centered_window_start, trim_label, trim_path_tail, DisplayList, Rect, TextAlign,
 };
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 
 pub(super) fn draw_file_hub(
@@ -47,6 +48,7 @@ pub(super) fn draw_file_hub(
                 if *active { 0.25 } else { 0.0 },
             );
             dl.text(tr, text, theme.font.small, *active, tfg, TextAlign::Center);
+            dl.push_hit_rect(tr, HitTarget::Overlay(OverlayHit::Tab(idx)));
             tx += tw + 8.0;
         }
 
@@ -56,6 +58,7 @@ pub(super) fn draw_file_hub(
         let (fbg, fborder, ffg) = theme.pill_colors(theme.accent.warning_key, true);
         dl.panel(fr, fbg, fborder, theme.radii.pill, 1.0, 0.0);
         dl.text(fr, finder_lbl, theme.font.small, true, ffg, TextAlign::Center);
+        dl.push_hit_rect(fr, HitTarget::Overlay(OverlayHit::ActionButton(0)));
 
         let rest = Rect::new(rest.x, rest.y + 6.0, rest.w, (rest.h - 6.0).max(0.0));
 
@@ -236,12 +239,12 @@ pub(super) fn draw_file_hub(
 
         enum DisplayItem<'a> {
             Section(&'static str),
-            Row(&'a cadence_app::view::FileHubRowView),
+            Row(usize, &'a cadence_app::view::FileHubRowView),
         }
         let mut items: Vec<DisplayItem<'_>> = Vec::with_capacity(hub.rows.len() + 6);
         let mut last_sec: Option<&'static str> = None;
         let mut sel_item_idx = 0usize;
-        for row in &hub.rows {
+        for (row_idx, row) in hub.rows.iter().enumerate() {
             if last_sec != Some(row.section) {
                 items.push(DisplayItem::Section(row.section));
                 last_sec = Some(row.section);
@@ -249,7 +252,7 @@ pub(super) fn draw_file_hub(
             if row.selected {
                 sel_item_idx = items.len();
             }
-            items.push(DisplayItem::Row(row));
+            items.push(DisplayItem::Row(row_idx, row));
         }
 
         let is_form = matches!(
@@ -311,8 +314,9 @@ pub(super) fn draw_file_hub(
                             TextAlign::Left,
                         );
                     }
-                    DisplayItem::Row(row) => {
+                    DisplayItem::Row(row_idx, row) => {
                         let r = Rect::new(list_inner.x, y + 1.0, row_w, row_h - 3.0);
+                        dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(*row_idx)));
                         let badge_col = match row.badge {
                             "NEW" | "DEMO" | "RUN" => theme.accent.playhead,
                             "RBS" => theme.accent.override_bar,

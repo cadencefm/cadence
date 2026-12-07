@@ -4,6 +4,7 @@ use super::{
     draw_modal_sheet, draw_vertical_scrollbar, scroll_window_clamped, SCROLLBAR_RESERVE_PX,
 };
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
@@ -43,6 +44,10 @@ pub(super) fn draw_prefix_menu(
             let row = idx % rows.max(1);
             let y = inner.y + row as f32 * 24.0;
             let x = inner.x + col as f32 * col_w;
+            dl.push_hit_rect(
+                Rect::new(x, y, col_w, 24.0),
+                HitTarget::Overlay(OverlayHit::Row(idx)),
+            );
             let kw = 64.0_f32.min(col_w * 0.35);
             let krect = Rect::new(x, y + 2.0, kw, 20.0);
             dl.rounded(krect, theme.surface.recessed, theme.radii.badge);
@@ -178,6 +183,7 @@ pub(super) fn draw_event_inspection(
             {
                 let y = list_rect.y + vis_idx as f32 * row_h;
                 let r = Rect::new(list_rect.x, y, row_w, row_h - 2.0);
+                dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(i)));
                 let sel = i == insp.selected;
                 let (row_bg, row_border, row_fg) = theme.row_colors(sel, false);
                 if sel {
@@ -440,6 +446,7 @@ pub fn draw_jam_hud(
         .with_border(theme.focus_ring(theme.accent.jam));
     shell.opacity = 1.0;
     let inner = shell.draw(dl, rect, theme);
+    dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
 
     dl.with_clip(inner, |dl| {
         // Responsive keyboard sizing & shedding so narrow viewports stay clean and never overflow.
@@ -738,6 +745,7 @@ pub fn draw_lane_layer_hud(
         .with_border(theme.focus_ring(lane_col));
     shell.opacity = 1.0;
     let inner = shell.draw(dl, rect, theme);
+    dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
 
     dl.with_clip(inner, |dl| {
         let (hdr, rest) = inner.split_top(20.0);

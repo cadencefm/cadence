@@ -6,6 +6,7 @@
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::output::fmt_db_fixed;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, SampleHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
@@ -70,6 +71,24 @@ pub fn draw_sample(
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    draw_sample_with_zoom(dl, area, view, 1.0, focused, mode, theme);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_sample_with_zoom(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &SampleDeckView,
+    v_zoom: f32,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    let v_zoom = if v_zoom.is_finite() {
+        v_zoom.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
     let active_rec = view
         .record_monitor
         .as_ref()
@@ -199,7 +218,7 @@ pub fn draw_sample(
             )
         };
 
-        draw_top_strip(dl, top_strip, view, theme);
+        draw_top_strip(dl, top_strip, view, v_zoom, theme);
 
         let (minimap_rect, wave_frame) =
             if canvas_and_mini.h >= MINIMAP_H + 72.0 && !view.overview_peaks.is_empty() {
@@ -216,7 +235,7 @@ pub fn draw_sample(
             draw_minimap(dl, mini, view, theme);
         }
 
-        draw_waveform_canvas(dl, wave_frame, view, theme);
+        draw_waveform_canvas(dl, wave_frame, view, v_zoom, theme);
 
         if let Some(tb) = toolbar_rect {
             draw_toolbar(dl, tb, view, focused, theme);
@@ -276,7 +295,13 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
     );
 }
 
-fn draw_top_strip(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: &Theme) {
+fn draw_top_strip(
+    dl: &mut DisplayList,
+    rect: Rect,
+    view: &SampleDeckView,
+    v_zoom: f32,
+    theme: &Theme,
+) {
     // Right-aligned semantic status badges first so we know how much width remains for the breadcrumb.
     let cw = theme.char_width(theme.font.small - 0.5);
     let mut right_x = rect.right();
@@ -347,6 +372,11 @@ fn draw_top_strip(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme
         ),
     };
     draw_right_pill(dl, &loop_lbl, loop_active.then_some(theme.accent.playhead));
+
+    if (v_zoom - 1.0).abs() > 0.05 {
+        let vz_lbl = format!("V {v_zoom:.1}×");
+        draw_right_pill(dl, &vz_lbl, Some(theme.accent.focus));
+    }
 
     // Left breadcrumb + cropped musical length + pre-formatted root/crop + active slice summary.
     let left_w = (right_x - rect.x - 4.0).max(0.0);
@@ -429,6 +459,7 @@ fn draw_minimap(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: 
         return;
     }
     dl.with_clip(plot, |dl| {
+        dl.push_hit_rect(plot, HitTarget::Sample(SampleHit::MinimapCanvas));
         dl.peak_envelope(
             plot,
             &view.overview_peaks,
@@ -489,7 +520,13 @@ fn draw_minimap(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: 
     });
 }
 
-fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: &Theme) {
+fn draw_waveform_canvas(
+    dl: &mut DisplayList,
+    rect: Rect,
+    view: &SampleDeckView,
+    v_zoom: f32,
+    theme: &Theme,
+) {
     let inner = recessed_glass_shell(theme.radii.panel, 2.0, 2.0).draw(dl, rect, theme);
     if inner.w < 24.0 || inner.h < 32.0 || view.total_frames == 0 {
         return;
@@ -510,6 +547,7 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
     };
 
     dl.with_clip(inner, |dl| {
+        dl.push_hit_rect(wave_body, HitTarget::Sample(SampleHit::WaveformCanvas));
         // 1. Ruler background + time ticks + grid verticals
         if !ruler.is_empty() {
             dl.quad_full(
@@ -667,6 +705,17 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
                         Rect::new(lx0, wave_body.y, 1.5, wave_body.h),
                         theme.dimmed(theme.accent.playhead, 0.85),
                     );
+                    let handle_x =
+                        (lx0 - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
+                    dl.push_hit_rect(
+                        Rect::new(
+                            handle_x,
+                            wave_body.y,
+                            10.0_f32.min(wave_body.w),
+                            wave_body.h,
+                        ),
+                        HitTarget::Sample(SampleHit::LoopStart),
+                    );
                     if lx0 < wave_body.right() - 24.0 {
                         let tag = Rect::new(lx0 + 2.0, wave_body.bottom() - 16.0, 22.0, 14.0);
                         dl.rounded(tag, ltag_bg, 2.0);
@@ -678,12 +727,24 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
                             ltag_fg,
                             TextAlign::Center,
                         );
+                        dl.push_hit_rect(tag, HitTarget::Sample(SampleHit::LoopStart));
                     }
                 }
                 if end_in_view {
                     dl.fill(
                         Rect::new((lx1 - 1.5).max(wave_body.x), wave_body.y, 1.5, wave_body.h),
                         theme.dimmed(theme.accent.playhead, 0.85),
+                    );
+                    let handle_x =
+                        (lx1 - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
+                    dl.push_hit_rect(
+                        Rect::new(
+                            handle_x,
+                            wave_body.y,
+                            10.0_f32.min(wave_body.w),
+                            wave_body.h,
+                        ),
+                        HitTarget::Sample(SampleHit::LoopEnd),
                     );
                     if lx1 > wave_body.x + 24.0 {
                         let tag = Rect::new(lx1 - 24.0, wave_body.bottom() - 16.0, 22.0, 14.0);
@@ -696,6 +757,7 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
                             ltag_fg,
                             TextAlign::Center,
                         );
+                        dl.push_hit_rect(tag, HitTarget::Sample(SampleHit::LoopEnd));
                     }
                 }
             }
@@ -715,14 +777,28 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
             } else {
                 theme.accent.focus
             };
-            dl.peak_envelope(wave_plot, &view.peaks, outer_col, theme.glow.scope * 0.45);
+            if (v_zoom - 1.0).abs() <= 1e-4 {
+                dl.peak_envelope(wave_plot, &view.peaks, outer_col, theme.glow.scope * 0.45);
+            } else {
+                let scaled_peaks: Vec<(f32, f32)> = view
+                    .peaks
+                    .iter()
+                    .map(|&(lo, hi)| {
+                        (
+                            (lo * v_zoom).clamp(-1.0, 1.0),
+                            (hi * v_zoom).clamp(-1.0, 1.0),
+                        )
+                    })
+                    .collect();
+                dl.peak_envelope(wave_plot, &scaled_peaks, outer_col, theme.glow.scope * 0.45);
+            }
             if !view.rms_peaks.is_empty() {
                 let rms_pairs: Vec<(f32, f32)> = view
                     .rms_peaks
                     .iter()
                     .map(|&r| {
                         let a = if r.is_finite() {
-                            r.clamp(0.0, 1.0)
+                            (r * v_zoom).clamp(0.0, 1.0)
                         } else {
                             0.0
                         };
@@ -763,7 +839,16 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
                     theme.text.inverted,
                     TextAlign::Center,
                 );
+                dl.push_hit_rect(flag, HitTarget::Sample(SampleHit::CropStart));
             }
+        }
+        if view.sample_start >= vis_start && view.sample_start <= vis_end {
+            let hx =
+                (crop_sx - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
+            dl.push_hit_rect(
+                Rect::new(hx, wave_body.y, 10.0_f32.min(wave_body.w), wave_body.h),
+                HitTarget::Sample(SampleHit::CropStart),
+            );
         }
         if crop_ex < wave_body.right() {
             let left = crop_ex.max(wave_body.x);
@@ -789,7 +874,16 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
                     theme.text.inverted,
                     TextAlign::Center,
                 );
+                dl.push_hit_rect(flag, HitTarget::Sample(SampleHit::CropEnd));
             }
+        }
+        if view.sample_end >= vis_start && view.sample_end <= vis_end {
+            let hx =
+                (crop_ex - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
+            dl.push_hit_rect(
+                Rect::new(hx, wave_body.y, 10.0_f32.min(wave_body.w), wave_body.h),
+                HitTarget::Sample(SampleHit::CropEnd),
+            );
         }
 
         // 7. Slice markers & collision-free top flag pills
@@ -844,6 +938,11 @@ fn draw_slice_markers(
             Rect::new(x, wave_body.y, line_w, wave_body.h),
             theme.dimmed(col, if sl.active { 0.95 } else { 0.72 }),
         );
+        let grab_x = (x - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
+        dl.push_hit_rect(
+            Rect::new(grab_x, wave_body.y, 10.0_f32.min(wave_body.w), wave_body.h),
+            HitTarget::Sample(SampleHit::SliceFlag(sl.index)),
+        );
 
         let next_x = frame_to_x(sl.end_frame).min(wave_body.right());
         let avail_w = (next_x - x - 4.0).max(0.0);
@@ -885,6 +984,7 @@ fn draw_slice_markers(
                 fg,
                 TextAlign::Center,
             );
+            dl.push_hit_rect(pr, HitTarget::Sample(SampleHit::SliceFlag(sl.index)));
             last_pill_right = pr.right();
         }
     }
@@ -907,9 +1007,10 @@ fn draw_toolbar(
     let card_w = ((fields_w - gap * (count.saturating_sub(1)) as f32) / count as f32).max(40.0);
 
     let mut x = rect.x;
-    for field in SampleToolbarField::ALL {
+    for (idx, &field) in SampleToolbarField::ALL.iter().enumerate() {
         let selected = focused && view.toolbar_field == field;
         let card = Rect::new(x, rect.y + 2.0, card_w, (rect.h - 2.0).max(20.0));
+        dl.push_hit_rect(card, HitTarget::Sample(SampleHit::ToolbarField(idx)));
         let (fill_top, fill_bot, border) =
             theme.card_surface(theme.accent.focus, selected, selected);
         dl.quad_full(

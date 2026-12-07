@@ -1,8 +1,9 @@
-//! 2D geometry, scissor stack, and 3-layer painter-ordered GPU `DisplayList`.
+//! 2D geometry, scissor stack, co-emitted `HitMap`, and 3-layer painter-ordered GPU `DisplayList`.
 use crate::font::{
     global_slug_atlas, CompiledGlyph, FontMetrics, SlugFontAtlas, BAND_LOC_COUNT_MASK,
     BAND_LOC_COUNT_SHIFT, BAND_LOC_OFFSET_MASK,
 };
+use crate::hit::{HitEntry, HitLayer, HitMap, HitShape, HitTarget};
 use crate::icon::IconId;
 use crate::theme::Color;
 use bytemuck::{Pod, Zeroable};
@@ -10,6 +11,7 @@ use cadence_app::view::FontFamily;
 
 /// Initial pre-allocated capacities for frame-reused `DisplayList` buffers.
 const INITIAL_POLYLINE_SCRATCH_CAP: usize = 256;
+const INITIAL_HIT_MAP_CAP: usize = 256;
 const INITIAL_BASE_QUADS_CAP: usize = 2048;
 const INITIAL_BASE_CURVE_VERTS_CAP: usize = 4096;
 const INITIAL_BASE_GLYPHS_CAP: usize = 4096;
@@ -164,7 +166,12 @@ impl Rect {
     }
 
     pub fn is_empty(self) -> bool {
-        self.w <= RECT_EMPTY_EPS_PX || self.h <= RECT_EMPTY_EPS_PX
+        !self.x.is_finite()
+            || !self.y.is_finite()
+            || !self.w.is_finite()
+            || !self.h.is_finite()
+            || self.w <= RECT_EMPTY_EPS_PX
+            || self.h <= RECT_EMPTY_EPS_PX
     }
 
     pub fn inset(self, dx: f32, dy: f32) -> Self {
@@ -404,6 +411,17 @@ enum ActiveLayer {
     Overlay,
 }
 
+impl ActiveLayer {
+    #[inline]
+    const fn hit_layer(self) -> HitLayer {
+        match self {
+            ActiveLayer::Base => HitLayer::Base,
+            ActiveLayer::BaseFloat => HitLayer::BaseFloat,
+            ActiveLayer::Overlay => HitLayer::Overlay,
+        }
+    }
+}
+
 /// Ordered GPU display list built cleanly each frame in logical coordinates and
 /// scaled seamlessly to physical pixels at recording time. Split into three strict
 /// painter-ordered layers with unified single-pass `Quads | Curves | Glyphs` interleaving:
@@ -418,6 +436,7 @@ pub struct DisplayList {
     active_layer: ActiveLayer,
     polyline_scratch: Vec<(f32, f32)>,
     first_missing_glyph: Option<(char, String)>,
+    pub hits: HitMap,
     pub base: DisplayLayer,
     pub base_float: DisplayLayer,
     pub overlay: DisplayLayer,
@@ -434,6 +453,7 @@ impl DisplayList {
             active_layer: ActiveLayer::Base,
             polyline_scratch: Vec::with_capacity(INITIAL_POLYLINE_SCRATCH_CAP),
             first_missing_glyph: None,
+            hits: HitMap::with_capacity(INITIAL_HIT_MAP_CAP),
             base: DisplayLayer {
                 quads: Vec::with_capacity(INITIAL_BASE_QUADS_CAP),
                 curve_vertices: Vec::with_capacity(INITIAL_BASE_CURVE_VERTS_CAP),
@@ -459,13 +479,14 @@ impl DisplayList {
         self.font_family
     }
 
-    /// Clear all recorded commands, geometry, glyphs, and text runs while preserving capacities.
+    /// Clear all recorded commands, geometry, glyphs, text runs, and hit entries while preserving capacities.
     pub fn clear(&mut self) {
         self.active_layer = ActiveLayer::Base;
         self.clip_stack.clear();
         self.clip_stack.push(self.viewport);
         self.polyline_scratch.clear();
         self.first_missing_glyph = None;
+        self.hits.clear();
         self.base.clear();
         self.base_float.clear();
         self.overlay.clear();
@@ -476,6 +497,91 @@ impl DisplayList {
         self.scale = scale.max(1.0);
         self.viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
         self.clear();
+    }
+
+    /// Borrow the co-emitted immediate-mode [`HitMap`] recorded for this frame.
+    #[inline]
+    pub fn hits(&self) -> &HitMap {
+        &self.hits
+    }
+
+    /// Active [`HitLayer`] corresponding to the current painter's-order recording layer.
+    #[inline]
+    pub const fn current_hit_layer(&self) -> HitLayer {
+        self.active_layer.hit_layer()
+    }
+
+    /// Record a clip-aware, layer-aware interactive hit entry in logical viewport coordinates.
+    #[inline]
+    pub fn push_hit(&mut self, shape: HitShape, target: HitTarget) {
+        let clip = self.current_clip();
+        if clip.is_empty() {
+            return;
+        }
+        let layer = self.current_hit_layer();
+        self.hits.push(layer, shape, clip, target);
+    }
+
+    /// Record a rectangular interactive hit entry using the active layer and scissor clip.
+    #[inline]
+    pub fn push_hit_rect(&mut self, rect: Rect, target: HitTarget) {
+        self.push_hit(HitShape::Rect(rect), target);
+    }
+
+    /// Record a circular interactive hit entry using the active layer and scissor clip.
+    #[inline]
+    pub fn push_hit_circle(&mut self, center: [f32; 2], radius: f32, target: HitTarget) {
+        self.push_hit(HitShape::Circle { center, radius }, target);
+    }
+
+    /// Record a quadratic Bézier interactive hit entry using the active layer and scissor clip.
+    #[inline]
+    pub fn push_hit_quad(
+        &mut self,
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        half_tol: f32,
+        target: HitTarget,
+    ) {
+        self.push_hit(
+            HitShape::QuadBezier {
+                p0,
+                p1,
+                p2,
+                half_tol,
+            },
+            target,
+        );
+    }
+
+    /// Record a cubic Bézier interactive hit entry using the active layer and scissor clip.
+    #[inline]
+    pub fn push_hit_cubic(
+        &mut self,
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        p3: [f32; 2],
+        half_tol: f32,
+        target: HitTarget,
+    ) {
+        self.push_hit(
+            HitShape::CubicBezier {
+                p0,
+                p1,
+                p2,
+                p3,
+                half_tol,
+            },
+            target,
+        );
+    }
+
+    /// Query the topmost interactive hit entry at logical viewport coordinates `(x, y)`.
+    #[inline]
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<&HitEntry> {
+        self.hits.hit_test(x, y)
     }
 
     /// First character encountered during recording that was absent from the embedded font's `cmap`.
@@ -1751,6 +1857,10 @@ mod tests {
         );
         dl.begin_base_float();
         dl.rounded(Rect::new(20.0, 20.0, 40.0, 20.0), theme.accent.focus, 4.0);
+        dl.push_hit_rect(
+            Rect::new(20.0, 20.0, 40.0, 20.0),
+            HitTarget::Chrome(crate::hit::ChromeHit::PlayToggle),
+        );
         dl.begin_overlay();
         dl.fill(dl.viewport, theme.scrim(0.5));
 
@@ -1759,12 +1869,14 @@ mod tests {
         let g_cap = dl.base.glyphs.capacity();
         let cmd_cap = dl.base.commands.capacity();
         let t_cap = dl.base.texts.capacity();
+        let h_cap = dl.hits.capacity();
 
         dl.reset(1280.0, 720.0, 2.0);
 
         assert!(dl.base.is_empty());
         assert!(dl.base_float.is_empty());
         assert!(dl.overlay.is_empty());
+        assert!(dl.hits.is_empty());
         assert_eq!(dl.base.commands.len(), 0);
         assert_eq!(dl.base.emissive_count, 0);
         assert_eq!(dl.viewport, Rect::new(0.0, 0.0, 1280.0, 720.0));
@@ -1776,6 +1888,7 @@ mod tests {
         assert!(dl.base.glyphs.capacity() >= g_cap);
         assert!(dl.base.commands.capacity() >= cmd_cap);
         assert!(dl.base.texts.capacity() >= t_cap);
+        assert!(dl.hits.capacity() >= h_cap);
     }
 
     #[test]

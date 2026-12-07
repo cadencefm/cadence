@@ -69,6 +69,7 @@ mod palette;
 mod param_ops;
 mod perform;
 mod picker;
+pub mod pointer;
 mod preset_browser;
 mod preview;
 pub mod rack;
@@ -107,6 +108,7 @@ pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use palette::{PaletteItemView, PaletteView};
 pub use perform::{StageChoice, LANE_KEYS, SECTION_KEYS};
 pub use picker::PickerView;
+pub use pointer::{PointerDragSession, PointerOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use preview::AUDITION_STOP_HINT;
 pub use rack::RackTab;
@@ -185,7 +187,7 @@ pub enum Detail {
 }
 
 /// Focused interactive slot within the selected channel strip on the Mixer deck (`gm`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "slot", content = "index", rename_all = "snake_case")]
 pub enum MixerSlot {
     #[default]
@@ -606,6 +608,7 @@ pub struct App {
     pub sample_ui: SampleDeckUiState,
     pub arrange_ui: ArrangeUiState,
     pub view_state: ViewState,
+    pub(crate) pointer_drag: PointerDragSession,
 
     // ── Primary Musical Selection & Editing Cursors ──
     pub detail: Detail,
@@ -740,6 +743,7 @@ impl App {
             sample_ui: SampleDeckUiState::default(),
             arrange_ui: ArrangeUiState::new(selected_lane),
             view_state: ViewState::default(),
+            pointer_drag: PointerDragSession::default(),
             detail: Detail::None,
             scope: EditScope::Definition,
             selected_node,

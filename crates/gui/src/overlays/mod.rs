@@ -15,6 +15,7 @@ mod song_props;
 pub use hud::{draw_jam_hud, draw_lane_layer_hud};
 
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use cadence_app::view::OverlayView;
@@ -126,6 +127,7 @@ pub(super) fn draw_search_bar(
             .with_border(border_col, if spec.searching { 1.4 } else { 1.0 })
             .with_emissive(emissive),
     );
+    dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Search));
 
     let pad_x = if spec.body_font { 10.0 } else { 8.0 };
     let inner = rect.inset(pad_x, 0.0);
@@ -190,6 +192,7 @@ pub(super) fn draw_search_bar(
 pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView, theme: &Theme) {
     match overlay {
         OverlayView::PrefixMenu { title, items } => {
+            dl.push_hit_rect(viewport, HitTarget::Overlay(OverlayHit::Backdrop));
             hud::draw_prefix_menu(dl, viewport, title, items, theme);
         }
         OverlayView::Browser(browser) => {
@@ -285,6 +288,7 @@ pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView,
 
 pub(super) fn draw_scrim(dl: &mut DisplayList, viewport: Rect, theme: &Theme) {
     dl.fill(viewport, theme.scrim(1.0));
+    dl.push_hit_rect(viewport, HitTarget::Overlay(OverlayHit::Backdrop));
 }
 
 pub(super) fn centered(viewport: Rect, max_w: f32, max_h: f32) -> Rect {
@@ -311,6 +315,7 @@ pub(super) fn draw_modal_sheet(
         .with_border(theme.focus_ring(accent));
     shell.opacity = 1.0;
     let frame_inner = shell.draw(dl, rect, theme);
+    dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
     let (hdr, body) = frame_inner.split_top(28.0);
     dl.quad_full(
         hdr,
@@ -347,7 +352,7 @@ pub(super) fn scroll_window_clamped(scroll: usize, total: usize, visible: usize)
 /// Entry laid out by [`layout_grouped_rows`] for grouped vertical lists (`Settings`, `Song Properties`).
 pub(super) enum GroupedListItem<'a, T> {
     Header(&'static str),
-    Row(&'a T),
+    Row(usize, &'a T),
 }
 
 /// Laid-out grouped vertical list with clamped scroll offset and total content height.
@@ -372,7 +377,7 @@ pub(super) fn layout_grouped_rows<'a, T>(
     let mut selected_top = 0.0_f32;
     let mut selected_bottom = 44.0_f32;
     let mut last_group = "";
-    for row in rows {
+    for (row_idx, row) in rows.iter().enumerate() {
         let mut group_top = cursor_y;
         let group = group_of(row);
         if group != last_group {
@@ -388,7 +393,7 @@ pub(super) fn layout_grouped_rows<'a, T>(
             selected_top = group_top;
             selected_bottom = cursor_y + 42.0;
         }
-        items.push((cursor_y, 42.0, GroupedListItem::Row(row)));
+        items.push((cursor_y, 42.0, GroupedListItem::Row(row_idx, row)));
         cursor_y += 46.0;
     }
     let content_h = cursor_y;

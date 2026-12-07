@@ -6,8 +6,9 @@ use super::{
     draw_badge_header, draw_card_panel, draw_dry_scope_card, draw_simple_card_header,
     split_main_and_scope,
 };
-use crate::decks::object::draw_control_list;
+use crate::decks::object::{draw_control_list_for, ControlHitDomain};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{InstrumentDeckView, RackDeckView, RackZoneView};
 use cadence_core::music::note_name;
@@ -54,7 +55,14 @@ pub(super) fn draw_zones_tab(
         );
     }
 
-    draw_control_list(dl, ctrl_area, &view.controls, view.control_cursor, theme);
+    draw_control_list_for(
+        dl,
+        ctrl_area,
+        &view.controls,
+        view.control_cursor,
+        ControlHitDomain::Rack,
+        theme,
+    );
 }
 
 fn zone_source_accent(z: &RackZoneView, theme: &Theme) -> Color {
@@ -214,6 +222,7 @@ fn draw_zone_pill_strip(dl: &mut DisplayList, row: Rect, zones: &[RackZoneView],
                 );
             }
 
+            dl.push_hit_rect(pr, HitTarget::Rack(RackHit::ZonePill(idx)));
             x += pw + gap;
         }
 
@@ -556,6 +565,7 @@ fn draw_zone_key_velocity_map(
                         );
                     }
                 }
+                dl.push_hit_rect(br, HitTarget::Rack(RackHit::ZoneBlock { zone_id: z.id }));
             }
 
             // 3. Active zone 2D Key × Velocity block (always crisp and glowing on top).
@@ -583,6 +593,10 @@ fn draw_zone_key_velocity_map(
                     .with_radius(2.5)
                     .with_border(theme.focus_ring(active_accent), 1.6)
                     .with_emissive(0.24),
+                );
+                dl.push_hit_rect(
+                    br,
+                    HitTarget::Rack(RackHit::ZoneBlock { zone_id: active.id }),
                 );
 
                 // Distinct top & bottom velocity boundary rails.

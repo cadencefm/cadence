@@ -5,9 +5,11 @@ use super::{
     TimelineGeom,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
+use crate::hit::{ArrangeHit, HitTarget};
 use crate::theme::Theme;
 use cadence_app::view::{ArrangeDeckView, ArrangeEvaluatedView};
 
+#[cfg(test)]
 pub(super) fn draw_overview(
     dl: &mut DisplayList,
     body: Rect,
@@ -16,10 +18,22 @@ pub(super) fn draw_overview(
     geom: TimelineGeom,
     theme: &Theme,
 ) {
+    draw_overview_with_zoom(dl, body, view, eval, geom, 1.0, theme);
+}
+
+pub(super) fn draw_overview_with_zoom(
+    dl: &mut DisplayList,
+    body: Rect,
+    view: &ArrangeDeckView,
+    eval: &ArrangeEvaluatedView,
+    geom: TimelineGeom,
+    v_zoom: f32,
+    theme: &Theme,
+) {
     if view.lanes.is_empty() {
         return;
     }
-    let scroll = compute_overview_scroll(view, body);
+    let scroll = compute_overview_scroll(view, body, v_zoom);
     let row_h = scroll.row_h;
     let visible = scroll.visible_rows;
     let first = scroll.first_row;
@@ -54,6 +68,10 @@ pub(super) fn draw_overview(
         );
 
         // Shared-instrument bracket along the gutter's left edge (matching Placements view).
+        dl.push_hit_rect(
+            Rect::new(body.x, y, geom.gutter_w, row_h),
+            HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id: lane.id }),
+        );
         draw_shared_instrument_bracket(
             dl,
             body.x,

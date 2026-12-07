@@ -263,7 +263,7 @@ impl App {
         Ok(out)
     }
 
-    fn apply_groove_browser_preview(&mut self) -> Result<Outcome> {
+    pub(crate) fn apply_groove_browser_preview(&mut self) -> Result<Outcome> {
         let Some((
             device_id,
             original_project,
@@ -357,7 +357,7 @@ impl App {
     }
 
     /// Commit the highlighted bank groove as ONE single clean undoable transaction.
-    fn commit_groove_browser(&mut self) -> Result<Outcome> {
+    pub(crate) fn commit_groove_browser(&mut self) -> Result<Outcome> {
         let Some(gb) = self.modal.take_groove_browser() else {
             return Ok(Outcome::default());
         };

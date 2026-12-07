@@ -1,6 +1,7 @@
 //! Top transport chrome bar, deck frames, breadcrumb trail, and bottom mode/hints/status strip.
 use crate::decks::output::{dsp_cpu_color, fmt_db_fixed, UNOBSERVED_DB_FIXED};
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{ChromeHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
@@ -25,10 +26,10 @@ fn draw_chrome_pill(
     accent: Color,
     glow: f32,
     theme: &Theme,
-) {
+) -> Option<Rect> {
     let w = (label.chars().count() as f32 * small_cw + 16.0).max(48.0);
     if *cursor_x + w > max_right {
-        return;
+        return None;
     }
     let rect = Rect::new(*cursor_x, row.y + 2.0, w, row.h - 4.0);
     let (fill, _, fg) = theme.pill_colors(accent, false);
@@ -49,6 +50,7 @@ fn draw_chrome_pill(
         TextAlign::Center,
     );
     *cursor_x += w + 8.0;
+    Some(rect)
 }
 
 pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme: &Theme) {
@@ -132,6 +134,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             follow_fg,
             TextAlign::Center,
         );
+        dl.push_hit_rect(follow_rect, HitTarget::Chrome(ChromeHit::FollowToggle));
 
         let health_pill: Option<(String, Color, f32)> = if chrome.audio_health.failed {
             Some((
@@ -229,6 +232,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             play_color,
             TextAlign::Center,
         );
+        dl.push_hit_rect(play_rect, HitTarget::Chrome(ChromeHit::PlayToggle));
 
         let badge_font = theme.font.small - 1.0;
         let badge_cw = theme.char_width(badge_font);
@@ -271,7 +275,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 CapturePhase::Finishing => (theme.accent.routing, 0.22),
                 CapturePhase::Idle => (theme.accent.focus, 0.14),
             };
-            draw_chrome_pill(
+            if let Some(pill_rect) = draw_chrome_pill(
                 dl,
                 row2,
                 &mut cursor_x,
@@ -281,7 +285,9 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 accent,
                 glow,
                 theme,
-            );
+            ) {
+                dl.push_hit_rect(pill_rect, HitTarget::Chrome(ChromeHit::RecordBadge));
+            }
             if chrome.input_active && cursor_x + 48.0 <= max_meta_right {
                 let mw = 42.0_f32;
                 let mrect = Rect::new(cursor_x, row2.y + 3.0, mw, (row2.h - 6.0).max(12.0));
@@ -307,7 +313,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 cursor_x += mw + 8.0;
             }
             if chrome.input_monitoring {
-                draw_chrome_pill(
+                let _ = draw_chrome_pill(
                     dl,
                     row2,
                     &mut cursor_x,
@@ -320,7 +326,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 );
             }
         } else if chrome.input_monitoring {
-            draw_chrome_pill(
+            let _ = draw_chrome_pill(
                 dl,
                 row2,
                 &mut cursor_x,
@@ -333,49 +339,86 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             );
         }
 
-        let mut draw_status_pill = |label: String, accent: Color, glow: f32| {
-            draw_chrome_pill(
-                dl,
-                row2,
-                &mut cursor_x,
-                max_meta_right,
-                small_cw,
-                &label,
-                accent,
-                glow,
-                theme,
-            );
-        };
+        let mut draw_status_pill =
+            |label: String, accent: Color, glow: f32, hit: Option<HitTarget>| {
+                if let Some(pill_rect) = draw_chrome_pill(
+                    dl,
+                    row2,
+                    &mut cursor_x,
+                    max_meta_right,
+                    small_cw,
+                    &label,
+                    accent,
+                    glow,
+                    theme,
+                ) {
+                    if let Some(target) = hit {
+                        dl.push_hit_rect(pill_rect, target);
+                    }
+                }
+            };
         if let Some(badge) = &chrome.audition_badge {
             draw_status_pill(
                 crate::display::trim_label(badge, 32),
                 theme.accent.audition,
                 0.26,
+                Some(HitTarget::Chrome(ChromeHit::AuditionBadge)),
             );
         }
         if chrome.take_armed {
+            let rec_hit = Some(HitTarget::Chrome(ChromeHit::RecordBadge));
             if let Some(n) = chrome.take_recording {
                 if chrome.take_capped {
-                    draw_status_pill(format!("● TAKE CAPPED ({n})"), theme.accent.alert, 0.36);
+                    draw_status_pill(
+                        format!("● TAKE CAPPED ({n})"),
+                        theme.accent.alert,
+                        0.36,
+                        rec_hit,
+                    );
                 } else if chrome.playing {
-                    draw_status_pill(format!("● REC TAKE ({n})"), theme.accent.alert, 0.30);
+                    draw_status_pill(
+                        format!("● REC TAKE ({n})"),
+                        theme.accent.alert,
+                        0.30,
+                        rec_hit,
+                    );
                 } else {
-                    draw_status_pill(format!("● REC TAKE ({n})"), theme.accent.warning_key, 0.22);
+                    draw_status_pill(
+                        format!("● REC TAKE ({n})"),
+                        theme.accent.warning_key,
+                        0.22,
+                        rec_hit,
+                    );
                 }
             } else if chrome.playing {
-                draw_status_pill("● REC TAKE (0)".into(), theme.accent.alert, 0.30);
+                draw_status_pill("● REC TAKE (0)".into(), theme.accent.alert, 0.30, rec_hit);
             } else {
-                draw_status_pill("TAKE ARM".into(), theme.accent.warning_key, 0.18);
+                draw_status_pill("TAKE ARM".into(), theme.accent.warning_key, 0.18, rec_hit);
             }
         }
         if let Some(n) = chrome.staged_count {
-            draw_status_pill(format!("◇ STAGED ({n})"), theme.accent.modulation, 0.30);
+            draw_status_pill(
+                format!("◇ STAGED ({n})"),
+                theme.accent.modulation,
+                0.30,
+                None,
+            );
         }
         if chrome.midi_recording {
-            draw_status_pill("● REC · NOTE+CC".into(), theme.accent.alert, 0.32);
+            draw_status_pill(
+                "● REC · NOTE+CC".into(),
+                theme.accent.alert,
+                0.32,
+                Some(HitTarget::Chrome(ChromeHit::RecordBadge)),
+            );
             if let Some(target) = &chrome.midi_cc_last_recorded {
                 let trimmed = crate::display::trim_label(target, 18);
-                draw_status_pill(format!("CC● {trimmed}"), theme.accent.modulation, 0.20);
+                draw_status_pill(
+                    format!("CC● {trimmed}"),
+                    theme.accent.modulation,
+                    0.20,
+                    None,
+                );
             }
         }
         if chrome.active_macro_count > 0 {
@@ -392,7 +435,12 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             } else {
                 theme.accent.focus
             };
-            draw_status_pill(label, accent, 0.18);
+            draw_status_pill(
+                label,
+                accent,
+                0.18,
+                Some(HitTarget::Chrome(ChromeHit::MacroBadge)),
+            );
         }
 
         if chrome.live_values > 0 {
@@ -401,7 +449,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             } else {
                 format!("◆ {} LIVE VALUES", chrome.live_values)
             };
-            draw_status_pill(label, theme.accent.warning_key, 0.24);
+            draw_status_pill(label, theme.accent.warning_key, 0.24, None);
         }
 
         if chrome.live_timing_cycle || chrome.live_edits_on_launch {
@@ -415,7 +463,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             } else {
                 theme.accent.routing
             };
-            draw_status_pill(crate::display::trim_label(&q_label, 24), accent, 0.20);
+            draw_status_pill(crate::display::trim_label(&q_label, 24), accent, 0.20, None);
         }
 
         let mut meta = vec![
@@ -502,6 +550,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 glow,
             );
             dl.text(prect, label, badge_font, true, fg, TextAlign::Center);
+            dl.push_hit_rect(prect, HitTarget::Chrome(ChromeHit::ClipClear));
             right_x = prect.x - 6.0;
         }
 
@@ -526,6 +575,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             meter_col,
             TextAlign::Right,
         );
+        dl.push_hit_rect(final_rect, HitTarget::Chrome(ChromeHit::ClipClear));
         right_x = final_rect.x;
 
         // Optional compact stereo bar meter pill beside FINAL (Auto when Output Scope hidden / Always / Off).
@@ -565,6 +615,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 .channel_gap(1.5)
                 .show_graticules(false)
                 .draw(dl, mi, theme);
+            dl.push_hit_rect(mrect, HitTarget::Chrome(ChromeHit::ClipClear));
             right_x = mrect.x;
         }
 
@@ -638,34 +689,56 @@ const TRAIL_INDENT: &str = "  ";
 const TRAIL_SEP: &str = "  ›  ";
 const TRAIL_ELLIPSIS_PREFIX: &str = "  …  ›  ";
 
-fn fit_trail_line(trail: &[String], max_chars: usize) -> String {
+/// Fit a breadcrumb trail on one line and return `(text, Vec<(crumb_idx, char_start, char_len)>)`.
+fn fit_trail_layout(trail: &[String], max_chars: usize) -> (String, Vec<(usize, usize, usize)>) {
     if trail.is_empty() || max_chars == 0 {
-        return String::new();
+        return (String::new(), Vec::new());
     }
+    let sep_chars = TRAIL_SEP.chars().count();
+    let collect_spans = |prefix_chars: usize, start: usize| -> Vec<(usize, usize, usize)> {
+        let mut col = prefix_chars;
+        let mut spans = Vec::with_capacity(trail.len() - start);
+        for (idx, item) in trail.iter().enumerate().skip(start) {
+            let len = item.chars().count();
+            spans.push((idx, col, len));
+            col += len + sep_chars;
+        }
+        spans
+    };
+
     let full = format!("{TRAIL_INDENT}{}", trail.join(TRAIL_SEP));
     if full.chars().count() <= max_chars {
-        return full;
+        let spans = collect_spans(TRAIL_INDENT.chars().count(), 0);
+        return (full, spans);
     }
+    let prefix_chars = TRAIL_ELLIPSIS_PREFIX.chars().count();
     for start in 1..trail.len() {
         let candidate = format!("{TRAIL_ELLIPSIS_PREFIX}{}", trail[start..].join(TRAIL_SEP));
         if candidate.chars().count() <= max_chars {
-            return candidate;
+            let spans = collect_spans(prefix_chars, start);
+            return (candidate, spans);
         }
     }
-    let current = trail.last().expect("non-empty trail");
-    let prefix_chars = TRAIL_ELLIPSIS_PREFIX.chars().count();
+    let last_idx = trail.len() - 1;
+    let current = &trail[last_idx];
     if trail.len() > 1 && max_chars >= prefix_chars + 4 {
-        format!(
-            "{TRAIL_ELLIPSIS_PREFIX}{}",
-            crate::display::trim_label(current, max_chars - prefix_chars)
+        let trimmed = crate::display::trim_label(current, max_chars - prefix_chars);
+        let len = trimmed.chars().count();
+        (
+            format!("{TRAIL_ELLIPSIS_PREFIX}{trimmed}"),
+            vec![(last_idx, prefix_chars, len)],
         )
     } else if max_chars > TRAIL_INDENT.len() + 1 {
-        format!(
-            "{TRAIL_INDENT}{}",
-            crate::display::trim_label(current, max_chars - TRAIL_INDENT.len())
+        let trimmed = crate::display::trim_label(current, max_chars - TRAIL_INDENT.len());
+        let len = trimmed.chars().count();
+        (
+            format!("{TRAIL_INDENT}{trimmed}"),
+            vec![(last_idx, TRAIL_INDENT.chars().count(), len)],
         )
     } else {
-        crate::display::trim_label(current, max_chars)
+        let trimmed = crate::display::trim_label(current, max_chars);
+        let len = trimmed.chars().count();
+        (trimmed, vec![(last_idx, 0, len)])
     }
 }
 
@@ -678,7 +751,7 @@ pub fn draw_trail(dl: &mut DisplayList, area: Rect, trail: &[String], theme: &Th
         let text_rect = area.inset(6.0, 0.0);
         let cw = theme.char_width(theme.font.small).max(1.0);
         let max_chars = (text_rect.w / cw).floor().max(0.0) as usize;
-        let text = fit_trail_line(trail, max_chars);
+        let (text, spans) = fit_trail_layout(trail, max_chars);
         if !text.is_empty() {
             dl.text(
                 text_rect,
@@ -688,6 +761,19 @@ pub fn draw_trail(dl: &mut DisplayList, area: Rect, trail: &[String], theme: &Th
                 theme.text.secondary,
                 TextAlign::Left,
             );
+            for (crumb_idx, char_start, char_len) in spans {
+                if char_len == 0 {
+                    continue;
+                }
+                let x = text_rect.x + char_start as f32 * cw;
+                let w = (char_len as f32 * cw).min((text_rect.right() - x).max(0.0));
+                if w > 0.5 {
+                    dl.push_hit_rect(
+                        Rect::new(x, area.y, w, area.h),
+                        HitTarget::Chrome(ChromeHit::TrailCrumb(crumb_idx)),
+                    );
+                }
+            }
         }
     });
 }
@@ -905,6 +991,18 @@ pub struct DeckFrameSpec<'a> {
     pub mode: UiModeKind,
 }
 
+/// Height of a deck frame header strip in logical pixels.
+const DECK_FRAME_HEADER_H: f32 = 24.0;
+/// Inner border inset of a deck frame in logical pixels.
+const DECK_FRAME_BORDER_INSET: f32 = 1.5;
+
+/// Compute the logical header strip rect for a deck outer `area`.
+pub fn deck_frame_header_rect(area: Rect) -> Rect {
+    area.inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
+        .split_top(DECK_FRAME_HEADER_H)
+        .0
+}
+
 /// Draw a deck's outer panel + header strip, returning the inner content `Rect`.
 ///
 /// Mode signaling is applied centrally here so every deck shares identical visual grammar:
@@ -915,6 +1013,17 @@ pub fn draw_deck_frame(
     dl: &mut DisplayList,
     area: Rect,
     spec: &DeckFrameSpec<'_>,
+    theme: &Theme,
+) -> Rect {
+    draw_deck_frame_with_badge_hit(dl, area, spec, None, theme)
+}
+
+/// Draw a deck's outer panel + header strip and optionally emit a hit target on the right badge.
+pub fn draw_deck_frame_with_badge_hit(
+    dl: &mut DisplayList,
+    area: Rect,
+    spec: &DeckFrameSpec<'_>,
+    right_badge_hit: Option<HitTarget>,
     theme: &Theme,
 ) -> Rect {
     let DeckFrameSpec {
@@ -959,10 +1068,10 @@ pub fn draw_deck_frame(
             .with_emissive(glow),
     );
 
-    let header_h = 24.0;
-    let inset_b = 1.5;
-    let inner_radius = (theme.radii.panel - inset_b).max(1.0);
-    let (hdr, body) = area.inset(inset_b, inset_b).split_top(header_h);
+    let inner_radius = (theme.radii.panel - DECK_FRAME_BORDER_INSET).max(1.0);
+    let (hdr, body) = area
+        .inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
+        .split_top(DECK_FRAME_HEADER_H);
     let (hdr_top, hdr_bot) = if focused {
         let top_emph = if is_jam || is_edit { 0.56 } else { 0.42 };
         let bot_emph = if is_jam || is_edit { 0.28 } else { 0.18 };
@@ -1030,14 +1139,18 @@ pub fn draw_deck_frame(
             let badge_max_chars = ((badge_w - 4.0).max(0.0) / small_cw).floor() as usize;
             let trimmed_badge = crate::display::trim_label(badge, badge_max_chars);
             if !trimmed_badge.is_empty() {
+                let badge_rect = Rect::new(hdr.right() - badge_w - 6.0, hdr.y, badge_w, hdr.h);
                 dl.text(
-                    Rect::new(hdr.right() - badge_w - 6.0, hdr.y, badge_w, hdr.h),
+                    badge_rect,
                     trimmed_badge,
                     theme.font.small,
                     false,
                     theme.text.muted,
                     TextAlign::Right,
                 );
+                if let Some(hit) = right_badge_hit {
+                    dl.push_hit_rect(badge_rect, hit);
+                }
             }
         }
     });
@@ -1048,6 +1161,8 @@ pub fn draw_deck_frame(
 /// Semantic specification for a shared top deck mode tab bar (`Rack`, `Devices`).
 pub struct DeckTabBarSpec<'a> {
     pub tabs: &'a [(&'static str, bool)],
+    /// Optional per-tab hit targets aligned 1:1 with `tabs`.
+    pub tab_hits: &'a [HitTarget],
     pub active_accent: Color,
     /// Optional trailing context badge rendered immediately after the tab pills (e.g. Rack zone badge).
     pub badge: Option<(&'a str, Color)>,
@@ -1072,7 +1187,7 @@ pub fn draw_deck_tab_bar(
         let pill_y = bar.y + 1.0;
 
         let mut tx = bar.x;
-        for &(label, active) in spec.tabs {
+        for (idx, &(label, active)) in spec.tabs.iter().enumerate() {
             let tw = label.chars().count() as f32 * cw + 18.0;
             let tr = Rect::new(tx, pill_y, tw, pill_h);
             let (fill, border, fg) = if active {
@@ -1094,6 +1209,9 @@ pub fn draw_deck_tab_bar(
                 if active { 0.16 } else { 0.0 },
             );
             dl.text(tr, label, font, active, fg, TextAlign::Center);
+            if let Some(&hit) = spec.tab_hits.get(idx) {
+                dl.push_hit_rect(tr, hit);
+            }
             tx += tw + 5.0;
         }
 
@@ -1219,6 +1337,7 @@ mod tests {
             Rect::new(0.0, 0.0, 0.0, 24.0),
             &DeckTabBarSpec {
                 tabs: &[("Audio", true), ("MIDI", false)],
+                tab_hits: &[],
                 active_accent: theme.accent.focus,
                 badge: None,
                 right_hint: Some("H/L tab"),
@@ -1235,6 +1354,7 @@ mod tests {
             Rect::new(10.0, 10.0, 860.0, 24.0),
             &DeckTabBarSpec {
                 tabs: &[("Panel", true), ("Patchbay", false), ("Zones", false)],
+                tab_hits: &[],
                 active_accent: theme.accent.focus,
                 badge: Some(("Z1/4 Kick · C1–C2", theme.accent.routing)),
                 right_hint: Some("H/L tab · h/l mod · j/k param"),
@@ -1263,6 +1383,7 @@ mod tests {
             Rect::new(0.0, 0.0, 220.0, 24.0),
             &DeckTabBarSpec {
                 tabs: &[("Audio", false), ("MIDI", true)],
+                tab_hits: &[],
                 active_accent: theme.accent.modulation,
                 badge: None,
                 right_hint: Some("H/L switch tab · r rescan"),

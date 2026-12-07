@@ -143,7 +143,7 @@ impl PresetBrowserState {
         vis.get(self.cursor).map(|&idx| &self.all_entries[idx])
     }
 
-    fn clamp_cursor(&mut self) {
+    pub(crate) fn clamp_cursor(&mut self) {
         let count = self.visible_indices().len();
         self.cursor = if count == 0 {
             0
@@ -462,7 +462,7 @@ impl App {
     /// Apply the currently highlighted preset non-destructively to the live audio engine,
     /// always branching from the untouched `original_project` snapshot so zone/module
     /// pruning during preview never leaks across previews or mutates the real document.
-    fn apply_preset_browser_preview(&mut self) -> Result<Outcome> {
+    pub(crate) fn apply_preset_browser_preview(&mut self) -> Result<Outcome> {
         let Some((
             inst_id,
             original_project,
@@ -578,7 +578,7 @@ impl App {
     }
 
     /// Commit the highlighted preset as ONE single clean undoable transaction.
-    fn commit_preset_browser(&mut self) -> Result<Outcome> {
+    pub(crate) fn commit_preset_browser(&mut self) -> Result<Outcome> {
         let Some(pb) = self.modal.take_preset_browser() else {
             return Ok(Outcome::default());
         };

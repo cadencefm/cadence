@@ -1,9 +1,10 @@
 //! Multi-mode Drive (`Tape` / `HardClip` / `Fold`) transfer curve and warmth tone filter visualizer.
 use super::{
-    draw_card_panel, draw_lp_response_card, draw_mode_badge_header, split_side_card,
-    LpResponseSpec, ModeBadgeHeader,
+    draw_card_panel, draw_control_handle, draw_lp_response_card, draw_mode_badge_header,
+    split_side_card, LpResponseSpec, ModeBadgeHeader,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
+use crate::hit::{EffectHit, HitTarget};
 use crate::theme::Theme;
 use cadence_app::view::EffectVisualView;
 use cadence_core::mixer::DriveMode;
@@ -146,6 +147,13 @@ pub(super) fn draw_drive_visual(
                     },
                     Some((py_of(0.0), if bypassed { 0.04 } else { 0.16 })),
                 );
+                let h_idx = ((drive.clamp(0.0, 1.0) * (curve.len() - 1) as f32).round() as usize)
+                    .min(curve.len() - 1);
+                let (hx_val, hy_val) = curve[h_idx];
+                let hx = px_of(hx_val);
+                let hy = py_of(hy_val);
+                draw_control_handle(dl, hx, hy, shaper_col, true, bypassed, 0.45, theme);
+                dl.push_hit_circle([hx, hy], 10.0, HitTarget::Effect(EffectHit::DriveHandle));
             });
         }
     }
