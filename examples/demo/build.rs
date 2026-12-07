@@ -2,12 +2,17 @@
 //!
 //! 64 unrolled bars · 128 BPM · F natural minor (~2:00 full journey) on the Unified Musical Graph:
 //! - `Section` `Δ` inheritance (`Hook Tease`, `Breakdown`, `Outro` inheriting `Intro`; `Climax`
-//!   inheriting `Drop` with `Activate`/`Suppress` wires and `Pin` overrides) + `ScoreEdge` transitions
-//!   (`Next`, `LoopBack { repeats: 1 }`, `VoltaPass { pass: 1 }`, `VoltaPass { pass: 2 }` with anacrusis)
-//! - `Split` kit (`EDM Kit` referencing MIT `../../factory-samples/edm-kit/*.wav` with hi-hat
-//!   choke group 1 and per-hit `NoteSpan.locks` on the festival snare build) + 7 `GroupScope::Poly` synths
-//! - 6 multi-target `Macro`s (`M1..M6`, including `WireParam` send modulation and inverse sweeps)
-//! - `SidechainTrig` ducking off `Four Kick` & `Build Kick`, studio FX buses, and Master `Limiter` (`-0.8 dBFS`).
+//!   inheriting `Drop` with `Activate`/`Suppress` sub-section windows and pass-2 overrides) +
+//!   `ScoreEdge` transitions (`Next`, `LoopBack { repeats: 1 }`, `VoltaPass { pass: 1 }`,
+//!   `VoltaPass { pass: 2 }`)
+//! - 9-pad stereo `Split` kit (`EDM Kit` referencing MIT `../../factory-samples/edm-kit/*.wav`
+//!   with hi-hat choke group 1, `TransformOp::Lock` snare pitch/cutoff build sweeps, and dynamic
+//!   rim pan motion) + 8 `GroupScope::Poly` synths (`Kick`, `Perc`, `Bass`, `Chords`, `Lead`,
+//!   `Arp`, `Bell`, `FX Sweep`)
+//! - 6 multi-target `Macro`s (`M1..M6`, including `WireParam` send/FM modulation, inverse sweeps,
+//!   and 64-bar `CurveClock::Song` automation curves)
+//! - 5 `SidechainTrig` ducks off `Kick 4x4` & `Kick Build`, rhythmic `Gate Pulse` `Music Filter`,
+//!   studio FX buses, and Master `Limiter` (`-0.8 dBFS`).
 //!
 //! Run from the repository root:
 //! ```bash

@@ -1,14 +1,21 @@
-//! Reproducible builder for Cadence's Acid Electro & Hardware Groovebox showcase: **"Iron Circuit"**.
+//! Reproducible builder for Cadence's Acid Electro / Hardware Groovebox showcase:
+//! **"Iron Circuit"**.
 //!
-//! 48 bars · 132 BPM · A natural minor (~1:27 full hardware-groovebox journey) on the Unified Musical Graph:
-//! - Dual sampled `Split` kit drum machines (`TR-808` 15 percussion pads + `TR-909` 10 percussion pads,
-//!   100% MIT `../../factory-samples/{tr-808,tr-909}/*.wav` with hi-hat choke groups and per-hit `locks`),
-//!   plus a dedicated `808 Kick` channel feeding `SidechainTrig` ducking on the `Synths` bus
-//! - `Acid 303` (`Saw` -> 4-pole nonlinear `AcidLowPass` -> `Drive::HardClip` diode clipper, mono legato
-//!   `slide: true` glides & `vel = 1.0` resonant accents), `Fold Bass` (`Drive::Fold` West-Coast wavefolder),
-//!   `Electro Stab` (`../../examples/demo/samples/brass-pad.wav`), and `Gate Pad` (rhythmic `Pad Gate` `Filter`)
-//! - Nested `Group -> Group` console routing (`Percussion -> Rhythm`, `Synths`, 3 dub/room aux returns, Master chain)
-//!   and all 8 assignable Project `Macro`s (`M1..M8`, including `WireCurve::Inverse` counter-sweeps).
+//! 48 bars · 132 BPM · 4/4 · A natural minor (~1:27 full hardware-groovebox journey)
+//! on the Unified Musical Graph:
+//! - Dual sampled `Split` kit drum machines (`TR-808` 15 percussion pads + dedicated `808 Kick`
+//!   channel driving `Synths` `SidechainTrig` ducking, plus `TR-909` 10 percussion pads with
+//!   hi-hat choke groups and per-hit `TransformOp::Lock` filter sweeps)
+//! - Standalone Detroit chord `Sampler` (`Electro Stab` using `../../examples/demo/samples/brass-pad.wav`)
+//!   and three sculpted `GroupScope::Poly` modular synths (`Acid 303` with native `AcidLowPass`
+//!   velocity accent & mono legato glide, `Fold Bass` into `Drive::Fold`, and `Gate Pad` shaped by
+//!   a rhythmic `Pad Gate` `Filter` insert triggered via `InPort::TrigIn`)
+//! - Nested `Group -> Group` console routing (`808 Kit` + `909 Kit` -> `Percussion` -> `Rhythm`
+//!   joined by `Fold Bass` -> `Master`, plus `Acid 303` + `Electro Stab` + `Gate Pad` -> `Synths`
+//!   -> `Master`, and three parallel returns `Dub Tape` 3/16, `PingPong` 6/16, `Room`) with owned
+//!   `BusSpec::inserts` chains
+//! - All 8 assignable Project `Macro`s (`M1..M8`, including inverted counter-bindings on `M6`, `M7`,
+//!   `M8`) plus 7 song-clock `Curve` automation tracks across the 48-bar 6-section arrangement.
 //!
 //! Run from the repository root:
 //! ```bash
@@ -29,7 +36,7 @@ use cadence_core::sampler::SampleLibrary;
 use cadence_engine::audio::render_graph_project_f32;
 use std::path::PathBuf;
 
-const ROOT_MIDI: u8 = 57; // A3 (A natural minor)
+const ROOT_MIDI: u8 = 45; // A2 (110 Hz, A natural minor)
 
 fn workspace_root() -> Result<PathBuf> {
     let m = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -46,7 +53,7 @@ pub fn build_iron_circuit() -> Result<Project> {
     project.meta.time_signature = TimeSignature::COMMON;
     project.meta.scale = ScaleSpec::minor(ROOT_MIDI);
     project.meta.swing = 0.0;
-    project.meta.end_rule = EndRule::Loop;
+    project.meta.end_rule = EndRule::Stop;
 
     let synths = synths::build_all_synths(&mut project.graph)?;
     let pats = patterns::build_all_patterns(&mut project.graph, &synths)?;
@@ -70,9 +77,10 @@ fn main() -> Result<()> {
 
     let timeline = walk_score(&reloaded)?;
     ensure!(
-        timeline.total_bars == 48,
-        "Expected 48 bars in Iron Circuit, got {}",
-        timeline.total_bars
+        timeline.total_bars == 48 && timeline.total_steps == 768,
+        "Expected 48 bars / 768 steps in Iron Circuit, got {} bars / {} steps",
+        timeline.total_bars,
+        timeline.total_steps
     );
     let plan = compile_execution_plan(&reloaded, 48_000)?;
     let bytes = std::fs::metadata(&out_path)?.len();
@@ -117,8 +125,9 @@ fn main() -> Result<()> {
     let any_clipped = report.channels.iter().any(|c| c.clipped);
 
     println!(
-        "Iron Circuit 48 kHz ({:.1}s, PDC={} fr): peak={:+.2} dBFS ({:.4})  RMS={:+.2} dBFS  width={:.2}  dc={:.6}  clipped={}",
+        "Iron Circuit 48 kHz ({:.1}s, {} fr, PDC={} fr): peak={:+.2} dBFS ({:.4})  RMS={:+.2} dBFS  width={:.2}  dc={:.6}  clipped={}",
         frames.len() as f64 / f64::from(sr),
+        frames.len(),
         plan.master_pdc_frames,
         lin_to_db_f64(peak),
         peak,
