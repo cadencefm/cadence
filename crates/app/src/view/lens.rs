@@ -97,6 +97,20 @@ pub struct OrbitPartView {
     pub phase_offset_steps: i16,
     pub transpose_semitones: i8,
     pub selected: bool,
+    /// Active window start fraction (`0.0..=1.0`, `0.0` = full section start).
+    pub window_start_frac: f32,
+    /// Active window end fraction (`0.0..=1.0`, `1.0` = full section end).
+    pub window_end_frac: f32,
+    /// Total 16th-note steps in the inspected Section (`bars * steps_per_bar`).
+    pub section_steps: u16,
+}
+
+/// Inspectable pinned parameter override badge surfaced inside `ConductorOrbit`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrbitPinChipView {
+    pub target: ParamTarget,
+    pub label: String,
+    pub value_text: String,
 }
 
 /// Inactive musical material available to add to a section inside `ConductorOrbit`.
@@ -125,6 +139,7 @@ pub struct ConductorOrbitLensView {
     pub standby_parts: Vec<StandbyPartView>,
     pub playhead_fraction: Option<f32>,
     pub pin_count: usize,
+    pub pins: Vec<OrbitPinChipView>,
 }
 
 /// Polar melodic continuation petal (`uiopymnbr`) projected inside [`ComposeContinuationView`].
@@ -475,10 +490,13 @@ pub enum LensBodyView {
 }
 
 /// Project the active Full-Stage Graphic Lens whenever `app.starfield.mode == WorkspaceMode::Lens`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_lens_view(
     app: &App,
     project: &Project,
+    timeline: &crate::score_walk::ScoreTimeline,
     eval_ctx: &ControlEvalCtx<'_>,
+    transport_active: bool,
     cur_step: u64,
     step_fraction: f32,
     telemetry: &AudioTelemetry,
@@ -493,7 +511,9 @@ pub(super) fn build_lens_view(
         LensKind::ConductorOrbit => LensBodyView::ConductorOrbit(build_conductor_orbit_lens(
             app,
             project,
+            timeline,
             node_id,
+            transport_active,
             cur_step,
             step_fraction,
         )?),
@@ -578,10 +598,13 @@ pub(super) fn build_lens_view(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_conductor_orbit_lens(
     app: &App,
     project: &Project,
+    timeline: &crate::score_walk::ScoreTimeline,
     section_id: NodeId,
+    transport_active: bool,
     cur_step: u64,
     step_fraction: f32,
 ) -> Option<ConductorOrbitLensView> {
@@ -603,11 +626,26 @@ fn build_conductor_orbit_lens(
     let time_sig = resolved.time_signature;
     let steps_per_bar =
         u64::from(time_sig.numerator.max(1)) * (16 / u64::from(time_sig.denominator.max(1))).max(1);
-    let section_steps = (steps_per_bar * u64::from(resolved.bars.max(1))).max(1);
-    let playhead_fraction =
-        Some((((cur_step % section_steps) as f32 + step_fraction) / section_steps as f32).fract());
+    let section_steps_u64 = (steps_per_bar * u64::from(resolved.bars.max(1))).max(1);
+    let section_steps = section_steps_u64.min(u64::from(u16::MAX)) as u16;
+
+    // Exact ScoreTimeline-synced playhead: only spin when the inspected section matches the playing span!
+    let playhead_fraction = if transport_active || cur_step > 0 {
+        let wrapped = if timeline.total_steps > 0 {
+            (cur_step % timeline.total_steps) as f32 + step_fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        timeline
+            .span_at_step(cur_step)
+            .filter(|sp| sp.section_id == section_id && sp.steps > 0)
+            .map(|sp| ((wrapped - sp.start_step as f32) / sp.steps as f32).clamp(0.0, 1.0))
+    } else {
+        None
+    };
 
     let suppressed_ids = orbit.suppressed_ids;
+    let sec_steps_f = f32::from(section_steps.max(1));
     let parts = orbit
         .orbit_part_ids
         .into_iter()
@@ -618,7 +656,23 @@ fn build_conductor_orbit_lens(
             let domain = node.map_or(SignalKind::Events, |n| body_domain(&n.body));
             let summary_tag = orbit_part_summary_tag(node.map(|n| &n.body));
             let routing_target = orbit_part_routing_target(project, nid);
-            let beat_onsets = orbit_part_beat_onsets(project, nid, time_sig, phase_offset_steps);
+            let beat_onsets = orbit_part_beat_onsets(
+                project,
+                section_id,
+                nid,
+                time_sig,
+                section_steps,
+                phase_offset_steps,
+            );
+            let (window_start_frac, window_end_frac) = resolved
+                .active_windows
+                .get(&nid)
+                .copied()
+                .map_or((0.0_f32, 1.0_f32), |(s, e)| {
+                    let sf = (f32::from(s) / sec_steps_f).clamp(0.0, 1.0);
+                    let ef = (f32::from(e) / sec_steps_f).clamp(sf, 1.0);
+                    (sf, ef)
+                });
             OrbitPartView {
                 node_id: nid,
                 name: node.map_or_else(|| format!("Node {nid}"), |n| n.name.clone()),
@@ -632,7 +686,31 @@ fn build_conductor_orbit_lens(
                 phase_offset_steps,
                 transpose_semitones: resolved.transposes.get(&nid).copied().unwrap_or(0),
                 selected: idx == sel,
+                window_start_frac,
+                window_end_frac,
+                section_steps,
             }
+        })
+        .collect();
+
+    let pins: Vec<OrbitPinChipView> = resolved
+        .pins
+        .iter()
+        .filter_map(|(&target, &norm)| {
+            let (owner, param_name, spec) =
+                crate::param_ops::describe_param_target_parts(project, target)?;
+            let value_text = crate::param_ops::format_param_value_with_grooves(
+                project,
+                target,
+                spec.scale,
+                norm,
+                &app.filter_grooves,
+            );
+            Some(OrbitPinChipView {
+                target,
+                label: format!("{owner} · {param_name}"),
+                value_text,
+            })
         })
         .collect();
 
@@ -674,7 +752,8 @@ fn build_conductor_orbit_lens(
         parts,
         standby_parts,
         playhead_fraction,
-        pin_count: resolved.pins.len(),
+        pin_count: pins.len(),
+        pins,
     })
 }
 
@@ -724,8 +803,10 @@ fn orbit_part_routing_target(project: &Project, node_id: NodeId) -> String {
 
 fn orbit_part_beat_onsets(
     project: &Project,
+    section_id: NodeId,
     node_id: NodeId,
     time_sig: TimeSignature,
+    section_steps: u16,
     phase_offset_steps: i16,
 ) -> Vec<f32> {
     let Some(node) = project.graph.node(node_id) else {
@@ -764,10 +845,15 @@ fn orbit_part_beat_onsets(
         NodeBody::Transform(_) | NodeBody::Variation(_) => {
             let period =
                 cadence_core::eval::event_node_period_steps_in(&project.graph, node_id, time_sig)
-                    .unwrap_or(16.0)
+                    .unwrap_or_else(|_| f64::from(section_steps.max(1)))
                     .max(1.0);
             let mut onsets: Vec<f32> = cadence_core::eval::evaluate_events_window_with_provenance(
-                project, None, None, node_id, 0.0, period,
+                project,
+                Some(section_id),
+                None,
+                node_id,
+                0.0,
+                period,
             )
             .map(|prov| {
                 prov.outputs

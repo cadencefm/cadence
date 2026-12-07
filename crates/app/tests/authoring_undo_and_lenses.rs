@@ -120,8 +120,8 @@ fn attach_sector_splice_inline_and_dissolve_heal_roundtrip() {
         .values()
         .any(|w| w.from.0 == filter_id && w.to.0 == master));
 
-    // Dissolve (`X`) the spliced Filter -> heals `VCO -> Master` cleanly!
-    press_steps(&mut app, &["X"]);
+    // Dissolve (`x -> x`) the spliced Filter -> heals `VCO -> Master` cleanly!
+    press_steps(&mut app, &["x", "x"]);
     assert!(app.project().graph.node(filter_id).is_none());
     assert!(
         app.project()

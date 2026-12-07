@@ -558,6 +558,21 @@ impl EngineRuntimeState {
                             engine.live_note_off_instrument(inst_id, *midi_note);
                         }
                     }
+                    HostCommand::LiveNotePreview {
+                        target,
+                        midi_note,
+                        velocity,
+                    } => {
+                        if let Some(inst_id) = self
+                            .plan
+                            .as_ref()
+                            .and_then(|p| resolve_voice_inst_id(p, app.project(), *target))
+                        {
+                            engine.live_note_on_instrument(
+                                inst_id, *midi_note, *velocity, false, None,
+                            );
+                        }
+                    }
                     HostCommand::AllNotesOff => {
                         engine.release_all_live();
                         engine.stop_audition();

@@ -742,6 +742,12 @@ fn hit_target_json(target: Option<cadence_gui::hit::HitTarget>) -> serde_json::V
         None => serde_json::Value::Null,
         Some(HitTarget::EmptySky) => serde_json::json!({ "kind": "empty_sky" }),
         Some(HitTarget::Node(id)) => serde_json::json!({ "kind": "node", "id": id }),
+        Some(HitTarget::FoldedGroup(gid)) => {
+            serde_json::json!({ "kind": "folded_group", "id": gid })
+        }
+        Some(HitTarget::GroupHaloFold(gid)) => {
+            serde_json::json!({ "kind": "group_halo_fold", "id": gid })
+        }
         Some(HitTarget::Port {
             node,
             port_index,
@@ -809,6 +815,9 @@ fn hit_target_json(target: Option<cadence_gui::hit::HitTarget>) -> serde_json::V
                 cadence_app::ConfirmButton::SaveAndContinue => "save_and_continue",
             };
             serde_json::json!({ "kind": "confirm_action", "button": action })
+        }
+        Some(HitTarget::ProvenanceAction(action)) => {
+            serde_json::json!({ "kind": "provenance_action", "action": format!("{action:?}") })
         }
     }
 }

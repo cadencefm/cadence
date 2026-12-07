@@ -23,6 +23,7 @@ use crate::theme::{Color, Theme};
 pub use cadence_app::view::prelude::LensHandle;
 use cadence_app::view::prelude::{LensKind, SignalKind};
 use cadence_app::view::{LensBodyView, LensView};
+pub(crate) use conductor_orbit::conductor_orbit_center;
 pub use geometry::{
     full_stage_dsp_plot_rect, lens_header_and_body_rects, lens_header_height, lens_stage_rect,
     master_soundstage_field_rect, workspace_footer_height, workspace_lens_stage_rect,

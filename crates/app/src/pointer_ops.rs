@@ -52,7 +52,20 @@ pub enum ChromeSlot {
     ZoomFit,
     Zoom1x,
     Ribbon,
+    MixFocus,
     Breadcrumb,
+}
+
+/// Clickable actions inside the anchored Inline Event Provenance card (`Catch ⇧C`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvenanceAction {
+    AuditionRootA,
+    AuditionOutputB,
+    KeepHereFreeze,
+    KeepSharedRoot,
+    OpenFullLens,
+    Close,
 }
 
 /// Ergonomic endpoint conversion allowing `pointer_click_node` to accept `NodeId`, `GroupId`, or `ClusterEndpoint`.
@@ -162,6 +175,12 @@ pub enum LensPointerOp {
     },
     /// Double-click at `(tick, midi_pitch)` inside `PhraseBloom` to toggle a note span on/off.
     PhraseToggleAt { tick: u32, midi_pitch: u8 },
+    /// Drag a circular `ActivationSpec.window` start/end arc handle on `ConductorOrbit` ring `part_index`.
+    OrbitArcDrag {
+        part_index: usize,
+        is_end: bool,
+        step: u16,
+    },
 }
 
 impl App {
@@ -270,8 +289,6 @@ impl App {
                 let rad = lens_menus::build_corner_moon_radial(
                     self.doc.project(),
                     self.nav.active_section,
-                    self.transport.playing,
-                    self.transport.vamp,
                     &self.starfield,
                     corner,
                     RadialAnchor::Drawer,
@@ -507,44 +524,11 @@ impl App {
         double_click: bool,
     ) -> AppOutcome {
         self.clear_status_toast();
-        let corner = match quadrant {
-            0 => MoonCorner::TopLeft,
-            1 => MoonCorner::TopRight,
-            2 => MoonCorner::BottomLeft,
-            _ => MoonCorner::BottomRight,
-        };
+        let corner = MoonCorner::from_index(quadrant);
         self.starfield.focus_moon(corner);
         self.starfield.moon_item_index[corner.index()] = index;
 
         match corner {
-            MoonCorner::TopLeft => match index {
-                0 => self.run_or_banner(Action::SetPlay {
-                    playing: !self.transport.playing,
-                }),
-                1 => {
-                    if double_click {
-                        if let Some(master) = self.doc.project().graph.master_bus_id() {
-                            self.dive_lens_to(master);
-                        }
-                    }
-                    self.empty_outcome()
-                }
-                2 => self.run_or_banner(Action::SetVamp {
-                    enabled: !self.transport.vamp,
-                }),
-                3 => {
-                    let rad = menus::build_section_key_subring(
-                        self.doc.project(),
-                        self.nav.active_section,
-                        RadialAnchor::Drawer,
-                    );
-                    self.lens.active_radial_target =
-                        Some(LensHandle::CornerMoon(MoonCorner::TopLeft));
-                    self.modals.open_radial(rad);
-                    self.empty_outcome()
-                }
-                _ => self.empty_outcome(),
-            },
             MoonCorner::TopRight => {
                 let op = match index {
                     0 => NeoRiemannianOp::Parallel,
@@ -575,24 +559,202 @@ impl App {
         }
     }
 
-    /// Click unrolled pass `stage_idx` in the Arrangement Ribbon to cue/select that section pass.
-    pub fn pointer_click_ribbon_stage(&mut self, stage_idx: usize) -> AppOutcome {
+    /// Handle an action on the anchored Inline Event Provenance card (`Catch ⇧C`).
+    pub fn pointer_provenance_action(&mut self, action: ProvenanceAction) -> AppOutcome {
         self.clear_status_toast();
-        self.starfield.clear_moon_focus();
-        let tl = self.cached_timeline();
-        let Some(sp) = tl.spans.get(stage_idx) else {
+        let Some(mut prov) = self.starfield.provenance else {
             return self.empty_outcome();
         };
-        self.nav.active_section = sp.section_id;
-        if self.transport.playing {
+        let root_id =
+            crate::view::starfield::resolve_provenance_chain(self.doc.project(), prov.node_id)
+                .first()
+                .copied()
+                .filter(|&rid| rid != prov.node_id);
+        match action {
+            ProvenanceAction::Close => {
+                self.starfield.provenance = None;
+                self.stop_audition()
+            }
+            ProvenanceAction::AuditionRootA => {
+                prov.compare_root_a = true;
+                self.starfield.provenance = Some(prov);
+                let target = root_id.unwrap_or(prov.node_id);
+                self.start_audition(crate::action::AuditionCommand::Node(target))
+            }
+            ProvenanceAction::AuditionOutputB => {
+                prov.compare_root_a = false;
+                self.starfield.provenance = Some(prov);
+                self.start_audition(crate::action::AuditionCommand::Node(prov.node_id))
+            }
+            ProvenanceAction::KeepHereFreeze => {
+                self.starfield.provenance = None;
+                let node = prov.node_id;
+                let can_freeze = matches!(
+                    self.doc.project().graph.node(node).map(|n| &n.body),
+                    Some(NodeBody::Transform(_) | NodeBody::Euclidean(_) | NodeBody::Variation(_))
+                );
+                if can_freeze {
+                    self.run_or_banner(Action::FreezeNode { node })
+                } else {
+                    self.dive_lens_to(node);
+                    self.empty_outcome()
+                }
+            }
+            ProvenanceAction::KeepSharedRoot => {
+                self.starfield.provenance = None;
+                let target = root_id.unwrap_or(prov.node_id);
+                self.dive_lens_to(target);
+                self.empty_outcome()
+            }
+            ProvenanceAction::OpenFullLens => {
+                self.starfield.provenance = None;
+                self.dive_lens_to(prov.node_id);
+                self.empty_outcome()
+            }
+        }
+    }
+
+    /// Compute the bar-aligned song step inside `stage_idx` at `local_frac` (`0.0..=1.0`).
+    fn ribbon_bar_step(&self, stage_idx: usize, local_frac: f32) -> Option<(NodeId, u8, u64, u64)> {
+        let tl = self.cached_timeline();
+        let sp = tl.spans.get(stage_idx)?;
+        let bars = sp.bars.max(1);
+        let bar_idx = (local_frac.clamp(0.0, 0.999) * f32::from(bars)).floor() as u64;
+        let steps_per_bar = sp.resolved.time_signature.steps_per_bar().max(1) as u64;
+        let target_step = sp
+            .start_step
+            .saturating_add(bar_idx.saturating_mul(steps_per_bar))
+            .min(sp.end_step().saturating_sub(1).max(sp.start_step));
+        Some((sp.section_id, sp.pass, sp.start_step, target_step))
+    }
+
+    /// Click unrolled pass `stage_idx` in the Arrangement Ribbon to cue/seek bar-accurately
+    /// and switch an already-open `ConductorOrbit` to that Section in-place.
+    pub fn pointer_click_ribbon_stage(&mut self, stage_idx: usize, local_frac: f32) -> AppOutcome {
+        self.clear_status_toast();
+        self.starfield.clear_moon_focus();
+        let Some((section_id, pass, start_step, target_step)) =
+            self.ribbon_bar_step(stage_idx, local_frac)
+        else {
+            return self.empty_outcome();
+        };
+        self.nav.active_section = section_id;
+        // If ConductorOrbit is currently open, switch it in-place to the clicked Section!
+        if self
+            .starfield
+            .active_lens()
+            .is_some_and(|f| f.lens_kind == crate::lens::LensKind::ConductorOrbit)
+        {
+            if let Some(top) = self.starfield.lens_stack.last_mut() {
+                top.node_id = section_id;
+            }
+            self.starfield.promote_center(section_id);
+            self.lens.orbit_selected_part = 0;
+        }
+        let clicked_playing_span = self.transport.playing
+            && self
+                .cached_timeline()
+                .span_at_step(self.transport.step)
+                .is_some_and(|cur| cur.index == stage_idx);
+        if self.transport.playing && !clicked_playing_span && target_step == start_step {
             self.run_or_banner(Action::CueSection {
-                section: Some(sp.section_id),
-                pass: Some(sp.pass),
+                section: Some(section_id),
+                pass: Some(pass),
             })
         } else {
-            self.run_or_banner(Action::SeekStep {
-                step: sp.start_step,
-            })
+            self.run_or_banner(Action::SeekStep { step: target_step })
+        }
+    }
+
+    /// Drag-scrub bar-accurately across Arrangement Ribbon spans.
+    pub fn pointer_scrub_ribbon_stage(&mut self, stage_idx: usize, local_frac: f32) -> AppOutcome {
+        let Some((section_id, _, _, target_step)) = self.ribbon_bar_step(stage_idx, local_frac)
+        else {
+            return self.empty_outcome();
+        };
+        if self.transport.step == target_step && self.nav.active_section == section_id {
+            return self.empty_outcome();
+        }
+        self.nav.active_section = section_id;
+        self.run_or_banner(Action::SeekStep { step: target_step })
+    }
+
+    /// Double-click unrolled pass `stage_idx` in the Arrangement Ribbon to dive directly into
+    /// (or switch in-place to) that Section's `ConductorOrbit` Lens.
+    pub fn pointer_dblclick_ribbon_stage(&mut self, stage_idx: usize) -> AppOutcome {
+        self.clear_status_toast();
+        self.starfield.clear_moon_focus();
+        let Some((section_id, _, _, _)) = self.ribbon_bar_step(stage_idx, 0.0) else {
+            return self.empty_outcome();
+        };
+        self.nav.active_section = section_id;
+        if self
+            .starfield
+            .active_lens()
+            .is_some_and(|f| f.lens_kind == crate::lens::LensKind::ConductorOrbit)
+        {
+            if let Some(top) = self.starfield.lens_stack.last_mut() {
+                top.node_id = section_id;
+            }
+            self.starfield.promote_center(section_id);
+            self.lens.orbit_selected_part = 0;
+        } else {
+            self.dive_lens_to(section_id);
+        }
+        self.empty_outcome()
+    }
+
+    /// `Alt+Click` unrolled pass `stage_idx` in the Arrangement Ribbon to toggle Vamp locked
+    /// cleanly onto that exact pass.
+    pub fn pointer_alt_click_ribbon_stage(&mut self, stage_idx: usize) -> AppOutcome {
+        self.clear_status_toast();
+        self.starfield.clear_moon_focus();
+        let Some((section_id, pass, start_step, _)) = self.ribbon_bar_step(stage_idx, 0.0) else {
+            return self.empty_outcome();
+        };
+        let already_on_span = self
+            .cached_timeline()
+            .span_at_step(self.transport.step)
+            .is_some_and(|cur| cur.index == stage_idx);
+        self.nav.active_section = section_id;
+        if self.transport.vamp && already_on_span {
+            let out = self.run_or_banner(Action::SetVamp { enabled: false });
+            self.set_status_toast("Vamp: OFF", DEFAULT_TOAST_TTL_SECS);
+            out
+        } else {
+            let mut out = self.run_or_banner(Action::SeekStep { step: start_step });
+            out.merge(self.run_or_banner(Action::SetVamp { enabled: true }));
+            let name = self
+                .project()
+                .graph
+                .node(section_id)
+                .map_or("Section", |n| n.name.as_str());
+            self.set_status_toast(
+                format!("Vamp Locked: § {name} (Pass {pass})"),
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            out
+        }
+    }
+
+    /// Click the `− <Group>` fold chip on an unfolded translucent Group halo in the Starfield.
+    /// Session-local peeks unpeek cleanly without dirtying the document; persisted unfolded groups
+    /// fold through undoable `Action::ToggleGroupFold`.
+    pub fn pointer_toggle_group_fold(&mut self, gid: GroupId) -> AppOutcome {
+        self.clear_status_toast();
+        self.starfield.clear_moon_focus();
+        let is_persisted_folded = self
+            .doc
+            .project()
+            .graph
+            .group(gid)
+            .is_some_and(|g| g.folded);
+        if is_persisted_folded && self.starfield.ephemeral_unfolded_groups.contains(&gid) {
+            self.starfield.unpeek_group(gid);
+            self.set_focus(ClusterEndpoint::FoldedGroup(gid));
+            self.empty_outcome()
+        } else {
+            self.toggle_group_fold_and_step_out(gid)
         }
     }
 
@@ -665,13 +827,22 @@ impl App {
             }
             ChromeSlot::Zoom1x => {
                 self.pop_all_lenses_to_map();
-                self.starfield.zoom_one_to_one();
+                let layout = crate::starfield::solve_starfield(
+                    self.project(),
+                    self.nav.active_section,
+                    &self.starfield,
+                );
+                self.starfield.zoom_one_to_one(&layout);
                 self.empty_outcome()
             }
             ChromeSlot::Ribbon => {
                 self.starfield.toggle_ribbon();
                 self.empty_outcome()
             }
+            ChromeSlot::MixFocus => crate::commands::execute_ui_command(
+                self,
+                crate::commands::UiCommand::ToggleMixFocus,
+            ),
             ChromeSlot::Breadcrumb => {
                 self.pop_lens();
                 self.empty_outcome()
@@ -1017,6 +1188,54 @@ impl App {
                     coalesce_step: None,
                 })
             }
+            LensPointerOp::OrbitArcDrag {
+                part_index,
+                is_end,
+                step,
+            } => {
+                let orbit = resolve_section_orbit_parts(self.doc.project(), node_id);
+                let Some(&part_id) = orbit.orbit_part_ids.get(part_index) else {
+                    return self.empty_outcome();
+                };
+                self.lens.orbit_selected_part = part_index;
+                let sec_steps = self
+                    .doc
+                    .project()
+                    .resolve_section(node_id)
+                    .map(|r| {
+                        r.bars
+                            .max(1)
+                            .saturating_mul(r.time_signature.steps_per_bar().max(1) as u16)
+                    })
+                    .unwrap_or(16)
+                    .max(1);
+                let mut spec = crate::lens::effective_section_activation(
+                    self.doc.project(),
+                    node_id,
+                    part_id,
+                    None,
+                );
+                spec.suppress = false;
+                let (cur_s, cur_e) = spec.window.unwrap_or((0, sec_steps));
+                let (next_s, next_e) = if is_end {
+                    let ne = step.clamp(cur_s.saturating_add(1), sec_steps);
+                    (cur_s, ne)
+                } else {
+                    let ns = step.min(cur_e.saturating_sub(1));
+                    (ns, cur_e)
+                };
+                spec.window = if next_s == 0 && next_e >= sec_steps {
+                    None
+                } else {
+                    Some((next_s, next_e))
+                };
+                self.run_or_banner(Action::SetSectionActivation {
+                    section: node_id,
+                    target: part_id,
+                    pass: None,
+                    activation: Some(spec),
+                })
+            }
         }
     }
 
@@ -1350,13 +1569,27 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LensHandle::OrbitPart(index) => {
+            LensHandle::OrbitPart(index)
+            | LensHandle::OrbitArcStart(index)
+            | LensHandle::OrbitArcEnd(index) => {
                 self.lens.orbit_selected_part = index;
-                if double_click {
+                if double_click && matches!(handle, LensHandle::OrbitPart(_)) {
                     let orbit = resolve_section_orbit_parts(self.doc.project(), node_id);
                     if let Some(&part_id) = orbit.orbit_part_ids.get(index) {
                         self.dive_lens_to(part_id);
                     }
+                }
+                self.empty_outcome()
+            }
+            LensHandle::OrbitPin(_) => {
+                if let Some(rad) = crate::radial::menus::build_section_pins_radial(
+                    self.doc.project(),
+                    node_id,
+                    self.nav.last_sculpted_param,
+                    crate::view::RadialAnchor::Drawer,
+                ) {
+                    self.lens.active_radial_target = Some(handle);
+                    self.modals.open_radial(rad);
                 }
                 self.empty_outcome()
             }
@@ -1789,7 +2022,9 @@ impl App {
                     }
                 }
             }
-            LensHandle::OrbitPart(index) => {
+            LensHandle::OrbitPart(index)
+            | LensHandle::OrbitArcStart(index)
+            | LensHandle::OrbitArcEnd(index) => {
                 let orbit = resolve_section_orbit_parts(self.doc.project(), node_id);
                 if let Some(&part_id) = orbit.orbit_part_ids.get(index) {
                     self.modals.open_radial(lens_menus::build_orbit_ring_radial(
@@ -1798,6 +2033,16 @@ impl App {
                         part_id,
                         anchor,
                     ));
+                }
+            }
+            LensHandle::OrbitPin(_) => {
+                if let Some(rad) = crate::radial::menus::build_section_pins_radial(
+                    self.doc.project(),
+                    node_id,
+                    self.nav.last_sculpted_param,
+                    anchor,
+                ) {
+                    self.modals.open_radial(rad);
                 }
             }
             LensHandle::OrbitStandby(_) => {

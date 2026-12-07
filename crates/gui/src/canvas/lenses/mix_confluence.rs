@@ -675,7 +675,87 @@ fn draw_master_soundstage_console(
         );
     }
 
-    // Pass 2: Curved dashed Aux Send filaments (`p.aux_send_arcs`) with mid-arc percentage pills.
+    // Pre-solve Pass 4 medallion label pill positions BEFORE Pass 2 aux-send pills so bus names
+    // always claim unobstructed prime positions and aux-send badges route cleanly into open sky!
+    struct PendingMedallionLabel {
+        idx: usize,
+        origin: [f32; 2],
+        outer_r: f32,
+        rect: Rect,
+        text: String,
+        col: Color,
+        style: PillStyle,
+    }
+    let mut pending_med_labels: Vec<PendingMedallionLabel> = Vec::with_capacity(p.bus_strips.len());
+    for (idx, (strip, &[ox, oy])) in p.bus_strips.iter().zip(med_centers.iter()).enumerate() {
+        let base_col = bus_channel_accent(strip.role, idx, theme);
+        let col = if strip.muted {
+            theme.badges.bypass
+        } else {
+            base_col
+        };
+        let outer_r = (if strip.selected {
+            MEDALLION_CORE_SEL_R_PX
+        } else {
+            MEDALLION_CORE_BASE_R_PX
+        }) + 8.5;
+        let pill_txt = format!("{} · {}", trim_label(&strip.name, 13), strip.gain_label);
+        let mut lbl_st = PillStyle::subtle(theme);
+        lbl_st.font_size = ui.font.nano;
+        lbl_st.pad_x = 6.5;
+        lbl_st.radius = 8.5;
+        lbl_st.fill = if strip.selected {
+            theme.tint_surface(col, 0.34)
+        } else {
+            theme.starfield.card_fill
+        };
+        lbl_st.border = col.with_alpha(if strip.selected { 0.95 } else { 0.50 });
+        lbl_st.border_width = if strip.selected { 1.3 } else { 1.0 };
+        lbl_st.text_color = if strip.selected {
+            theme.text.primary
+        } else {
+            theme.text.secondary
+        };
+        lbl_st.bold = strip.selected;
+        let lw = measure_pill_width_ui(&pill_txt, lbl_st, ui);
+        let lh = (ui.line_height(ui.font.nano) + 5.0).round().max(17.0);
+
+        let gap_above = outer_r + 5.0;
+        let gap_below = outer_r + 13.0;
+        let gap_side = outer_r + 12.0;
+        let candidates: [(f32, f32); 10] = [
+            (ox - lw * 0.5, oy - gap_above - lh),
+            (ox - lw * 0.5, oy + gap_below),
+            (ox - lw - gap_side, oy - lh * 0.5),
+            (ox + gap_side, oy - lh * 0.5),
+            (ox - lw * 0.85, oy - gap_above - lh - 12.0),
+            (ox - lw * 0.15, oy - gap_above - lh - 12.0),
+            (ox - lw * 0.85, oy + gap_below + 12.0),
+            (ox - lw * 0.15, oy + gap_below + 12.0),
+            (ox - lw * 0.5, oy - gap_above - lh * 2.0 - 12.0),
+            (ox - lw * 0.5, oy + gap_below + lh + 12.0),
+        ];
+        let best_lr = place_non_overlapping_pill(
+            (lw, lh),
+            [ox, oy],
+            &candidates,
+            pill_safe_bounds,
+            &obstacles,
+            &placed_pills,
+        );
+        placed_pills.push(best_lr);
+        pending_med_labels.push(PendingMedallionLabel {
+            idx,
+            origin: [ox, oy],
+            outer_r,
+            rect: best_lr,
+            text: pill_txt,
+            col,
+            style: lbl_st,
+        });
+    }
+
+    // Pass 2: Curved dashed Aux Send filaments (`p.aux_send_arcs`) with non-overlapping percentage pills.
     for (arc_ord, arc) in p.aux_send_arcs.iter().enumerate() {
         let Some(from_idx) = p
             .bus_strips
@@ -742,14 +822,19 @@ fn draw_master_soundstage_console(
         let sh = (ui.line_height(ui.font.nano) + 4.0).round().max(15.0);
         let bx = apex[0] - sw * 0.5;
         let by = apex[1] - sh * 0.5;
-        let arc_candidates: [(f32, f32); 7] = [
+        let arc_candidates: [(f32, f32); 12] = [
             (bx, by),
-            (bx, by + normal_sign * 16.0),
-            (bx, by + normal_sign * 30.0),
-            (bx - 24.0, by + normal_sign * 18.0),
-            (bx + 24.0, by + normal_sign * 18.0),
-            (bx, by - normal_sign * 20.0),
-            (bx - 32.0, by),
+            (bx, by + normal_sign * 18.0),
+            (bx, by + normal_sign * 34.0),
+            (bx - 30.0, by + normal_sign * 18.0),
+            (bx + 30.0, by + normal_sign * 18.0),
+            (bx, by - normal_sign * 22.0),
+            (bx - 42.0, by),
+            (bx + 42.0, by),
+            (bx - 48.0, by - normal_sign * 20.0),
+            (bx + 48.0, by - normal_sign * 20.0),
+            (bx, by + normal_sign * 52.0),
+            (bx, by - normal_sign * 42.0),
         ];
         let best_srect = place_non_overlapping_pill(
             (sw, sh),
@@ -926,77 +1011,21 @@ fn draw_master_soundstage_console(
     }
 
     // Pass 4: Non-overlapping leader-tethered medallion label pills (`Drums Bus · -2.9 dB`).
-    for (idx, (strip, &[ox, oy])) in p.bus_strips.iter().zip(med_centers.iter()).enumerate() {
-        let base_col = bus_channel_accent(strip.role, idx, theme);
-        let col = if strip.muted {
-            theme.badges.bypass
-        } else {
-            base_col
-        };
-        let outer_r = (if strip.selected {
-            MEDALLION_CORE_SEL_R_PX
-        } else {
-            MEDALLION_CORE_BASE_R_PX
-        }) + 8.5;
-        let pill_txt = format!("{} · {}", trim_label(&strip.name, 13), strip.gain_label);
-        let mut lbl_st = PillStyle::subtle(theme);
-        lbl_st.font_size = ui.font.nano;
-        lbl_st.pad_x = 6.5;
-        lbl_st.radius = 8.5;
-        lbl_st.fill = if strip.selected {
-            theme.tint_surface(col, 0.34)
-        } else {
-            theme.starfield.card_fill
-        };
-        lbl_st.border = col.with_alpha(if strip.selected { 0.95 } else { 0.50 });
-        lbl_st.border_width = if strip.selected { 1.3 } else { 1.0 };
-        lbl_st.text_color = if strip.selected {
-            theme.text.primary
-        } else {
-            theme.text.secondary
-        };
-        lbl_st.bold = strip.selected;
-        let lw = measure_pill_width_ui(&pill_txt, lbl_st, ui);
-        let lh = (ui.line_height(ui.font.nano) + 5.0).round().max(17.0);
-
-        let gap_above = outer_r + 5.0;
-        let gap_below = outer_r + 13.0;
-        let gap_side = outer_r + 12.0;
-        let candidates: [(f32, f32); 10] = [
-            (ox - lw * 0.5, oy - gap_above - lh),
-            (ox - lw * 0.5, oy + gap_below),
-            (ox - lw - gap_side, oy - lh * 0.5),
-            (ox + gap_side, oy - lh * 0.5),
-            (ox - lw * 0.85, oy - gap_above - lh - 12.0),
-            (ox - lw * 0.15, oy - gap_above - lh - 12.0),
-            (ox - lw * 0.85, oy + gap_below + 12.0),
-            (ox - lw * 0.15, oy + gap_below + 12.0),
-            (ox - lw * 0.5, oy - gap_above - lh * 2.0 - 12.0),
-            (ox - lw * 0.5, oy + gap_below + lh + 12.0),
-        ];
-        let best_lr = place_non_overlapping_pill(
-            (lw, lh),
-            [ox, oy],
-            &candidates,
-            pill_safe_bounds,
-            &obstacles,
-            &placed_pills,
-        );
+    for ml in pending_med_labels {
         draw_pill_tether(
             dl,
-            [ox, oy],
-            outer_r,
-            best_lr,
-            outer_r + 12.0,
+            ml.origin,
+            ml.outer_r,
+            ml.rect,
+            ml.outer_r + 12.0,
             false,
-            col.with_alpha(0.48),
+            ml.col.with_alpha(0.48),
         );
-        draw_pill_ui(dl, best_lr, &pill_txt, lbl_st, ui);
+        draw_pill_ui(dl, ml.rect, &ml.text, ml.style, ui);
         dl.push_hit(
-            HitTarget::LensHandle(LensHandle::BusStrip(idx)),
-            HitShape::Rect(best_lr),
+            HitTarget::LensHandle(LensHandle::BusStrip(ml.idx)),
+            HitShape::Rect(ml.rect),
         );
-        placed_pills.push(best_lr);
     }
 
     // 2. Right (~34%): Calibrated `Master Out Core`.

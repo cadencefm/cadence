@@ -274,12 +274,14 @@ fn keymap_hints_help_palette_execution_parity() {
     send_keys(&mut app, &["o"]);
     assert_eq!(app.mode_name(), "MAP");
 
-    // `gm` dives straight to `SoundstageMacro::Macro` Full-Stage Lens (NOT a modal sheet!).
+    // `g m` opens the 270° Macro Performance Radial (`SculptRadial`), and `o` dives into `SoundstageMacro::Macro` Lens!
     send_keys(&mut app, &["g", "m"]);
     assert!(
         app.sheet().is_none(),
-        "gm must open SoundstageMacro Lens, not a retired Macros sheet"
+        "gm must open Macro Performance Radial, not a modal sheet"
     );
+    assert_eq!(commands::active_surface(&app), ActiveSurface::SculptRadial);
+    send_keys(&mut app, &["o"]);
     assert_eq!(commands::active_surface(&app), ActiveSurface::LensMacro);
     assert!(matches!(
         app.workspace_view(&tel).lens.map(|l| l.body),
@@ -616,7 +618,9 @@ fn chord_to_strokes(chord: &str) -> Vec<String> {
     match chord {
         "Space" | "Enter" | "Backspace" | "Tab" | "Esc" | "Up" | "Down" | "Left" | "Right"
         | "Shift+Enter" | "Shift+Tab" => vec![chord.to_string()],
-        "Alt+1..4" => vec!["Alt+1".to_string()],
+        "Alt+1..3" => vec!["Alt+1".to_string()],
+        "{/}" => vec!["}".to_string()],
+        "a/b" => vec!["a".to_string()],
         "Bksp" => vec!["Backspace".to_string()],
         "Up/Dn" => vec!["Down".to_string()],
         "Ctrl+j/k" => vec!["Ctrl+j".to_string()],
@@ -815,7 +819,7 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
             ),
             "gm" => assert_eq!(
                 commands::active_surface(&probe.app),
-                ActiveSurface::LensMacro
+                ActiveSurface::SculptRadial
             ),
             "gs" => assert!(matches!(
                 probe.app.sheet().map(|s| s.kind),

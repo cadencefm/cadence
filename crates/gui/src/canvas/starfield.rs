@@ -21,8 +21,8 @@ use cadence_app::view::prelude::{
     CausalRank, ClusterEndpoint, LensKind, PortCoercion, SignalKind, WireRouteKind,
 };
 use cadence_app::view::{
-    param_value_carries_label, StarfieldFaceplate, StarfieldNodeView, StarfieldView,
-    StarfieldWireView,
+    param_value_carries_label, ScoreWireState, StarfieldFaceplate, StarfieldNodeView,
+    StarfieldView, StarfieldWireView,
 };
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
@@ -98,7 +98,7 @@ const HERO_LOW_ZOOM_MIN_FACTOR: f32 = 0.68;
 /// Foreground active wire soft under-glow extra stroke width (logical px).
 const WIRE_UNDERGLOW_EXTRA_W_PX: f32 = 4.5;
 /// World-space vertical clearance above a region's top card for its floating sky watermark.
-const REGION_WATERMARK_OFFSET_Y_PX: f32 = 22.0;
+const REGION_WATERMARK_OFFSET_Y_PX: f32 = 42.0;
 
 #[inline]
 fn hero_zoom_factor(zoom: f32) -> f32 {
@@ -232,8 +232,11 @@ impl StarfieldTransform {
 /// Derived Depth-of-Field causal neighborhood around the active Living Hero.
 struct DofContext {
     hero_ep: Option<ClusterEndpoint>,
+    active_section_ep: ClusterEndpoint,
     one_hop: HashMap<ClusterEndpoint, &'static str>,
+    mix_nodes: HashSet<ClusterEndpoint>,
     has_ribbon_hover: bool,
+    mix_focus: bool,
     is_light: bool,
 }
 
@@ -241,6 +244,7 @@ impl DofContext {
     fn build(starfield: &StarfieldView, theme: &Theme) -> Self {
         let hero_node = starfield.nodes.iter().find(|n| n.is_hero);
         let hero_ep = hero_node.map(|n| n.endpoint);
+        let active_section_ep = ClusterEndpoint::Node(starfield.active_section);
         let mut one_hop: HashMap<ClusterEndpoint, &'static str> = HashMap::new();
 
         if let (Some(hep), Some(hn)) = (hero_ep, hero_node) {
@@ -274,12 +278,26 @@ impl DofContext {
             }
         }
 
+        let mut mix_nodes: HashSet<ClusterEndpoint> = HashSet::new();
+        if starfield.mix_focus {
+            for node in &starfield.nodes {
+                if matches!(node.rank, CausalRank::Buses)
+                    || node.endpoint.as_group().is_some()
+                    || node.sub_col >= 5
+                {
+                    mix_nodes.insert(node.endpoint);
+                }
+            }
+        }
         let has_ribbon_hover = starfield.nodes.iter().any(|n| n.is_illuminated);
         let is_light = theme.is_light();
         Self {
             hero_ep,
+            active_section_ep,
             one_hop,
+            mix_nodes,
             has_ribbon_hover,
+            mix_focus: starfield.mix_focus,
             is_light,
         }
     }
@@ -288,6 +306,15 @@ impl DofContext {
     fn node_alpha(&self, node: &StarfieldNodeView) -> f32 {
         if node.is_hero || node.is_focused {
             return 1.0;
+        }
+        if self.mix_focus {
+            return if self.mix_nodes.contains(&node.endpoint) {
+                DOF_ONE_HOP_ALPHA
+            } else if self.is_light {
+                0.26
+            } else {
+                0.16
+            };
         }
         if self.has_ribbon_hover && node.is_illuminated {
             return DOF_ONE_HOP_ALPHA;
@@ -300,7 +327,13 @@ impl DofContext {
         } else {
             DOF_DISTANT_NODE_ALPHA_DARK
         };
-        if node.is_active_context {
+        if node.rank == CausalRank::Score {
+            if node.is_active_context {
+                0.86
+            } else {
+                (distant + 0.16).min(0.68)
+            }
+        } else if node.is_active_context {
             (distant + 0.08).min(0.65)
         } else {
             distant
@@ -309,11 +342,23 @@ impl DofContext {
 
     #[inline]
     fn is_wire_foreground(&self, wire: &StarfieldWireView) -> bool {
-        wire.is_focused
+        if self.mix_focus {
+            return wire.is_focused
+                || wire.is_illuminated
+                || (self.mix_nodes.contains(&wire.from) && self.mix_nodes.contains(&wire.to));
+        }
+        let direct = wire.is_focused
             || wire.is_illuminated
             || self
                 .hero_ep
-                .is_some_and(|hep| wire.from == hep || wire.to == hep)
+                .is_some_and(|hep| wire.from == hep || wire.to == hep);
+        if direct {
+            return true;
+        }
+        wire.route_kind == WireRouteKind::ScoreRoadmap
+            && wire
+                .score_progress
+                .is_some_and(|p| p.state == ScoreWireState::NextExit)
     }
 
     #[inline]
@@ -321,12 +366,72 @@ impl DofContext {
         if wire.muted {
             return 0.20;
         }
-        if self.is_wire_foreground(wire) {
-            DOF_ACTIVE_WIRE_ALPHA
-        } else if self.is_light {
-            DOF_DISTANT_WIRE_ALPHA_LIGHT
-        } else {
-            DOF_DISTANT_WIRE_ALPHA_DARK
+        if self.mix_focus {
+            return if self.mix_nodes.contains(&wire.from) && self.mix_nodes.contains(&wire.to) {
+                DOF_ACTIVE_WIRE_ALPHA
+            } else if self.is_light {
+                0.14
+            } else {
+                0.08
+            };
+        }
+        let direct = wire.is_focused
+            || wire.is_illuminated
+            || self
+                .hero_ep
+                .is_some_and(|hep| wire.from == hep || wire.to == hep);
+        match wire.route_kind {
+            WireRouteKind::Activate => {
+                if direct {
+                    DOF_ACTIVE_WIRE_ALPHA
+                } else if !self.has_ribbon_hover && wire.from == self.active_section_ep {
+                    if self.is_light {
+                        0.24
+                    } else {
+                        0.18
+                    }
+                } else if self.is_light {
+                    0.11
+                } else {
+                    0.07
+                }
+            }
+            WireRouteKind::ScoreRoadmap => {
+                if direct {
+                    0.95
+                } else if let Some(prog) = wire.score_progress {
+                    match prog.state {
+                        ScoreWireState::NextExit => 0.92,
+                        ScoreWireState::Upcoming => {
+                            if self.is_light {
+                                0.72
+                            } else {
+                                0.62
+                            }
+                        }
+                        ScoreWireState::Exhausted => {
+                            if self.is_light {
+                                0.28
+                            } else {
+                                0.22
+                            }
+                        }
+                    }
+                } else if self.is_light {
+                    0.72
+                } else {
+                    0.62
+                }
+            }
+            _ => {
+                if direct {
+                    DOF_ACTIVE_WIRE_ALPHA
+                } else if self.is_light {
+                    DOF_DISTANT_WIRE_ALPHA_LIGHT
+                } else {
+                    DOF_DISTANT_WIRE_ALPHA_DARK
+                }
+            }
         }
     }
 }
@@ -352,6 +457,9 @@ pub fn draw_starfield_canvas(
         // 1. Empty sky hit target + open obsidian night sky + floating astronomical watermarks.
         dl.push_hit(HitTarget::EmptySky, HitShape::Rect(canvas_rect));
         draw_starfield_backdrop(dl, canvas_rect, starfield, &xform, ui, theme, dof.is_light);
+
+        // 1b. Translucent dashed Voice/Visual Group halos with clickable `− <Group>` fold chips.
+        draw_starfield_group_halos(dl, canvas_rect, starfield, &xform, &dof, ui, theme);
 
         // 2. Soft single-quad analytical radial ambient glow halo behind the Living Hero.
         if let Some(hero) = starfield.nodes.iter().find(|n| n.is_hero) {
@@ -428,6 +536,11 @@ pub fn draw_starfield_float_layer(
                 continue;
             };
             let geom = resolve_wire_screen_geom(starfield, idx, xform);
+            let is_exhausted_score = is_score
+                && !dof.is_wire_foreground(wire)
+                && wire
+                    .score_progress
+                    .is_some_and(|p| p.state == ScoreWireState::Exhausted);
             let mut st = if wire.from == wire.to || dof.is_wire_foreground(wire) {
                 PillStyle::badge(theme.domain_color(wire.domain), theme)
             } else {
@@ -436,12 +549,17 @@ pub fn draw_starfield_float_layer(
             st.font_size = (ui.font.micro * xform.zoom.clamp(0.82, 1.02)).clamp(8.5, 10.5);
             st.pad_x = 5.5;
             st.radius = 7.5;
+            // Opaque dark card fill so West Score arch & Activate corridor chips stay 100% legible over curves.
             st.fill = theme.starfield.card_fill;
+            if is_exhausted_score {
+                st.text_color = theme.text.muted.with_alpha(0.55);
+                st.border = theme.border.subtle.with_alpha(0.35);
+            }
             let pw = measure_pill_width_ui(&label, st, ui);
             let ph = (st.font_size + 6.0).clamp(15.0, 18.5);
             let mut pr = Rect::new(
-                geom.midpoint[0] - pw * 0.5,
-                geom.midpoint[1] - ph * 0.5,
+                geom.label_pos[0] - pw * 0.5,
+                geom.label_pos[1] - ph * 0.5,
                 pw,
                 ph,
             );
@@ -733,7 +851,12 @@ fn draw_floating_region_watermarks(
         drawn_rects.push(r);
     };
 
-    // Derive Rig Group watermarks cleanly from actual `group_badge` metadata on voice cards!
+    // Derive Rig Group watermarks strictly for un-haloed group badges (halos render their own clickable chip!).
+    let halo_names: HashSet<String> = starfield
+        .group_halos
+        .iter()
+        .map(|h| h.name.to_ascii_uppercase())
+        .collect();
     let mut group_anchors: HashMap<String, (f32, f32, SignalKind)> = HashMap::new();
     for node in &starfield.nodes {
         let Some(raw) = node.group_badge.as_deref() else {
@@ -744,6 +867,9 @@ fn draw_floating_region_watermarks(
             continue;
         }
         let key = clean.to_ascii_uppercase();
+        if halo_names.contains(&key) {
+            continue;
+        }
         group_anchors
             .entry(key)
             .and_modify(|(min_x, min_y, _)| {
@@ -766,15 +892,27 @@ fn draw_floating_region_watermarks(
         emit_watermark(wx + 4.0, wy - REGION_WATERMARK_OFFSET_Y_PX, &label, col);
     }
 
-    // Subtle Material, Buses & Master, and Score horizon watermarks (pure text, zero slabs).
-    for (rank, title) in [
-        (CausalRank::Material, "◆ MATERIAL"),
-        (CausalRank::Buses, "MIX & RETURNS"),
-        (CausalRank::Score, "§ SCORE ROADMAP"),
-    ] {
+    // Subtle 6-column sky watermarks (`§ SCORE`, `◆ SOURCES`, `Δ TRANSFORMS`, `◈ MIX & RETURNS`, `✶ MASTER`).
+    type WatermarkPred = fn(&StarfieldNodeView) -> bool;
+    let column_watermarks: [(&str, WatermarkPred); 5] = [
+        ("§ SCORE", |n| n.rank == CausalRank::Score),
+        ("◆ SOURCES", |n| {
+            n.rank == CausalRank::Material && n.sub_col == 0
+        }),
+        ("Δ TRANSFORMS", |n| {
+            n.rank == CausalRank::Material && n.sub_col > 0
+        }),
+        ("◈ MIX & RETURNS", |n| {
+            n.rank == CausalRank::Buses && n.sub_col == 0
+        }),
+        ("✶ MASTER", |n| {
+            n.rank == CausalRank::Buses && n.sub_col > 0
+        }),
+    ];
+    for (title, pred) in column_watermarks {
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
-        for node in starfield.nodes.iter().filter(|n| n.rank == rank) {
+        for node in starfield.nodes.iter().filter(|n| pred(n)) {
             min_x = min_x.min(node.rect.x);
             min_y = min_y.min(node.rect.y);
         }
@@ -790,12 +928,74 @@ fn draw_floating_region_watermarks(
     }
 }
 
+fn draw_starfield_group_halos(
+    dl: &mut DisplayList,
+    canvas_rect: Rect,
+    starfield: &StarfieldView,
+    xform: &StarfieldTransform,
+    dof: &DofContext,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let zoom = xform.zoom;
+    for halo in &starfield.group_halos {
+        let sr = xform.world_rect_to_screen(Rect::new(
+            halo.rect.x,
+            halo.rect.y,
+            halo.rect.w,
+            halo.rect.h,
+        ));
+        if !rects_intersect(canvas_rect.expand(24.0), sr) || sr.w < 24.0 || sr.h < 20.0 {
+            continue;
+        }
+        let accent = theme.domain_color(halo.domain);
+        let fill_alpha = if dof.is_light { 0.045 } else { 0.036 };
+        let border_alpha = if halo.is_ephemeral_peek { 0.52 } else { 0.32 };
+        let rad = (12.0 * zoom.clamp(0.5, 1.2)).clamp(5.0, 14.0);
+        dl.quad(
+            sr,
+            QuadStyle::solid(accent.with_alpha(fill_alpha)).with_radius(rad),
+        );
+        draw_dashed_rect_outline(
+            dl,
+            sr,
+            1.05,
+            accent.with_alpha(border_alpha),
+            (6.5 * zoom.clamp(0.6, 1.2)).max(3.5),
+            (5.0 * zoom.clamp(0.6, 1.2)).max(3.0),
+        );
+
+        let label = match halo.poly_voices {
+            Some(v) if zoom >= 0.72 => format!("− {} · Poly({})", halo.name, v),
+            _ => format!("− {}", halo.name),
+        };
+        let mut chip_st = PillStyle::subtle(theme);
+        chip_st.font_size = (ui.font.micro * zoom.clamp(0.76, 1.02)).clamp(8.0, 10.2);
+        chip_st.pad_x = (6.0 * zoom.clamp(0.75, 1.0)).max(4.5);
+        chip_st.radius = 6.5;
+        chip_st.fill = theme.starfield.card_fill.with_alpha(0.92);
+        chip_st.border = accent.with_alpha(border_alpha + 0.16);
+        chip_st.text_color = accent.brighten(if dof.is_light { 0.0 } else { 0.15 });
+        let cw = measure_pill_width_ui(&label, chip_st, ui).min((sr.w - 12.0).max(24.0));
+        let ch = (chip_st.font_size + 5.0).clamp(13.5, 18.0);
+        let chip_rect = Rect::new(sr.x + 8.0 * zoom.clamp(0.6, 1.1), sr.y + 4.0, cw, ch);
+        if rects_intersect(canvas_rect, chip_rect) {
+            draw_pill_ui(dl, chip_rect, &label, chip_st, ui);
+            dl.push_hit(
+                HitTarget::GroupHaloFold(halo.group_id),
+                HitShape::Rect(chip_rect),
+            );
+        }
+    }
+}
+
 struct WireScreenGeom {
     p0: [f32; 2],
     c1: [f32; 2],
     c2: [f32; 2],
     p3: [f32; 2],
     midpoint: [f32; 2],
+    label_pos: [f32; 2],
 }
 
 fn resolve_wire_screen_geom(
@@ -848,12 +1048,14 @@ fn resolve_wire_screen_geom(
     }
 
     let midpoint = eval_cubic_bezier(p0, c1, c2, p3, 0.5);
+    let label_pos = eval_cubic_bezier(p0, c1, c2, p3, wire.label_t.clamp(0.1, 0.9));
     WireScreenGeom {
         p0,
         c1,
         c2,
         p3,
         midpoint,
+        label_pos,
     }
 }
 
@@ -886,8 +1088,13 @@ fn draw_starfield_wires(
             }
 
             let geom = resolve_wire_screen_geom(starfield, idx, xform);
+            let is_exhausted_score = wire.route_kind == WireRouteKind::ScoreRoadmap
+                && wire
+                    .score_progress
+                    .is_some_and(|p| p.state == ScoreWireState::Exhausted);
             let is_dashed = matches!(wire.domain, SignalKind::Control)
                 || wire.muted
+                || is_exhausted_score
                 || matches!(wire.coercion, Some(PortCoercion::AudioToModulation));
             let base_w = if is_fg {
                 (2.1 * xform.zoom.clamp(0.75, 1.25)).clamp(1.6, 2.8)
@@ -1164,31 +1371,36 @@ fn draw_starfield_node(
         );
     }
 
-    // Co-emit HitMap targets for node body and input/output port sockets.
-    if let Some(nid) = node.endpoint.as_node() {
-        dl.push_hit(HitTarget::Node(nid), HitShape::Rect(sr));
-        dl.push_hit(
-            HitTarget::Port {
-                node: nid,
-                port_index: 0,
-                is_output: false,
-            },
-            HitShape::Circle {
-                center: in_pos,
-                radius: PORT_HIT_RADIUS_PX,
-            },
-        );
-        dl.push_hit(
-            HitTarget::Port {
-                node: nid,
-                port_index: 0,
-                is_output: true,
-            },
-            HitShape::Circle {
-                center: out_pos,
-                radius: PORT_HIT_RADIUS_PX,
-            },
-        );
+    // Co-emit HitMap targets for node body, collapsed FoldedGroup proxy cards, and port sockets.
+    match node.endpoint {
+        ClusterEndpoint::Node(nid) => {
+            dl.push_hit(HitTarget::Node(nid), HitShape::Rect(sr));
+            dl.push_hit(
+                HitTarget::Port {
+                    node: nid,
+                    port_index: 0,
+                    is_output: false,
+                },
+                HitShape::Circle {
+                    center: in_pos,
+                    radius: PORT_HIT_RADIUS_PX,
+                },
+            );
+            dl.push_hit(
+                HitTarget::Port {
+                    node: nid,
+                    port_index: 0,
+                    is_output: true,
+                },
+                HitShape::Circle {
+                    center: out_pos,
+                    radius: PORT_HIT_RADIUS_PX,
+                },
+            );
+        }
+        ClusterEndpoint::FoldedGroup(gid) => {
+            dl.push_hit(HitTarget::FoldedGroup(gid), HitShape::Rect(sr));
+        }
     }
 }
 
@@ -1434,6 +1646,7 @@ fn draw_living_hero_card(
         TextAlign::Left,
         ui,
     );
+    draw_section_progress_overlay(dl, node, sr, scale, theme);
 }
 
 fn format_card_subtitle(node: &StarfieldNodeView) -> String {
@@ -2173,6 +2386,75 @@ fn draw_resting_glass_card(
             ui,
         );
     }
+
+    draw_section_progress_overlay(dl, node, sr, scale, theme);
+}
+
+/// Draw Column 0 `§ SCORE` live playback progress bar along the card floor + pass dots (`● ○`).
+fn draw_section_progress_overlay(
+    dl: &mut DisplayList,
+    node: &StarfieldNodeView,
+    sr: Rect,
+    scale: f32,
+    theme: &Theme,
+) {
+    let Some(sp) = node.section_progress else {
+        return;
+    };
+    // 1. Slim `2.5 px` bottom emerald progress sweep on the actively playing Section card.
+    if let Some(frac) = sp.active_fraction {
+        let inset_x = (8.0 * scale).clamp(4.0, 10.0);
+        let track_w = (sr.w - inset_x * 2.0).max(0.0);
+        let bar_h = (2.5 * scale.clamp(0.75, 1.15)).clamp(1.8, 3.2);
+        let bar_y = sr.bottom() - bar_h - 2.0;
+        if track_w > 6.0 {
+            dl.quad(
+                Rect::new(sr.x + inset_x, bar_y, track_w, bar_h),
+                QuadStyle::solid(theme.accent.playhead.with_alpha(0.18)).with_radius(bar_h * 0.5),
+            );
+            let fill_w = (track_w * frac.clamp(0.0, 1.0)).max(bar_h);
+            dl.quad(
+                Rect::new(sr.x + inset_x, bar_y, fill_w, bar_h),
+                QuadStyle::solid(theme.accent.playhead.with_alpha(0.92))
+                    .with_radius(bar_h * 0.5)
+                    .with_emissive(0.32),
+            );
+        }
+    }
+    // 2. Tiny pass-progress dots (`● ● ○`) at bottom-right when `total_passes > 1`.
+    if sp.total_passes > 1 && sr.w >= 72.0 {
+        let count = usize::from(sp.total_passes.min(6));
+        let dot_r = (2.2 * scale.clamp(0.75, 1.1)).clamp(1.6, 2.8);
+        let step = dot_r * 3.2;
+        let total_w = (count.saturating_sub(1) as f32) * step + dot_r * 2.0;
+        let start_x = sr.right() - (8.0 * scale).clamp(5.0, 10.0) - total_w + dot_r;
+        let cy = sr.bottom() - (7.5 * scale).clamp(5.0, 9.5);
+        for i in 0..count {
+            let pass_num = (i + 1) as u8;
+            let cx = start_x + (i as f32) * step;
+            let dr = Rect::new(cx - dot_r, cy - dot_r, dot_r * 2.0, dot_r * 2.0);
+            if sp.active_pass == Some(pass_num) {
+                dl.quad(
+                    dr,
+                    QuadStyle::solid(theme.accent.playhead)
+                        .with_radius(dot_r)
+                        .with_emissive(0.38),
+                );
+            } else if pass_num <= sp.completed_passes {
+                dl.quad(
+                    dr,
+                    QuadStyle::solid(theme.accent.playhead.with_alpha(0.65)).with_radius(dot_r),
+                );
+            } else {
+                dl.quad(
+                    dr,
+                    QuadStyle::solid(Color::TRANSPARENT)
+                        .with_radius(dot_r)
+                        .with_border(theme.text.muted.with_alpha(0.55), 1.0),
+                );
+            }
+        }
+    }
 }
 
 /// Miniature inline vector graphic glyph inside resting Starfield cards (strictly real data).
@@ -2363,6 +2645,14 @@ fn draw_wire_arrowhead(
 
 fn wire_pill_label(wire: &StarfieldWireView) -> Option<String> {
     if let Some(summary) = wire.summary.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(prog) = wire.score_progress {
+            if prog.state == ScoreWireState::NextExit
+                && prog.total_follows > 1
+                && prog.remaining_follows > 0
+            {
+                return Some(format!("{summary} · {} left", prog.remaining_follows));
+            }
+        }
         return Some(summary.to_string());
     }
     if wire.from == wire.to {

@@ -360,6 +360,15 @@ pub enum Action {
         section: NodeId,
         passes: u8,
     },
+    SetSectionFlags {
+        section: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_segno: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_coda: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_fine: Option<bool>,
+    },
     SetSectionDelta {
         section: NodeId,
         delta: SectionDelta,
@@ -505,6 +514,12 @@ pub enum HostCommand {
     LiveNoteOff {
         target: NodeId,
         midi_note: u8,
+    },
+    /// Finite-gate one-shot live chord/note preview (never leaves sustained voices held).
+    LiveNotePreview {
+        target: NodeId,
+        midi_note: u8,
+        velocity: f32,
     },
     AllNotesOff,
     ClearClips,

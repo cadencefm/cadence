@@ -56,6 +56,8 @@ pub enum LensKeyOutcome {
     /// Push a new `LensFrame` onto `lens_stack` and dive directly into `NodeId`'s Lens
     /// (so `Backspace` returns cleanly to the parent Lens).
     DiveLens(NodeId),
+    /// Switch an open `ConductorOrbit` in-place to the previous (`-1`) or next (`+1`) score Section.
+    SwitchOrbitSection { delta: i8 },
     /// Focus a Corner Moon (`1..4` inside Lens-local `f`-Flash).
     FocusCornerMoon(MoonCorner),
     /// Open Node Sculpt radial (`e`) anchored on `radial_target` inside the Lens.
@@ -495,6 +497,14 @@ fn handle_conductor_orbit(
     }
 
     match key.code {
+        KeyCode::Char('H') => LensKeyOutcome::SwitchOrbitSection { delta: -1 },
+        KeyCode::Char('L') => LensKeyOutcome::SwitchOrbitSection { delta: 1 },
+        KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            LensKeyOutcome::SwitchOrbitSection { delta: -1 }
+        }
+        KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            LensKeyOutcome::SwitchOrbitSection { delta: 1 }
+        }
         KeyCode::Char('h' | 'k') | KeyCode::Left | KeyCode::Up => {
             if !parts.is_empty() {
                 lens.orbit_selected_part =
@@ -507,6 +517,51 @@ fn handle_conductor_orbit(
                 lens.orbit_selected_part = (lens.orbit_selected_part + 1) % parts.len();
             }
             LensKeyOutcome::Consumed
+        }
+        KeyCode::Char('{' | '}') if !parts.is_empty() => {
+            let target_node = parts[lens.orbit_selected_part];
+            let sec_steps = resolved
+                .as_ref()
+                .map_or(16_u16, |r| {
+                    r.bars
+                        .max(1)
+                        .saturating_mul(r.time_signature.steps_per_bar().max(1) as u16)
+                })
+                .max(1);
+            let step_inc: i32 = if key.modifiers.contains(KeyModifiers::CONTROL) {
+                1
+            } else {
+                4
+            };
+            let dir: i32 = if matches!(key.code, KeyCode::Char('{')) {
+                -step_inc
+            } else {
+                step_inc
+            };
+            let mut spec = effective_section_activation(project, section_id, target_node, None);
+            spec.suppress = false;
+            let (cur_s, cur_e) = spec.window.unwrap_or((0, sec_steps));
+            let (next_s, next_e) = if key.modifiers.contains(KeyModifiers::ALT) {
+                let ns =
+                    (i32::from(cur_s) + dir).clamp(0, i32::from(cur_e.saturating_sub(1))) as u16;
+                (ns, cur_e)
+            } else {
+                let ne = (i32::from(cur_e) + dir)
+                    .clamp(i32::from(cur_s.saturating_add(1)), i32::from(sec_steps))
+                    as u16;
+                (cur_s, ne)
+            };
+            spec.window = if next_s == 0 && next_e >= sec_steps {
+                None
+            } else {
+                Some((next_s, next_e))
+            };
+            LensKeyOutcome::DispatchAction(Action::SetSectionActivation {
+                section: section_id,
+                target: target_node,
+                pass: None,
+                activation: Some(spec),
+            })
         }
         KeyCode::Enter if !parts.is_empty() => {
             LensKeyOutcome::DiveLens(parts[lens.orbit_selected_part])

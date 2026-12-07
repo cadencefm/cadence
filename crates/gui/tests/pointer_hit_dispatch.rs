@@ -1988,7 +1988,7 @@ fn right_flick_select_then_wheel_on_backdrop_scrubs_selected_petal_and_corner_mo
     let tr_medallion_pt = find_unobstructed_target_point(
         &dl,
         HitTarget::CornerMoon {
-            quadrant: 1,
+            quadrant: cadence_app::MoonCorner::TopRight.index() as u8,
             index: 0,
         },
     );

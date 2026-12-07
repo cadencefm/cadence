@@ -158,9 +158,9 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
     send_strokes(&mut app, &[&jump_tag]);
     assert_eq!(app.mode_name(), "MAP");
 
-    // 6. Dissolve (`X` on `Filter` removes `Filter` and heals `VCO -> VCA` directly!).
+    // 6. Dissolve (`x -> x` on `Filter` removes `Filter` and heals `VCO -> VCA` directly!).
     app.commit_center(filter_id);
-    send_strokes(&mut app, &["X"]);
+    send_strokes(&mut app, &["x", "x"]);
     assert!(app.project().graph.node(filter_id).is_none());
     assert!(
         app.project()
@@ -168,7 +168,7 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
             .wires()
             .values()
             .any(|w| w.from == (vco_id, OutPort::Out) && w.to == (vca_id, InPort::AudioIn)),
-        "`X` Dissolve must heal VCO -> VCA wire directly"
+        "`x -> x` Dissolve must heal VCO -> VCA wire directly"
     );
 
     // `x -> w` on focused East neighbor unplugs wire cleanly via the Node Ops radial.

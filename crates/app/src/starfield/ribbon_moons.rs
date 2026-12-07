@@ -240,7 +240,18 @@ pub fn resolve_ribbon_illuminated_nodes(
             continue;
         }
         for w in project.graph.wires().values() {
-            if !w.muted && w.from.0 == cur && lit.insert(w.to.0) {
+            if w.muted || w.from.0 != cur {
+                continue;
+            }
+            if matches!(w.payload, cadence_core::graph::WirePayload::Score(_)) {
+                continue;
+            }
+            if let cadence_core::graph::WirePayload::Activate(act) = w.payload {
+                if act.suppress || act.pass.is_some_and(|p| p != span.pass) {
+                    continue;
+                }
+            }
+            if lit.insert(w.to.0) {
                 queue.push_back((w.to.0, depth + 1));
             }
         }
@@ -276,7 +287,7 @@ fn to_superscript_digits(n: u8) -> String {
         .collect()
 }
 
-/// Compute `[TL, TR, BL, BR]` auto-ghosting flags for the 4 Corner Moons.
+/// Compute `[TR, BL, BR]` auto-ghosting flags for the 3 Corner Moons.
 ///
 /// In `WorkspaceMode::Map`, any corner moon whose viewport footprint overlaps the screen-projected
 /// rectangle of `focus_id` ghosts to `0.14` alpha so map cards remain unobstructed.
@@ -286,12 +297,12 @@ pub fn compute_moon_ghost_flags(
     state: &StarfieldState,
     viewport_w: f32,
     viewport_h: f32,
-) -> [bool; 4] {
+) -> [bool; 3] {
     if !matches!(state.mode, WorkspaceMode::Map) {
-        return [false; 4];
+        return [false; 3];
     }
     let Some(focus_node) = layout.node_for(layout.focus_id) else {
-        return [false; 4];
+        return [false; 3];
     };
     let zoom = state.cam_zoom.clamp(CAM_ZOOM_MIN, CAM_ZOOM_MAX);
     let r = focus_node.projected_rect();
@@ -305,12 +316,6 @@ pub fn compute_moon_ghost_flags(
     };
 
     let moon_rects = [
-        LayoutRect {
-            x: 0.0,
-            y: 0.0,
-            w: CORNER_MOON_FOOTPRINT_PX,
-            h: CORNER_MOON_FOOTPRINT_PX,
-        },
         LayoutRect {
             x: (viewport_w - CORNER_MOON_FOOTPRINT_PX).max(0.0),
             y: 0.0,

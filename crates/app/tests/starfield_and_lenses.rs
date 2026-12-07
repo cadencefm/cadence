@@ -495,7 +495,7 @@ fn all_25_node_bodies() -> Vec<(&'static str, NodeBody, CausalRank, LensKind)> {
 
 #[test]
 fn starfield_is_deterministic_zero_persisted_coords_and_classifies_all_25_node_bodies() {
-    let (app, rig) = build_full_voice_rig_app();
+    let (mut app, rig) = build_full_voice_rig_app();
 
     // 1. Project serialization carries ZERO persisted world pixel coordinates.
     let json = serde_json::to_string(app.project()).unwrap();
@@ -541,20 +541,22 @@ fn starfield_is_deterministic_zero_persisted_coords_and_classifies_all_25_node_b
             .unwrap()
             .world_y
     };
-    assert!(x_of(rig.notes) < x_of(rig.vco));
+    assert!(x_of(rig.sec_a) < x_of(rig.notes));
+    assert_eq!(x_of(rig.sec_a), x_of(rig.sec_b));
+    assert!(
+        y_of(rig.sec_a) < y_of(rig.sec_b),
+        "Column 0 West Score sections must flow strictly Top -> Bottom"
+    );
+    assert!(
+        x_of(rig.notes) < x_of(rig.transform),
+        "MaterialSource (`Notes`) must sit strictly West of MaterialTransform (`Transform`)"
+    );
+    assert!(x_of(rig.transform) < x_of(rig.vco));
     assert!(x_of(rig.vco) < x_of(rig.filter));
     assert!(x_of(rig.filter) < x_of(rig.group_bus));
     assert!(x_of(rig.group_bus) < x_of(rig.master));
-    let max_main_y = [rig.notes, rig.vco, rig.filter, rig.master]
-        .into_iter()
-        .map(y_of)
-        .fold(f32::NEG_INFINITY, f32::max);
-    assert!(
-        y_of(rig.sec_a) > max_main_y && y_of(rig.sec_b) > max_main_y,
-        "Score subgraph sections must sit strictly South of causal signal ranks"
-    );
 
-    // 5. Rank-0 internal Material wire (`notes -> transform`) routes along WestMargin.
+    // 5. Material -> Transform wire (`notes -> transform`) flows West -> East (`CausalBezier`).
     let mat_wire = layout_a
         .wires
         .iter()
@@ -562,8 +564,30 @@ fn starfield_is_deterministic_zero_persisted_coords_and_classifies_all_25_node_b
             w.from == ClusterEndpoint::Node(rig.notes)
                 && w.to == ClusterEndpoint::Node(rig.transform)
         })
-        .expect("Rank-0 internal Material wire present");
-    assert_eq!(mat_wire.route_kind, WireRouteKind::WestMarginArc);
+        .expect("MaterialSource -> MaterialTransform wire present");
+    assert_eq!(mat_wire.route_kind, WireRouteKind::CausalBezier);
+    assert!(mat_wire.p0[0] < mat_wire.p3[0]);
+
+    // 6. Activate wires (`sec_a -> notes`) route as `WireRouteKind::Activate` with corridor pill `t = 0.28`.
+    let act_wire = layout_a
+        .wires
+        .iter()
+        .find(|w| w.route_kind == WireRouteKind::Activate)
+        .expect("Section -> Material Activate wire present");
+    assert!((act_wire.label_t - 0.28).abs() < 1e-4);
+
+    // 7. `zoom_one_to_one` resets zoom to 1.00× and centers on `focus_id`.
+    app.starfield_mut().set_zoom(0.5);
+    app.starfield_mut().pan_by(999.0, -777.0);
+    app.starfield_mut().zoom_one_to_one(&layout_a);
+    let foc_center = layout_a
+        .node_for(app.starfield().focus_id)
+        .unwrap()
+        .canonical_rect()
+        .center();
+    assert!((app.starfield().cam_zoom - 1.0).abs() < 1e-6);
+    assert!((app.starfield().pan_x - foc_center[0]).abs() < 1e-3);
+    assert!((app.starfield().pan_y - foc_center[1]).abs() < 1e-3);
 }
 
 #[test]
@@ -899,11 +923,18 @@ fn arrangement_ribbon_and_four_corner_moons_tonnetz_autofollow_ghost_and_tuck() 
     press_steps(&mut app, &["g", "r"]);
     assert!(app.workspace_view(&tel).arrangement_ribbon.visible);
 
-    // 2. TR Corner Moon (`Alt+2`): direct `P` / `L` / `R` Neo-Riemannian flips via `transform_midi_triad`!
+    // 2. TR Corner Moon (`Alt+1`): direct `P` / `L` / `R` Neo-Riemannian flips via `transform_midi_triad`!
     app.starfield_mut().tonnetz_triad = Triad::new(0, TriadQuality::Major); // C Major
-    press_steps(&mut app, &["Alt+2"]);
+    press_steps(&mut app, &["Alt+1"]);
     assert_eq!(app.starfield().focused_moon, Some(MoonCorner::TopRight));
-    press_steps(&mut app, &["P"]);
+    let flip_out = press_steps(&mut app, &["P"]);
+    assert!(
+        flip_out
+            .commands
+            .iter()
+            .any(|c| matches!(c, cadence_app::HostCommand::LiveNotePreview { .. })),
+        "TR Tonnetz flip must audition chord notes via LiveNotePreview"
+    );
     assert_eq!(
         app.starfield().tonnetz_triad,
         Triad::new(0, TriadQuality::Minor)
@@ -939,10 +970,10 @@ fn arrangement_ribbon_and_four_corner_moons_tonnetz_autofollow_ghost_and_tuck() 
     assert!(notes_lens_view.moons.bottom_left.tucked);
     assert!((notes_lens_view.moons.bottom_left.scale - CORNER_MOON_TUCKED_SCALE).abs() < 1e-6);
 
-    // Sculpting downstream Filter cutoff directly from tucked BL Moon (`Alt+3` -> `k` -> `Esc`)!
+    // Sculpting downstream Filter cutoff directly from tucked BL Moon (`Alt+2` -> `k` -> `Esc`)!
     let cutoff_target = ParamTarget::node(rig.filter, ParamId(1));
     let cutoff_before = app.read_param_norm(cutoff_target).unwrap();
-    press_steps(&mut app, &["Alt+3", "k", "k", "Esc"]);
+    press_steps(&mut app, &["Alt+2", "k", "k", "Esc"]);
     let cutoff_after = app.read_param_norm(cutoff_target).unwrap();
     assert!(
         cutoff_after > cutoff_before,
@@ -969,16 +1000,16 @@ fn arrangement_ribbon_and_four_corner_moons_tonnetz_autofollow_ghost_and_tuck() 
         .node_for(app.starfield().focus_id)
         .expect("focused node in layout");
     let r = focused_node.projected_rect();
-    // Pan so the focused card lands right over Top-Left corner (screen x ~ 50, y ~ 50).
-    app.starfield_mut().zoom_one_to_one();
-    app.starfield_mut().pan_x = r.x + 640.0 - 50.0;
+    // Pan so the focused card lands right over Top-Right corner (screen x ~ 1230, y ~ 50).
+    app.starfield_mut().zoom_one_to_one(&layout);
+    app.starfield_mut().pan_x = r.x + 640.0 - 1230.0;
     app.starfield_mut().pan_y = r.y + 360.0 - 50.0;
     let ghost_view = app.workspace_view(&tel);
     assert!(
-        ghost_view.moons.top_left.ghosted,
-        "TL Moon must auto-ghost when Map focus rect overlaps top-left corner"
+        ghost_view.moons.top_right.ghosted,
+        "TR Moon must auto-ghost when Map focus rect overlaps top-right corner"
     );
-    assert!((ghost_view.moons.top_left.alpha - CORNER_MOON_GHOST_ALPHA).abs() < 1e-6);
+    assert!((ghost_view.moons.top_right.alpha - CORNER_MOON_GHOST_ALPHA).abs() < 1e-6);
 }
 
 #[test]
@@ -1569,11 +1600,11 @@ fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
         .tag
         .clone();
 
-    // `1` inside Lens `f`-Flash focuses TL Corner Moon (`MOON · TL`), and `e` on Moon opens contextual Moon radial!
+    // `1` inside Lens `f`-Flash focuses TR Corner Moon (`MOON · TR`), and `e` on Moon opens contextual Moon radial!
     press_steps(&mut app, &["1"]);
     assert!(!app.lens().flash_open);
-    assert_eq!(app.starfield().focused_moon, Some(MoonCorner::TopLeft));
-    assert_eq!(app.workspace_view(&tel).mode_badge, "MOON · TL");
+    assert_eq!(app.starfield().focused_moon, Some(MoonCorner::TopRight));
+    assert_eq!(app.workspace_view(&tel).mode_badge, "MOON · TR");
     press_steps(&mut app, &["e"]);
     assert!(app.radial().is_some());
     press_steps(&mut app, &["Esc", "Esc"]); // Close Moon radial, then clear Moon focus.
@@ -1676,7 +1707,7 @@ fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
     press_steps(&mut app, &["P"]);
 
     // Moon-inside-Lens `dive_lens_to` preserves full `lens_stack`!
-    press_steps(&mut app, &["Alt+3", "Enter"]);
+    press_steps(&mut app, &["Alt+2", "Enter"]);
     assert!(
         app.starfield().lens_stack.len() >= 3,
         "diving from BL Auto-Follow Moon inside Lens must preserve lens_stack"
@@ -1927,7 +1958,6 @@ fn live_playback_clock_sync_tracks_active_section_and_preserves_stopped_selectio
     );
     let verse_view = app.workspace_view(&tel);
     assert_eq!(verse_view.chrome.active_section_name, "Verse");
-    assert!(verse_view.moons.top_left.subtitle.starts_with("Verse"));
     assert!(verse_view
         .arrangement_ribbon
         .spans
@@ -2045,4 +2075,78 @@ fn conductor_orbit_radial_formats_part_phase_in_signed_steps_and_toast_isolation
     assert!(app.tick_status_toast(1.0));
     assert_eq!(app.status_toast(), None);
     assert_eq!(app.status(), Some("Audio fallback active"));
+}
+
+#[test]
+fn mix_focus_and_inline_event_provenance_catch_workflow() {
+    let (mut app, rig) = build_full_voice_rig_app();
+    let tel = AudioTelemetry::default();
+
+    // 1. In-Graph Mix Focus (`X`, `g x`, `ChromeSlot::MixFocus`, and `Esc` exit).
+    assert!(!app.workspace_view(&tel).starfield.mix_focus);
+    press_steps(&mut app, &["X"]);
+    let mix_vw = app.workspace_view(&tel);
+    assert!(mix_vw.starfield.mix_focus);
+    assert!(mix_vw.chrome.mix_focus);
+    assert_eq!(mix_vw.mode_badge, "MAP · MIX");
+    press_steps(&mut app, &["Esc"]);
+    assert!(!app.workspace_view(&tel).starfield.mix_focus);
+
+    press_steps(&mut app, &["g", "x"]);
+    assert!(app.workspace_view(&tel).starfield.mix_focus);
+    let _ = app.pointer_click_chrome(cadence_app::ChromeSlot::MixFocus);
+    assert!(!app.workspace_view(&tel).starfield.mix_focus);
+
+    // 2. Inline Event Provenance (`Catch ⇧C`) on a multi-hop Transform node.
+    let arp_id = rig.transform;
+    app.commit_center(arp_id);
+    press_steps(&mut app, &["C"]);
+    let prov_vw = app.workspace_view(&tel);
+    assert_eq!(prov_vw.mode_badge, "CATCH");
+    let prov = prov_vw
+        .provenance
+        .expect("Catch ⇧C must project InlineProvenanceView");
+    assert_eq!(prov.node_id, arp_id);
+    assert!(
+        prov.chain.len() >= 2,
+        "chain must include upstream root -> transform"
+    );
+    assert!(prov.can_freeze);
+    assert!(!prov.compare_root_a);
+
+    // `a` / `b` A/B audition switches between Root A and Evaluated Output B!
+    let a_out = press_steps(&mut app, &["a"]);
+    assert!(a_out
+        .commands
+        .iter()
+        .any(|c| matches!(c, cadence_app::HostCommand::Audition(_))));
+    assert!(app.workspace_view(&tel).provenance.unwrap().compare_root_a);
+    let b_out = press_steps(&mut app, &["b"]);
+    assert!(b_out
+        .commands
+        .iter()
+        .any(|c| matches!(c, cadence_app::HostCommand::Audition(_))));
+    assert!(!app.workspace_view(&tel).provenance.unwrap().compare_root_a);
+
+    // `s` Keep Shared dives straight to the upstream Root source Lens and closes Catch.
+    let root_id = prov.root_id.expect("Transform has upstream root source");
+    press_steps(&mut app, &["s"]);
+    assert!(app.workspace_view(&tel).provenance.is_none());
+    assert_eq!(
+        app.starfield().active_lens().map(|f| f.node_id),
+        Some(root_id)
+    );
+    press_steps(&mut app, &["Backspace"]);
+
+    // Re-open Catch on Transform and press `k` (Keep Here) to freeze into Notes cleanly!
+    app.commit_center(arp_id);
+    press_steps(&mut app, &["C", "k"]);
+    assert!(app.workspace_view(&tel).provenance.is_none());
+    assert!(
+        matches!(
+            app.project().graph.node(arp_id).map(|n| &n.body),
+            Some(NodeBody::Notes(_))
+        ),
+        "Keep Here (`k`) inside Catch must freeze Transform into an editable Notes node"
+    );
 }

@@ -49,7 +49,8 @@ pub use midi::{
 pub use modal::{ActiveOverlay, ConfirmAction, ConfirmButton, ConfirmDialog, ModalStack};
 pub use nav::{LayoutRect, NavState};
 pub use pointer_ops::{
-    ChromeSlot, ContextRadialTarget, LensPointerOp, PointerNodeTarget, RadialActivateResult,
+    ChromeSlot, ContextRadialTarget, LensPointerOp, PointerNodeTarget, ProvenanceAction,
+    RadialActivateResult,
 };
 pub use presets::{factory_subgraph_presets, insert_starter_rig_into_project, starter_rig_label};
 pub use radial::{
@@ -73,11 +74,11 @@ pub use view::{
     AudioTelemetry, BusFeederView, BusInsertBadgeView, BusMeterTelemetry, BusSendView,
     BusStripMixView, ComposeContinuationView, ComposePetalView, ConductorOrbitLensView,
     ConfirmView, CornerMoonCardView, CornerMoonsView, DspPlotKind, DspPlotView,
-    DynamicsMeterTelemetry, KeyHint, LensBodyView, LensFlashBadgeView, LensView,
-    MasterAuxSendArcView, MoonControlView, PhraseBloomLensView, PhraseGhostSpanView,
+    DynamicsMeterTelemetry, InlineProvenanceView, KeyHint, LensBodyView, LensFlashBadgeView,
+    LensView, MasterAuxSendArcView, MoonControlView, PhraseBloomLensView, PhraseGhostSpanView,
     PhraseSpanView, PolyrhythmMatrixLensView, SoundstageMacroLensView, StarfieldFaceplate,
     StarfieldNodeView, StarfieldView, StarfieldWireView, TonnetzMoonView, TransformDiffLensView,
-    TransformLaneEventView, TransportMoonView, WaveformSliceLensView, WorkspaceView,
+    TransformLaneEventView, WaveformSliceLensView, WorkspaceView,
 };
 
 use anyhow::{bail, ensure, Result};
@@ -1001,13 +1002,16 @@ impl App {
             Some(ActiveOverlay::Radial(r)) if matches!(r.kind, RadialKind::Flash { .. }) => "FLASH",
             Some(ActiveOverlay::Radial(_)) => "RADIAL",
             None if self.jam.is_open() => "JAM",
+            None if self.starfield.provenance.is_some() => "CATCH",
             None if self.starfield.focused_moon.is_some() => match self.starfield.focused_moon {
-                Some(MoonCorner::TopLeft) => "MOON · TL",
                 Some(MoonCorner::TopRight) => "MOON · TR",
                 Some(MoonCorner::BottomLeft) => "MOON · BL",
                 Some(MoonCorner::BottomRight) => "MOON · BR",
                 None => "MAP",
             },
+            None if self.starfield.mode == WorkspaceMode::Map && self.starfield.mix_focus => {
+                "MAP · MIX"
+            }
             None if self.starfield.mode == WorkspaceMode::Lens => {
                 if self.lens.flash_open {
                     return "FLASH";

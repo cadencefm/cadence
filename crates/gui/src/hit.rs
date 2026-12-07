@@ -5,7 +5,7 @@
 //! guaranteeing zero geometric drift between what is rendered and what pointer events hit.
 
 use crate::display::Rect;
-use cadence_app::view::prelude::{ChromeSlot, LensHandle, NodeId};
+use cadence_app::view::prelude::{ChromeSlot, GroupId, LensHandle, NodeId, ProvenanceAction};
 use cadence_app::ConfirmButton;
 use std::f32::consts::TAU;
 
@@ -44,6 +44,10 @@ pub enum SheetControl {
 pub enum HitTarget {
     /// Workspace or Starfield node card.
     Node(NodeId),
+    /// Collapsed Starfield voice/visual Group proxy card.
+    FoldedGroup(GroupId),
+    /// Clickable `− <Group>` fold chip on an unfolded translucent Group halo.
+    GroupHaloFold(GroupId),
     /// Node input/output port dot (`is_output == true` for output port).
     Port {
         node: NodeId,
@@ -66,6 +70,8 @@ pub enum HitTarget {
     SheetControl(SheetControl),
     /// Confirm dialog button (`Accept`, `SaveAndContinue`, or `Cancel`).
     ConfirmAction(ConfirmButton),
+    /// Anchored Inline Event Provenance card action (`Catch ⇧C`).
+    ProvenanceAction(ProvenanceAction),
     /// Top or bottom chrome bar control.
     ChromeControl(ChromeSlot),
     /// Modal overlay backdrop scrim.

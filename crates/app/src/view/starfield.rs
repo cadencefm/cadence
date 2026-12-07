@@ -21,7 +21,7 @@ use cadence_core::eval::{
 };
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::graph::{
-    ClusterEndpoint, GroupId, GroupScope, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamId,
+    ClusterEndpoint, GroupId, GroupScope, InPort, MacroSpec, NodeBody, NodeId, OutPort,
     ParamTarget, PitchSpec, Project, ResolvedSection, SignalKind, TransformOp, TransposeMode,
     WireId, WirePayload,
 };
@@ -73,11 +73,46 @@ pub enum StarfieldFaceplate {
     TransformPreview { events: Vec<(f32, f32)> },
 }
 
+/// Live playback & pass progression projected onto Column 0 West `§ SCORE` Section cards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionProgressView {
+    /// Local `0.0..=1.0` playhead sweep along the active Section card floor (when active).
+    pub active_fraction: Option<f32>,
+    /// Number of visits to this Section already completed earlier in the current song pass.
+    pub completed_passes: u8,
+    /// 1-based active pass index if the playhead is currently inside this Section.
+    pub active_pass: Option<u8>,
+    /// Total visits to this Section across the unrolled `ScoreTimeline`.
+    pub total_passes: u8,
+}
+
+/// Three-state live progression state for Column 0 `§ SCORE` transition wires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreWireState {
+    /// Exact outgoing wire the playhead will follow at the end of the current Section span.
+    NextExit,
+    /// Scheduled to be traversed at least once later in the unrolled song.
+    Upcoming,
+    /// Already spent for the rest of this song pass (or never reached).
+    Exhausted,
+}
+
+/// Live traversal state & remaining-follow count for a Column 0 `§ SCORE` transition wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScoreWireProgress {
+    pub state: ScoreWireState,
+    /// Number of times this wire will still be followed from the current span onward.
+    pub remaining_follows: u8,
+    /// Total times this wire is followed across the unrolled `ScoreTimeline`.
+    pub total_follows: u8,
+}
+
 /// Single node or folded-group card projected into [`StarfieldView`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct StarfieldNodeView {
     pub endpoint: ClusterEndpoint,
     pub rank: CausalRank,
+    pub sub_col: u8,
     pub world_x: f32,
     pub world_y: f32,
     pub rect: LayoutRect,
@@ -102,6 +137,8 @@ pub struct StarfieldNodeView {
     pub shared_consumer_count: usize,
     /// Authoritative mini-visual data projected from real graph/DSP/telemetry state.
     pub faceplate: StarfieldFaceplate,
+    /// Live Section progress sweep & pass-count dots for Column 0 `Section` cards.
+    pub section_progress: Option<SectionProgressView>,
 }
 
 /// Routed wire projected into [`StarfieldView`].
@@ -118,6 +155,8 @@ pub struct StarfieldWireView {
     pub ctrl2: [f32; 2],
     pub p3: [f32; 2],
     pub midpoint: [f32; 2],
+    /// Parametric `t` along the cubic Bezier where summary pills anchor (`0.28` for `Activate`, `0.50` default).
+    pub label_t: f32,
     pub corridor_px: f32,
     pub collapsed: bool,
     pub rank_span: u8,
@@ -126,9 +165,24 @@ pub struct StarfieldWireView {
     pub is_illuminated: bool,
     pub summary: Option<String>,
     pub pulse: f32,
+    /// Live 3-state progression (`NextExit`, `Upcoming`, `Exhausted`) for Column 0 Score wires.
+    pub score_progress: Option<ScoreWireProgress>,
 }
 
-/// Complete Stationary Derived 4-Quadrant Causal Starfield frame projection.
+/// Translucent dashed enclosure halo around an unfolded [`cadence_core::graph::Group`]
+/// in the Starfield Map, with a clickable `− <Group>` fold chip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StarfieldGroupHaloView {
+    pub group_id: GroupId,
+    pub name: String,
+    pub domain: SignalKind,
+    pub rect: LayoutRect,
+    pub member_count: usize,
+    pub poly_voices: Option<u8>,
+    pub is_ephemeral_peek: bool,
+}
+
+/// Complete Stationary Derived 6-Column Causal Starfield frame projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StarfieldView {
     pub active_section: NodeId,
@@ -140,21 +194,52 @@ pub struct StarfieldView {
     pub bounds: StarfieldBounds,
     pub nodes: Vec<StarfieldNodeView>,
     pub wires: Vec<StarfieldWireView>,
+    pub group_halos: Vec<StarfieldGroupHaloView>,
     pub broadcast_collapsed_count: usize,
     pub flash_active: bool,
     pub flash_prefix: Option<char>,
     pub ephemeral_unfolded_groups: Vec<GroupId>,
     pub transport_active: bool,
     pub beat_phase: f32,
+    pub mix_focus: bool,
 }
 
-/// `2 px` domain-colored arrangement rig density sliver inside one [`ArrangementSpanView`].
+/// Lightweight anchored Inline Event Provenance card (`Catch ⇧C`) powered by
+/// multi-hop [`cadence_core::eval::evaluate_events_window_with_provenance`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineProvenanceView {
+    pub node_id: NodeId,
+    pub node_name: String,
+    pub root_id: Option<NodeId>,
+    pub root_name: Option<String>,
+    /// Upstream-to-target chain labels (`["Chord Motif", "Arp 1/16"]`).
+    pub chain: Vec<String>,
+    /// Normalized `(start_frac, dur_frac, pitch_norm)` events from Root Input (`A`).
+    pub root_events: Vec<(f32, f32, f32)>,
+    /// Normalized `(start_frac, dur_frac, pitch_norm)` events from Evaluated Output (`B`).
+    pub output_events: Vec<(f32, f32, f32)>,
+    pub root_event_count: usize,
+    pub output_event_count: usize,
+    pub shared_consumers: usize,
+    pub can_freeze: bool,
+    pub compare_root_a: bool,
+}
+
+/// Windowed `1.75 px` domain-colored voice micro-lane inside one [`ArrangementSpanView`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrangementSliverView {
     pub node_id: NodeId,
     pub label: String,
     pub domain: SignalKind,
     pub height_px: f32,
+    /// Consistent song-wide micro-lane row index (`0..lane_count`).
+    pub lane_index: u8,
+    /// Total micro-lane rows active across the song (`1..=5`).
+    pub lane_count: u8,
+    /// Start fraction (`0.0..=1.0`) of this part's active window inside the pass.
+    pub start_frac: f32,
+    /// End fraction (`0.0..=1.0`) of this part's active window inside the pass.
+    pub end_frac: f32,
 }
 
 /// One proportional unrolled pass span inside [`ArrangementRibbonView`].
@@ -216,7 +301,7 @@ pub struct MoonControlView {
     pub selected: bool,
 }
 
-/// One of the 4 symmetrical Corner Moons (`TL`, `TR`, `BL`, `BR`).
+/// One of the 3 non-redundant Corner Moons (`TR`, `BL`, `BR`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CornerMoonCardView {
     pub corner: MoonCorner,
@@ -232,18 +317,6 @@ pub struct CornerMoonCardView {
     pub items: Vec<MoonControlView>,
 }
 
-/// Typed TL/TR transport, meter, swing, and capo state attached to [`CornerMoonsView`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TransportMoonView {
-    pub is_playing: bool,
-    pub vamp_enabled: bool,
-    pub master_clipped: bool,
-    pub master_peak_norm: [f32; 2],
-    pub swing_norm: f32,
-    pub capo: i8,
-    pub capo_norm: f32,
-}
-
 /// Live Harmony & Neo-Riemannian Tonnetz readout attached to the TR Corner Moon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TonnetzMoonView {
@@ -254,15 +327,14 @@ pub struct TonnetzMoonView {
     pub r_label: String,
     pub scale_label: String,
     pub swing_label: String,
+    pub swing_norm: f32,
     pub beat_phase: f32,
 }
 
-/// Four Symmetrical Corner Moons (`Alt+1..4` / `Tab`).
+/// Three non-redundant Corner Moons (`Alt+1..3` / `Tab`): `TR` Tonnetz, `BL` Downstream, `BR` Macros.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CornerMoonsView {
-    pub top_left: CornerMoonCardView,
     pub top_right: CornerMoonCardView,
-    pub transport: TransportMoonView,
     pub tonnetz: TonnetzMoonView,
     pub bottom_left: CornerMoonCardView,
     pub bottom_right: CornerMoonCardView,
@@ -297,6 +369,26 @@ pub(super) fn build_arrangement_ribbon_view(
         .map(|sp| resolve_ribbon_illuminated_nodes(project, sp))
         .unwrap_or_default();
 
+    // Assign consistent song-wide micro-lane indices (`0..lane_count`) ordered by musical role
+    // so each voice occupies the exact same horizontal track across all unrolled passes.
+    const MAX_RIBBON_LANES: usize = 5;
+    let mut role_order: BTreeMap<NodeId, (u8, NodeId)> = BTreeMap::new();
+    for sp in &timeline.spans {
+        for part in &sp.active_parts {
+            role_order
+                .entry(part.node_id)
+                .or_insert((part_role_lane_rank(part.role), part.node_id));
+        }
+    }
+    let mut sorted_part_ids: Vec<(u8, NodeId)> = role_order.into_values().collect();
+    sorted_part_ids.sort_unstable();
+    let lane_of_part: BTreeMap<NodeId, u8> = sorted_part_ids
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, nid))| (nid, (i % MAX_RIBBON_LANES) as u8))
+        .collect();
+    let lane_count = sorted_part_ids.len().clamp(1, MAX_RIBBON_LANES) as u8;
+
     let base_bpm = project.meta.bpm;
     let spans = timeline
         .spans
@@ -318,6 +410,7 @@ pub(super) fn build_arrangement_ribbon_view(
             } else {
                 None
             };
+            let span_steps = sp.steps.max(1) as f32;
             let slivers = sp
                 .active_parts
                 .iter()
@@ -326,11 +419,25 @@ pub(super) fn build_arrangement_ribbon_view(
                         .graph
                         .node(part.node_id)
                         .map_or_else(|| part_role_domain(part.role), |n| body_domain(&n.body));
+                    let (start_frac, end_frac) = sp
+                        .resolved
+                        .active_windows
+                        .get(&part.node_id)
+                        .copied()
+                        .map_or((0.0_f32, 1.0_f32), |(s, e)| {
+                            let sf = (f32::from(s) / span_steps).clamp(0.0, 1.0);
+                            let ef = (f32::from(e) / span_steps).clamp(sf, 1.0);
+                            (sf, ef)
+                        });
                     ArrangementSliverView {
                         node_id: part.node_id,
                         label: part.name.clone(),
                         domain,
                         height_px: RIBBON_SLIVER_HEIGHT_PX,
+                        lane_index: lane_of_part.get(&part.node_id).copied().unwrap_or(0),
+                        lane_count,
+                        start_frac,
+                        end_frac,
                     }
                 })
                 .collect();
@@ -383,6 +490,18 @@ pub(super) fn build_arrangement_ribbon_view(
         illuminated_nodes: illuminated_set.iter().copied().collect(),
     };
     (view, illuminated_set)
+}
+
+#[inline]
+fn part_role_lane_rank(role: PartRole) -> u8 {
+    match role {
+        PartRole::Rhythm => 0,
+        PartRole::Bass => 1,
+        PartRole::Harmony => 2,
+        PartRole::Lead => 3,
+        PartRole::Transform => 4,
+        PartRole::Modulation => 5,
+    }
 }
 
 #[inline]
@@ -761,7 +880,42 @@ pub(super) fn build_starfield_view(
     eval_ctx: &ControlEvalCtx<'_>,
     telemetry: &AudioTelemetry,
 ) -> StarfieldView {
-    let nodes = layout
+    let active_span_idx = timeline.span_at_step(cur_step).map(|s| s.index);
+    let wrapped_step = if timeline.total_steps > 0 {
+        (cur_step % timeline.total_steps) as f32 + step_frac.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let effective_span_idx = active_span_idx.unwrap_or(0);
+
+    // When a Macro sculpt petal is active in an open Radial (`g m`), illuminate the Macro node
+    // and all its downstream modulation rays & destinations directly on the Starfield!
+    let mut macro_lit: BTreeSet<NodeId> = BTreeSet::new();
+    let mut active_macro_source: Option<NodeId> = None;
+    if let Some(rad) = app.modals.radial() {
+        if let Some(petal) = rad.active_petal() {
+            if let crate::radial::PetalRole::Sculpt {
+                target: crate::radial::SculptTarget::Param(ParamTarget::Node { node, .. }),
+                ..
+            } = petal.role
+            {
+                if matches!(
+                    project.graph.node(node).map(|n| &n.body),
+                    Some(NodeBody::Macro(_))
+                ) {
+                    active_macro_source = Some(node);
+                    macro_lit.insert(node);
+                    for w in project.graph.wires().values() {
+                        if !w.muted && w.from.0 == node {
+                            macro_lit.insert(w.to.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let nodes: Vec<StarfieldNodeView> = layout
         .nodes
         .iter()
         .map(|sn| match sn.endpoint {
@@ -792,9 +946,41 @@ pub(super) fn build_starfield_view(
                     eval_ctx,
                     telemetry,
                 );
+                let section_progress = if sn.rank == CausalRank::Score {
+                    let mut total_passes = 0_u8;
+                    let mut completed_passes = 0_u8;
+                    let mut active_pass = None;
+                    let mut active_fraction = None;
+                    for sp in &timeline.spans {
+                        if sp.section_id == nid {
+                            total_passes = total_passes.saturating_add(1);
+                            if active_span_idx == Some(sp.index) {
+                                active_pass = Some(sp.pass);
+                                if (transport_active || cur_step > 0) && sp.steps > 0 {
+                                    let local =
+                                        (wrapped_step - sp.start_step as f32) / sp.steps as f32;
+                                    active_fraction = Some(local.clamp(0.0, 1.0));
+                                }
+                            } else if sp.index < effective_span_idx
+                                && (transport_active || cur_step > 0)
+                            {
+                                completed_passes = completed_passes.saturating_add(1);
+                            }
+                        }
+                    }
+                    Some(SectionProgressView {
+                        active_fraction,
+                        completed_passes,
+                        active_pass,
+                        total_passes,
+                    })
+                } else {
+                    None
+                };
                 StarfieldNodeView {
                     endpoint: sn.endpoint,
                     rank: sn.rank,
+                    sub_col: sn.sub_col,
                     world_x: sn.world_x,
                     world_y: sn.world_y,
                     rect: sn.projected_rect(),
@@ -808,13 +994,14 @@ pub(super) fn build_starfield_view(
                     is_hero: sn.is_hero,
                     is_focused: sn.is_focused,
                     is_active_context: sn.is_active_context,
-                    is_illuminated: illuminated_nodes.contains(&nid),
+                    is_illuminated: illuminated_nodes.contains(&nid) || macro_lit.contains(&nid),
                     flash_tag: flash_tags.get(&sn.endpoint).cloned(),
                     params,
                     activity: telemetry.node_activity.get(&nid).copied().unwrap_or(0.0),
                     lens_kind: node.map(|n| lens_kind_for_body(&n.body)),
                     shared_consumer_count,
                     faceplate,
+                    section_progress,
                 }
             }
             ClusterEndpoint::FoldedGroup(gid) => {
@@ -825,8 +1012,11 @@ pub(super) fn build_starfield_view(
                     Some(GroupScope::Poly { voices, .. }) => format!("Poly({voices}) Group"),
                     Some(GroupScope::Visual) | None => "Visual Group".into(),
                 };
-                let is_illuminated =
-                    group.is_some_and(|g| g.members.iter().any(|m| illuminated_nodes.contains(m)));
+                let is_illuminated = group.is_some_and(|g| {
+                    g.members
+                        .iter()
+                        .any(|m| illuminated_nodes.contains(m) || macro_lit.contains(m))
+                });
                 let muted = group.is_some_and(|g| {
                     g.output.muted
                         || (!g.members.is_empty()
@@ -863,18 +1053,85 @@ pub(super) fn build_starfield_view(
                         })
                     })
                     .unwrap_or(StarfieldFaceplate::None);
+                let mut group_params: Vec<ParamChipView> = Vec::new();
+                if let Some(g) = group {
+                    for (_, pin_label, member_nid, param_id) in
+                        g.macro_pins.iter().take(MAX_CARD_PARAM_CHIPS)
+                    {
+                        if let Some(m_node) = project.graph.node(*member_nid) {
+                            if let Some(spec) = m_node.body.param_spec(*param_id) {
+                                let target = ParamTarget::node(*member_nid, *param_id);
+                                let base_norm = m_node
+                                    .body
+                                    .read_param_norm(*param_id)
+                                    .unwrap_or(spec.default_norm);
+                                let eff_norm =
+                                    resolve_live_param_norm(&project.graph, target, eval_ctx)
+                                        .unwrap_or(base_norm);
+                                let value_text = format_param_value_with_grooves(
+                                    project,
+                                    target,
+                                    spec.scale,
+                                    eff_norm,
+                                    &app.filter_grooves,
+                                );
+                                group_params.push(ParamChipView {
+                                    param_id: *param_id,
+                                    label: pin_label.clone(),
+                                    value_text,
+                                    base_norm,
+                                    effective_norm: eff_norm,
+                                    default_norm: spec.default_norm,
+                                    bipolar: spec.scale.is_bipolar(),
+                                    modulated: (eff_norm - base_norm).abs()
+                                        > MODULATION_VISIBILITY_EPS,
+                                });
+                            }
+                        }
+                    }
+                    if group_params.is_empty() {
+                        if let Some(primary) = crate::nav::primary_group_member(&project.graph, gid)
+                        {
+                            group_params = project_node_param_chips(
+                                project,
+                                primary,
+                                eval_ctx,
+                                &app.filter_grooves,
+                            );
+                        }
+                    }
+                }
+                let summary_line = if let Some(first) = group_params.first() {
+                    if param_value_carries_label(&first.label, &first.value_text) {
+                        format!(
+                            "{} · {}",
+                            first.value_text,
+                            crate::sheet::pluralize(member_count, "node", "nodes")
+                        )
+                    } else {
+                        format!(
+                            "{} {} · {}",
+                            first.label,
+                            first.value_text,
+                            crate::sheet::pluralize(member_count, "node", "nodes")
+                        )
+                    }
+                } else {
+                    format!(
+                        "{kind_label} · {}",
+                        crate::sheet::pluralize(member_count, "node", "nodes")
+                    )
+                };
                 StarfieldNodeView {
                     endpoint: sn.endpoint,
                     rank: sn.rank,
+                    sub_col: sn.sub_col,
                     world_x: sn.world_x,
                     world_y: sn.world_y,
                     rect: sn.projected_rect(),
                     title,
-                    kind_label: kind_label.clone(),
-                    summary_line: format!(
-                        "{kind_label} · {}",
-                        crate::sheet::pluralize(member_count, "node", "nodes")
-                    ),
+                    kind_label,
+                    summary_line,
                     domain: sn.domain,
                     muted,
                     solo,
@@ -884,11 +1141,12 @@ pub(super) fn build_starfield_view(
                     is_active_context: sn.is_active_context,
                     is_illuminated,
                     flash_tag: flash_tags.get(&sn.endpoint).cloned(),
-                    params: Vec::new(),
+                    params: group_params,
                     activity,
                     lens_kind: None,
                     shared_consumer_count: 0,
                     faceplate,
+                    section_progress: None,
                 }
             }
         })
@@ -907,14 +1165,60 @@ pub(super) fn build_starfield_view(
             } else {
                 0.0
             };
-            let is_illuminated = sw
-                .from
-                .as_node()
-                .is_some_and(|n| illuminated_nodes.contains(&n))
-                && sw
-                    .to
-                    .as_node()
-                    .is_some_and(|n| illuminated_nodes.contains(&n));
+            let from_lit = match sw.from {
+                ClusterEndpoint::Node(n) => {
+                    illuminated_nodes.contains(&n) || macro_lit.contains(&n)
+                }
+                ClusterEndpoint::FoldedGroup(gid) => project.graph.group(gid).is_some_and(|g| {
+                    g.members
+                        .iter()
+                        .any(|m| illuminated_nodes.contains(m) || macro_lit.contains(m))
+                }),
+            };
+            let to_lit = match sw.to {
+                ClusterEndpoint::Node(n) => {
+                    illuminated_nodes.contains(&n) || macro_lit.contains(&n)
+                }
+                ClusterEndpoint::FoldedGroup(gid) => project.graph.group(gid).is_some_and(|g| {
+                    g.members
+                        .iter()
+                        .any(|m| illuminated_nodes.contains(m) || macro_lit.contains(m))
+                }),
+            };
+            let is_macro_ray = active_macro_source
+                .is_some_and(|mac| sw.from == ClusterEndpoint::Node(mac) && to_lit);
+            let is_illuminated = (from_lit && to_lit) || is_macro_ray;
+            let score_progress = if sw.route_kind == WireRouteKind::ScoreRoadmap {
+                let total_follows = timeline
+                    .spans
+                    .iter()
+                    .filter(|sp| sp.exit_wire_id == Some(sw.wire_id))
+                    .count() as u8;
+                let remaining_follows =
+                    timeline.spans.get(effective_span_idx..).map_or(0, |tail| {
+                        tail.iter()
+                            .filter(|sp| sp.exit_wire_id == Some(sw.wire_id))
+                            .count() as u8
+                    });
+                let is_next_exit = timeline
+                    .spans
+                    .get(effective_span_idx)
+                    .is_some_and(|sp| sp.exit_wire_id == Some(sw.wire_id));
+                let state = if is_next_exit {
+                    ScoreWireState::NextExit
+                } else if remaining_follows > 0 {
+                    ScoreWireState::Upcoming
+                } else {
+                    ScoreWireState::Exhausted
+                };
+                Some(ScoreWireProgress {
+                    state,
+                    remaining_follows,
+                    total_follows,
+                })
+            } else {
+                None
+            };
             StarfieldWireView {
                 wire_id: sw.wire_id,
                 from: sw.from,
@@ -927,6 +1231,7 @@ pub(super) fn build_starfield_view(
                 ctrl2: sw.ctrl2,
                 p3: sw.p3,
                 midpoint: sw.midpoint,
+                label_t: sw.label_t,
                 corridor_px: sw.corridor_px,
                 collapsed: sw.collapsed,
                 rank_span: sw.rank_span,
@@ -935,9 +1240,58 @@ pub(super) fn build_starfield_view(
                 is_illuminated,
                 summary: sw.summary.clone(),
                 pulse,
+                score_progress,
             }
         })
         .collect();
+
+    let mut group_halos: Vec<StarfieldGroupHaloView> = Vec::new();
+    for (&gid, group) in project.graph.groups() {
+        if app.starfield.is_group_folded_in_view(group) || group.members.is_empty() {
+            continue;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut domain = SignalKind::Audio;
+        let mut count = 0_usize;
+        for n in &nodes {
+            if let Some(nid) = n.endpoint.as_node() {
+                if group.members.contains(&nid) {
+                    min_x = min_x.min(n.rect.x);
+                    min_y = min_y.min(n.rect.y);
+                    max_x = max_x.max(n.rect.right());
+                    max_y = max_y.max(n.rect.bottom());
+                    domain = n.domain;
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 && min_x.is_finite() {
+            let pad_x = 16.0;
+            let pad_top = 28.0;
+            let pad_bot = 12.0;
+            let poly_voices = match group.scope {
+                GroupScope::Poly { voices, .. } => Some(voices),
+                GroupScope::Visual => None,
+            };
+            group_halos.push(StarfieldGroupHaloView {
+                group_id: gid,
+                name: group.name.clone(),
+                domain,
+                rect: LayoutRect {
+                    x: min_x - pad_x,
+                    y: min_y - pad_top,
+                    w: (max_x - min_x) + pad_x * 2.0,
+                    h: (max_y - min_y) + pad_top + pad_bot,
+                },
+                member_count: count,
+                poly_voices,
+                is_ephemeral_peek: app.starfield.ephemeral_unfolded_groups.contains(&gid),
+            });
+        }
+    }
 
     StarfieldView {
         active_section: layout.active_section,
@@ -949,6 +1303,7 @@ pub(super) fn build_starfield_view(
         bounds: layout.bounds,
         nodes,
         wires,
+        group_halos,
         broadcast_collapsed_count: layout.broadcast_collapsed_count,
         flash_active,
         flash_prefix,
@@ -960,22 +1315,176 @@ pub(super) fn build_starfield_view(
             .collect(),
         transport_active,
         beat_phase,
+        mix_focus: app.starfield.mix_focus,
     }
 }
 
-/// Project all 4 Symmetrical Corner Moons (`TL`, `TR`, `BL` Auto-Follow, `BR` Macros & Pins).
+/// Walk upstream single-parent event provenance from `node_id` back to the root material source.
+pub(crate) fn resolve_provenance_chain(project: &Project, node_id: NodeId) -> Vec<NodeId> {
+    let mut rev_chain = vec![node_id];
+    let mut cur = node_id;
+    let mut visited = BTreeSet::new();
+    visited.insert(cur);
+    for _ in 0..8 {
+        let Some(up) = project
+            .graph
+            .wires()
+            .values()
+            .find(|w| {
+                !w.muted
+                    && w.to.0 == cur
+                    && matches!(
+                        w.to.1,
+                        cadence_core::graph::InPort::MainIn
+                            | cadence_core::graph::InPort::Events
+                            | cadence_core::graph::InPort::TrigIn
+                    )
+                    && matches!(
+                        project.graph.node(w.from.0).map(|n| &n.body),
+                        Some(
+                            NodeBody::Notes(_)
+                                | NodeBody::Euclidean(_)
+                                | NodeBody::Transform(_)
+                                | NodeBody::Variation(_)
+                        )
+                    )
+            })
+            .map(|w| w.from.0)
+        else {
+            break;
+        };
+        if !visited.insert(up) {
+            break;
+        }
+        rev_chain.push(up);
+        cur = up;
+    }
+    rev_chain.reverse();
+    rev_chain
+}
+
+/// Project the lightweight anchored Inline Event Provenance card (`Catch ⇧C`).
+pub(super) fn build_inline_provenance_view(
+    app: &App,
+    project: &Project,
+    _timeline: &ScoreTimeline,
+    _eval_ctx: &ControlEvalCtx<'_>,
+) -> Option<InlineProvenanceView> {
+    let prov_state = app.starfield.provenance?;
+    let node = project.graph.node(prov_state.node_id)?;
+    let chain_ids = resolve_provenance_chain(project, prov_state.node_id);
+    let root_id = chain_ids
+        .first()
+        .copied()
+        .filter(|&rid| rid != prov_state.node_id);
+    let root_name = root_id.and_then(|rid| project.graph.node(rid).map(|n| n.name.clone()));
+    let chain: Vec<String> = chain_ids
+        .iter()
+        .filter_map(|&nid| project.graph.node(nid).map(|n| n.name.clone()))
+        .collect();
+    let shared_consumers = root_id
+        .and_then(|rid| {
+            project
+                .graph
+                .node(rid)
+                .map(|rn| count_shared_material_consumers(project, rid, &rn.body))
+        })
+        .unwrap_or_else(|| {
+            count_shared_material_consumers(project, prov_state.node_id, &node.body)
+        });
+    let can_freeze = matches!(
+        node.body,
+        NodeBody::Transform(_) | NodeBody::Euclidean(_) | NodeBody::Variation(_)
+    );
+
+    let window_steps = 16.0_f64;
+    let out_eval = evaluate_events_window_with_provenance(
+        project,
+        Some(app.nav.active_section),
+        None,
+        prov_state.node_id,
+        0.0,
+        window_steps,
+    )
+    .ok();
+    let root_eval = root_id.and_then(|rid| {
+        evaluate_events_window_with_provenance(
+            project,
+            Some(app.nav.active_section),
+            None,
+            rid,
+            0.0,
+            window_steps,
+        )
+        .ok()
+    });
+
+    let normalize_events =
+        |events: &[cadence_core::eval::EvalEvent], win: f32| -> Vec<(f32, f32, f32)> {
+            if events.is_empty() {
+                return Vec::new();
+            }
+            let pitches: Vec<f32> = events
+                .iter()
+                .take(32)
+                .map(|e| eval_pitch_approx_midi(&e.pitch))
+                .collect();
+            let lo = pitches.iter().copied().fold(f32::INFINITY, f32::min) - 2.0;
+            let hi = pitches.iter().copied().fold(f32::NEG_INFINITY, f32::max) + 2.0;
+            let span = (hi - lo).max(4.0);
+            events
+                .iter()
+                .take(32)
+                .zip(pitches)
+                .map(|(ev, p)| {
+                    let s0 = (ev.step_pos as f32 / win).clamp(0.0, 0.96);
+                    let dur = (ev.gate / win).clamp(0.03, (1.0 - s0).max(0.03));
+                    let pn = ((p - lo) / span).clamp(0.0, 1.0);
+                    (s0, dur, pn)
+                })
+                .collect()
+        };
+
+    let (output_events, output_event_count) = match &out_eval {
+        Some(p) => (
+            normalize_events(&p.outputs, p.window_steps.max(1.0) as f32),
+            p.outputs.len(),
+        ),
+        None => (Vec::new(), 0),
+    };
+    let (root_events, root_event_count) = match &root_eval {
+        Some(p) => (
+            normalize_events(&p.outputs, p.window_steps.max(1.0) as f32),
+            p.outputs.len(),
+        ),
+        None => (output_events.clone(), output_event_count),
+    };
+
+    Some(InlineProvenanceView {
+        node_id: prov_state.node_id,
+        node_name: node.name.clone(),
+        root_id,
+        root_name,
+        chain,
+        root_events,
+        output_events,
+        root_event_count,
+        output_event_count,
+        shared_consumers,
+        can_freeze,
+        compare_root_a: prov_state.compare_root_a,
+    })
+}
+
+/// Project all 3 non-redundant Corner Moons (`TR` Tonnetz, `BL` Auto-Follow, `BR` Macros & Pins).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_corner_moons_view(
     app: &App,
     project: &Project,
     layout: &StarfieldLayout,
-    timeline: &ScoreTimeline,
     resolved_sec: Option<&ResolvedSection>,
-    playing: bool,
-    cur_step: u64,
     beat_phase: f32,
     eval_ctx: &ControlEvalCtx<'_>,
-    telemetry: &AudioTelemetry,
 ) -> CornerMoonsView {
     let tucked = matches!(app.starfield.mode, WorkspaceMode::Lens);
     let scale = if tucked {
@@ -997,89 +1506,7 @@ pub(super) fn build_corner_moons_view(
         }
     };
 
-    // 1. TL Moon: Transport / Meters / Master + Active Section Roadmap
-    let master_id = project.graph.master_bus_id();
-    let master_peak = telemetry.master_peak[0].max(telemetry.master_peak[1]);
-    let master_peak_norm = [
-        meter_level_to_norm(telemetry.master_peak[0]),
-        meter_level_to_norm(telemetry.master_peak[1]),
-    ];
-    let master_db = if telemetry.master_clipped {
-        "!CLIP".to_string()
-    } else {
-        cadence_core::dsp::format_gain_db(master_peak)
-    };
-    let active_span = timeline.span_at_step(cur_step);
-    let sec_title = active_span.map_or_else(
-        || {
-            project
-                .graph
-                .node(app.nav.active_section)
-                .map_or_else(|| "Section".into(), |n| n.name.clone())
-        },
-        |sp| format_pass_superscript(&sp.name, sp.pass, sp.total_passes),
-    );
-    let tl_sel = app.starfield.moon_item_index[MoonCorner::TopLeft.index()];
-    let mut tl_items = vec![
-        MoonControlView {
-            label: "Transport".into(),
-            value_text: if playing { "PLAYING" } else { "STOPPED" }.into(),
-            target: None,
-            node_id: None,
-            norm: Some(if playing { 1.0 } else { 0.0 }),
-            effective_norm: Some(if playing { 1.0 } else { 0.0 }),
-            selected: tl_sel == 0,
-        },
-        MoonControlView {
-            label: "Master".into(),
-            value_text: master_db,
-            target: master_id.map(|m| ParamTarget::node(m, ParamId(0))),
-            node_id: master_id,
-            norm: Some(meter_level_to_norm(master_peak)),
-            effective_norm: Some(meter_level_to_norm(master_peak)),
-            selected: tl_sel == 1,
-        },
-        MoonControlView {
-            label: "Vamp".into(),
-            value_text: if app.transport.vamp { "ON" } else { "OFF" }.into(),
-            target: None,
-            node_id: Some(app.nav.active_section),
-            norm: Some(if app.transport.vamp { 1.0 } else { 0.0 }),
-            effective_norm: Some(if app.transport.vamp { 1.0 } else { 0.0 }),
-            selected: tl_sel == 2,
-        },
-    ];
-    let eff_capo = resolved_sec.map_or(0, |r| r.capo);
-    let capo_norm = NodeBody::Section(cadence_core::graph::SectionSpec::default())
-        .param_spec(cadence_core::graph::SectionSpec::PARAM_CAPO)
-        .map_or(0.5, |spec| spec.scale.normalize(f32::from(eff_capo)));
-    if let Some(res) = resolved_sec {
-        if res.capo != 0 {
-            tl_items.push(MoonControlView {
-                label: "Capo".into(),
-                value_text: format!("{:+}st", res.capo),
-                target: None,
-                node_id: Some(res.section_id),
-                norm: Some(capo_norm),
-                effective_norm: Some(capo_norm),
-                selected: tl_sel == 3,
-            });
-        }
-    }
-    let tl_ghost = ghost_flags[MoonCorner::TopLeft.index()];
-    let top_left = CornerMoonCardView {
-        corner: MoonCorner::TopLeft,
-        title: MoonCorner::TopLeft.title().into(),
-        subtitle: sec_title,
-        focused: app.starfield.focused_moon == Some(MoonCorner::TopLeft),
-        ghosted: tl_ghost,
-        alpha: mk_alpha(tl_ghost),
-        tucked,
-        scale,
-        items: tl_items,
-    };
-
-    // 2. TR Moon: Harmony / Tonnetz with direct P / L / R Neo-Riemannian flips
+    // 1. TR Moon: Live Harmony / Tonnetz with direct audible P / L / R Neo-Riemannian flips
     let triad = app.starfield.tonnetz_triad;
     let p_triad = triad.transform(NeoRiemannianOp::Parallel);
     let l_triad = triad.transform(NeoRiemannianOp::Leittonwechsel);
@@ -1135,15 +1562,6 @@ pub(super) fn build_corner_moons_view(
         scale,
         items: tr_items,
     };
-    let transport = TransportMoonView {
-        is_playing: playing,
-        vamp_enabled: app.transport.vamp,
-        master_clipped: telemetry.master_clipped,
-        master_peak_norm,
-        swing_norm,
-        capo: eff_capo,
-        capo_norm,
-    };
     let tonnetz = TonnetzMoonView {
         triad_label: triad.label(),
         pitch_classes: triad.pitch_classes(),
@@ -1152,10 +1570,11 @@ pub(super) fn build_corner_moons_view(
         r_label: r_triad.label(),
         scale_label,
         swing_label,
+        swing_norm,
         beat_phase,
     };
 
-    // 3. BL Moon: Contextual Downstream Chain (Auto-Follow for Phrase Bloom & Waveform Lens) + Pins
+    // 2. BL Moon: Contextual Downstream Chain (Auto-Follow for Phrase Bloom & Waveform Lens) + Pins
     let auto_follow_source =
         crate::starfield::ribbon_moons::resolve_bl_auto_follow_source(project, &app.starfield);
     let chain = auto_follow_source.map(|src| resolve_downstream_voice_chain(project, src));
@@ -1197,7 +1616,7 @@ pub(super) fn build_corner_moons_view(
         items: bl_items,
     };
 
-    // 4. BR Moon: Performance Macros & Pins
+    // 3. BR Moon: Performance Macros & Pins
     let br_sel = app.starfield.moon_item_index[MoonCorner::BottomRight.index()];
     let br_targets =
         crate::starfield::ribbon_moons::resolve_br_moon_targets(project, &app.starfield);
@@ -1229,9 +1648,7 @@ pub(super) fn build_corner_moons_view(
     };
 
     CornerMoonsView {
-        top_left,
         top_right,
-        transport,
         tonnetz,
         bottom_left,
         bottom_right,

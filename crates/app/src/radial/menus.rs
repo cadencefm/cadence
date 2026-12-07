@@ -445,16 +445,26 @@ pub fn build_section_key_subring(
     )
 }
 
-/// Build composable `Δ Deltas >` sub-ring for a `Section` node (`Δ Base`, `Δ Pins`, `Δ Mutes`).
+/// Build composable `Δ Deltas >` sub-ring for a `Section` node
+/// (`Δ Base`, `Δ Pins`, `Δ Mutes`, plus roadmap flags `§ Segno`, `⊕ Coda`, `◆ Fine`).
 pub fn build_section_deltas_subring(
     project: &Project,
     section_id: NodeId,
     anchor: crate::view::RadialAnchor,
 ) -> RadialSession {
-    let name = project
-        .graph
-        .node(section_id)
-        .map_or("Section", |n| n.name.as_str());
+    let node = project.graph.node(section_id);
+    let name = node.map_or("Section", |n| n.name.as_str());
+    let (is_segno, is_coda, is_fine) = match node.map(|n| &n.body) {
+        Some(NodeBody::Section(sec)) => (sec.is_segno, sec.is_coda, sec.is_fine),
+        _ => (false, false, false),
+    };
+    let flag_lbl = |sym: &str, title: &str, on: bool| {
+        if on {
+            format!("{sym} {title} ✓")
+        } else {
+            format!("{sym} {title}")
+        }
+    };
     let petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::D),
@@ -471,10 +481,34 @@ pub fn build_section_deltas_subring(
             label: "Δ Mutes".into(),
             role: PetalRole::Action(RadialEffect::OpenSectionMutes(section_id)),
         },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::S),
+            label: flag_lbl("§", "Segno", is_segno),
+            role: PetalRole::Action(RadialEffect::ToggleSectionFlag {
+                section: section_id,
+                flag: super::SectionFlagKind::Segno,
+            }),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::C),
+            label: flag_lbl("⊕", "Coda", is_coda),
+            role: PetalRole::Action(RadialEffect::ToggleSectionFlag {
+                section: section_id,
+                flag: super::SectionFlagKind::Coda,
+            }),
+        },
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::F),
+            label: flag_lbl("◆", "Fine", is_fine),
+            role: PetalRole::Action(RadialEffect::ToggleSectionFlag {
+                section: section_id,
+                flag: super::SectionFlagKind::Fine,
+            }),
+        },
     ];
     RadialSession::new(
         RadialKind::SubRing,
-        format!("Δ Deltas · {name}"),
+        format!("Δ Deltas & Flags · {name}"),
         anchor,
         petals,
     )

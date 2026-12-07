@@ -109,16 +109,22 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         app,
         project,
         &starfield_layout,
-        timeline.as_ref(),
         resolved_sec.as_ref(),
-        playing,
-        cur_step,
         beat_phase,
         &eval_ctx,
+    );
+    let provenance =
+        super::starfield::build_inline_provenance_view(app, project, timeline.as_ref(), &eval_ctx);
+    let lens = super::lens::build_lens_view(
+        app,
+        project,
+        timeline.as_ref(),
+        &eval_ctx,
+        transport_active,
+        cur_step,
+        step_frac,
         telemetry,
     );
-    let lens =
-        super::lens::build_lens_view(app, project, &eval_ctx, cur_step, step_frac, telemetry);
     let mut jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
     if let Some(jh) = &mut jam_hud {
         let scale = resolved_sec
@@ -164,6 +170,7 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         starfield,
         moons,
         lens,
+        provenance,
         jam_hud,
         radial,
         sheet,
@@ -277,6 +284,7 @@ fn build_chrome(
         record_armed: app.transport.record_armed,
         vamp_enabled: app.transport.vamp,
         follow_enabled: app.transport.follow,
+        mix_focus: app.starfield.mix_focus,
         audition_node: app.transport.audition_node,
         midi_learn_badge: app
             .midi

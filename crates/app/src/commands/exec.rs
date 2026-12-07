@@ -5,13 +5,13 @@ use crate::action::{Action, AppOutcome, AuditionCommand, HostCommand};
 use crate::authoring::{infer_best_connection, plan_cord_plug};
 use crate::midi::MidiTarget;
 use crate::modal::ConfirmAction;
-use crate::nav::ordered_macros;
 use crate::radial::{global_menus, menus, topology_menus};
 use crate::router::{commit_cluster_endpoint, radial_exec};
 use crate::starfield::{
     solve_starfield_with_timeline, MoonCorner, StarfieldLayout, WorkspaceMode,
     STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W,
 };
+use crate::view::RadialAnchor;
 use crate::{App, DEFAULT_TOAST_TTL_SECS};
 use cadence_core::config::{ThemeId, TopBarMeterMode, MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
 use cadence_core::graph::{
@@ -144,6 +144,15 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
         }
         UiCommand::SnapFocusToCenter => {
             app.clear_status_toast();
+            if app.starfield.provenance.take().is_some() {
+                return app.stop_audition();
+            }
+            if app.starfield.mix_focus {
+                app.starfield.mix_focus = false;
+                let layout = solve_current_starfield(app);
+                app.starfield.zoom_one_to_one(&layout);
+                return app.empty_outcome();
+            }
             if app.starfield.focus_id != ClusterEndpoint::Node(app.starfield.center_id) {
                 app.starfield.snap_focus_to_center();
                 app.nav.focus = ClusterEndpoint::Node(app.nav.center_id);
@@ -154,6 +163,7 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
         }
         UiCommand::ZoomFit => {
             app.clear_status_toast();
+            app.starfield.mix_focus = false;
             let layout = solve_current_starfield(app);
             app.starfield
                 .zoom_fit(&layout, STARFIELD_VIEWPORT_W, STARFIELD_VIEWPORT_H);
@@ -161,7 +171,9 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
         }
         UiCommand::ZoomOneToOne => {
             app.clear_status_toast();
-            app.starfield.zoom_one_to_one();
+            app.starfield.mix_focus = false;
+            let layout = solve_current_starfield(app);
+            app.starfield.zoom_one_to_one(&layout);
             app.empty_outcome()
         }
         UiCommand::ZoomStep(delta) => {
@@ -186,6 +198,44 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
                 },
                 DEFAULT_TOAST_TTL_SECS,
             );
+            app.empty_outcome()
+        }
+        UiCommand::ToggleMixFocus => {
+            app.clear_status_toast();
+            app.starfield.mix_focus = !app.starfield.mix_focus;
+            if app.starfield.mix_focus {
+                app.pop_all_lenses_to_map();
+                let layout = solve_current_starfield(app);
+                app.starfield
+                    .zoom_fit_mix(&layout, STARFIELD_VIEWPORT_W, STARFIELD_VIEWPORT_H);
+                app.set_status_toast(
+                    "Mix Focus: Voice Groups → Mix & Returns → Master (Esc to exit)",
+                    DEFAULT_TOAST_TTL_SECS,
+                );
+            } else {
+                let layout = solve_current_starfield(app);
+                app.starfield.zoom_one_to_one(&layout);
+                app.set_status_toast("Mix Focus: Off", DEFAULT_TOAST_TTL_SECS);
+            }
+            app.empty_outcome()
+        }
+        UiCommand::ToggleInlineProvenance => {
+            app.clear_status_toast();
+            if app.starfield.provenance.take().is_some() {
+                return app.stop_audition();
+            }
+            let target = resolve_provenance_target(app);
+            if let Some(node_id) = target {
+                app.starfield.provenance = Some(crate::starfield::ProvenanceState {
+                    node_id,
+                    compare_root_a: false,
+                });
+            } else {
+                app.set_status_toast(
+                    "Catch ⇧C: focus an Event, Transform, or Voice chain node",
+                    DEFAULT_TOAST_TTL_SECS,
+                );
+            }
             app.empty_outcome()
         }
         UiCommand::FocusMoon(corner) => {
@@ -228,8 +278,11 @@ pub fn execute_ui_command(app: &mut App, cmd: UiCommand) -> AppOutcome {
             app.empty_outcome()
         }
         UiCommand::OpenMacroStrip => {
-            if let Some(&macro_id) = ordered_macros(app.doc.project()).first() {
-                app.dive_lens_to(macro_id);
+            if let Some(rad) = crate::radial::global_menus::build_macro_performance_radial(
+                app.doc.project(),
+                RadialAnchor::Cluster([0.0, 0.0]),
+            ) {
+                app.modals.open_radial(rad);
             } else {
                 app.starfield.focus_moon(MoonCorner::BottomRight);
             }
@@ -823,4 +876,74 @@ fn paste_yanked_blueprint(app: &mut App) -> AppOutcome {
         },
     );
     app.run_or_banner(Action::InsertPreset { preset, attach_to })
+}
+
+/// Resolve the best event-producing node (`Transform` / `Variation` / `Notes` / `Euclidean`)
+/// for Inline Event Provenance (`Catch ⇧C`) from the active Orbit part, focused node, or upstream feeder.
+fn resolve_provenance_target(app: &App) -> Option<NodeId> {
+    let project = app.doc.project();
+    let is_event_node = |nid: NodeId| {
+        project.graph.node(nid).is_some_and(|n| {
+            matches!(
+                n.body,
+                NodeBody::Transform(_)
+                    | NodeBody::Variation(_)
+                    | NodeBody::Notes(_)
+                    | NodeBody::Euclidean(_)
+            )
+        })
+    };
+    // 1. Inside ConductorOrbit: inspect the selected Orbit part!
+    if let Some(frame) = app.starfield.active_lens() {
+        if frame.lens_kind == crate::lens::LensKind::ConductorOrbit {
+            let parts = crate::lens::resolve_section_orbit_parts(project, frame.node_id);
+            if let Some(&part_id) = parts
+                .orbit_part_ids
+                .get(
+                    app.lens
+                        .orbit_selected_part
+                        .min(parts.orbit_part_ids.len().saturating_sub(1)),
+                )
+                .filter(|&&pid| is_event_node(pid))
+            {
+                return Some(part_id);
+            }
+        }
+        if is_event_node(frame.node_id) {
+            return Some(frame.node_id);
+        }
+    }
+    // 2. Focused or center node directly if it produces events.
+    if let Some(nid) = app.starfield.focus_id.as_node() {
+        if is_event_node(nid) {
+            return Some(nid);
+        }
+        // Walk 1-hop upstream event wire feeding a voice/split node.
+        if let Some(up) = project
+            .graph
+            .wires()
+            .values()
+            .find(|w| !w.muted && w.to.0 == nid && is_event_node(w.from.0))
+            .map(|w| w.from.0)
+        {
+            return Some(up);
+        }
+    }
+    if is_event_node(app.starfield.center_id) {
+        return Some(app.starfield.center_id);
+    }
+    // 3. Fallback: first Transform/Variation in the project, else first Notes/Euclidean.
+    project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| matches!(n.body, NodeBody::Transform(_) | NodeBody::Variation(_)))
+        .or_else(|| {
+            project
+                .graph
+                .nodes()
+                .values()
+                .find(|n| matches!(n.body, NodeBody::Notes(_) | NodeBody::Euclidean(_)))
+        })
+        .map(|n| n.id)
 }

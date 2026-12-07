@@ -10,22 +10,23 @@ pub use lens::{
     meter_db_scale_ticks, AdsrCurveLensView, BusFeederView, BusInsertBadgeView, BusSendView,
     BusStripMixView, ComposeContinuationView, ComposePetalView, ConductorOrbitLensView,
     DspLensView, LensBodyView, LensFlashBadgeView, LensView, MacroTargetView, MasterAuxSendArcView,
-    OrbitPartView, PhraseBloomLensView, PhraseGhostSpanView, PhraseSpanView,
+    OrbitPartView, OrbitPinChipView, PhraseBloomLensView, PhraseGhostSpanView, PhraseSpanView,
     PolyrhythmMatrixLensView, SoundstageMacroLensView, StandbyPartView, TransformDiffEntryView,
     TransformDiffLensView, TransformLaneEventView, WaveformSliceLensView, GROUP_BUS_CONTROLS_HINT,
     MASTER_OUT_CONTROLS_HINT,
 };
 pub use starfield::{
     param_value_carries_label, ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView,
-    CornerMoonCardView, CornerMoonsView, MoonControlView, StarfieldFaceplate, StarfieldNodeView,
-    StarfieldView, StarfieldWireView, TonnetzMoonView, TransportMoonView,
+    CornerMoonCardView, CornerMoonsView, InlineProvenanceView, MoonControlView, ScoreWireProgress,
+    ScoreWireState, SectionProgressView, StarfieldFaceplate, StarfieldGroupHaloView,
+    StarfieldNodeView, StarfieldView, StarfieldWireView, TonnetzMoonView,
 };
 
 /// Pure display-only enums and UI constants re-exported for `cadence-gui` so
 /// the GPU presentation crate never depends on `cadence-core` directly.
 pub mod prelude {
     pub use crate::lens::{LensHandle, LensKind};
-    pub use crate::pointer_ops::ChromeSlot;
+    pub use crate::pointer_ops::{ChromeSlot, ProvenanceAction};
     pub use crate::sheet::SheetLayout;
     pub use crate::starfield::{CausalRank, MoonCorner, WireRouteKind, WorkspaceMode};
     pub use cadence_core::config::{
@@ -34,8 +35,8 @@ pub mod prelude {
     };
     pub use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
     pub use cadence_core::graph::{
-        BusRole, ChordVoicing, ClusterEndpoint, NodeId, PortCoercion, SafeTag, SegmentShape,
-        SignalKind, MIN_DUR_TICKS,
+        BusRole, ChordVoicing, ClusterEndpoint, GroupId, NodeId, PortCoercion, SafeTag,
+        SegmentShape, SignalKind, MIN_DUR_TICKS,
     };
     pub use cadence_core::music::TimeSignature;
     pub use cadence_core::runtime::{AudioInputStatus, CapturePhase, MidiMessage};
@@ -157,6 +158,7 @@ pub struct WorkspaceView {
     pub starfield: StarfieldView,
     pub moons: CornerMoonsView,
     pub lens: Option<LensView>,
+    pub provenance: Option<InlineProvenanceView>,
     pub jam_hud: Option<JamHudView>,
     pub radial: Option<RadialHaloView>,
     pub sheet: Option<SheetView>,
@@ -186,6 +188,7 @@ pub struct ChromeBarView {
     pub record_armed: bool,
     pub vamp_enabled: bool,
     pub follow_enabled: bool,
+    pub mix_focus: bool,
     pub audition_node: Option<NodeId>,
     pub midi_learn_badge: Option<String>,
     pub cpu_load: Option<f32>,

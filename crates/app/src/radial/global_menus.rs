@@ -299,6 +299,88 @@ pub fn build_sections_subring(
     RadialSession::new(RadialKind::SubRing, "Sections & Strips", anchor, petals)
 }
 
+/// Build the `g m` Macro Performance Radial (`270°` sculptable Macro dials with qualified
+/// native-unit target summaries + `[o]` Open Macro Lens shortcut).
+///
+/// Returns `None` if the project has no `Macro` nodes yet.
+pub fn build_macro_performance_radial(
+    project: &Project,
+    anchor: crate::view::RadialAnchor,
+) -> Option<RadialSession> {
+    let mut macro_ids: Vec<NodeId> = project
+        .graph
+        .nodes()
+        .values()
+        .filter(|n| matches!(n.body, NodeBody::Macro(_)))
+        .map(|n| n.id)
+        .collect();
+    macro_ids.sort_unstable();
+    let first_macro = *macro_ids.first()?;
+
+    let mut alloc = SafeTagAllocator::new();
+    alloc.reserve(SafeTag::O);
+    let mut petals = Vec::new();
+    for mid in macro_ids {
+        let Some(node) = project.graph.node(mid) else {
+            continue;
+        };
+        let Some(tag) = alloc.allocate(&node.name) else {
+            break;
+        };
+        let spec = node
+            .body
+            .param_spec(cadence_core::graph::MacroSpec::PARAM_VALUE)?;
+        // Summarize the primary modulated target with qualified node + param name.
+        let primary_target = project
+            .graph
+            .wires()
+            .values()
+            .filter(|w| !w.muted && w.from.0 == mid)
+            .find_map(|w| {
+                let dst = project.graph.node(w.to.0)?;
+                let param_name = match w.to.1 {
+                    cadence_core::graph::InPort::Param(pid) => {
+                        dst.body.param_spec(pid).map(|p| p.name)
+                    }
+                    _ => None,
+                };
+                Some(match param_name {
+                    Some(pname) => format!("{} {}", dst.name, pname),
+                    None => dst.name.clone(),
+                })
+            });
+        let label = match primary_target {
+            Some(tgt) => format!("{} · {}", node.name, tgt),
+            None => node.name.clone(),
+        };
+        petals.push(RadialPetal {
+            tag: PetalTag::Safe(tag),
+            label,
+            role: PetalRole::Sculpt {
+                target: SculptTarget::Param(ParamTarget::node(
+                    mid,
+                    cadence_core::graph::MacroSpec::PARAM_VALUE,
+                )),
+                scale: spec.scale,
+                default_norm: spec.default_norm,
+                modulatable: false,
+            },
+        });
+    }
+    petals.push(RadialPetal {
+        tag: PetalTag::Safe(SafeTag::O),
+        label: "Open Macro Lens".into(),
+        role: PetalRole::Action(RadialEffect::OpenMacroLens(first_macro)),
+    });
+    let petals = cap_petals_with_overflow("Performance Macros", petals);
+    Some(RadialSession::new(
+        RadialKind::SubRing,
+        "Macros (g m)",
+        anchor,
+        petals,
+    ))
+}
+
 /// Build `c` Section Cue Radial from the unrolled `ScoreTimeline` + `[x]` Clear Cue (`<= 8` petals).
 pub fn build_cue_radial(project: &Project, anchor: crate::view::RadialAnchor) -> RadialSession {
     let timeline = walk_score(project);

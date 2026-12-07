@@ -245,6 +245,14 @@ pub(crate) fn execute_radial_effect(
         RadialEffect::OpenMacroStrip => {
             commands::execute_ui_command(app, UiCommand::OpenMacroStrip)
         }
+        RadialEffect::OpenMacroLens(macro_id) => {
+            app.dive_lens_to(macro_id);
+            app.empty_outcome()
+        }
+        RadialEffect::ToggleMixFocus => {
+            commands::execute_ui_command(app, UiCommand::ToggleMixFocus)
+        }
+        RadialEffect::ApplyTonnetzToSectionKey => super::apply_tonnetz_to_section_key(app),
         RadialEffect::ToggleJamHud => {
             let cmds = app.jam.toggle();
             app.outcome_with_commands(cmds)
@@ -330,8 +338,17 @@ pub(crate) fn execute_radial_effect(
             body,
         } => {
             let active_sec = app.nav.active_section;
+            let resolved_name = match &body {
+                NodeBody::Section(sec) if sec.base_section == Some(hub) => app
+                    .doc
+                    .project()
+                    .graph
+                    .node(hub)
+                    .map_or_else(|| name.to_string(), |n| format!("{} Δ", n.name)),
+                _ => name.to_string(),
+            };
             match app.doc.commit("Attach Node", None, |p, _| {
-                let nid = p.graph.insert_node(name, body)?;
+                let nid = p.graph.insert_node(resolved_name, body)?;
                 wire_attached_node_in_graph(p, hub, nid, dir, active_sec)?;
                 Ok(nid)
             }) {
@@ -444,9 +461,14 @@ pub(crate) fn execute_radial_effect(
             app.empty_outcome()
         }
         RadialEffect::StarfieldZoomOneToOne => {
-            // `g 1` pops Lens -> Map cleanly BEFORE resetting zoom to 1.00×.
+            // `g 1` pops Lens -> Map cleanly BEFORE resetting zoom to 1.00× and centering on focus.
             app.pop_all_lenses_to_map();
-            app.starfield.zoom_one_to_one();
+            let layout = crate::starfield::solve_starfield(
+                app.project(),
+                app.nav.active_section,
+                &app.starfield,
+            );
+            app.starfield.zoom_one_to_one(&layout);
             app.set_status_toast("Starfield Zoom: 1.00×", DEFAULT_TOAST_TTL_SECS);
             app.empty_outcome()
         }
@@ -505,6 +527,34 @@ pub(crate) fn execute_radial_effect(
             section,
             base_section,
         }),
+        RadialEffect::ToggleSectionFlag { section, flag } => {
+            let cur = match app.doc.project().graph.node(section).map(|n| &n.body) {
+                Some(NodeBody::Section(s)) => (s.is_segno, s.is_coda, s.is_fine),
+                _ => return app.empty_outcome(),
+            };
+            let (is_segno, is_coda, is_fine, label, now_on) = match flag {
+                crate::radial::SectionFlagKind::Segno => {
+                    (Some(!cur.0), None, None, "§ Segno", !cur.0)
+                }
+                crate::radial::SectionFlagKind::Coda => {
+                    (None, Some(!cur.1), None, "⊕ Coda", !cur.1)
+                }
+                crate::radial::SectionFlagKind::Fine => {
+                    (None, None, Some(!cur.2), "◆ Fine", !cur.2)
+                }
+            };
+            let out = app.run_or_banner(Action::SetSectionFlags {
+                section,
+                is_segno,
+                is_coda,
+                is_fine,
+            });
+            app.set_status_toast(
+                format!("{label}: {}", if now_on { "ON" } else { "OFF" }),
+                DEFAULT_TOAST_TTL_SECS,
+            );
+            out
+        }
         RadialEffect::OpenSectionPins(section) => {
             if let Some(rad) = menus::build_section_pins_radial(
                 app.doc.project(),

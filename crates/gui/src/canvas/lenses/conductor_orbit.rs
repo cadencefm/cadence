@@ -23,6 +23,30 @@ const ORBIT_BEAT_DOT_R_PX: f32 = 3.6;
 const ORBIT_BEAT_DOT_SEL_R_PX: f32 = 4.5;
 const ORBIT_HUB_MIN_R_PX: f32 = 54.0;
 const ORBIT_HUB_MAX_R_PX: f32 = 68.0;
+const ORBIT_ARC_HANDLE_R_PX: f32 = 5.5;
+const ORBIT_ARC_HANDLE_HIT_R_PX: f32 = 10.5;
+const ORBIT_PIN_STRIP_H_PX: f32 = 24.0;
+
+/// Compute the shared `(meta_bar, orbit_area, optional_pin_bar)` rectangles inside `body`.
+fn conductor_orbit_layout(body: Rect, has_pins: bool) -> (Rect, Rect, Option<Rect>) {
+    let inner = body.inset(14.0, 10.0);
+    if inner.is_empty() {
+        return (Rect::default(), Rect::default(), None);
+    }
+    let (meta_bar, rest) = inner.split_top(24.0);
+    if has_pins && rest.h > 140.0 {
+        let (orbit_area, pin_bar) = rest.split_bottom(ORBIT_PIN_STRIP_H_PX);
+        (meta_bar, orbit_area, Some(pin_bar))
+    } else {
+        (meta_bar, rest, None)
+    }
+}
+
+/// Authoritative SPOT for the `ConductorOrbit` concentric ring center `[cx, cy]` (shared with pointer arc drag).
+#[inline]
+pub(crate) fn conductor_orbit_center(body: Rect, has_pins: bool) -> [f32; 2] {
+    conductor_orbit_layout(body, has_pins).1.center()
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_conductor_orbit_lens(
@@ -36,13 +60,10 @@ pub(super) fn draw_conductor_orbit_lens(
 ) -> [f32; 2] {
     draw_lens_stage_frame(dl, body, theme);
 
-    let inner = body.inset(14.0, 10.0);
-    if inner.is_empty() {
+    let (meta_bar, orbit_area, pin_bar) = conductor_orbit_layout(body, !v.pins.is_empty());
+    if orbit_area.is_empty() {
         return body.center();
     }
-
-    // 1. Top metadata strip: Section duration, BPM, Meter, Scale, Capo, Base Delta & Roadmap icons.
-    let (meta_bar, orbit_area) = inner.split_top(24.0);
 
     let mut px = meta_bar.x;
     let ph = 20.0;
@@ -203,24 +224,60 @@ pub(super) fn draw_conductor_orbit_lens(
         } else {
             0.64
         };
-        let stroke_w = if part.selected { 2.3 } else { 1.25 };
-        let ring_pts: Vec<(f32, f32)> = (0..=ORBIT_RING_SEGMENTS)
+        let stroke_w = if part.selected { 2.4 } else { 1.35 };
+        let w_start = part.window_start_frac.clamp(0.0, 1.0);
+        let w_end = part.window_end_frac.clamp(w_start, 1.0);
+        let is_partial = w_start > 1e-3 || w_end < 1.0 - 1e-3;
+
+        // Subtle full-circle track behind partial-window arcs so breaths/entrances read crisply.
+        let full_ring: Vec<(f32, f32)> = (0..=ORBIT_RING_SEGMENTS)
             .map(|i| {
                 let a = (i as f32 / ORBIT_RING_SEGMENTS as f32) * TAU - FRAC_PI_2;
                 (cx + r * a.cos(), cy + r * a.sin())
             })
             .collect();
-        dl.polyline(
-            &ring_pts,
-            stroke_w,
-            col.with_alpha(alpha),
-            if part.selected {
-                theme.glow.edit_border * 0.45
-            } else {
-                0.0
-            },
-            None,
-        );
+        if is_partial {
+            dl.polyline(
+                &full_ring,
+                1.0,
+                col.with_alpha(if part.suppressed { 0.10 } else { 0.18 }),
+                0.0,
+                None,
+            );
+            let arc_segs = ((w_end - w_start) * ORBIT_RING_SEGMENTS as f32)
+                .ceil()
+                .max(8.0) as usize;
+            let arc_pts: Vec<(f32, f32)> = (0..=arc_segs)
+                .map(|i| {
+                    let frac_pos = w_start + (w_end - w_start) * (i as f32 / arc_segs as f32);
+                    let a = frac_pos * TAU - FRAC_PI_2;
+                    (cx + r * a.cos(), cy + r * a.sin())
+                })
+                .collect();
+            dl.polyline(
+                &arc_pts,
+                stroke_w + 0.35,
+                col.with_alpha(alpha),
+                if part.selected {
+                    theme.glow.edit_border * 0.50
+                } else {
+                    0.12
+                },
+                None,
+            );
+        } else {
+            dl.polyline(
+                &full_ring,
+                stroke_w,
+                col.with_alpha(alpha),
+                if part.selected {
+                    theme.glow.edit_border * 0.45
+                } else {
+                    0.0
+                },
+                None,
+            );
+        }
 
         let dot_r = if part.selected {
             ORBIT_BEAT_DOT_SEL_R_PX
@@ -228,28 +285,47 @@ pub(super) fn draw_conductor_orbit_lens(
             ORBIT_BEAT_DOT_R_PX
         };
         for &onset in &part.beat_onsets {
-            let a = onset.rem_euclid(1.0) * TAU - FRAC_PI_2;
+            let norm_onset = onset.rem_euclid(1.0);
+            let in_window =
+                !is_partial || (norm_onset >= w_start - 1e-4 && norm_onset < w_end - 1e-4);
+            let a = norm_onset * TAU - FRAC_PI_2;
             let dx = cx + r * a.cos();
             let dy = cy + r * a.sin();
-            let near_playhead = v.playhead_fraction.is_some_and(|pf| {
-                let d = (onset - pf).abs();
-                d.min(1.0 - d) < 0.045
-            });
+            let near_playhead = in_window
+                && v.playhead_fraction.is_some_and(|pf| {
+                    let d = (norm_onset - pf).abs();
+                    d.min(1.0 - d) < 0.045
+                });
             let bead_col = if near_playhead && !part.suppressed {
                 theme.accent.focus
             } else {
                 col
             };
-            let br = if near_playhead { dot_r + 1.1 } else { dot_r };
+            let br = if near_playhead {
+                dot_r + 1.1
+            } else if !in_window {
+                (dot_r - 1.1).max(2.0)
+            } else {
+                dot_r
+            };
+            let dot_alpha = if part.suppressed {
+                0.35
+            } else if !in_window {
+                0.22
+            } else {
+                0.96
+            };
             dl.quad(
                 Rect::new(dx - br, dy - br, br * 2.0, br * 2.0),
-                QuadStyle::solid(bead_col.with_alpha(if part.suppressed { 0.40 } else { 0.96 }))
+                QuadStyle::solid(bead_col.with_alpha(dot_alpha))
                     .with_radius(br)
                     .with_border(theme.starfield.hero_plot_bg, 0.8)
-                    .with_emissive(if part.selected || near_playhead {
+                    .with_emissive(if in_window && (part.selected || near_playhead) {
                         0.30
-                    } else {
+                    } else if in_window {
                         0.10
+                    } else {
+                        0.0
                     }),
             );
         }
@@ -266,6 +342,49 @@ pub(super) fn draw_conductor_orbit_lens(
             },
         );
         anchors.record_circle(LensHandle::OrbitPart(idx), [cx, cy - r], 8.0);
+
+        // Draggable Start & End circular window arc handles on the selected ring (or partial arcs).
+        if (part.selected || is_partial) && !part.suppressed {
+            let start_a = w_start * TAU - FRAC_PI_2;
+            let end_a = if is_partial {
+                w_end * TAU - FRAC_PI_2
+            } else {
+                // Slight visual offset (`-0.015` rev) when full 360° so End handle stays grabbable beside Start!
+                0.985 * TAU - FRAC_PI_2
+            };
+            for (is_end, angle, handle) in [
+                (false, start_a, LensHandle::OrbitArcStart(idx)),
+                (true, end_a, LensHandle::OrbitArcEnd(idx)),
+            ] {
+                let hx = cx + r * angle.cos();
+                let hy = cy + r * angle.sin();
+                let hr = if part.selected {
+                    ORBIT_ARC_HANDLE_R_PX
+                } else {
+                    ORBIT_ARC_HANDLE_R_PX - 1.0
+                };
+                let fill = if is_end {
+                    col
+                } else {
+                    theme.starfield.hero_plot_bg
+                };
+                dl.quad(
+                    Rect::new(hx - hr, hy - hr, hr * 2.0, hr * 2.0),
+                    QuadStyle::solid(fill)
+                        .with_radius(hr)
+                        .with_border(col.brighten(0.25), 1.6)
+                        .with_emissive(if part.selected { 0.35 } else { 0.12 }),
+                );
+                dl.push_hit(
+                    HitTarget::LensHandle(handle),
+                    HitShape::Circle {
+                        center: [hx, hy],
+                        radius: ORBIT_ARC_HANDLE_HIT_R_PX,
+                    },
+                );
+                anchors.record_circle(handle, [hx, hy], hr + 2.0);
+            }
+        }
     }
 
     // 4. Radial callout capsules fanning to left & right with non-crossing leader lines.
@@ -343,14 +462,19 @@ pub(super) fn draw_conductor_orbit_lens(
                 QuadStyle::solid(col).with_radius(2.5),
             );
 
+            let is_partial = part.window_start_frac > 1e-3 || part.window_end_frac < 1.0 - 1e-3;
             let suffix = if part.suppressed {
                 "SUPP".to_string()
             } else if part.muted_override == Some(true) {
                 "MUTE".to_string()
+            } else if is_partial {
+                let p0 = (part.window_start_frac * 100.0).round() as u16;
+                let p1 = (part.window_end_frac * 100.0).round() as u16;
+                format!("{p0}–{p1}%")
             } else if part.transpose_semitones != 0 {
                 format!("{:+}st", part.transpose_semitones)
             } else if part.phase_offset_steps != 0 {
-                format!("φ{:+}", part.phase_offset_steps)
+                format!("↔{:+}", part.phase_offset_steps)
             } else {
                 part.summary_tag.clone()
             };
@@ -529,6 +653,32 @@ pub(super) fn draw_conductor_orbit_lens(
             TextAlign::Center,
             ui,
         );
+    }
+
+    // 7. Inspectable Section Pin chips along the bottom floor (clickable to sculpt/clear).
+    if let Some(pbar) = pin_bar {
+        let mut chip_x = pbar.x;
+        let chip_h = 20.0_f32.min(pbar.h);
+        let chip_y = pbar.y + (pbar.h - chip_h) * 0.5;
+        for (p_idx, pin) in v.pins.iter().enumerate() {
+            let txt = format!("§ {} · {}", pin.label, pin.value_text);
+            let mut st = PillStyle::badge(theme.accent.modulation, theme);
+            st.font_size = ui.font.nano;
+            st.pad_x = 7.0;
+            st.radius = chip_h * 0.5;
+            let w = measure_pill_width_ui(&txt, st, ui);
+            if chip_x + w > pbar.right() {
+                break;
+            }
+            let cr = Rect::new(chip_x, chip_y, w, chip_h);
+            draw_pill_ui(dl, cr, &txt, st, ui);
+            dl.push_hit(
+                HitTarget::LensHandle(LensHandle::OrbitPin(p_idx)),
+                HitShape::Rect(cr),
+            );
+            anchors.record_rect(LensHandle::OrbitPin(p_idx), cr);
+            chip_x += w + 6.0;
+        }
     }
 
     focal

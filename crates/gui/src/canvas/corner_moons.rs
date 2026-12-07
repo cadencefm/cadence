@@ -16,7 +16,7 @@ use crate::widgets::primitives::{
     draw_arc_polyline, draw_circle_outline, draw_dashed_segment, draw_mono_text_ui,
 };
 use cadence_app::view::prelude::MoonCorner;
-use cadence_app::view::{CornerMoonCardView, CornerMoonsView, TonnetzMoonView, TransportMoonView};
+use cadence_app::view::{CornerMoonCardView, CornerMoonsView, TonnetzMoonView};
 use std::f32::consts::{PI, TAU};
 
 /// Resting medallion radius in `Map` mode (`60 px` diameter glowing circular glass ring).
@@ -94,18 +94,11 @@ pub fn corner_moon_rect(
     corner_moon_rects(workspace_rect, tucked, ui)[corner.index()]
 }
 
-/// Compute the bounding union rectangle of each corner's circular medallion arc `[TL, TR, BL, BR]`.
+/// Compute the bounding union rectangle of each corner's circular medallion arc `[TR, BL, BR]`.
 /// Used by both rendering and layout invariant tests verifying `0.0 px` Lens overlap.
-pub fn corner_moon_rects(workspace_rect: Rect, tucked: bool, ui: &UiMetrics) -> [Rect; 4] {
+pub fn corner_moon_rects(workspace_rect: Rect, tucked: bool, ui: &UiMetrics) -> [Rect; 3] {
     let scale = ui.ui_scale;
     [
-        union_slots(&compute_arc_slots(
-            workspace_rect,
-            MoonCorner::TopLeft,
-            3,
-            tucked,
-            scale,
-        )),
         union_slots(&compute_arc_slots(
             workspace_rect,
             MoonCorner::TopRight,
@@ -211,7 +204,6 @@ fn compute_arc_slots(
             let dx = base_dx * scale;
             let dy = base_dy * scale;
             let (cx, cy) = match corner {
-                MoonCorner::TopLeft => (workspace_rect.x + dx, workspace_rect.y + dy),
                 MoonCorner::TopRight => (workspace_rect.right() - dx, workspace_rect.y + dy),
                 MoonCorner::BottomLeft => (workspace_rect.x + dx, workspace_rect.bottom() - dy),
                 MoonCorner::BottomRight => {
@@ -234,7 +226,8 @@ fn compute_arc_slots(
     slots
 }
 
-/// Render all 4 circular orbital Corner Moon medallion arcs cleanly inside `workspace_rect` (`BaseFloat`).
+/// Render the 3 non-redundant circular orbital Corner Moon medallion arcs (`TR`, `BL`, `BR`)
+/// cleanly inside `workspace_rect` (`BaseFloat`).
 pub fn draw_corner_moons(
     dl: &mut DisplayList,
     workspace_rect: Rect,
@@ -247,10 +240,7 @@ pub fn draw_corner_moons(
     }
 
     dl.with_clip(workspace_rect, |dl| {
-        let tl_specs = build_tl_specs(&moons.top_left, &moons.transport, theme);
-        draw_corner_arc(dl, workspace_rect, &moons.top_left, &tl_specs, ui, theme);
-
-        let tr_specs = build_tr_specs(&moons.top_right, &moons.transport, &moons.tonnetz, theme);
+        let tr_specs = build_tr_specs(&moons.top_right, &moons.tonnetz, theme);
         draw_corner_arc(dl, workspace_rect, &moons.top_right, &tr_specs, ui, theme);
 
         let bl_specs = build_bl_specs(&moons.bottom_left, theme);
@@ -268,86 +258,8 @@ pub fn draw_corner_moons(
     });
 }
 
-fn build_tl_specs<'a>(
-    moon: &'a CornerMoonCardView,
-    transport: &TransportMoonView,
-    theme: &Theme,
-) -> Vec<MedallionSpec<'a>> {
-    let mut specs = Vec::with_capacity(3);
-    // 0: Active Section ring (`§ Intro` / `§ Verse¹` / `§ Sec 1`)
-    let sec_lbl = format!("§ {}", compact_section_label(&moon.subtitle));
-    specs.push(MedallionSpec {
-        item_index: 0,
-        accent: theme.accent.routing,
-        selected: moon.items.first().is_some_and(|i| i.selected),
-        glyph: MedallionGlyph::RadialDial {
-            top: sec_lbl,
-            bottom: if transport.is_playing {
-                "PLAY".into()
-            } else {
-                "STOP".into()
-            },
-            norm: moon.items.first().and_then(|i| i.norm).unwrap_or(0.35),
-            effective_norm: None,
-        },
-    });
-
-    // 1: Vamp / Volta ring
-    if let Some(vamp) = moon.items.get(2) {
-        let vamp_on = transport.vamp_enabled;
-        specs.push(MedallionSpec {
-            item_index: 2,
-            accent: if vamp_on {
-                theme.accent.edit
-            } else {
-                theme.accent.warning_key
-            },
-            selected: vamp.selected,
-            glyph: MedallionGlyph::RadialDial {
-                top: "Vamp".into(),
-                bottom: if vamp_on { "ON".into() } else { "OFF".into() },
-                norm: if vamp_on { 1.0 } else { 0.18 },
-                effective_norm: None,
-            },
-        });
-    }
-
-    // 2: Master level or Capo ring
-    if let Some(capo) = moon.items.get(3) {
-        specs.push(MedallionSpec {
-            item_index: 3,
-            accent: theme.accent.modulation,
-            selected: capo.selected,
-            glyph: MedallionGlyph::RadialDial {
-                top: "Capo".into(),
-                bottom: compact_moon_value(&capo.value_text),
-                norm: transport.capo_norm.clamp(0.04, 1.0),
-                effective_norm: None,
-            },
-        });
-    } else if let Some(master) = moon.items.get(1) {
-        specs.push(MedallionSpec {
-            item_index: 1,
-            accent: if transport.master_clipped {
-                theme.meter.clip
-            } else {
-                theme.accent.focus
-            },
-            selected: master.selected,
-            glyph: MedallionGlyph::RadialDial {
-                top: "Master".into(),
-                bottom: compact_moon_value(&master.value_text),
-                norm: master.norm.unwrap_or(0.5),
-                effective_norm: master.effective_norm,
-            },
-        });
-    }
-    specs
-}
-
 fn build_tr_specs<'a>(
     moon: &'a CornerMoonCardView,
-    transport: &TransportMoonView,
     tonnetz: &'a TonnetzMoonView,
     theme: &Theme,
 ) -> Vec<MedallionSpec<'a>> {
@@ -357,7 +269,7 @@ fn build_tr_specs<'a>(
             tonnetz.p_label, tonnetz.l_label, tonnetz.r_label
         )
     });
-    let swing_norm = transport.swing_norm.clamp(0.10, 1.0);
+    let swing_norm = tonnetz.swing_norm.clamp(0.10, 1.0);
 
     vec![
         // 0: Live Neo-Riemannian Tonnetz Triangle ring
@@ -885,24 +797,6 @@ fn compact_scale_label(scale: &str) -> String {
     short_moon_token(&abbreviated, 7)
 }
 
-fn compact_section_label(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.chars().count() <= 6 {
-        return trimmed.to_string();
-    }
-    let abbreviated = trimmed
-        .replace("Section ", "Sec ")
-        .replace("Section", "Sec")
-        .replace("Turnaround", "Turn")
-        .replace("Chorus", "Chor")
-        .replace("Bridge", "Brdg");
-    if abbreviated.chars().count() <= 6 {
-        abbreviated
-    } else {
-        trim_label(&abbreviated, 6)
-    }
-}
-
 fn compact_node_label(name: &str) -> String {
     let trimmed = name.trim();
     if trimmed.chars().count() <= 8 {
@@ -944,7 +838,7 @@ mod tests {
         draw_corner_moons(&mut dl, ws, &view.moons, &ui, &theme);
 
         assert_eq!(dl.clip_depth(), 1);
-        for corner_idx in 0..4u8 {
+        for corner_idx in 0..3u8 {
             assert!(
                 dl.hits.regions().iter().any(|h| matches!(
                     (&h.target, &h.shape),

@@ -44,6 +44,12 @@ pub enum LensHandle {
     SendBar(usize),
     /// Active `ConductorOrbit` part ring (`index`).
     OrbitPart(usize),
+    /// Draggable circular window-start arc handle on `ConductorOrbit` ring (`index`).
+    OrbitArcStart(usize),
+    /// Draggable circular window-end arc handle on `ConductorOrbit` ring (`index`).
+    OrbitArcEnd(usize),
+    /// Inspectable `Section` parameter Pin chip in `ConductorOrbit` (`index`).
+    OrbitPin(usize),
     /// Standby part activation card in `ConductorOrbit` (`index`).
     OrbitStandby(usize),
     /// `PhraseBloom` note/chord span (`index`).

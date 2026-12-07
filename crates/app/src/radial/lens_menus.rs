@@ -12,8 +12,7 @@ use crate::lens::{
     BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH, WIRE_PARAM_AMOUNT,
 };
 use crate::param_ops::{
-    bus_param_spec, limiter_ceiling_spec, resolve_param_spec, wire_amount_spec,
-    PROJECT_BPM_DEFAULT_NORM, PROJECT_BPM_SCALE, PROJECT_SWING_SCALE,
+    bus_param_spec, limiter_ceiling_spec, resolve_param_spec, wire_amount_spec, PROJECT_SWING_SCALE,
 };
 use crate::starfield::ribbon_moons::{resolve_bl_moon_targets, resolve_br_moon_targets};
 use crate::starfield::{MoonCorner, StarfieldState};
@@ -857,70 +856,15 @@ pub fn build_node_modulators_subring(
     RadialSession::new(RadialKind::SubRing, "Modulators", anchor, petals)
 }
 
-/// Build contextual `'e'` Radial for a focused Corner Moon (`TL`, `TR`, `BL`, `BR`).
+/// Build contextual `'e'` Radial for a focused Corner Moon (`TR`, `BL`, `BR`).
 pub fn build_corner_moon_radial(
     project: &Project,
     active_section: NodeId,
-    playing: bool,
-    vamp: bool,
     starfield: &StarfieldState,
     corner: MoonCorner,
     anchor: crate::view::RadialAnchor,
 ) -> RadialSession {
     match corner {
-        MoonCorner::TopLeft => {
-            let mut petals = vec![RadialPetal {
-                tag: PetalTag::Safe(SafeTag::P),
-                label: if playing { "Play [ON]" } else { "Play" }.into(),
-                role: PetalRole::Action(RadialEffect::TransportTogglePlay),
-            }];
-            if let Some(master_id) = project.graph.master_bus_id() {
-                let gain_spec = bus_param_spec(BUS_PARAM_GAIN);
-                petals.push(RadialPetal {
-                    tag: PetalTag::Safe(SafeTag::G),
-                    label: "Master Gain".into(),
-                    role: PetalRole::Sculpt {
-                        target: SculptTarget::Param(ParamTarget::node(master_id, BUS_PARAM_GAIN)),
-                        scale: gain_spec.scale,
-                        default_norm: gain_spec.default_norm,
-                        modulatable: gain_spec.is_modulatable(),
-                    },
-                });
-            }
-            petals.push(RadialPetal {
-                tag: PetalTag::Safe(SafeTag::V),
-                label: if vamp { "Vamp [ON]" } else { "Vamp" }.into(),
-                role: PetalRole::Action(RadialEffect::TransportToggleVamp),
-            });
-            petals.push(RadialPetal {
-                tag: PetalTag::Safe(SafeTag::C),
-                label: "Cue Section ▸".into(),
-                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::Sections)),
-            });
-            petals.push(RadialPetal {
-                tag: PetalTag::Safe(SafeTag::M),
-                label: "Key & Scale ▸".into(),
-                role: PetalRole::Action(RadialEffect::PushSubRing(SubRingKind::SectionKey {
-                    section: active_section,
-                })),
-            });
-            petals.push(RadialPetal {
-                tag: PetalTag::Safe(SafeTag::B),
-                label: "Tempo BPM".into(),
-                role: PetalRole::Sculpt {
-                    target: SculptTarget::ProjectBpm,
-                    scale: PROJECT_BPM_SCALE,
-                    default_norm: PROJECT_BPM_DEFAULT_NORM,
-                    modulatable: false,
-                },
-            });
-            RadialSession::new(
-                RadialKind::Transport,
-                "TL · Transport & Cue",
-                anchor,
-                petals,
-            )
-        }
         MoonCorner::TopRight => {
             let petals = vec![
                 RadialPetal {
@@ -939,6 +883,11 @@ pub fn build_corner_moon_radial(
                     tag: PetalTag::Safe(SafeTag::R),
                     label: "Flip [R] Relative".into(),
                     role: PetalRole::Action(RadialEffect::TonnetzFlip(NeoRiemannianOp::Relative)),
+                },
+                RadialPetal {
+                    tag: PetalTag::Safe(SafeTag::A),
+                    label: format!("Apply {} to § Key", starfield.tonnetz_triad.label()),
+                    role: PetalRole::Action(RadialEffect::ApplyTonnetzToSectionKey),
                 },
                 RadialPetal {
                     tag: PetalTag::Safe(SafeTag::M),

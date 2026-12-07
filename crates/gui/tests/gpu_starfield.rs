@@ -784,7 +784,7 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
             co.parts.iter().any(|p| p.name == "Chord Harmony"),
             "Verse ConductorOrbit must include Chord Harmony ring"
         );
-        assert!(v.moons.top_left.tucked && v.moons.bottom_right.tucked);
+        assert!(v.moons.top_right.tucked && v.moons.bottom_right.tucked);
         // Verify LensStage hit firewall + zero missing glyphs!
         let mut dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
         populate_display_list(
@@ -1575,11 +1575,11 @@ fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y(
         assert!(app.pop_lens());
     }
 
-    // `Alt+2 -> e` inside `Verse` ConductorOrbit Lens: verify `TR · Harmony & Scale` radial tethers to `TR` Tonnetz Medallion!
+    // `Alt+1 -> e` inside `Verse` ConductorOrbit Lens: verify `TR · Harmony & Scale` radial tethers to `TR` Tonnetz Medallion!
     let verse_id = find_node(&app, "Verse");
     app.commit_center(verse_id);
     assert!(app.dive_active_lens());
-    press_steps(&mut app, &["Alt+2", "e"]);
+    press_steps(&mut app, &["Alt+1", "e"]);
     {
         let tr_view = app.workspace_view(&telemetry);
         assert_eq!(
@@ -1597,6 +1597,47 @@ fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y(
     }
     press_steps(&mut app, &["Esc", "Esc"]);
     assert!(app.pop_lens());
+
+    // In-Graph Mix Focus (`X`), 270° Macro Performance Radial (`g m`), and Catch Inline Provenance (`C`)!
+    press_steps(&mut app, &["X"]);
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("16_mix_focus_dark.png"),
+    );
+    press_steps(&mut app, &["Esc"]);
+
+    press_steps(&mut app, &["g", "m"]);
+    render_and_save(
+        &mut gpu,
+        &app,
+        &telemetry,
+        ThemeId::CadenceDark,
+        &out_dir.join("17_macro_performance_radial_dark.png"),
+    );
+    press_steps(&mut app, &["Esc"]);
+
+    if let Some(arp_id) = app
+        .project()
+        .graph
+        .nodes()
+        .values()
+        .find(|n| matches!(n.body, cadence_core::graph::NodeBody::Transform(_)))
+        .map(|n| n.id)
+    {
+        app.commit_center(arp_id);
+        press_steps(&mut app, &["C"]);
+        render_and_save(
+            &mut gpu,
+            &app,
+            &telemetry,
+            ThemeId::CadenceDark,
+            &out_dir.join("18_catch_provenance_dark.png"),
+        );
+        press_steps(&mut app, &["Esc"]);
+    }
 }
 
 #[test]

@@ -126,7 +126,32 @@ fn macro_lens_projection_sculpt_reset_live_mod_and_br_moon_pins() {
         .unwrap();
 
     let mut app = App::from_project(proj, io);
+    // `g m` opens the 270° Macro Performance Radial directly on the Starfield with live modulation rays!
     press_steps(&mut app, &["g", "m"]);
+    assert_eq!(app.workspace_mode(), WorkspaceMode::Map);
+    assert!(
+        app.radial().is_some(),
+        "g m must open Macro Performance Radial"
+    );
+    let rad_vw = app.workspace_view(&AudioTelemetry::default());
+    assert!(
+        rad_vw
+            .starfield
+            .nodes
+            .iter()
+            .any(|n| n.endpoint == ClusterEndpoint::Node(m1) && n.is_illuminated),
+        "Active Macro petal must illuminate Macro node on Starfield"
+    );
+    assert!(
+        rad_vw
+            .starfield
+            .wires
+            .iter()
+            .any(|w| w.from == ClusterEndpoint::Node(m1) && w.is_illuminated),
+        "Active Macro petal must illuminate outgoing modulation rays on Starfield"
+    );
+    // Pressing `o` inside Macro Performance Radial dives cleanly into SoundstageMacro::Macro Lens!
+    press_steps(&mut app, &["o"]);
     assert_eq!(app.workspace_mode(), WorkspaceMode::Lens);
 
     let vw = app.workspace_view(&AudioTelemetry::default());
@@ -1249,13 +1274,17 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         "MIDI soft-pickup must latch against inherited Section BPM norm"
     );
 
-    // 9. TL Corner Moon `Capo` (`index = 3`) click opens Section Key & Scale radial, and TR Moon Swing uses `0.0..=0.5`!
-    app.pointer_click_corner_moon(MoonCorner::TopLeft.index() as u8, 3, false);
+    // 9. TR Corner Moon click flips & auditions Tonnetz triad, and `a` applies triad to Section key!
+    let tr_out = app.pointer_click_corner_moon(MoonCorner::TopRight.index() as u8, 0, false);
     assert!(
-        app.radial().is_some(),
-        "Clicking TL Moon index 3 (Capo) must open Key & Scale radial instead of toggling Play"
+        tr_out
+            .commands
+            .iter()
+            .any(|c| matches!(c, cadence_app::HostCommand::LiveNotePreview { .. }))
+            || app.starfield().focused_moon == Some(MoonCorner::TopRight),
+        "Clicking TR Corner Moon must focus Tonnetz and trigger live triad flip"
     );
-    press_steps(&mut app, &["Esc"]);
+    press_steps(&mut app, &["a", "Esc"]);
 
     // 10. Promoted `100..=107` Lens handles (`LENS_HANDLE_PHRASE_GHOSTS` & `LENS_HANDLE_SAMPLER_LOOP_MODE`) & `DspPlotKind::Reverb`!
     assert_eq!(

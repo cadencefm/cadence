@@ -98,33 +98,28 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd!(
         "workspace.cycle_moon_next", "Cycle Corner Moons", Navigation, "Tab", "Moon", "Map / Lens / Jam",
-        "Cycle focus forward across the four persistent Corner Moons (TL, TR, BL, BR)";
+        "Cycle focus forward across the three persistent Corner Moons (TR, BL, BR)";
         kc(KeyCode::Tab), ui(UiCommand::CycleMoon(false)), [false, true, false]
     ),
     cmd!(
         "workspace.cycle_moon_prev", "Previous Corner Moon", Navigation, "Shift+Tab", "Prev Moon", "Map / Lens",
-        "Cycle focus backward across the four persistent Corner Moons";
+        "Cycle focus backward across the three persistent Corner Moons";
         kc(KeyCode::BackTab), ui(UiCommand::CycleMoon(true)), [false, true, false]
     ),
     cmd!(
-        "moon.focus_tl", "Focus Top-Left Transport Moon", Navigation, "Alt+1", "TL Moon", "Global",
-        "Focus Top-Left Transport, Tempo & Master Gain Corner Moon";
-        alt('1'), ui(UiCommand::FocusMoon(MoonCorner::TopLeft)), [false, true, false]
-    ),
-    cmd!(
-        "moon.focus_tr", "Focus Top-Right Tonnetz Moon", Navigation, "Alt+2", "TR Moon", "Global",
+        "moon.focus_tr", "Focus Top-Right Tonnetz Moon", Navigation, "Alt+1", "TR Moon", "Global",
         "Focus Top-Right Harmony, Scale & Neo-Riemannian Tonnetz Corner Moon";
-        alt('2'), ui(UiCommand::FocusMoon(MoonCorner::TopRight)), [false, true, false]
+        alt('1'), ui(UiCommand::FocusMoon(MoonCorner::TopRight)), [false, true, false]
     ),
     cmd!(
-        "moon.focus_bl", "Focus Bottom-Left Voice Moon", Navigation, "Alt+3", "BL Moon", "Global",
+        "moon.focus_bl", "Focus Bottom-Left Voice Moon", Navigation, "Alt+2", "BL Moon", "Global",
         "Focus Bottom-Left Auto-Follow Downstream Voice Corner Moon";
-        alt('3'), ui(UiCommand::FocusMoon(MoonCorner::BottomLeft)), [false, true, false]
+        alt('2'), ui(UiCommand::FocusMoon(MoonCorner::BottomLeft)), [false, true, false]
     ),
     cmd!(
-        "moon.focus_br", "Focus Bottom-Right Macros Moon", Navigation, "Alt+4", "BR Moon", "Global",
+        "moon.focus_br", "Focus Bottom-Right Macros Moon", Navigation, "Alt+3", "BR Moon", "Global",
         "Focus Bottom-Right Macros & User-Pinned Parameters Corner Moon";
-        alt('4'), ui(UiCommand::FocusMoon(MoonCorner::BottomRight)), [false, true, false]
+        alt('3'), ui(UiCommand::FocusMoon(MoonCorner::BottomRight)), [false, true, false]
     ),
     cmd!(
         "starfield.flash", "Flash Jump", Navigation, "f", "Flash", "Map / Lens",
@@ -322,9 +317,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         None, ui(UiCommand::UnplugFocusedWire), [false, true, false]
     ),
     cmd!(
-        "starfield.dissolve_node", "Dissolve Node & Heal Wires", Topology, "X", "Dissolve", "Node",
+        "starfield.dissolve_node", "Dissolve Node & Heal Wires", Topology, "xx", "Dissolve", "Node",
         "Remove focused node and heal upstream -> downstream connections";
-        ch('X'), ui(UiCommand::DissolveFocusedNode), [false, true, false]
+        None, ui(UiCommand::DissolveFocusedNode), [false, true, false]
+    ),
+    cmd!(
+        "starfield.mix_focus", "Toggle In-Graph Mix Focus", Surfaces, "X / g x", "Mix Focus", "Map",
+        "Frame Voice Groups -> Mix & Returns -> Master directly on the Starfield";
+        ch('X'), ui(UiCommand::ToggleMixFocus), [false, true, false]
     ),
     cmd!(
         "topology.fork_filter_groove", "Fork Filter Groove to Notes", Topology, "", "Fork Groove", "Filter",
@@ -422,9 +422,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         None, ui(UiCommand::AudioPanic), [false, false, false]
     ),
     cmd!(
-        "transport.clear_clips", "Clear Meter Clips", Transport, "C", "Clear Clips", "Global",
+        "transport.clear_clips", "Clear Meter Clips", Transport, "", "Clear Clips", "Global",
         "Clear latched clip indicators and peak holds across all mixer buses";
-        ch('C'), act(|| Action::ClearClips), [true, true, false]
+        None, act(|| Action::ClearClips), [false, true, false]
+    ),
+    cmd!(
+        "starfield.catch_provenance", "Catch Inline Event Provenance", Surfaces, "C", "Catch", "Map / Orbit",
+        "Inspect multi-hop event provenance with Root A / Output B audition and Keep Here vs Keep Shared";
+        ch('C'), ui(UiCommand::ToggleInlineProvenance), [false, true, true]
     ),
     cmd!(
         "surface.go", "Go & Surfaces Radial", Surfaces, "g", "Go", "Global",
@@ -652,11 +657,12 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
         ActiveSurface::Lens(kind) => match kind {
             LensKind::ConductorOrbit => hints(&[
                 ("h/l", "Part"),
+                ("H/L", "Section"),
+                ("{/}", "Win"),
                 ("k/j", "Transpose"),
-                ("m", "Mute §"),
-                ("a", "Activate"),
+                ("s", "Suppress"),
+                ("C", "Catch"),
                 ("Enter", "Dive"),
-                ("e", "Radial"),
                 ("Backspace", "Map"),
             ]),
             LensKind::PhraseBloom => hints(&[
@@ -712,7 +718,7 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
                 ("k/j", "Adjust"),
                 ("K/J", "Coarse"),
                 ("e", "Sculpt"),
-                ("Alt+1..4", "Moons"),
+                ("Alt+1..3", "Moons"),
                 ("Backspace", "Map"),
             ]),
         },
@@ -731,16 +737,24 @@ pub fn footer_hints_for(surface: ActiveSurface) -> Vec<KeyHint> {
             ("Backspace", "Map"),
         ]),
         ActiveSurface::CornerMoon(MoonCorner::TopRight) => hints(&[
-            ("P/L/R", "Tonnetz"),
+            ("P/L/R", "Audition"),
+            ("a", "Apply § Key"),
             ("Tab", "Next Moon"),
-            ("Esc", "Exit Moon"),
+            ("Esc", "Exit"),
         ]),
         ActiveSurface::CornerMoon(_) => hints(&[
             ("h/l", "Item"),
             ("k/j", "Sculpt"),
             ("Enter", "Dive"),
             ("Tab", "Next Moon"),
-            ("Esc", "Exit Moon"),
+            ("Esc", "Exit"),
+        ]),
+        ActiveSurface::Provenance => hints(&[
+            ("a/b", "A/B Aud"),
+            ("k", "Keep Here"),
+            ("s", "Edit Shared"),
+            ("Enter", "Lens"),
+            ("Esc", "Close"),
         ]),
         ActiveSurface::AttachArmed => hints(&[
             ("h", "West"),

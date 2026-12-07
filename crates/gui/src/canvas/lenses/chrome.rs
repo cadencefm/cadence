@@ -487,7 +487,6 @@ pub fn draw_corner_moon_flash_badges(
         let is_active = !any_prefix_active || badge.prefix_matched;
         let (tag_txt, bw, bh) = measure_flash_tag_capsule(&badge.tag, ui);
         let bx = match corner {
-            MoonCorner::TopLeft => moon.right() - bw * 0.55,
             MoonCorner::TopRight => moon.x - bw * 0.45,
             MoonCorner::BottomLeft => moon.x + 34.0,
             MoonCorner::BottomRight => moon.right() - 34.0 - bw,
@@ -497,7 +496,7 @@ pub fn draw_corner_moon_flash_badges(
             (workspace.right() - bw - 2.0).max(workspace.x),
         );
         let raw_by = match corner {
-            MoonCorner::TopLeft | MoonCorner::TopRight => moon.y - 2.0,
+            MoonCorner::TopRight => moon.y - 2.0,
             MoonCorner::BottomLeft | MoonCorner::BottomRight => moon.bottom() - 52.0,
         };
         let by = raw_by.clamp(

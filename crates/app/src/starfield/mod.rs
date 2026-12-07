@@ -75,41 +75,45 @@ impl WorkspaceMode {
     }
 }
 
-/// Four symmetrical viewport corner moons (`Alt+1..4` / `Tab`).
+/// Three non-redundant viewport Corner Moons (`Alt+1..3` / `Tab`):
+/// - `TR` (`TopRight`): Live Harmony, Scale & Neo-Riemannian Tonnetz (`P`/`L`/`R`)
+/// - `BL` (`BottomLeft`): Contextual Downstream Auto-Follow & Voice Pins
+/// - `BR` (`BottomRight`): Performance Macros & User Pins
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MoonCorner {
-    TopLeft,
     TopRight,
     BottomLeft,
     BottomRight,
 }
 
 impl MoonCorner {
-    pub const ALL: [Self; 4] = [
-        Self::TopLeft,
-        Self::TopRight,
-        Self::BottomLeft,
-        Self::BottomRight,
-    ];
+    pub const ALL: [Self; 3] = [Self::TopRight, Self::BottomLeft, Self::BottomRight];
 
     #[inline]
     pub const fn index(self) -> usize {
         match self {
-            Self::TopLeft => 0,
-            Self::TopRight => 1,
-            Self::BottomLeft => 2,
-            Self::BottomRight => 3,
+            Self::TopRight => 0,
+            Self::BottomLeft => 1,
+            Self::BottomRight => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::TopRight,
+            1 => Self::BottomLeft,
+            _ => Self::BottomRight,
         }
     }
 
     #[inline]
     pub const fn from_alt_digit(digit: char) -> Option<Self> {
         match digit {
-            '1' => Some(Self::TopLeft),
-            '2' => Some(Self::TopRight),
-            '3' => Some(Self::BottomLeft),
-            '4' => Some(Self::BottomRight),
+            '1' => Some(Self::TopRight),
+            '2' => Some(Self::BottomLeft),
+            '3' => Some(Self::BottomRight),
             _ => None,
         }
     }
@@ -117,7 +121,6 @@ impl MoonCorner {
     #[inline]
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::TopLeft => "TL",
             Self::TopRight => "TR",
             Self::BottomLeft => "BL",
             Self::BottomRight => "BR",
@@ -127,12 +130,19 @@ impl MoonCorner {
     #[inline]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::TopLeft => "Transport & Roadmap",
             Self::TopRight => "Harmony & Tonnetz",
             Self::BottomLeft => "Downstream & Pins",
             Self::BottomRight => "Macros & Pins",
         }
     }
+}
+
+/// Active lightweight Inline Event Provenance inspection state (`Catch ⇧C`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvenanceState {
+    pub node_id: NodeId,
+    /// `true` when auditioning/comparing the Root Input (`A`); `false` for Evaluated Output (`B`).
+    pub compare_root_a: bool,
 }
 
 /// Snapshot pushed onto `StarfieldState.lens_stack` on every Lens dive so `Backspace` / `Esc`
@@ -163,7 +173,7 @@ pub struct StarfieldState {
     pub hovered_ribbon_span: Option<usize>,
     pub hovered_wire: Option<WireId>,
     pub focused_moon: Option<MoonCorner>,
-    pub moon_item_index: [usize; 4],
+    pub moon_item_index: [usize; 3],
     /// Ephemeral fold peeks during browsing; never mutates `Document::dirty()` or Undo.
     pub ephemeral_unfolded_groups: BTreeSet<GroupId>,
     /// User-pinned parameters surfaced on the BL/BR Corner Moons (`z`).
@@ -172,6 +182,10 @@ pub struct StarfieldState {
     pub tonnetz_triad: Triad,
     /// Active MIDI octave for Tonnetz triad voicing.
     pub tonnetz_octave: i8,
+    /// In-graph `Mix Focus [X]` framing `Voice Groups -> Mix & Returns -> Master`.
+    pub mix_focus: bool,
+    /// Lightweight anchored Inline Event Provenance overlay (`Catch ⇧C`).
+    pub provenance: Option<ProvenanceState>,
 }
 
 /// Select the canonical boot Hero node (`"Poly Filter"`, falling back to first `Filter`,
@@ -236,11 +250,13 @@ impl StarfieldState {
             hovered_ribbon_span: None,
             hovered_wire: None,
             focused_moon: None,
-            moon_item_index: [0; 4],
+            moon_item_index: [0; 3],
             ephemeral_unfolded_groups: BTreeSet::new(),
             pinned_params: Vec::new(),
             tonnetz_triad: Triad::new(root_pc, quality),
             tonnetz_octave: DEFAULT_TONNETZ_OCTAVE,
+            mix_focus: false,
+            provenance: None,
         };
         let layout = solve_starfield(project, start_section, &state);
         state.center_camera_on(&layout, ClusterEndpoint::Node(boot_hero));
@@ -291,6 +307,36 @@ impl StarfieldState {
         group.folded && !self.ephemeral_unfolded_groups.contains(&group.id)
     }
 
+    /// Single authoritative SPOT mapping `node_id` to its visible Starfield [`ClusterEndpoint`]
+    /// (`ClusterEndpoint::FoldedGroup(gid)` when inside a folded group, else `ClusterEndpoint::Node(node_id)`).
+    #[inline]
+    pub fn effective_endpoint(
+        &self,
+        graph: &cadence_core::graph::ProjectGraph,
+        node_id: NodeId,
+    ) -> ClusterEndpoint {
+        if let Some(gid) = graph.node(node_id).and_then(|n| n.group) {
+            if let Some(group) = graph.group(gid) {
+                if self.is_group_folded_in_view(group) {
+                    return ClusterEndpoint::FoldedGroup(gid);
+                }
+            }
+        }
+        ClusterEndpoint::Node(node_id)
+    }
+
+    /// Single authoritative SPOT reporting whether `node_id` is individually visible (unfolded)
+    /// on the Starfield Map (used across solver, wires, Flash, Spawn, and hit-testing).
+    #[inline]
+    pub fn is_node_visible_in_map(
+        &self,
+        graph: &cadence_core::graph::ProjectGraph,
+        node_id: NodeId,
+    ) -> bool {
+        graph.node(node_id).is_some()
+            && self.effective_endpoint(graph, node_id) == ClusterEndpoint::Node(node_id)
+    }
+
     /// Toggle an ephemeral fold peek for `gid` (never mutates `Project` or `Document::dirty()`).
     pub fn toggle_ephemeral_peek_group(&mut self, gid: GroupId) -> bool {
         if !self.ephemeral_unfolded_groups.remove(&gid) {
@@ -327,9 +373,14 @@ impl StarfieldState {
         self.set_zoom(self.cam_zoom / CAM_ZOOM_STEP_FACTOR);
     }
 
-    #[inline]
-    pub fn zoom_one_to_one(&mut self) {
+    /// Reset continuous zoom to `1.00×` and center cleanly on `focus_id` (falling back to `center_id`).
+    pub fn zoom_one_to_one(&mut self, layout: &StarfieldLayout) {
         self.cam_zoom = CAM_ZOOM_DEFAULT;
+        if layout.node_for(self.focus_id).is_some() {
+            self.center_camera_on(layout, self.focus_id);
+        } else {
+            self.center_camera_on(layout, ClusterEndpoint::Node(self.center_id));
+        }
     }
 
     /// Fit the entire solved Starfield layout inside `(viewport_w, viewport_h)` and center pan.
@@ -339,6 +390,43 @@ impl StarfieldState {
         let [cx, cy] = layout.bounds.center();
         self.pan_x = cx;
         self.pan_y = cy;
+    }
+
+    /// Frame the Starfield camera cleanly over `Voice Groups -> Mix & Returns -> Master` for `Mix Focus [X]`.
+    pub fn zoom_fit_mix(&mut self, layout: &StarfieldLayout, viewport_w: f32, viewport_h: f32) {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut count = 0usize;
+        for n in &layout.nodes {
+            let in_mix = matches!(n.rank, CausalRank::Buses)
+                || n.endpoint.as_group().is_some()
+                || n.sub_col >= 5;
+            if in_mix {
+                let r = n.projected_rect();
+                min_x = min_x.min(r.x);
+                min_y = min_y.min(r.y);
+                max_x = max_x.max(r.right());
+                max_y = max_y.max(r.bottom());
+                count += 1;
+            }
+        }
+        if count == 0 || !min_x.is_finite() {
+            self.zoom_fit(layout, viewport_w, viewport_h);
+            return;
+        }
+        let pad = 64.0;
+        let w = (max_x - min_x + pad * 2.0).max(1.0);
+        let h = (max_y - min_y + pad * 2.0).max(1.0);
+        let usable_w = (viewport_w - 140.0).max(200.0);
+        let usable_h = (viewport_h - 140.0).max(160.0);
+        let fit = (usable_w / w)
+            .min(usable_h / h)
+            .clamp(CAM_ZOOM_MIN, CAM_ZOOM_DEFAULT);
+        self.set_zoom(fit);
+        self.pan_x = (min_x + max_x) * 0.5;
+        self.pan_y = (min_y + max_y) * 0.5;
     }
 
     /// Cursor-anchored continuous zoom preserving the world point under `(cursor_x, cursor_y)`.
@@ -457,7 +545,7 @@ impl StarfieldState {
         self.show_ribbon
     }
 
-    /// Focus a specific Corner Moon (`Alt+1..4`).
+    /// Focus a specific Corner Moon (`Alt+1..3`).
     #[inline]
     pub fn focus_moon(&mut self, corner: MoonCorner) {
         self.focused_moon = Some(corner);
@@ -466,16 +554,14 @@ impl StarfieldState {
     /// Cycle Corner Moon focus (`Tab` / `Shift+Tab`).
     pub fn cycle_moon(&mut self, reverse: bool) -> Option<MoonCorner> {
         let next = match (self.focused_moon, reverse) {
-            (None, false) => Some(MoonCorner::TopLeft),
+            (None, false) => Some(MoonCorner::TopRight),
             (None, true) => Some(MoonCorner::BottomRight),
-            (Some(MoonCorner::TopLeft), false) => Some(MoonCorner::TopRight),
             (Some(MoonCorner::TopRight), false) => Some(MoonCorner::BottomLeft),
             (Some(MoonCorner::BottomLeft), false) => Some(MoonCorner::BottomRight),
             (Some(MoonCorner::BottomRight), false) => None,
             (Some(MoonCorner::BottomRight), true) => Some(MoonCorner::BottomLeft),
             (Some(MoonCorner::BottomLeft), true) => Some(MoonCorner::TopRight),
-            (Some(MoonCorner::TopRight), true) => Some(MoonCorner::TopLeft),
-            (Some(MoonCorner::TopLeft), true) => None,
+            (Some(MoonCorner::TopRight), true) => None,
         };
         self.focused_moon = next;
         next
@@ -521,6 +607,11 @@ impl StarfieldState {
         if let Some(wid) = self.hovered_wire {
             if project.graph.wire(wid).is_none() {
                 self.hovered_wire = None;
+            }
+        }
+        if let Some(prov) = self.provenance {
+            if project.graph.node(prov.node_id).is_none() {
+                self.provenance = None;
             }
         }
         self.pinned_params.retain(|t| match *t {

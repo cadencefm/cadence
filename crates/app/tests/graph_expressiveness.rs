@@ -140,7 +140,7 @@ fn score_wire_sculpting_self_loop_petal_and_non_overlapping_loopback_geometry() 
         .iter()
         .find(|w| w.from == ClusterEndpoint::Node(sec_a) && w.to == ClusterEndpoint::Node(sec_a))
         .expect("Starfield solver must surface self-loop Score wire on Section");
-    assert_eq!(self_solved.summary.as_deref(), Some("×4"));
+    assert_eq!(self_solved.summary.as_deref(), Some("×4 ↩"));
 
     let fwd_solved = solved
         .wires
@@ -1174,4 +1174,85 @@ fn canonical_open_graph_demo_validates_and_compiles_with_all_features() {
     assert!(!plan.score.events.is_empty());
     assert!(!plan.score.locks.is_empty());
     assert!(!plan.send_wires.is_empty());
+}
+
+#[test]
+fn section_variation_attach_roadmap_flags_and_activate_wire_radial_sculpting() {
+    let mut app = App::with_host_io(Arc::new(MemoryHostIo::new("/virtual")));
+    let start_sec = app.project().start_section;
+    app.commit_center(start_sec);
+
+    // 1. One-click `+ Δ Variation Section` attach South (`a -> j -> v`) creates child with
+    //    `base_section == Some(start_sec)` and wires `ScoreTransition::Next` from parent -> child.
+    let before_count = app.project().graph.nodes().len();
+    send_keys(&mut app, &["a", "j", "v"]);
+    assert_eq!(app.project().graph.nodes().len(), before_count + 1);
+    let var_sec = app
+        .nav()
+        .focus
+        .as_node()
+        .expect("focused on newly created variation section");
+    let var_node = app.project().graph.node(var_sec).expect("variation node");
+    assert!(var_node.name.ends_with('Δ'));
+    match &var_node.body {
+        NodeBody::Section(sec) => assert_eq!(sec.base_section, Some(start_sec)),
+        other => panic!("expected Section, got {other:?}"),
+    }
+    assert!(app.project().graph.wires().values().any(|w| {
+        w.from == (start_sec, OutPort::Out)
+            && w.to == (var_sec, InPort::ScoreIn)
+            && matches!(w.payload, WirePayload::Score(e) if e.transition == cadence_core::graph::ScoreTransition::Next)
+    }));
+
+    // 2. Toggle `§ Segno`, `⊕ Coda`, and `◆ Fine` roadmap flags via Section `e -> d -> s/c/f`.
+    app.commit_center(var_sec);
+    send_keys(&mut app, &["e", "d", "s"]);
+    send_keys(&mut app, &["e", "d", "c"]);
+    send_keys(&mut app, &["e", "d", "f"]);
+    match &app.project().graph.node(var_sec).unwrap().body {
+        NodeBody::Section(sec) => {
+            assert!(sec.is_segno);
+            assert!(sec.is_coda);
+            assert!(sec.is_fine);
+        }
+        _ => unreachable!(),
+    }
+
+    // 3. `w` Wire Sculptor on a `WirePayload::Activate` wire exposes Win Start/End, Phase, Transpose, Pass, State.
+    let notes_id = app
+        .apply(Action::CreateNode {
+            name: "Lead".into(),
+            body: NodeBody::Notes(NotesSpec::default()),
+            group: None,
+        })
+        .unwrap()
+        .created_node
+        .unwrap();
+    let act_wire = app
+        .apply(Action::ConnectWire {
+            from: (start_sec, OutPort::Activate),
+            to: (notes_id, InPort::ScoreActivate),
+            payload: WirePayload::activate_default(),
+        })
+        .unwrap()
+        .created_wire
+        .unwrap();
+    app.commit_center(start_sec);
+    app.set_focus(ClusterEndpoint::Node(notes_id));
+    send_keys(&mut app, &["w"]);
+    let view = app.workspace_view(&AudioTelemetry::default());
+    let rad = view.radial.expect("Activate wire radial open");
+    let labels: Vec<&str> = rad.petals.iter().map(|p| p.label.as_str()).collect();
+    assert!(labels.contains(&"Win Start"));
+    assert!(labels.contains(&"Win End"));
+    assert!(labels.contains(&"Phase"));
+    assert!(labels.contains(&"Transpose"));
+    assert!(labels.contains(&"Pass"));
+    assert!(labels.contains(&"State"));
+    // Sculpt `Transpose` (`t` -> `k` -> `Enter`) directly on the Activate wire.
+    send_keys(&mut app, &["t", "k", "Enter", "Esc"]);
+    match app.project().graph.wire(act_wire).unwrap().payload {
+        WirePayload::Activate(act) => assert!(act.transpose_semitones > 0),
+        other => panic!("expected Activate wire, got {other:?}"),
+    }
 }

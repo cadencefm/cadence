@@ -194,16 +194,15 @@ pub fn workspace_body_rect(view: &WorkspaceView, viewport: Rect, ui: &UiMetrics)
 }
 
 /// Compute the centered full-stage Lens [`Rect`] inside `workspace`, guaranteed to have
-/// `0.0 px` overlap with the 4 tucked Corner Moons and the floating Arrangement Ribbon.
+/// `0.0 px` overlap with the 3 tucked Corner Moons and the floating Arrangement Ribbon.
 pub fn lens_stage_rect(workspace: Rect, ribbon_visible: bool, ui: &UiMetrics) -> Rect {
     if workspace.is_empty() {
         return Rect::default();
     }
-    let tl = corner_moon_rect(workspace, MoonCorner::TopLeft, true, ui);
     let tr = corner_moon_rect(workspace, MoonCorner::TopRight, true, ui);
     let bl = corner_moon_rect(workspace, MoonCorner::BottomLeft, true, ui);
     let br = corner_moon_rect(workspace, MoonCorner::BottomRight, true, ui);
-    let left_safe = tl.right().max(bl.right()) + LENS_MOON_CLEARANCE_PX;
+    let left_safe = bl.right() + LENS_MOON_CLEARANCE_PX;
     let right_safe = tr.x.min(br.x) - LENS_MOON_CLEARANCE_PX;
     let max_w = (right_safe - left_safe).max(workspace.w * LENS_MIN_SAFE_W_FRAC);
     let stage_w = (workspace.w * LENS_TARGET_W_FRAC)

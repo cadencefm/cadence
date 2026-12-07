@@ -245,12 +245,29 @@ pub fn populate_display_list_with_pointer(
     // 3. Modal / Halo / Pointer Gesture overlays rendered strictly on top of base & base_float,
     //    crisp and bloom-free.
     let has_pointer_overlay = pointer.is_some_and(PointerController::has_visual_overlay);
-    if view.radial.is_some()
+    if view.provenance.is_some()
+        || view.radial.is_some()
         || view.sheet.is_some()
         || view.confirm.is_some()
         || has_pointer_overlay
     {
         dl.begin_overlay();
+        if let Some(prov) = &view.provenance {
+            let anchor = starfield_xform
+                .screen_rect_for(cadence_app::view::prelude::ClusterEndpoint::Node(
+                    prov.node_id,
+                ))
+                .map(|r| [r.center()[0], r.y])
+                .unwrap_or_else(|| body_rect.center());
+            canvas::overlays::draw_inline_provenance_card(
+                dl,
+                body_rect,
+                anchor,
+                prov,
+                &ui,
+                &frame_theme,
+            );
+        }
         if let Some(halo) = &view.radial {
             let moon_corner = if matches!(halo.anchor, cadence_app::view::RadialAnchor::Drawer) {
                 match view.lens.as_ref().and_then(|l| l.active_radial_target) {
@@ -264,7 +281,6 @@ pub fn populate_display_list_with_pointer(
 
             if let Some(corner) = moon_corner {
                 let moon_card = match corner {
-                    cadence_app::view::prelude::MoonCorner::TopLeft => &view.moons.top_left,
                     cadence_app::view::prelude::MoonCorner::TopRight => &view.moons.top_right,
                     cadence_app::view::prelude::MoonCorner::BottomLeft => &view.moons.bottom_left,
                     cadence_app::view::prelude::MoonCorner::BottomRight => &view.moons.bottom_right,
@@ -331,12 +347,6 @@ pub fn populate_display_list_with_pointer(
                         &frame_theme,
                     );
                 } else {
-                    let tl = canvas::corner_moons::corner_moon_rect(
-                        body_rect,
-                        cadence_app::view::prelude::MoonCorner::TopLeft,
-                        false,
-                        &ui,
-                    );
                     let tr = canvas::corner_moons::corner_moon_rect(
                         body_rect,
                         cadence_app::view::prelude::MoonCorner::TopRight,
@@ -355,7 +365,7 @@ pub fn populate_display_list_with_pointer(
                         false,
                         &ui,
                     );
-                    let safe_left = tl.right().max(bl.right()) + 10.0;
+                    let safe_left = bl.right() + 10.0;
                     let safe_right = tr.x.min(br.x) - 10.0;
                     let map_safe = if safe_right - safe_left >= 280.0 {
                         display::Rect::new(

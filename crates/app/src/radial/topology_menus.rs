@@ -762,26 +762,61 @@ pub fn build_attach_sector_radial(
             list
         }
         CompassDir::South => {
-            let mut list = build_target_item_petals(
-                target,
-                vec![
-                    (SafeTag::M, "Macro", NodeBody::Macro(MacroSpec::default())),
-                    (SafeTag::C, "Curve", NodeBody::Curve(CurveSpec::default())),
-                    (SafeTag::O, "LFO", NodeBody::Lfo(LfoModule::default())),
-                    (SafeTag::E, "Env", NodeBody::Env(EnvModule::default())),
-                    (
-                        SafeTag::U,
-                        "Euclidean",
-                        NodeBody::Euclidean(EuclidSpec::default()),
-                    ),
-                ],
-            );
-            list.push(RadialPetal {
-                tag: PetalTag::Safe(SafeTag::P),
-                label: "Preset Browser".into(),
-                role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::PresetBrowser)),
-            });
-            list
+            if hub_dom == SignalKind::Score {
+                let mut list = build_target_item_petals(
+                    target,
+                    vec![
+                        (
+                            SafeTag::S,
+                            "Next Section",
+                            NodeBody::Section(SectionSpec::default()),
+                        ),
+                        (
+                            SafeTag::V,
+                            "Δ Variation Section",
+                            NodeBody::Section(SectionSpec {
+                                base_section: Some(hub_id),
+                                ..SectionSpec::default()
+                            }),
+                        ),
+                        (SafeTag::N, "Notes", NodeBody::Notes(NotesSpec::default())),
+                        (
+                            SafeTag::U,
+                            "Euclidean",
+                            NodeBody::Euclidean(EuclidSpec::default()),
+                        ),
+                        (SafeTag::C, "Curve", NodeBody::Curve(CurveSpec::default())),
+                        (SafeTag::M, "Macro", NodeBody::Macro(MacroSpec::default())),
+                    ],
+                );
+                list.push(RadialPetal {
+                    tag: PetalTag::Safe(SafeTag::P),
+                    label: "Preset Browser".into(),
+                    role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::PresetBrowser)),
+                });
+                list
+            } else {
+                let mut list = build_target_item_petals(
+                    target,
+                    vec![
+                        (SafeTag::M, "Macro", NodeBody::Macro(MacroSpec::default())),
+                        (SafeTag::C, "Curve", NodeBody::Curve(CurveSpec::default())),
+                        (SafeTag::O, "LFO", NodeBody::Lfo(LfoModule::default())),
+                        (SafeTag::E, "Env", NodeBody::Env(EnvModule::default())),
+                        (
+                            SafeTag::U,
+                            "Euclidean",
+                            NodeBody::Euclidean(EuclidSpec::default()),
+                        ),
+                    ],
+                );
+                list.push(RadialPetal {
+                    tag: PetalTag::Safe(SafeTag::P),
+                    label: "Preset Browser".into(),
+                    role: PetalRole::Action(RadialEffect::OpenSheet(SheetRequest::PresetBrowser)),
+                });
+                list
+            }
         }
         CompassDir::West => match hub_dom {
             SignalKind::Score => {
@@ -890,7 +925,7 @@ pub fn build_attach_sector_radial(
         },
         CompassDir::East => match hub_dom {
             SignalKind::Score => {
-                let mut items = vec![
+                let items = vec![
                     (SafeTag::N, "Notes", NodeBody::Notes(NotesSpec::default())),
                     (
                         SafeTag::U,
@@ -904,10 +939,15 @@ pub fn build_attach_sector_radial(
                         "Next Section",
                         NodeBody::Section(SectionSpec::default()),
                     ),
+                    (
+                        SafeTag::V,
+                        "Δ Variation Section",
+                        NodeBody::Section(SectionSpec {
+                            base_section: Some(hub_id),
+                            ..SectionSpec::default()
+                        }),
+                    ),
                 ];
-                if !empty_project {
-                    items.push((SafeTag::E, "Env", NodeBody::Env(EnvModule::default())));
-                }
                 let mut list = build_target_item_petals(target, items);
                 if empty_project {
                     list.push(RadialPetal {

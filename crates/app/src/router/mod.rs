@@ -10,25 +10,28 @@ pub mod lens_jam_exec;
 pub mod radial_exec;
 pub mod sheet_exec;
 
-use crate::action::{Action, AppOutcome};
+use crate::action::{Action, AppOutcome, HostCommand};
 use crate::commands;
 use crate::keys::{
     normalize_shifted_key, DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
 };
-use crate::lens::BUS_PARAM_GAIN;
 use crate::modal::ActiveOverlay;
 use crate::nav::primary_group_member;
 use crate::param_ops::nudge_param_action;
+use crate::pointer_ops::ProvenanceAction;
 use crate::radial::{topology_menus, SheetRequest};
 use crate::starfield::ribbon_moons::{
-    resolve_bl_moon_targets, resolve_br_moon_targets, MoonParamTarget,
+    resolve_bl_moon_targets, resolve_br_moon_targets, resolve_downstream_voice_chain,
+    MoonParamTarget,
 };
 use crate::starfield::{
     apply_tonnetz_flip_to_state, solve_starfield_with_timeline, MoonCorner, WorkspaceMode,
 };
 use crate::{App, DEFAULT_TOAST_TTL_SECS};
-use cadence_core::graph::{effective_cluster_node, ClusterEndpoint, GroupId, ParamTarget};
-use cadence_core::music::NeoRiemannianOp;
+use cadence_core::graph::{
+    effective_cluster_node, ClusterEndpoint, GroupId, NodeBody, NodeId, ParamTarget, ScaleSpec,
+};
+use cadence_core::music::{NeoRiemannianOp, TriadQuality};
 
 /// Ordered responder layers evaluated strictly top-down during keyboard dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +44,7 @@ pub enum InputScope {
     Sheet,
     AttachSector,
     JamHud,
+    Provenance,
     CornerMoon,
     ActiveLens,
     GlobalLeader,
@@ -57,6 +61,7 @@ const RESPONDER_STACK: &[InputScope] = &[
     InputScope::Sheet,
     InputScope::AttachSector,
     InputScope::JamHud,
+    InputScope::Provenance,
     InputScope::CornerMoon,
     InputScope::ActiveLens,
     InputScope::GlobalLeader,
@@ -96,6 +101,9 @@ pub fn active_input_scope(app: &App) -> InputScope {
     }
     if app.jam.is_open() {
         return InputScope::JamHud;
+    }
+    if app.starfield.provenance.is_some() {
+        return InputScope::Provenance;
     }
     if app.starfield.focused_moon.is_some() {
         return InputScope::CornerMoon;
@@ -219,6 +227,12 @@ fn dispatch_scope(app: &mut App, scope: InputScope, key: KeyEvent, sustain: bool
             }
             ScopeDecision::Pass
         }
+        InputScope::Provenance => {
+            if app.starfield.provenance.is_none() {
+                return ScopeDecision::Pass;
+            }
+            ScopeDecision::handled(route_provenance(app, key))
+        }
         InputScope::CornerMoon => {
             if let Some(corner) = commands::alt_moon_shortcut(key) {
                 app.starfield.focus_moon(corner);
@@ -278,8 +292,6 @@ fn route_focused_corner_moon(
         let rad = crate::radial::lens_menus::build_corner_moon_radial(
             app.doc.project(),
             app.nav.active_section,
-            app.transport.playing,
-            app.transport.vamp,
             &app.starfield,
             corner,
             crate::view::RadialAnchor::Drawer,
@@ -291,6 +303,9 @@ fn route_focused_corner_moon(
 
     match corner {
         MoonCorner::TopRight => {
+            if key.plain_char() == Some('a') {
+                return Some(apply_tonnetz_to_section_key(app));
+            }
             // Direct `P` / `L` / `R` Neo-Riemannian flips via `cadence_core::music::transform_midi_triad`!
             let direct_op = match key.plain_char() {
                 Some('P' | 'p') => Some(NeoRiemannianOp::Parallel),
@@ -318,65 +333,6 @@ fn route_focused_corner_moon(
                         _ => NeoRiemannianOp::Relative,
                     };
                     Some(execute_tonnetz_flip(app, op))
-                }
-                _ => None,
-            }
-        }
-        MoonCorner::TopLeft => {
-            let idx = &mut app.starfield.moon_item_index[corner.index()];
-            let count = 3usize;
-            match key.code {
-                KeyCode::Char('h') | KeyCode::Left => {
-                    *idx = (*idx + count - 1) % count;
-                    Some(app.empty_outcome())
-                }
-                KeyCode::Char('l') | KeyCode::Right => {
-                    *idx = (*idx + 1) % count;
-                    Some(app.empty_outcome())
-                }
-                KeyCode::Enter => match *idx % count {
-                    0 => Some(app.run_or_banner(Action::SetPlay {
-                        playing: !app.transport.playing,
-                    })),
-                    1 => {
-                        if let Some(master) = app.doc.project().graph.master_bus_id() {
-                            app.dive_lens_to(master);
-                        }
-                        Some(app.empty_outcome())
-                    }
-                    _ => Some(app.run_or_banner(Action::SetVamp {
-                        enabled: !app.transport.vamp,
-                    })),
-                },
-                KeyCode::Char('k' | 'K') | KeyCode::Up => {
-                    let coarse = key.modifiers.contains(KeyModifiers::SHIFT)
-                        || matches!(key.code, KeyCode::Char('K'));
-                    if *idx % count == 1 {
-                        if let Some(master) = app.doc.project().graph.master_bus_id() {
-                            return Some(nudge_moon_param(
-                                app,
-                                ParamTarget::node(master, BUS_PARAM_GAIN),
-                                1,
-                                coarse,
-                            ));
-                        }
-                    }
-                    Some(app.empty_outcome())
-                }
-                KeyCode::Char('j' | 'J') | KeyCode::Down => {
-                    let coarse = key.modifiers.contains(KeyModifiers::SHIFT)
-                        || matches!(key.code, KeyCode::Char('J'));
-                    if *idx % count == 1 {
-                        if let Some(master) = app.doc.project().graph.master_bus_id() {
-                            return Some(nudge_moon_param(
-                                app,
-                                ParamTarget::node(master, BUS_PARAM_GAIN),
-                                -1,
-                                coarse,
-                            ));
-                        }
-                    }
-                    Some(app.empty_outcome())
                 }
                 _ => None,
             }
@@ -421,19 +377,121 @@ fn route_focused_corner_moon(
     }
 }
 
+fn route_provenance(app: &mut App, key: KeyEvent) -> AppOutcome {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('C') => app.pointer_provenance_action(ProvenanceAction::Close),
+        KeyCode::Char('a') => app.pointer_provenance_action(ProvenanceAction::AuditionRootA),
+        KeyCode::Char('b') => app.pointer_provenance_action(ProvenanceAction::AuditionOutputB),
+        KeyCode::Char(' ') => {
+            let next = if app.starfield.provenance.is_some_and(|p| p.compare_root_a) {
+                ProvenanceAction::AuditionOutputB
+            } else {
+                ProvenanceAction::AuditionRootA
+            };
+            app.pointer_provenance_action(next)
+        }
+        KeyCode::Char('k') => app.pointer_provenance_action(ProvenanceAction::KeepHereFreeze),
+        KeyCode::Char('s') => app.pointer_provenance_action(ProvenanceAction::KeepSharedRoot),
+        KeyCode::Enter => app.pointer_provenance_action(ProvenanceAction::OpenFullLens),
+        _ => app.empty_outcome(),
+    }
+}
+
+fn resolve_tonnetz_audition_voice(app: &App) -> Option<NodeId> {
+    let project = app.doc.project();
+    let is_melodic_voice = |nid: NodeId| {
+        project
+            .graph
+            .node(nid)
+            .is_some_and(|n| matches!(n.body, NodeBody::Vco(_) | NodeBody::Resonator(_)))
+    };
+    let is_any_voice = |nid: NodeId| {
+        project.graph.node(nid).is_some_and(|n| {
+            matches!(
+                n.body,
+                NodeBody::Vco(_) | NodeBody::Resonator(_) | NodeBody::Sampler(_)
+            )
+        })
+    };
+    if let Some(nid) = app.starfield.focus_id.as_node() {
+        if is_melodic_voice(nid) {
+            return Some(nid);
+        }
+        if let Some(v) = resolve_downstream_voice_chain(project, nid).voice_node {
+            if is_melodic_voice(v) {
+                return Some(v);
+            }
+        }
+    }
+    if is_melodic_voice(app.starfield.center_id) {
+        return Some(app.starfield.center_id);
+    }
+    if let Some(v) = resolve_downstream_voice_chain(project, app.starfield.center_id).voice_node {
+        if is_melodic_voice(v) {
+            return Some(v);
+        }
+    }
+    project
+        .graph
+        .nodes()
+        .values()
+        .find(|n| is_melodic_voice(n.id))
+        .or_else(|| project.graph.nodes().values().find(|n| is_any_voice(n.id)))
+        .map(|n| n.id)
+}
+
 pub(crate) fn execute_tonnetz_flip(app: &mut App, op: NeoRiemannianOp) -> AppOutcome {
-    let notes = apply_tonnetz_flip_to_state(&mut app.starfield, op);
+    let flipped = apply_tonnetz_flip_to_state(&mut app.starfield, op);
     let label = app.starfield.tonnetz_triad.label();
     let op_code = match op {
         NeoRiemannianOp::Parallel => "P",
         NeoRiemannianOp::Leittonwechsel => "L",
         NeoRiemannianOp::Relative => "R",
     };
+    let mut commands = Vec::new();
+    if let Some((_, ref notes)) = flipped {
+        if let Some(voice_id) = resolve_tonnetz_audition_voice(app) {
+            for &midi_note in notes {
+                commands.push(HostCommand::LiveNotePreview {
+                    target: voice_id,
+                    midi_note,
+                    velocity: 0.72,
+                });
+            }
+        }
+        app.set_status_toast(
+            format!("Tonnetz {op_code} -> {label} ({notes:?})"),
+            DEFAULT_TOAST_TTL_SECS,
+        );
+    } else {
+        app.set_status_toast(
+            format!("Tonnetz {op_code} -> {label}"),
+            DEFAULT_TOAST_TTL_SECS,
+        );
+    }
+    app.outcome_with_commands(commands)
+}
+
+pub(crate) fn apply_tonnetz_to_section_key(app: &mut App) -> AppOutcome {
+    let triad = app.starfield.tonnetz_triad;
+    let root_midi = 60u8.saturating_add(triad.root_pc % 12);
+    let scale_name = match triad.quality {
+        TriadQuality::Major => "major",
+        TriadQuality::Minor => "minor",
+    };
+    let Some(scale) = ScaleSpec::from_named(root_midi, scale_name) else {
+        return app.empty_outcome();
+    };
+    let label = triad.label();
+    let out = app.run_or_banner(Action::SetSectionKey {
+        section: app.nav.active_section,
+        scale: Some(scale),
+    });
     app.set_status_toast(
-        format!("Tonnetz {op_code} -> {label} ({notes:?})"),
+        format!("Applied {label} to active Section key"),
         DEFAULT_TOAST_TTL_SECS,
     );
-    app.empty_outcome()
+    out
 }
 
 fn collect_moon_param_targets(app: &App, corner: MoonCorner) -> Vec<MoonParamTarget> {
@@ -441,7 +499,7 @@ fn collect_moon_param_targets(app: &App, corner: MoonCorner) -> Vec<MoonParamTar
     match corner {
         MoonCorner::BottomLeft => resolve_bl_moon_targets(project, &app.starfield),
         MoonCorner::BottomRight => resolve_br_moon_targets(project, &app.starfield),
-        MoonCorner::TopLeft | MoonCorner::TopRight => Vec::new(),
+        MoonCorner::TopRight => Vec::new(),
     }
 }
 

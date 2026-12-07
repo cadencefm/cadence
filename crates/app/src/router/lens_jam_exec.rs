@@ -41,6 +41,37 @@ pub(crate) fn apply_lens_key_outcome(app: &mut App, outcome: LensKeyOutcome) -> 
             app.dive_lens_to(target_id);
             Some(app.empty_outcome())
         }
+        LensKeyOutcome::SwitchOrbitSection { delta } => {
+            let tl = app.cached_timeline();
+            let mut sections: Vec<NodeId> = Vec::new();
+            for sp in &tl.spans {
+                if !sections.contains(&sp.section_id) {
+                    sections.push(sp.section_id);
+                }
+            }
+            for (&nid, node) in app.doc.project().graph.nodes() {
+                if matches!(node.body, NodeBody::Section(_)) && !sections.contains(&nid) {
+                    sections.push(nid);
+                }
+            }
+            if sections.len() > 1 {
+                let cur_id = app
+                    .starfield
+                    .active_lens()
+                    .map_or(app.nav.active_section, |f| f.node_id);
+                let cur_idx = sections.iter().position(|&id| id == cur_id).unwrap_or(0) as isize;
+                let next_idx =
+                    (cur_idx + isize::from(delta)).rem_euclid(sections.len() as isize) as usize;
+                let next_sec = sections[next_idx];
+                app.nav.active_section = next_sec;
+                if let Some(top) = app.starfield.lens_stack.last_mut() {
+                    top.node_id = next_sec;
+                }
+                app.starfield.promote_center(next_sec);
+                app.lens.orbit_selected_part = 0;
+            }
+            Some(app.empty_outcome())
+        }
         LensKeyOutcome::FocusCornerMoon(corner) => {
             app.starfield.focus_moon(corner);
             Some(app.empty_outcome())

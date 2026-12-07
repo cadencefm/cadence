@@ -336,6 +336,12 @@ enum ContinuousDragKind {
         origin_pos: [f32; 2],
         mode: PhraseDragKind,
     },
+    OrbitArc {
+        part_index: usize,
+        is_end: bool,
+        center: [f32; 2],
+        section_steps: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -353,6 +359,7 @@ enum ActivePointerSession {
     MarkingFlick(MarkingFlickSession),
     PatchCord(PatchCordSession),
     ContinuousDrag(ContinuousDragSession),
+    RibbonScrub { origin_x: f32 },
 }
 
 /// Pure, deterministic pointer & trackpad controller shared across `winit` and `--ctl pointer`.
@@ -1108,6 +1115,12 @@ impl PointerController {
                     anchor: pos,
                 })
             }
+            Some(HitTarget::FoldedGroup(gid)) | Some(HitTarget::GroupHaloFold(gid)) => {
+                Some(ContextRadialTarget::Node {
+                    endpoint: ClusterEndpoint::FoldedGroup(gid),
+                    anchor: pos,
+                })
+            }
             Some(HitTarget::Wire(raw_id)) => view
                 .starfield
                 .wires
@@ -1123,6 +1136,16 @@ impl PointerController {
             Some(HitTarget::CornerMoon { quadrant, .. }) => {
                 let corner = moon_corner_from_quadrant(quadrant);
                 Some(ContextRadialTarget::CornerMoon(corner))
+            }
+            Some(HitTarget::RibbonStage(stage_idx)) => {
+                view.arrangement_ribbon.spans.get(stage_idx).map(|sp| {
+                    let below = [pos[0], (pos[1] + 56.0).min(viewport.bottom() - 80.0)];
+                    override_anchor = Some(below);
+                    ContextRadialTarget::Node {
+                        endpoint: ClusterEndpoint::Node(sp.section_id),
+                        anchor: below,
+                    }
+                })
             }
             Some(HitTarget::LensHandle(handle)) => match handle {
                 LensHandle::NoteGate(idx) => {
@@ -1149,29 +1172,22 @@ impl PointerController {
                 anchor: pos,
             }),
             Some(HitTarget::EmptySky) => {
-                if let Some(folded_ep) = find_folded_group_at(&xform, pos) {
-                    Some(ContextRadialTarget::Node {
-                        endpoint: folded_ep,
-                        anchor: pos,
-                    })
-                } else {
-                    let [hcx, hcy] = xform.hero_screen_center;
-                    let dx = pos[0] - hcx;
-                    let dy = pos[1] - hcy;
-                    let dir = if dx.abs() >= dy.abs() {
-                        if dx < 0.0 {
-                            CompassDir::West
-                        } else {
-                            CompassDir::East
-                        }
-                    } else if dy < 0.0 {
-                        CompassDir::North
+                let [hcx, hcy] = xform.hero_screen_center;
+                let dx = pos[0] - hcx;
+                let dy = pos[1] - hcy;
+                let dir = if dx.abs() >= dy.abs() {
+                    if dx < 0.0 {
+                        CompassDir::West
                     } else {
-                        CompassDir::South
-                    };
-                    override_anchor = Some(pos);
-                    Some(ContextRadialTarget::EmptySky { dir, anchor: pos })
-                }
+                        CompassDir::East
+                    }
+                } else if dy < 0.0 {
+                    CompassDir::North
+                } else {
+                    CompassDir::South
+                };
+                override_anchor = Some(pos);
+                Some(ContextRadialTarget::EmptySky { dir, anchor: pos })
             }
             _ => None,
         };
@@ -1275,6 +1291,10 @@ impl PointerController {
                 };
                 PointerDispatchResult::handled(out, effect, top_hit)
             }
+            Some(HitTarget::ProvenanceAction(action)) => {
+                let out = app.pointer_provenance_action(action);
+                PointerDispatchResult::handled(out, "click_provenance_action", top_hit)
+            }
             Some(HitTarget::SheetControl(control)) => {
                 self.handle_sheet_control_click(control, is_dbl, app, top_hit)
             }
@@ -1298,8 +1318,25 @@ impl PointerController {
                 PointerDispatchResult::handled(out, "click_chrome", top_hit)
             }
             Some(HitTarget::RibbonStage(stage_idx)) => {
-                let out = app.pointer_click_ribbon_stage(stage_idx);
-                PointerDispatchResult::handled(out, "click_ribbon_stage", top_hit)
+                if mods.alt {
+                    let out = app.pointer_alt_click_ribbon_stage(stage_idx);
+                    PointerDispatchResult::handled(out, "alt_click_ribbon_vamp", top_hit)
+                } else if is_dbl {
+                    let out = app.pointer_dblclick_ribbon_stage(stage_idx);
+                    PointerDispatchResult::handled(out, "dblclick_ribbon_orbit", top_hit)
+                } else {
+                    let local_frac = top_region
+                        .and_then(|r| match r.shape {
+                            HitShape::Rect(sr) if sr.w > 1.0 => {
+                                Some(((pos[0] - sr.x) / sr.w).clamp(0.0, 1.0))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(0.0);
+                    let out = app.pointer_click_ribbon_stage(stage_idx, local_frac);
+                    self.active = Some(ActivePointerSession::RibbonScrub { origin_x: pos[0] });
+                    PointerDispatchResult::handled(out, "click_ribbon_stage", top_hit)
+                }
             }
             Some(HitTarget::CornerMoon { quadrant, index }) => {
                 let out = app.pointer_click_corner_moon(quadrant, index, is_dbl);
@@ -1366,21 +1403,23 @@ impl PointerController {
                 }
                 PointerDispatchResult::empty(app, "noop", top_hit)
             }
+            Some(HitTarget::FoldedGroup(gid)) => {
+                let shift_focus = mods.shift && !is_dbl;
+                let out = app.pointer_click_node(gid, shift_focus, is_dbl);
+                let effect = if is_dbl {
+                    "dblclick_folded_group"
+                } else if shift_focus {
+                    "shift_focus_folded_group"
+                } else {
+                    "click_folded_group"
+                };
+                PointerDispatchResult::handled(out, effect, top_hit)
+            }
+            Some(HitTarget::GroupHaloFold(gid)) => {
+                let out = app.pointer_toggle_group_fold(gid);
+                PointerDispatchResult::handled(out, "click_group_halo_fold", top_hit)
+            }
             Some(HitTarget::EmptySky) => {
-                let canvas_rect = starfield_canvas_rect(hits, viewport);
-                let xform = StarfieldTransform::compute(canvas_rect, &view.starfield);
-                if let Some(folded_ep) = find_folded_group_at(&xform, pos) {
-                    let shift_focus = mods.shift && !is_dbl;
-                    let out = app.pointer_click_node(folded_ep, shift_focus, is_dbl);
-                    let effect = if is_dbl {
-                        "dblclick_node"
-                    } else if shift_focus {
-                        "shift_focus_node"
-                    } else {
-                        "click_node"
-                    };
-                    return PointerDispatchResult::handled(out, effect, top_hit);
-                }
                 self.ensure_starfield_pan_initialized(app, view, hits, viewport);
                 self.active = Some(ActivePointerSession::ContinuousDrag(
                     ContinuousDragSession {
@@ -1499,6 +1538,9 @@ impl PointerController {
                     );
                 }
                 PointerDispatchResult::ui_only(app, false, true, "cancel_patch_cord", top_hit)
+            }
+            (PointerButtonKind::Left, ActivePointerSession::RibbonScrub { .. }) => {
+                PointerDispatchResult::ui_only(app, false, false, "up", top_hit)
             }
             (_, ActivePointerSession::ContinuousDrag(drag)) => {
                 if drag.started_gesture {
@@ -1621,6 +1663,26 @@ impl PointerController {
                 let target = cord.snap_target.map(|(n, _)| HitTarget::Node(n));
                 self.active = Some(session);
                 PointerDispatchResult::ui_only(app, false, true, "patch_cord_preview", target)
+            }
+            ActivePointerSession::RibbonScrub { origin_x } => {
+                let mut out = AppOutcome::default();
+                let mut hit_span = None;
+                if (pos[0] - *origin_x).abs() >= DRAG_START_SLOP_PX {
+                    for reg in hits.regions().iter().rev() {
+                        if let (HitTarget::RibbonStage(idx), HitShape::Rect(sr)) =
+                            (reg.target, reg.shape)
+                        {
+                            if pos[0] >= sr.x && pos[0] <= sr.right() && sr.w > 1.0 {
+                                let frac = ((pos[0] - sr.x) / sr.w).clamp(0.0, 1.0);
+                                out = app.pointer_scrub_ribbon_stage(idx, frac);
+                                hit_span = Some(HitTarget::RibbonStage(idx));
+                                break;
+                            }
+                        }
+                    }
+                }
+                self.active = Some(session);
+                PointerDispatchResult::handled(out, "scrub_ribbon_stage", hit_span)
             }
             ActivePointerSession::ContinuousDrag(drag) => {
                 let [dx, dy] =
@@ -1863,6 +1925,31 @@ impl PointerController {
                         }
                         effect = "drag_phrase_note";
                     }
+                    ContinuousDragKind::OrbitArc {
+                        part_index,
+                        is_end,
+                        center,
+                        section_steps,
+                    } => {
+                        let angle = (pos[1] - center[1]).atan2(pos[0] - center[0]);
+                        let frac = ((angle + FRAC_PI_2).rem_euclid(TAU)) / TAU;
+                        let total = f32::from((*section_steps).max(1));
+                        let raw_step = (frac * total).round();
+                        let snap = if mods.shift { 1.0 } else { 4.0 };
+                        let snapped = ((raw_step / snap).round() * snap).clamp(0.0, total) as u16;
+                        // Allow dragging near 12 o'clock on the End handle to snap cleanly to full `section_steps`.
+                        let target_step = if *is_end && snapped == 0 && frac > 0.5 {
+                            *section_steps
+                        } else {
+                            snapped
+                        };
+                        out = app.pointer_lens_action(LensPointerOp::OrbitArcDrag {
+                            part_index: *part_index,
+                            is_end: *is_end,
+                            step: target_step,
+                        });
+                        effect = "drag_orbit_arc";
+                    }
                 }
 
                 let _ = (view, viewport);
@@ -1970,6 +2057,24 @@ impl PointerController {
         let hit_is_circle = top_region.is_some_and(|r| matches!(r.shape, HitShape::Circle { .. }));
 
         let drag_setup: Option<(ContinuousDragKind, bool)> = match (&lens.body, handle) {
+            (
+                LensBodyView::ConductorOrbit(ov),
+                LensHandle::OrbitArcStart(idx) | LensHandle::OrbitArcEnd(idx),
+            ) => {
+                let is_end = matches!(handle, LensHandle::OrbitArcEnd(_));
+                let sec_steps = ov.parts.get(idx).map_or(16, |p| p.section_steps.max(1));
+                let center =
+                    crate::canvas::lenses::conductor_orbit_center(lens_body, !ov.pins.is_empty());
+                Some((
+                    ContinuousDragKind::OrbitArc {
+                        part_index: idx,
+                        is_end,
+                        center,
+                        section_steps: sec_steps,
+                    },
+                    false,
+                ))
+            }
             (
                 LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
                     role,
@@ -2553,25 +2658,8 @@ fn starfield_canvas_rect(hits: &HitMap, viewport: Rect) -> Rect {
         .unwrap_or(viewport)
 }
 
-fn find_folded_group_at(xform: &StarfieldTransform, pos: [f32; 2]) -> Option<ClusterEndpoint> {
-    xform.node_rects.iter().find_map(|(&ep, &rc)| {
-        (matches!(ep, ClusterEndpoint::FoldedGroup(_))
-            && pos[0] >= rc.x
-            && pos[0] <= rc.right()
-            && pos[1] >= rc.y
-            && pos[1] <= rc.bottom())
-        .then_some(ep)
-    })
-}
-
 fn moon_corner_from_quadrant(quadrant: u8) -> cadence_app::starfield::MoonCorner {
-    use cadence_app::starfield::MoonCorner;
-    match quadrant {
-        0 => MoonCorner::TopLeft,
-        1 => MoonCorner::TopRight,
-        2 => MoonCorner::BottomLeft,
-        _ => MoonCorner::BottomRight,
-    }
+    cadence_app::starfield::MoonCorner::from_index(quadrant)
 }
 
 /// Read unmodulated `(x_base_norm, y_base_norm)` matching `DspPlotKind::drag_param_indices` so

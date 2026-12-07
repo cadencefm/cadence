@@ -1,15 +1,21 @@
-//! Live pointer gesture overlays rendered onto `DisplayList::overlay` (`Overlay` layer):
+//! Live pointer gesture and anchored inline overlays rendered onto `DisplayList::overlay` (`Overlay` layer):
 //! - Marking-Menu Flick threshold ring (`38 px`), origin dot, and emerald aiming ray.
 //! - Magnetic `+18 px` Drag-to-Patch quadratic Bézier patch cord and snap halo.
+//! - Lightweight anchored Inline Event Provenance card (`Catch [C]`).
 
-use crate::display::{DisplayList, QuadStyle, Rect};
-use crate::hit::eval_quad_bezier;
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{eval_quad_bezier, HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::pointer::{
     FLICK_RAY_MIN_DIST_PX, MAGNETIC_PORT_SNAP_RADIUS_PX, MARKING_FLICK_THRESHOLD_PX,
 };
-use crate::theme::Theme;
-use crate::widgets::primitives::draw_circle_outline;
+use crate::theme::{Color, Theme};
+use crate::widgets::primitives::{
+    draw_circle_outline, draw_glass_top_sheen, draw_mono_text_ui, draw_pill_ui,
+    measure_pill_width_ui, PillStyle,
+};
+use cadence_app::view::prelude::ProvenanceAction;
+use cadence_app::view::InlineProvenanceView;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Dash count for the `38 px` Marking-Menu Flick threshold ring.
@@ -189,5 +195,279 @@ pub fn draw_patch_cord_overlay(
             theme.text.primary.mix(col, 0.55),
             end_r,
         );
+    });
+}
+
+/// Render the lightweight anchored Inline Event Provenance card (`Catch [C]`) showing
+/// multi-hop upstream breadcrumb, Root Input (`A`) vs Evaluated Output (`B`) mini-lanes,
+/// shared-consumer count, and clickable `A/B` / `Keep Here` / `Edit Shared` / `Lens` buttons.
+pub fn draw_inline_provenance_card(
+    dl: &mut DisplayList,
+    viewport: Rect,
+    anchor: [f32; 2],
+    prov: &InlineProvenanceView,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    if viewport.is_empty() {
+        return;
+    }
+    let s = ui.ui_scale;
+    let card_w = (412.0 * s).clamp(320.0, (viewport.w - 32.0).max(240.0));
+    let card_h = (196.0 * s).clamp(168.0, (viewport.h - 48.0).max(150.0));
+    let margin = 16.0;
+    let x = (anchor[0] - card_w * 0.5).clamp(
+        viewport.x + margin,
+        (viewport.right() - card_w - margin).max(viewport.x + margin),
+    );
+    let prefer_above = anchor[1] - card_h - 18.0;
+    let y = if prefer_above >= viewport.y + margin {
+        prefer_above
+    } else {
+        (anchor[1] + 22.0).clamp(
+            viewport.y + margin,
+            (viewport.bottom() - card_h - margin).max(viewport.y + margin),
+        )
+    };
+    let card = Rect::new(x, y, card_w, card_h);
+    let radius = 12.0;
+
+    dl.with_clip(viewport, |dl| {
+        let (top_c, bot_c, border_c) = theme.glass_surface(0.96);
+        dl.quad_full(
+            card,
+            QuadStyle {
+                color_top: top_c,
+                color_bottom: bot_c,
+                radius,
+                border_color: theme.accent.routing.with_alpha(0.75).mix(border_c, 0.35),
+                border_width: 1.35,
+                emissive: 0.08,
+                hatch_period: 0.0,
+            },
+        );
+        draw_glass_top_sheen(dl, card, radius, theme.starfield.glass_highlight);
+
+        let inner = card.inset(12.0, 10.0);
+        // Header row: breadcrumb + close button.
+        let (hdr_row, rest) = inner.split_top(22.0);
+        let close_w = 22.0;
+        let close_rect = Rect::new(hdr_row.right() - close_w, hdr_row.y, close_w, 20.0);
+        let chain_txt = if prov.chain.is_empty() {
+            prov.node_name.clone()
+        } else {
+            prov.chain.join(" → ")
+        };
+        let title_rect = Rect::new(
+            hdr_row.x,
+            hdr_row.y,
+            (hdr_row.w - close_w - 8.0).max(40.0),
+            hdr_row.h,
+        );
+        let max_ch = ui.max_chars(title_rect.w, ui.font.caption);
+        draw_mono_text_ui(
+            dl,
+            title_rect,
+            &trim_label(&format!("◆ Catch · {chain_txt}"), max_ch),
+            ui.font.caption,
+            true,
+            theme.text.primary,
+            TextAlign::Left,
+            ui,
+        );
+        let mut close_st = PillStyle::subtle(theme);
+        close_st.font_size = ui.font.caption;
+        close_st.pad_x = 4.0;
+        close_st.radius = 6.0;
+        draw_pill_ui(dl, close_rect, "×", close_st, ui);
+        dl.push_hit(
+            HitTarget::ProvenanceAction(ProvenanceAction::Close),
+            HitShape::Rect(close_rect),
+        );
+
+        // Subtitle: shared consumer impact + event counts.
+        let (sub_row, rest) = rest.split_top(16.0);
+        let shared_txt = if prov.shared_consumers > 1 {
+            format!(
+                "Shared source ({} consumers) · A {} ev → B {} ev",
+                prov.shared_consumers, prov.root_event_count, prov.output_event_count
+            )
+        } else {
+            format!(
+                "A Root ({} ev) → B Output ({} ev)",
+                prov.root_event_count, prov.output_event_count
+            )
+        };
+        let sub_max = ui.max_chars(sub_row.w, ui.font.nano);
+        draw_mono_text_ui(
+            dl,
+            sub_row,
+            &trim_label(&shared_txt, sub_max),
+            ui.font.nano,
+            false,
+            theme.text.secondary,
+            TextAlign::Left,
+            ui,
+        );
+
+        // Two stacked mini event-roll lanes: Root Input (A) and Evaluated Output (B).
+        let (_, lanes_and_btns) = rest.split_top(6.0);
+        let (lanes_area, btn_area) = lanes_and_btns.split_bottom(30.0);
+        let lane_gap = 6.0;
+        let lane_h = ((lanes_area.h - lane_gap) * 0.5).max(28.0);
+        let lane_a = Rect::new(lanes_area.x, lanes_area.y, lanes_area.w, lane_h);
+        let lane_b = Rect::new(
+            lanes_area.x,
+            lanes_area.y + lane_h + lane_gap,
+            lanes_area.w,
+            lane_h,
+        );
+
+        let draw_mini_lane = |dl: &mut DisplayList,
+                              rect: Rect,
+                              tag: &str,
+                              events: &[(f32, f32, f32)],
+                              accent: Color,
+                              active: bool| {
+            dl.quad_full(
+                rect,
+                QuadStyle {
+                    color_top: theme.surface.recessed.with_alpha(0.92),
+                    color_bottom: theme.starfield.hero_plot_bg,
+                    radius: 6.0,
+                    border_color: if active {
+                        accent.with_alpha(0.85)
+                    } else {
+                        theme.border.subtle.with_alpha(0.45)
+                    },
+                    border_width: if active { 1.3 } else { 0.85 },
+                    emissive: 0.0,
+                    hatch_period: 0.0,
+                },
+            );
+            let tag_rect = Rect::new(rect.x + 6.0, rect.y + 2.0, 56.0, rect.h - 4.0);
+            draw_mono_text_ui(
+                dl,
+                tag_rect,
+                tag,
+                ui.font.nano,
+                active,
+                if active { accent } else { theme.text.muted },
+                TextAlign::Left,
+                ui,
+            );
+            let plot = Rect::new(
+                rect.x + 64.0,
+                rect.y + 4.0,
+                (rect.w - 70.0).max(20.0),
+                (rect.h - 8.0).max(10.0),
+            );
+            for beat in 1..4 {
+                let bx = plot.x + plot.w * (beat as f32 / 4.0);
+                dl.quad(
+                    Rect::new(bx, plot.y, 1.0, plot.h),
+                    QuadStyle::solid(theme.border.subtle.with_alpha(0.28)),
+                );
+            }
+            for &(s0, dur, pitch_n) in events {
+                let ex = plot.x + s0.clamp(0.0, 0.98) * plot.w;
+                let ew = (dur * plot.w).clamp(3.0, (plot.right() - ex).max(2.0));
+                let eh = 3.5;
+                let ey = plot.bottom() - eh - pitch_n.clamp(0.0, 1.0) * (plot.h - eh).max(1.0);
+                dl.quad(
+                    Rect::new(ex, ey, ew, eh),
+                    QuadStyle::solid(accent.with_alpha(if active { 0.95 } else { 0.65 }))
+                        .with_radius(1.5),
+                );
+            }
+        };
+
+        let a_label = prov
+            .root_name
+            .as_deref()
+            .map(|n| format!("A {}", trim_label(n, 6)))
+            .unwrap_or_else(|| "A Root".into());
+        let b_label = format!("B {}", trim_label(&prov.node_name, 6));
+        draw_mini_lane(
+            dl,
+            lane_a,
+            &a_label,
+            &prov.root_events,
+            theme.accent.routing,
+            prov.compare_root_a,
+        );
+        draw_mini_lane(
+            dl,
+            lane_b,
+            &b_label,
+            &prov.output_events,
+            theme.accent.edit,
+            !prov.compare_root_a,
+        );
+
+        // Action button bar at bottom.
+        let mut bx = btn_area.x;
+        let by = btn_area.y + 6.0;
+        let bh = 22.0;
+        let gap = 6.0;
+        let buttons: [(&str, ProvenanceAction, bool, Color); 5] = [
+            (
+                "[a] Root A",
+                ProvenanceAction::AuditionRootA,
+                prov.compare_root_a,
+                theme.accent.routing,
+            ),
+            (
+                "[b] Out B",
+                ProvenanceAction::AuditionOutputB,
+                !prov.compare_root_a,
+                theme.accent.edit,
+            ),
+            (
+                if prov.can_freeze {
+                    "[k] Keep Here"
+                } else {
+                    "[k] Edit Node"
+                },
+                ProvenanceAction::KeepHereFreeze,
+                false,
+                theme.accent.playhead,
+            ),
+            (
+                "[s] Shared",
+                ProvenanceAction::KeepSharedRoot,
+                false,
+                theme.accent.focus,
+            ),
+            (
+                "Lens →",
+                ProvenanceAction::OpenFullLens,
+                false,
+                theme.text.secondary,
+            ),
+        ];
+        for (lbl, act, active, accent) in buttons {
+            let mut st = PillStyle::subtle(theme);
+            st.font_size = ui.font.nano;
+            st.pad_x = 6.5;
+            st.radius = 7.0;
+            if active {
+                st.fill = theme.tint_surface(accent, 0.34);
+                st.border = accent.with_alpha(0.92);
+                st.text_color = theme.text.primary;
+                st.bold = true;
+            } else {
+                st.border = accent.with_alpha(0.55);
+                st.text_color = accent.brighten(0.15);
+            }
+            let bw = measure_pill_width_ui(lbl, st, ui);
+            if bx + bw > btn_area.right() + 2.0 {
+                break;
+            }
+            let r = Rect::new(bx, by, bw, bh);
+            draw_pill_ui(dl, r, lbl, st, ui);
+            dl.push_hit(HitTarget::ProvenanceAction(act), HitShape::Rect(r));
+            bx += bw + gap;
+        }
     });
 }

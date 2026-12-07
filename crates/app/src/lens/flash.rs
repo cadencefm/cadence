@@ -519,7 +519,7 @@ pub fn collect_lens_flash_targets(
         })
         .collect();
 
-    // Always append `1..4` Corner Moon quick-jump badges.
+    // Always append `1..3` Corner Moon quick-jump badges.
     for (idx, corner) in MoonCorner::ALL.into_iter().enumerate() {
         targets.push(LensFlashTarget {
             tag: (idx + 1).to_string(),
@@ -576,7 +576,7 @@ pub fn handle_lens_flash_key(
         return LensKeyOutcome::Consumed;
     };
 
-    if matches!(ch, '1' | '2' | '3' | '4') && lens.flash_prefix.is_none() {
+    if matches!(ch, '1' | '2' | '3') && lens.flash_prefix.is_none() {
         lens.close_flash();
         if let Some(corner) = MoonCorner::from_alt_digit(ch) {
             return LensKeyOutcome::FocusCornerMoon(corner);

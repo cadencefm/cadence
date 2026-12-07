@@ -469,6 +469,7 @@ pub fn draw_top_chrome_bar(
             + CHROME_ICON_GAP)
             .ceil();
         let ribbon_w = measure_capsule_width_ui("Ribbon", font_caption, CHROME_PILL_PAD_X, metrics);
+        let mix_w = measure_capsule_width_ui("Mix", font_caption, CHROME_PILL_PAD_X, metrics);
         let follow_w = if chrome.follow_enabled {
             measure_capsule_width_ui("FOLLOW", font_caption, CHROME_PILL_PAD_X, metrics)
         } else {
@@ -528,11 +529,12 @@ pub fn draw_top_chrome_bar(
         const S_SEC: usize = 8;
         const S_VAMP: usize = 9;
         const S_RIBBON: usize = 10;
-        const S_FOLLOW: usize = 11;
-        const S_AUDIO: usize = 12;
-        const S_CPU: usize = 13;
-        const S_SCOPE: usize = 14;
-        const S_MASTER: usize = 15;
+        const S_MIX: usize = 11;
+        const S_FOLLOW: usize = 12;
+        const S_AUDIO: usize = 13;
+        const S_CPU: usize = 14;
+        const S_SCOPE: usize = 15;
+        const S_MASTER: usize = 16;
 
         let master_cluster_w = if has_master {
             CHROME_METER_W + CHROME_ITEM_GAP + db_w + CHROME_ITEM_GAP + clip_w
@@ -557,6 +559,7 @@ pub fn draw_top_chrome_bar(
                 (full_sec_w, true, CHROME_ITEM_GAP),
                 (vamp_w, true, CHROME_ITEM_GAP),
                 (ribbon_w, true, CHROME_ITEM_GAP),
+                (mix_w, true, CHROME_ITEM_GAP),
                 (follow_w, follow_w > 0.0, CHROME_ITEM_GAP),
                 (audio_w, true, 0.0),
                 (cpu_w, cpu_w > 0.0, CHROME_ITEM_GAP),
@@ -577,6 +580,7 @@ pub fn draw_top_chrome_bar(
                     slot: S_SEC,
                     min_w: CHROME_MIN_SECTION_W,
                 },
+                ShedRule::Hide { slot: S_MIX },
                 ShedRule::Hide { slot: S_RIBBON },
                 ShedRule::Hide { slot: S_CPU },
                 ShedRule::Hide { slot: S_ZOOM },
@@ -589,6 +593,7 @@ pub fn draw_top_chrome_bar(
         let show_cpu = shed.is_visible(S_CPU);
         let show_zoom = shed.is_visible(S_ZOOM);
         let show_ribbon = shed.is_visible(S_RIBBON);
+        let show_mix = shed.is_visible(S_MIX);
         let show_title = shed.is_visible(S_TITLE);
         let show_key = shed.is_visible(S_KEY);
         let sec_slot_w = shed.width(S_SEC);
@@ -598,7 +603,7 @@ pub fn draw_top_chrome_bar(
             CHROME_ISLAND_PAD_X * 2.0,
         );
         let center_w = shed.group_width(
-            &[S_MODE, S_ZOOM, S_SEC, S_VAMP, S_RIBBON, S_FOLLOW],
+            &[S_MODE, S_ZOOM, S_SEC, S_VAMP, S_RIBBON, S_MIX, S_FOLLOW],
             CHROME_ISLAND_PAD_X * 2.0,
         );
         let right_w = shed.group_width(
@@ -864,6 +869,23 @@ pub fn draw_top_chrome_bar(
                 dl.push_hit(
                     HitTarget::ChromeControl(ChromeSlot::Ribbon),
                     HitShape::Rect(rib_rect),
+                );
+            }
+
+            // 2e2. `Mix` in-graph Mix Focus toggle chip (`X` / `g x`).
+            if show_mix && crow.fits(mix_w) {
+                let mix_rect = crow.take(mix_w, pill_h);
+                let mix_st = if chrome.mix_focus {
+                    accent_capsule_style(theme.accent.edit, true, font_caption, pill_h, theme)
+                } else {
+                    let mut quiet = subtle_capsule_style(font_caption, pill_h, theme);
+                    quiet.text_color = theme.text.muted;
+                    quiet
+                };
+                draw_pill_ui(dl, mix_rect, "Mix", mix_st, metrics);
+                dl.push_hit(
+                    HitTarget::ChromeControl(ChromeSlot::MixFocus),
+                    HitShape::Rect(mix_rect),
                 );
             }
 

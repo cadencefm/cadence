@@ -47,6 +47,8 @@ pub enum UiCommand {
     ZoomStep(i8),
     CenterCamera,
     ToggleArrangementRibbon,
+    ToggleMixFocus,
+    ToggleInlineProvenance,
     FocusMoon(MoonCorner),
     CycleMoon(bool),
     PopHistory,
@@ -171,6 +173,7 @@ pub enum ActiveSurface {
     ActionRadial,
     RadialValueEntry,
     Jam,
+    Provenance,
     SheetTaggedForm,
     SheetFilterListFocused,
     SheetFilterQueryFocused,
@@ -703,6 +706,8 @@ pub fn active_surface(app: &App) -> ActiveSurface {
                 ActiveSurface::AttachArmed
             } else if app.jam.is_open() {
                 ActiveSurface::Jam
+            } else if app.starfield.provenance.is_some() {
+                ActiveSurface::Provenance
             } else if let Some(corner) = app.starfield.focused_moon {
                 ActiveSurface::CornerMoon(corner)
             } else if let Some(frame) = app.starfield.active_lens() {

@@ -22,36 +22,36 @@ use cadence_app::view::{ArrangementRibbonView, ArrangementSpanView};
 /// Vertical margin between top of workspace and floating Arrangement Ribbon (logical px).
 pub const RIBBON_TOP_MARGIN_PX: f32 = 8.0;
 /// Preferred maximum floating Arrangement Ribbon width at `ui_scale = 1.0`.
-pub const RIBBON_MAX_W_PX: f32 = 790.0;
+pub const RIBBON_MAX_W_PX: f32 = 960.0;
 /// Minimum floating Arrangement Ribbon width on compact windows.
 pub const RIBBON_MIN_W_PX: f32 = 220.0;
 /// Guaranteed horizontal breathing clearance between Ribbon and TL/TR Corner Moons.
 pub const RIBBON_MOON_GAP_PX: f32 = 14.0;
 
-const RIBBON_MIN_H_PX: f32 = 29.0;
+const RIBBON_MIN_H_PX: f32 = 36.0;
 const RIBBON_OUTER_RADIUS_PX: f32 = 14.5;
 const RIBBON_SPAN_RADIUS_PX: f32 = 7.5;
 const RIBBON_SPAN_GAP_PX: f32 = 3.5;
-const RIBBON_SPAN_MIN_W_PX: f32 = 28.0;
+const RIBBON_SPAN_MIN_W_PX: f32 = 36.0;
+const RIBBON_ICON_MIN_EXTRA_W_PX: f32 = 14.0;
 const RIBBON_INNER_PAD_X: f32 = 6.0;
 const RIBBON_INNER_PAD_Y: f32 = 3.5;
 const RIBBON_TOTAL_BADGE_W_PX: f32 = 36.0;
 const RIBBON_TOTAL_BADGE_GAP_PX: f32 = 5.0;
-const RIBBON_SLIVER_H_PX: f32 = 2.0;
-const RIBBON_SLIVER_GAP_PX: f32 = 1.5;
-const RIBBON_MAX_SLIVERS: usize = 6;
+const RIBBON_MICRO_LANE_H_PX: f32 = 1.8;
+const RIBBON_MICRO_LANE_GAP_PX: f32 = 1.2;
+const RIBBON_MAX_LANES: usize = 5;
 const RIBBON_ICON_SIZE_PX: f32 = 8.5;
 const RIBBON_PLAYHEAD_W_PX: f32 = 2.0;
 
-/// Compute the centered floating Arrangement Ribbon rectangle inside `workspace`,
-/// strictly clear of the TL and TR Corner Moons.
+/// Compute the floating Arrangement Ribbon rectangle inside `workspace`,
+/// strictly clear of the TR Tonnetz Corner Moon while opening full sky above West `§ SCORE`.
 pub fn arrangement_ribbon_rect(workspace: Rect, tucked_moons: bool, ui: &UiMetrics) -> Rect {
     if workspace.is_empty() {
         return Rect::default();
     }
-    let tl = corner_moon_rect(workspace, MoonCorner::TopLeft, tucked_moons, ui);
     let tr = corner_moon_rect(workspace, MoonCorner::TopRight, tucked_moons, ui);
-    let left_bound = tl.right() + RIBBON_MOON_GAP_PX;
+    let left_bound = workspace.x + 16.0;
     let right_bound = tr.x - RIBBON_MOON_GAP_PX;
     let avail_w = (right_bound - left_bound).max(0.0);
     if avail_w < 80.0 {
@@ -60,12 +60,14 @@ pub fn arrangement_ribbon_rect(workspace: Rect, tucked_moons: bool, ui: &UiMetri
     let target_w = (RIBBON_MAX_W_PX * ui.ui_scale)
         .min(avail_w)
         .max(RIBBON_MIN_W_PX.min(avail_w));
-    let x = left_bound + (avail_w - target_w) * 0.5;
+    let ideal_x = workspace.x + (workspace.w - target_w) * 0.5;
+    let x = ideal_x.clamp(left_bound, (right_bound - target_w).max(left_bound));
     let h = ui.ribbon_h.max(RIBBON_MIN_H_PX).min(workspace.h * 0.14);
     Rect::new(x, workspace.y + RIBBON_TOP_MARGIN_PX, target_w, h)
 }
 
-/// Compute strictly bounded proportional span rectangles inside `track`.
+/// Compute strictly bounded proportional span rectangles inside `track`, honoring
+/// icon-aware minimum widths so short icon-bearing passes (`⊕ Coda ◆`) stay legible.
 pub fn compute_arrangement_span_rects(
     track: Rect,
     spans: &[ArrangementSpanView],
@@ -82,15 +84,41 @@ pub fn compute_arrangement_span_rects(
     };
     let total_gap = eff_gap * (n.saturating_sub(1) as f32);
     let usable_w = (track.w - total_gap).max(1.0);
-    let min_w = (usable_w / n as f32).min(RIBBON_SPAN_MIN_W_PX);
-    let extra_pool = (usable_w - min_w * n as f32).max(0.0);
+
+    // Icon-aware per-span minimums (scaled smoothly if total exceeds `usable_w`).
+    let mut mins: Vec<f32> = spans
+        .iter()
+        .map(|s| {
+            let lead_icon = s.is_vamped || s.is_segno || s.is_coda;
+            let trail_icon = s.is_fine || s.has_loop_back;
+            let icon_extra = (if lead_icon {
+                RIBBON_ICON_MIN_EXTRA_W_PX
+            } else {
+                0.0
+            }) + (if trail_icon {
+                RIBBON_ICON_MIN_EXTRA_W_PX
+            } else {
+                0.0
+            });
+            RIBBON_SPAN_MIN_W_PX + icon_extra
+        })
+        .collect();
+    let sum_mins: f32 = mins.iter().sum::<f32>().max(1e-4);
+    if sum_mins > usable_w {
+        let scale = usable_w / sum_mins;
+        for m in &mut mins {
+            *m *= scale;
+        }
+    }
+    let total_min: f32 = mins.iter().sum();
+    let extra_pool = (usable_w - total_min).max(0.0);
 
     let weights: Vec<f32> = spans.iter().map(|s| s.width_fraction.max(0.001)).collect();
     let sum_w: f32 = weights.iter().sum::<f32>().max(1e-4);
 
     let mut out = Vec::with_capacity(n);
     let mut cur_x = track.x;
-    for (idx, w_val) in weights.into_iter().enumerate() {
+    for (idx, (min_w, w_val)) in mins.into_iter().zip(weights).enumerate() {
         let sw = if idx + 1 == n {
             (track.right() - cur_x).max(0.0)
         } else {
@@ -301,13 +329,19 @@ fn draw_arrangement_span(
             .with_border(border, bw),
     );
 
-    let sliver_count = span.slivers.len().min(RIBBON_MAX_SLIVERS);
-    let sliver_reserve = if sliver_count > 0 {
-        RIBBON_SLIVER_H_PX + 4.0
+    let lane_rows = span
+        .slivers
+        .first()
+        .map_or(0, |s| usize::from(s.lane_count))
+        .min(RIBBON_MAX_LANES);
+    let lanes_band_h = if lane_rows > 0 {
+        (lane_rows as f32) * RIBBON_MICRO_LANE_H_PX
+            + (lane_rows.saturating_sub(1) as f32) * RIBBON_MICRO_LANE_GAP_PX
+            + 3.5
     } else {
         2.0
     };
-    let label_h = (sr.h - sliver_reserve).max(10.0);
+    let label_h = (sr.h - lanes_band_h).max(11.0);
     let mut lx = sr.x + 5.0;
     let mut rx = sr.right() - 5.0;
 
@@ -398,24 +432,42 @@ fn draw_arrangement_span(
         );
     }
 
-    // Horizontal segmented `2 px` domain-colored rig density slivers along the capsule floor!
-    if sliver_count > 0 && sr.w >= 16.0 {
+    // Stacked windowed voice micro-lanes (`1.8 px` rows) plotted at exact `[start_frac..end_frac]`
+    // so entrances, dropouts, and half-bar pre-drop breaths read cleanly across the whole song!
+    if lane_rows > 0 && sr.w >= 16.0 {
         let sl_pad = 5.0;
         let sl_total_w = (sr.w - sl_pad * 2.0).max(4.0);
-        let sl_gaps = RIBBON_SLIVER_GAP_PX * (sliver_count.saturating_sub(1) as f32);
-        let sl_w = ((sl_total_w - sl_gaps) / sliver_count as f32).max(2.2);
-        let sl_y = sr.bottom() - RIBBON_SLIVER_H_PX - 2.2;
-        for (k, sliver) in span.slivers.iter().take(sliver_count).enumerate() {
-            let sl_x = sr.x + sl_pad + (k as f32) * (sl_w + RIBBON_SLIVER_GAP_PX);
+        let lanes_h = (lane_rows as f32) * RIBBON_MICRO_LANE_H_PX
+            + (lane_rows.saturating_sub(1) as f32) * RIBBON_MICRO_LANE_GAP_PX;
+        let band_top = (sr.bottom() - lanes_h - 2.5).max(sr.y + label_h);
+        let row_pitch = RIBBON_MICRO_LANE_H_PX + RIBBON_MICRO_LANE_GAP_PX;
+
+        // Subtle dark track guide behind partial-window rows so breath gaps read cleanly.
+        let track_col = theme.surface.recessed.with_alpha(0.45);
+        for row in 0..lane_rows {
+            let ry = band_top + (row as f32) * row_pitch;
+            dl.quad(
+                Rect::new(sr.x + sl_pad, ry, sl_total_w, RIBBON_MICRO_LANE_H_PX),
+                QuadStyle::solid(track_col).with_radius(0.9),
+            );
+        }
+
+        for sliver in &span.slivers {
+            let row = usize::from(sliver.lane_index).min(lane_rows.saturating_sub(1));
+            let sf = sliver.start_frac.clamp(0.0, 1.0);
+            let ef = sliver.end_frac.clamp(sf, 1.0);
+            let sl_x = sr.x + sl_pad + sf * sl_total_w;
+            let sl_w = ((ef - sf) * sl_total_w).max(2.2);
+            let ry = band_top + (row as f32) * row_pitch;
             let col = theme.domain_color(sliver.domain);
             let c = if span.is_active || span.is_hovered {
                 col.with_alpha(0.95)
             } else {
-                col.with_alpha(0.72)
+                col.with_alpha(0.76)
             };
             dl.quad(
-                Rect::new(sl_x, sl_y, sl_w, RIBBON_SLIVER_H_PX),
-                QuadStyle::solid(c).with_radius(1.0),
+                Rect::new(sl_x, ry, sl_w, RIBBON_MICRO_LANE_H_PX),
+                QuadStyle::solid(c).with_radius(0.9),
             );
         }
     }
@@ -464,9 +516,8 @@ mod tests {
             for tucked in [false, true] {
                 let rr = arrangement_ribbon_rect(ws, tucked, &ui);
                 assert!(!rr.is_empty());
-                let tl = corner_moon_rect(ws, MoonCorner::TopLeft, tucked, &ui);
                 let tr = corner_moon_rect(ws, MoonCorner::TopRight, tucked, &ui);
-                assert!(rr.intersect(tl).is_empty());
+                assert!(rr.x >= ws.x);
                 assert!(rr.intersect(tr).is_empty());
             }
         }

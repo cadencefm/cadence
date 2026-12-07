@@ -328,12 +328,23 @@ pub enum SculptSubject {
     },
 }
 
+/// Musical roadmap marker flag toggled directly on a `Section` node via `e -> d`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionFlagKind {
+    Segno,
+    Coda,
+    Fine,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum RadialEffect {
     CommitEndpoint(ClusterEndpoint),
     OpenSheet(SheetRequest),
     OpenConsoleStrip,
     OpenMacroStrip,
+    OpenMacroLens(NodeId),
+    ToggleMixFocus,
+    ApplyTonnetzToSectionKey,
     ToggleJamHud,
     BindMacro {
         target: ParamTarget,
@@ -398,6 +409,10 @@ pub enum RadialEffect {
     SetSectionBase {
         section: NodeId,
         base_section: Option<NodeId>,
+    },
+    ToggleSectionFlag {
+        section: NodeId,
+        flag: SectionFlagKind,
     },
     OpenSectionPins(NodeId),
     AddSectionPin {
@@ -1002,6 +1017,9 @@ impl RadialSession {
                     }
                     'p' => {
                         return RadialStepOutcome::ExecuteAction(RadialEffect::ToggleJamHud);
+                    }
+                    'x' => {
+                        return RadialStepOutcome::ExecuteAction(RadialEffect::ToggleMixFocus);
                     }
                     'P' => {
                         return RadialStepOutcome::ExecuteAction(RadialEffect::OpenSheet(

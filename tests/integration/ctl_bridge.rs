@@ -321,10 +321,10 @@ fn ctl_cli_drives_state_keys_action_meters_listen_and_screenshot() {
     assert_eq!(forward["lens_kind"], "bode_eq");
     assert_eq!(forward["lens_stack_depth"], 1);
 
-    // Toggle Ribbon visibility (`g r`) and Corner Moon focus (`Alt+2`) and verify live telemetry.
+    // Toggle Ribbon visibility (`g r`) and Corner Moon focus (`Alt+1` -> TR) and verify live telemetry.
     let ribbon_off = run_ctl_cli(sock, &["keys", "g", "r"]);
     assert_eq!(ribbon_off["ribbon_visible"], false);
-    let moon_tr = run_ctl_cli(sock, &["keys", "Alt+2"]);
+    let moon_tr = run_ctl_cli(sock, &["keys", "Alt+1"]);
     assert_eq!(moon_tr["focused_moon"], "top_right");
 }
 

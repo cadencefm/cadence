@@ -41,6 +41,7 @@ pub fn apply_content_or_live(app: &mut App, action: Action) -> Result<AppOutcome
         | Action::SetSectionKey { .. }
         | Action::SetSectionMeter { .. }
         | Action::SetSectionLoop { .. }
+        | Action::SetSectionFlags { .. }
         | Action::SetSectionDelta { .. }
         | Action::SetSectionActivation { .. }
         | Action::SetWirePreFader { .. }
@@ -655,6 +656,29 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                 }
             })?;
             out.created_wire = created;
+        }
+        Action::SetSectionFlags {
+            section,
+            is_segno,
+            is_coda,
+            is_fine,
+        } => {
+            app.doc.commit("Set Section Flags", None, |p, _| {
+                let Some(NodeBody::Section(sec)) = p.graph.node_mut(section).map(|n| &mut n.body)
+                else {
+                    bail!("Node {section} is not a Section");
+                };
+                if let Some(v) = is_segno {
+                    sec.is_segno = v;
+                }
+                if let Some(v) = is_coda {
+                    sec.is_coda = v;
+                }
+                if let Some(v) = is_fine {
+                    sec.is_fine = v;
+                }
+                Ok(())
+            })?;
         }
         Action::SetSectionDelta {
             section,
