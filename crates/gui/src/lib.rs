@@ -1064,7 +1064,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         }
                         let lx = (pos.x / scale) as f32;
                         let ly = (pos.y / scale) as f32;
-                        let is_zoom = mods.ctrl || mods.meta || (mods.shift && mods.alt);
+                        let is_zoom = mods.ctrl || mods.meta || mods.alt;
                         let lines = if is_zoom {
                             (lx / WHEEL_PIXEL_PER_LINE, ly / WHEEL_PIXEL_PER_LINE)
                         } else {

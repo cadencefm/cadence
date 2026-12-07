@@ -533,6 +533,8 @@ fn channel_meters_json(app: &App, snapshot: &AudioSnapshot) -> Vec<serde_json::V
                 "input_peak_hold": m.input_peak_hold,
                 "output_peak": m.output_peak,
                 "output_peak_hold": m.output_peak_hold,
+                "output_rms": m.output_rms,
+                "stereo_correlation": m.stereo_correlation,
                 "hot": m.hot,
                 "clipped": m.clipped,
             })

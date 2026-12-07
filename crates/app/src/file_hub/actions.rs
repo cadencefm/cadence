@@ -92,29 +92,27 @@ impl App {
         })
     }
 
-    /// Guard destructive project load / `.rbs` import behind unsaved-changes confirmation.
+    /// Guard destructive project load / external song import behind unsaved-changes confirmation.
     /// Leaves FileHub open and intact if loading fails.
     pub(super) fn load_or_confirm_project(
         &mut self,
         path: PathBuf,
-        is_rbs: bool,
+        is_external_import: bool,
     ) -> Result<Outcome> {
         if self.dirty() {
-            self.modal = ActiveModal::None;
-            self.input.mode = Mode::Confirm(if is_rbs {
-                ConfirmAction::ImportRbs(path)
+            self.close_modal_to(Mode::Confirm(if is_external_import {
+                ConfirmAction::ImportExternal(path)
             } else {
                 ConfirmAction::Open(path)
-            });
+            }));
             return Ok(Outcome::default());
         }
-        let out = if is_rbs {
-            self.apply(Action::ImportRbs { path })?
+        let out = if is_external_import {
+            self.apply(Action::ImportExternal { path })?
         } else {
             self.apply(Action::Load { path })?
         };
-        self.input.mode = Mode::Normal;
-        self.modal = ActiveModal::None;
+        self.close_modal();
         Ok(out)
     }
 
@@ -219,12 +217,11 @@ impl App {
                     .and_then(|s| s.to_str())
                     .is_some_and(|n| n.to_ascii_lowercase().ends_with(".take.jsonl"))
                 {
-                    let out = self.apply(Action::LoadTake { path })?;
-                    self.input.mode = Mode::Normal;
-                    self.modal = ActiveModal::None;
-                    return Ok(out);
+                    return self.load_or_confirm_take(path);
                 }
-                if cadence_formats::find_import_format_for_path(&path).is_some() {
+                if cadence_formats::find_import_format_for_path(&path).is_some()
+                    || cadence_formats::is_known_import_path(&path)
+                {
                     self.load_or_confirm_project(path, true)
                 } else {
                     self.open_file_hub_json(path)
@@ -330,14 +327,11 @@ impl App {
         allow_project_fallback: bool,
     ) -> Result<Outcome> {
         if is_take_jsonl_path(path) {
-            let out = self.apply(Action::LoadTake {
-                path: path.to_path_buf(),
-            })?;
-            self.input.mode = Mode::Normal;
-            self.modal = ActiveModal::None;
-            return Ok(out);
+            return self.load_or_confirm_take(path.to_path_buf());
         }
-        if cadence_formats::find_import_format_for_path(path).is_some() {
+        if cadence_formats::find_import_format_for_path(path).is_some()
+            || cadence_formats::is_known_import_path(path)
+        {
             return self.load_or_confirm_project(path.to_path_buf(), true);
         }
         // Explicit `.midi.json`, groove bank JSONs (`filter_grooves.json` / `*.grooves.json`),

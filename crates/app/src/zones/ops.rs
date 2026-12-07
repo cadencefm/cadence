@@ -460,6 +460,8 @@ impl App {
             }
         }
         let zone_name = zone.name.clone();
+        rack.prune_invalid_pins();
+        rack.validate()?;
         let out = self.commit(
             vec![Edit::UpdateRackPatch { id, rack }],
             format!("Loaded preset '{preset_name}' into zone {zone_name}"),

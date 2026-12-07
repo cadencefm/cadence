@@ -35,7 +35,15 @@ impl App {
             KeyCode::Up => self.move_selection(-1),
             KeyCode::Down => self.move_selection(1),
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => query.clear(),
-            KeyCode::Char(c) if !c.is_control() && query.len() < 80 => query.push(c),
+            KeyCode::Char(c)
+                if !c.is_control()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && query.len() < 80 =>
+            {
+                query.push(c);
+            }
             _ => {}
         }
         self.input.mode = Mode::Search(query);
@@ -153,7 +161,13 @@ impl App {
                     buf.clear();
                     self.settings_ui.editing = Some((kind, buf));
                 }
-                KeyCode::Char(c) if !c.is_control() && buf.len() < 512 => {
+                KeyCode::Char(c)
+                    if !c.is_control()
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && buf.len() < 512 =>
+                {
                     buf.push(c);
                     self.settings_ui.editing = Some((kind, buf));
                 }
@@ -274,12 +288,12 @@ impl App {
             SettingsVerb::ActivateRow => return self.activate_settings_row(active),
             SettingsVerb::Adjust { direction, coarse } => {
                 if matches!(active, SettingsRowTarget::Core(_)) {
-                    self.adjust_setting(isize::from(direction), coarse);
+                    return self.adjust_setting(isize::from(direction), coarse);
                 }
             }
             SettingsVerb::ResetRow => {
                 if matches!(active, SettingsRowTarget::Core(_)) {
-                    self.reset_focused_setting();
+                    return self.reset_focused_setting();
                 }
             }
         }
@@ -298,7 +312,7 @@ impl App {
                 return self.begin_late_tolerance_value_input(String::new(), Mode::Settings);
             }
             SettingsRowTarget::Core(_) => {
-                self.adjust_setting(1, false);
+                return self.adjust_setting(1, false);
             }
             SettingsRowTarget::AddDir(kind) => {
                 self.settings_ui.editing = Some((kind, String::new()));
@@ -404,7 +418,10 @@ impl App {
                     }),
                     ConfirmAction::New(title) => self.apply(Action::New { title }),
                     ConfirmAction::Open(path) => self.apply(Action::Load { path }),
-                    ConfirmAction::ImportRbs(path) => self.apply(Action::ImportRbs { path }),
+                    ConfirmAction::ImportExternal(path) => {
+                        self.apply(Action::ImportExternal { path })
+                    }
+                    ConfirmAction::LoadTake(path) => self.apply(Action::LoadTake { path }),
                     ConfirmAction::DeleteChannel(channel) => {
                         self.apply(Action::DeleteChannel { channel })
                     }

@@ -1096,6 +1096,14 @@ impl App {
                     .effective_base_native(address)
                     .unwrap_or_else(|| slot.bounds().0);
                 let next = slot.nudge_native(cur, direction, coarse);
+                if slot == ConductorSlotParam::Feel && next <= 0.0 {
+                    return self.commit_coalesced(
+                        vec![Edit::SetFeel { amount: None }],
+                        "Song feel is straight".into(),
+                        document::CoalesceKey::Param(address),
+                        coalesce,
+                    );
+                }
                 let label = self.describe_param(address, next);
                 self.commit_param(address, next, label, coalesce)
             }

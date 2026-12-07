@@ -712,7 +712,8 @@ pub enum Action {
     Load {
         path: PathBuf,
     },
-    ImportRbs {
+    /// Import a supported external song format via `cadence-formats`.
+    ImportExternal {
         path: PathBuf,
     },
     New {

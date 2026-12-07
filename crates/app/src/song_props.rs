@@ -96,9 +96,7 @@ impl App {
             self.status =
                 "Song Properties · j/k row · e edit values · Enter exact · Esc close".into();
         }
-        self.modal = ActiveModal::SongProperties(state);
-        self.input.count = None;
-        self.input.mode = Mode::SongProperties;
+        self.enter_modal(Mode::SongProperties, ActiveModal::SongProperties(state));
     }
 
     /// What every lane inherits at `song_step`, for the chrome line: `follows Harmony ·
@@ -307,17 +305,14 @@ impl App {
         let p = self.doc.project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
-            SongPropRow::Tempo => {
-                let delta = f64::from(direction) * if coarse { 10.0 } else { 1.0 };
-                let bpm = ((p.bpm + delta) * 10.0).round() / 10.0;
-                let bpm = bpm.clamp(20.0, 300.0);
-                self.commit_coalesced(
-                    vec![Edit::SetTempo { bpm }],
-                    format!("Tempo → {bpm:.1} BPM"),
-                    document::CoalesceKey::SongTempo,
-                    coalesce,
-                )
-            }
+            SongPropRow::Tempo => self.nudge_param(
+                ParamAddress::Song {
+                    slot: ConductorSlotParam::Tempo,
+                },
+                direction,
+                coarse,
+                coalesce,
+            ),
             SongPropRow::TimeSignature => {
                 let steps = if coarse { 3 } else { 1 };
                 let mut ts = p.time_signature;
@@ -375,13 +370,14 @@ impl App {
                 let next = (at + isize::from(direction)).rem_euclid(choices.len() as isize);
                 self.set_song_harmony(choices[next as usize])
             }
-            SongPropRow::Feel => {
-                let step = if coarse { 5.0 } else { 1.0 };
-                let percent = (p.feel.unwrap_or(0.0) * 100.0).round() + f32::from(direction) * step;
-                let bounds = cadence_core::material::SWING_AMOUNT;
-                let amount = (percent / 100.0).clamp(*bounds.start(), *bounds.end());
-                self.set_song_feel(Some(amount), coalesce)
-            }
+            SongPropRow::Feel => self.nudge_param(
+                ParamAddress::Song {
+                    slot: ConductorSlotParam::Feel,
+                },
+                direction,
+                coarse,
+                coalesce,
+            ),
             SongPropRow::Bars => {
                 let delta = isize::from(direction) * if coarse { 8 } else { 1 };
                 let bars = (p.bars as isize + delta).clamp(1, MAX_BARS as isize) as usize;
@@ -447,10 +443,9 @@ impl App {
         let p = self.doc.project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
-            SongPropRow::Tempo => self.commit(
-                vec![Edit::SetTempo { bpm: defaults.bpm }],
-                format!("Reset Tempo → {:.1} BPM", defaults.bpm),
-            ),
+            SongPropRow::Tempo => self.reset_param_default(ParamAddress::Song {
+                slot: ConductorSlotParam::Tempo,
+            }),
             SongPropRow::TimeSignature => {
                 let edits = self.song_time_signature_edits(defaults.time_signature);
                 self.commit(
@@ -489,7 +484,18 @@ impl App {
                 )
             }
             SongPropRow::Harmony => self.set_song_harmony(None),
-            SongPropRow::Feel => self.set_song_feel(None, false),
+            SongPropRow::Feel => {
+                let addr = ParamAddress::Song {
+                    slot: ConductorSlotParam::Feel,
+                };
+                if self.live.live_value(addr).is_some() {
+                    let name = self.param_label(addr);
+                    if let Some(released) = self.release_live_value(addr, &name)? {
+                        return Ok(released);
+                    }
+                }
+                self.set_song_feel(None, false)
+            }
             SongPropRow::Bars => self.commit(
                 vec![Edit::SetBars {
                     bars: defaults.bars,
@@ -580,8 +586,11 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        // Unbound Ctrl chords are ignored (Ctrl+z / Ctrl+Shift+z / Ctrl+r dispatch via CHORD_BINDINGS).
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
+        // Unbound Ctrl/Alt chords are ignored (Ctrl+z / Ctrl+Shift+z / Ctrl+r dispatch via CHORD_BINDINGS).
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
             return Ok(Outcome::default());
         }
 
@@ -593,8 +602,7 @@ impl App {
                     return Ok(Outcome::default());
                 }
             }
-            self.modal = ActiveModal::None;
-            self.input.mode = Mode::Normal;
+            self.close_modal();
             self.status = "Closed Song Properties".into();
             return Ok(Outcome::default());
         }

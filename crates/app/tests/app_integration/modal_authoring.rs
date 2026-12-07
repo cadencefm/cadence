@@ -270,7 +270,7 @@ fn value_navigation_never_creates_points_and_entry_errors_remain_editable() {
     a.press_keys(["l", "Enter", "9", "Esc"]).unwrap();
     assert!(!a.value_cursor().unwrap().authored);
     assert_eq!(a.revision(), revision + 1);
-    a.press_keys([";"]).unwrap();
+    a.press_keys(["@"]).unwrap();
     assert_eq!(
         a.value_cursor().unwrap().value,
         -4.0,
@@ -529,7 +529,7 @@ fn unchanged_explicit_value_is_repeatable_without_a_spurious_undo() {
     ])
     .unwrap();
     assert_eq!(a.revision(), 1, "same-value entry adds no musical revision");
-    a.press_keys(["l", ";"]).unwrap();
+    a.press_keys(["l", "@"]).unwrap();
     assert_eq!(a.revision(), 2);
     assert_eq!(
         values(&a, "Zeros"),

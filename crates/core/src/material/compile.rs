@@ -4,8 +4,8 @@
 use super::eval::lookup_live_value;
 use super::{
     ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
-    MacroControl, NodeBody, NodeType, NodeValue, Project, TransformOp, ValueUnit, VoiceSlots,
-    MAX_LINKS,
+    MacroControl, NodeBody, NodeType, NodeValue, Placement, Project, TransformOp, ValueUnit,
+    VoiceSlots, MAX_LINKS,
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
@@ -449,21 +449,7 @@ impl Project {
                 };
                 let inherits = self.inheritance(place.node);
                 let owner = played.instance;
-                let source = |local_step: u32| {
-                    let at_step = i64::from(place.start_step) + i64::from(local_step);
-                    StepSource {
-                        time: place.pattern_time(at_step),
-                        song_step: u64::try_from(at_step).ok(),
-                        owner,
-                        exception: place
-                            .exceptions
-                            .iter()
-                            .find(|o| o.step == local_step)
-                            .map(|o| o.events.as_slice()),
-                    }
-                };
                 for song_step in played.from..played.until {
-                    let local_step = (i64::from(song_step) - i64::from(place.start_step)) as u32;
                     sounding.clear();
                     self.sounding_events(
                         lane,
@@ -472,9 +458,10 @@ impl Project {
                         &place.voice,
                         inherits,
                         song_step % 2 == 1,
-                        source(local_step),
+                        placement_step_source(place, owner, song_step),
                         // The step before carries late events over only when it is heard.
-                        (song_step > played.from).then(|| source(local_step - 1)),
+                        (song_step > played.from)
+                            .then(|| placement_step_source(place, owner, song_step - 1)),
                         live_values,
                         &mut sounding,
                     )?;
@@ -730,21 +717,42 @@ impl Project {
             &mut sounding,
         )?;
         let mut notes = Vec::with_capacity(sounding.len());
-        for event in sounding {
-            notes.push(SoundingNote {
-                offset: event.offset,
-                midi: event.ctx.midi_of(event.event.pitch),
-                velocity: event.event.velocity,
-                gate: event.event.gate,
-            });
-            notes.extend(event.event.chord.iter().map(|tone| SoundingNote {
-                offset: event.offset,
-                midi: event.ctx.midi_of(tone.pitch),
-                velocity: tone.velocity,
-                gate: tone.gate,
-            }));
-        }
+        push_sounding_notes(sounding, &mut notes);
         Ok(notes)
+    }
+
+    /// The notes `placement` sounds on `lane` at `song_step`, resolved to MIDI: honoring its
+    /// pattern phase, placement-local step exceptions, preceding-step swing carry-over (when
+    /// `song_step > audible_from`), resolved conductor context, and Voice transpose, dynamics,
+    /// and feel. Matches what the compiler writes for the step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn placement_notes_at(
+        &self,
+        lane: &Lane,
+        placement: &Placement,
+        owner: Option<InstanceAt>,
+        audible_from: u32,
+        song_step: u32,
+        live_values: &[(ParamAddress, f32)],
+        out: &mut Vec<SoundingNote>,
+    ) -> Result<()> {
+        let inherits = self.inheritance(placement.node);
+        let mut sounding = Vec::with_capacity(4);
+        self.sounding_events(
+            lane,
+            placement.node,
+            placement.context,
+            &placement.voice,
+            inherits,
+            song_step % 2 == 1,
+            placement_step_source(placement, owner, song_step),
+            (song_step > audible_from)
+                .then(|| placement_step_source(placement, owner, song_step - 1)),
+            live_values,
+            &mut sounding,
+        )?;
+        push_sounding_notes(sounding, out);
+        Ok(())
     }
 
     /// One step of a node's chain before feel: either placement-local exception events or
@@ -813,6 +821,47 @@ impl Project {
     }
 }
 
+fn placement_step_source<'a>(
+    place: &'a Placement,
+    owner: Option<InstanceAt>,
+    at_step: u32,
+) -> StepSource<'a> {
+    let local_step = u32::try_from(i64::from(at_step) - i64::from(place.start_step)).ok();
+    StepSource {
+        time: place.pattern_time(i64::from(at_step)),
+        song_step: Some(u64::from(at_step)),
+        owner,
+        exception: local_step.and_then(|ls| {
+            place
+                .exceptions
+                .iter()
+                .find(|o| o.step == ls)
+                .map(|o| o.events.as_slice())
+        }),
+    }
+}
+
+fn push_sounding_notes(sounding: Vec<Sounding<'_>>, out: &mut Vec<SoundingNote>) {
+    out.reserve(sounding.len());
+    for event in sounding {
+        let local_exception = event.local_exception;
+        out.push(SoundingNote {
+            offset: event.offset,
+            midi: event.ctx.midi_of(event.event.pitch),
+            velocity: event.event.velocity,
+            gate: event.event.gate,
+            local_exception,
+        });
+        out.extend(event.event.chord.iter().map(|tone| SoundingNote {
+            offset: event.offset,
+            midi: event.ctx.midi_of(tone.pitch),
+            velocity: tone.velocity,
+            gate: tone.gate,
+            local_exception,
+        }));
+    }
+}
+
 fn push_unique_warning(warnings: &mut Vec<ControlWarning>, warning: ControlWarning) {
     if !warnings.iter().any(|w| w.message == warning.message) {
         warnings.push(warning);
@@ -826,6 +875,7 @@ pub struct SoundingNote {
     pub midi: u8,
     pub velocity: f32,
     pub gate: f32,
+    pub local_exception: bool,
 }
 
 /// Where a placement or live launch reads from on one step of the song.
@@ -1593,5 +1643,126 @@ fn upsert_mixer_automation(automations: &mut Vec<MixerAutomation>, lane: MixerAu
         *existing = lane;
     } else {
         automations.push(lane);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::material::{InstrumentInstance, Key, Node, Section, SectionInstance, StepChange};
+    use crate::mixer::{Channel, ChannelKind};
+    use crate::music::{ChordTone, Pitch};
+    use crate::rack::RackPatch;
+
+    #[test]
+    fn placement_notes_at_matches_compiler_with_local_exceptions_retrigger_and_swing_carry() {
+        let mut p = Project::empty();
+        p.bars = 2;
+        p.feel = Some(0.35);
+        p.mixer
+            .channels
+            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+        p.instruments.push(InstrumentInstance {
+            id: 1,
+            name: "Lead".into(),
+            channel: 1,
+            rack: RackPatch::default_synth(),
+        });
+        p.nodes.push(Node::named(
+            1,
+            "Base",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![
+                    NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(0.5),
+                    NoteEvent::degree(1, 3)
+                        .with_offset(0.75)
+                        .with_velocity(0.7)
+                        .with_gate(0.4),
+                    NoteEvent::degree(2, 5).with_velocity(0.9).with_gate(0.6),
+                ],
+            },
+        ));
+        let mut lane = Lane::new(1, "Lead", 1);
+        lane.voice = VoiceSlots {
+            transpose: Some(12),
+            dynamics: Some(0.75),
+            feel: None,
+        };
+        let mut pl = Placement::new(10, 1, 0, 16);
+        pl.voice = VoiceSlots {
+            transpose: Some(-5),
+            dynamics: Some(0.8),
+            feel: None,
+        };
+        pl.exceptions = vec![
+            // Odd step 1 exception with offset 0.8 + swing 0.35 -> carries over to even step 2.
+            StepChange::events(
+                1,
+                vec![NoteEvent::degree(1, 4)
+                    .with_offset(0.8)
+                    .with_retrigger(2)
+                    .with_chord(vec![ChordTone {
+                        pitch: Pitch::degree(6),
+                        velocity: 0.6,
+                        gate: 0.5,
+                    }])],
+            ),
+            // Even step 2 explicit rest -> still receives swing carry-over from odd step 1 exception.
+            StepChange::rest(2),
+            // Even step 6 exception -> receives swing carry-over from non-exception odd step 5.
+            StepChange::events(6, vec![NoteEvent::degree(6, 7).with_velocity(0.95)]),
+        ];
+        lane.placements.push(pl);
+        p.lanes.push(lane);
+
+        let mut sec = Section::new(20, "Lift", 16);
+        sec.conductor.key = Some(Key {
+            root_midi: p.root_midi + 2,
+            scale: vec![0, 2, 4, 5, 7, 9, 11],
+        });
+        p.sections.push(sec);
+        p.instances.push(SectionInstance::new(30, 20, 8));
+        p.validate().unwrap();
+
+        let score = p.compile().unwrap();
+        let lane = &p.lanes[0];
+        let place = &lane.placements[0];
+        let mut buf = Vec::new();
+        for step in 0..16_u32 {
+            let mut expected: Vec<(f32, u8, f32, f32)> = Vec::new();
+            for ev in score.step_events(u64::from(step)) {
+                expected.push((ev.offset, ev.midi, ev.velocity, ev.gate));
+                expected.extend(
+                    ev.chord_tones()
+                        .iter()
+                        .map(|t| (ev.offset, t.midi, t.velocity, t.gate)),
+                );
+            }
+            buf.clear();
+            p.placement_notes_at(lane, place, None, 0, step, &[], &mut buf)
+                .unwrap();
+            let mut actual: Vec<(f32, u8, f32, f32)> = buf
+                .iter()
+                .map(|n| (n.offset, n.midi, n.velocity, n.gate))
+                .collect();
+            let by_key = |a: &(f32, u8, f32, f32), b: &(f32, u8, f32, f32)| {
+                a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
+            };
+            expected.sort_by(by_key);
+            actual.sort_by(by_key);
+            assert_eq!(actual, expected, "step {step}");
+
+            if step == 2 {
+                // Step 2 has an explicit rest, so every note on step 2 is carried from step 1's exception.
+                assert!(!buf.is_empty());
+                assert!(buf.iter().all(|n| n.local_exception));
+            }
+            if step == 6 {
+                // Step 6 combines carried-over non-exception from step 5 and step 6's own exception.
+                assert!(buf.iter().any(|n| !n.local_exception));
+                assert!(buf.iter().any(|n| n.local_exception));
+            }
+        }
     }
 }

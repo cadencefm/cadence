@@ -234,7 +234,8 @@ impl SubNoteCollector<'_> {
     #[allow(clippy::too_many_arguments)]
     fn push_event(
         &mut self,
-        project: &Project,
+        root_midi: u8,
+        scale: &[i8],
         rel: usize,
         step_index: usize,
         ev_idx: usize,
@@ -243,7 +244,7 @@ impl SubNoteCollector<'_> {
         selected: bool,
         focused_slot: Option<crate::editing::StepVoiceSlot>,
     ) {
-        let emidi = project.midi_of(ev.pitch);
+        let emidi = ev.pitch.midi(root_midi, scale);
         *self.min_midi = (*self.min_midi).min(emidi);
         *self.max_midi = (*self.max_midi).max(emidi);
         self.sub_notes.push(SubStepNoteView {
@@ -259,7 +260,7 @@ impl SubNoteCollector<'_> {
             focused_voice: focused_slot == Some(crate::editing::StepVoiceSlot::Event(ev_idx)),
         });
         for (tone_idx, tone) in ev.chord.iter().enumerate() {
-            let cmidi = project.midi_of(tone.pitch);
+            let cmidi = tone.pitch.midi(root_midi, scale);
             *self.min_midi = (*self.min_midi).min(cmidi);
             *self.max_midi = (*self.max_midi).max(cmidi);
             self.sub_notes.push(SubStepNoteView {
@@ -296,25 +297,24 @@ impl App {
             focused,
         } = target;
         let project = self.project();
-        let (key_root, key_scale) = match scope {
-            EditScope::Placement(pid) => self
-                .block(pid)
-                .and_then(|block| {
-                    let pl = block.as_play()?;
-                    let song_step = (i64::from(pl.start_step) + cursor as i64).max(0) as u64;
-                    let owner =
-                        project.conductor_owner(song_step, pl.context, block.home.instance());
-                    Some(project.key_for(song_step, owner))
-                })
-                .unwrap_or_else(|| {
-                    let step = self.live_query_time(snapshot).max(0.0).floor() as u64;
-                    project.key_at(step)
-                }),
-            EditScope::Definition => {
-                let step = self.live_query_time(snapshot).max(0.0).floor() as u64;
-                project.key_at(step)
+        let fallback_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+        let key_for_step = |step_index: usize| -> (u8, &[i8]) {
+            match scope {
+                EditScope::Placement(pid) => self
+                    .block(pid)
+                    .and_then(|block| {
+                        let pl = block.as_play()?;
+                        let song_step =
+                            (i64::from(pl.start_step) + step_index as i64).max(0) as u64;
+                        let owner =
+                            project.conductor_owner(song_step, pl.context, block.home.instance());
+                        Some(project.key_for(song_step, owner))
+                    })
+                    .unwrap_or_else(|| project.key_at(fallback_step)),
+                EditScope::Definition => project.key_at(fallback_step),
             }
         };
+        let (key_root, key_scale) = key_for_step(cursor);
         let root_pc = key_root % 12;
         let mut scale_pcs = [false; 12];
         for &interval in key_scale {
@@ -569,13 +569,16 @@ impl App {
                     };
 
                     for (rel, step_index) in (page_start..page_start + page_steps).enumerate() {
+                        let (step_root, step_scale) = key_for_step(step_index);
                         let events: Vec<NoteEvent> =
                             match self.value_of(Some(node.id), scope, step_index) {
                                 Ok(NodeValue::Notes(evs)) => evs,
                                 _ => Vec::new(),
                             };
                         let active = !events.is_empty();
-                        let sorted_voices = crate::editing::step_voices_sorted(project, &events);
+                        let sorted_voices = crate::editing::step_voices_sorted_in_key(
+                            step_root, step_scale, &events,
+                        );
                         let clamped_voice = if sorted_voices.is_empty() {
                             0
                         } else {
@@ -596,22 +599,22 @@ impl App {
 
                         let mut chord = Vec::new();
                         let (midi, velocity, gate) = if let Some(first) = events.first() {
-                            let primary_midi = project.midi_of(first.pitch);
+                            let primary_midi = first.pitch.midi(step_root, step_scale);
                             min_midi = min_midi.min(primary_midi);
                             max_midi = max_midi.max(primary_midi);
                             for tone in &first.chord {
-                                let cmidi = project.midi_of(tone.pitch);
+                                let cmidi = tone.pitch.midi(step_root, step_scale);
                                 min_midi = min_midi.min(cmidi);
                                 max_midi = max_midi.max(cmidi);
                                 chord.push((cmidi, tone.velocity, tone.gate));
                             }
                             for extra in events.iter().skip(1) {
-                                let emidi = project.midi_of(extra.pitch);
+                                let emidi = extra.pitch.midi(step_root, step_scale);
                                 min_midi = min_midi.min(emidi);
                                 max_midi = max_midi.max(emidi);
                                 chord.push((emidi, extra.velocity, extra.gate));
                                 for tone in &extra.chord {
-                                    let cmidi = project.midi_of(tone.pitch);
+                                    let cmidi = tone.pitch.midi(step_root, step_scale);
                                     min_midi = min_midi.min(cmidi);
                                     max_midi = max_midi.max(cmidi);
                                     chord.push((cmidi, tone.velocity, tone.gate));
@@ -619,7 +622,7 @@ impl App {
                             }
                             (primary_midi, first.velocity, first.gate)
                         } else {
-                            (key_root, 0.8, 1.0)
+                            (step_root, 0.8, 1.0)
                         };
 
                         let first_cond = events.iter().find(|e| !e.condition.is_always());
@@ -671,7 +674,8 @@ impl App {
                                     let off =
                                         ev.offset + span * (f32::from(r) / f32::from(repeats));
                                     collector.push_event(
-                                        project,
+                                        step_root,
+                                        step_scale,
                                         rel,
                                         step_index,
                                         ev_idx,
@@ -704,7 +708,8 @@ impl App {
                                     }
                                     for (ev_idx, ev) in ev_buf.iter().enumerate() {
                                         collector.push_event(
-                                            project,
+                                            step_root,
+                                            step_scale,
                                             rel,
                                             step_index,
                                             ev_idx,
@@ -834,9 +839,10 @@ impl App {
                         let mut lo = 127u8;
                         let mut hi = 0u8;
                         for i in 0..steps {
+                            let (step_root, step_scale) = key_for_step(page_start + i);
                             let m = match project.evaluate_node(src_id, (page_start + i) as i64) {
                                 Ok(NodeValue::Notes(evs)) => evs.first().map(|ev| {
-                                    let midi = project.midi_of(ev.pitch);
+                                    let midi = ev.pitch.midi(step_root, step_scale);
                                     lo = lo.min(midi);
                                     hi = hi.max(midi);
                                     midi
@@ -865,7 +871,7 @@ impl App {
 
         let (selected_voice, voice_readout) = match self.value_of(Some(node.id), scope, cursor) {
             Ok(NodeValue::Notes(evs)) if !evs.is_empty() => {
-                let voices = crate::editing::step_voices_sorted(project, &evs);
+                let voices = crate::editing::step_voices_sorted_in_key(key_root, key_scale, &evs);
                 let idx = if voices.is_empty() {
                     0
                 } else {
@@ -1604,5 +1610,98 @@ mod tests {
         let bv = open_pattern_view(&mut app, "BypassedVel");
         assert!(bv.bypassed);
         assert!(bv.kind_label.contains("bypassed"));
+    }
+
+    #[test]
+    fn placement_pattern_view_resolves_degree_pitches_in_section_override_key() {
+        use cadence_core::material::{Key, Section, SectionInstance};
+        use cadence_core::music::{ChordTone, Pitch};
+
+        let mut project = Project::empty();
+        project.bars = 2;
+        project.root_midi = 60; // C4
+        project.scale = vec![0, 2, 4, 5, 7, 9, 11]; // Major
+        project
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                1,
+                cadence_core::mixer::ChannelKind::Audio,
+                "Lead",
+            ));
+        project.instruments.push(InstrumentInstance {
+            id: 10,
+            name: "Lead".into(),
+            channel: 1,
+            rack: RackPatch::default_synth(),
+        });
+        project.nodes.push(Node::named(
+            20,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![
+                    NoteEvent::degree(0, 1)
+                        .with_offset(0.0)
+                        .with_chord(vec![ChordTone {
+                            pitch: Pitch::degree(3),
+                            velocity: 0.7,
+                            gate: 1.0,
+                        }]),
+                    NoteEvent::degree(0, 5).with_offset(0.5),
+                ],
+            },
+        ));
+        let mut lane = Lane::new(30, "Lead", 10);
+        // Placement starts at step 16 (inside Chorus section which overrides key to G4 minor).
+        lane.placements.push(Placement::new(40, 20, 16, 16));
+        project.lanes.push(lane);
+
+        let mut chorus = Section::new(50, "Chorus", 16);
+        chorus.conductor.key = Some(Key {
+            root_midi: 67,                     // G4
+            scale: vec![0, 2, 3, 5, 7, 8, 10], // Natural minor
+        });
+        project.sections.push(chorus);
+        project.instances.push(SectionInstance::new(60, 50, 16));
+
+        let app = App::new_in_memory(project, "section-key-pattern.json".into()).unwrap();
+        let pv = app.build_pattern_view(
+            PatternViewTarget {
+                node_id: Some(20),
+                scope: EditScope::Placement(40),
+                cursor: 0,
+                source_cursor: 0,
+                focused: true,
+            },
+            &AudioSnapshot::default(),
+        );
+        assert_eq!(pv.root_note, "G4");
+        let PatternContentView::Notes {
+            steps, sub_notes, ..
+        } = pv.content
+        else {
+            panic!("expected Notes content");
+        };
+        // Degree 1 in G4 minor = G4 (67), degree 3 = Bb4 (70), degree 5 = D5 (74) — NOT C4/E4/G4!
+        assert_eq!(steps[0].midi, 67);
+        assert_eq!(steps[0].note_name, "G4");
+        let chord_midis: Vec<u8> = steps[0].chord.iter().map(|&(m, _, _)| m).collect();
+        assert_eq!(chord_midis, vec![70, 74]);
+        let voice_midis: Vec<u8> = steps[0].voices.iter().map(|v| v.midi).collect();
+        assert_eq!(voice_midis, vec![67, 70, 74]);
+        let sub_midis: Vec<u8> = sub_notes
+            .iter()
+            .filter(|n| n.step_index == 0)
+            .map(|n| n.midi)
+            .collect();
+        assert_eq!(sub_midis, vec![67, 70, 74]);
+        assert!(
+            pv.voice_readout
+                .as_deref()
+                .is_some_and(|r| r.contains("G4")),
+            "voice readout must resolve in section key, got {:?}",
+            pv.voice_readout
+        );
     }
 }

@@ -1,13 +1,13 @@
 //! Arrangement placement grid with live staging badges, override double-bars, and M/S pills.
 use super::{
-    compute_placements_scroll, draw_dashed_rect, draw_folded_badge, draw_gutter_scrollbar,
-    draw_lane_meter_pill, draw_lane_name_and_voice_hint, draw_shared_instrument_bracket,
-    draw_vertical_time_grid, placement_rows, TimelineGeom,
+    compute_placements_scroll, draw_folded_badge, draw_gutter_scrollbar, draw_lane_meter_pill,
+    draw_lane_name_and_voice_hint, draw_shared_instrument_bracket, draw_vertical_time_grid,
+    placement_rows, TimelineGeom,
 };
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{ArrangeHit, HitTarget};
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::primitives::{draw_dashed_rect_outline, draw_glass_top_sheen};
 use cadence_app::view::ArrangeDeckView;
 
 #[cfg(test)]
@@ -337,13 +337,13 @@ pub(super) fn draw_placements_with_zoom(
                             .with_radius(theme.radii.pill)
                             .with_emissive(if pl.selected && !is_arr { 0.12 } else { 0.0 }),
                     );
-                    draw_dashed_rect(
+                    draw_dashed_rect_outline(
                         dl,
                         r,
+                        if pl.selected && !is_arr { 1.5 } else { 1.1 },
                         border,
                         5.0,
                         3.0,
-                        if pl.selected && !is_arr { 1.5 } else { 1.1 },
                     );
                     if (pl.selected || pl.section.is_some()) && !is_arr && r.h >= 12.0 {
                         draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
@@ -593,13 +593,13 @@ pub(super) fn draw_placements_with_zoom(
                                 theme.translucent_tint(col, 0.50),
                                 theme.radii.badge,
                             );
-                            draw_dashed_rect(
+                            draw_dashed_rect_outline(
                                 dl,
                                 preview_band,
+                                1.2,
                                 theme.subtle_border(col),
                                 6.0,
                                 4.0,
-                                1.2,
                             );
                         }
                         let badge_w = (mark.label.chars().count() as f32
@@ -611,7 +611,7 @@ pub(super) fn draw_placements_with_zoom(
                         let (pill_bg, pill_border, pill_fg) = theme.pill_colors(col, true);
                         if is_staged {
                             dl.rounded_glow(pill, pill_bg, theme.radii.badge, 0.22);
-                            draw_dashed_rect(dl, pill, pill_border, 4.0, 2.5, 1.0);
+                            draw_dashed_rect_outline(dl, pill, 1.0, pill_border, 4.0, 2.5);
                         } else {
                             dl.panel(pill, pill_bg, pill_border, theme.radii.badge, 1.0, 0.48);
                         }
@@ -744,7 +744,7 @@ fn draw_ms_pill(
     };
     dl.rounded(rect, fill, theme.radii.badge);
     if staged.is_some() {
-        draw_dashed_rect(dl, rect, theme.accent.modulation, 3.0, 2.0, 1.0);
+        draw_dashed_rect_outline(dl, rect, 1.0, theme.accent.modulation, 3.0, 2.0);
     }
     dl.text(
         rect,
@@ -1102,8 +1102,8 @@ mod tests {
             "folded shared-instrument row must render `×3` badge, got {texts:?}"
         );
         assert!(
-            dl.base.quads.len() > 20,
-            "dashed silence outlines should emit dashed border quads"
+            dl.base.curve_vertices.len() > 20,
+            "dashed silence outlines should emit dashed border strokes"
         );
     }
 

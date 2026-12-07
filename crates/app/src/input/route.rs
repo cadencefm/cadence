@@ -79,7 +79,12 @@ impl App {
         }
         // Alt is dedicated to the live-performance layer in non-modal workspace modes;
         // never preempt open modals or leak Alt+<key> characters into modal text buffers.
+        // Inside `Mode::ContextMenu`, Alt+h/l (or Alt+Left/Right) performs fine parameter scrubbing
+        // while all other Alt+<key> combinations are swallowed.
         if key.modifiers.contains(KeyModifiers::ALT) {
+            if self.input.mode == Mode::ContextMenu {
+                return self.handle_context_menu(key);
+            }
             if matches!(
                 self.input.mode,
                 Mode::Normal | Mode::Edit | Mode::Insert | Mode::Jam
@@ -109,6 +114,7 @@ impl App {
             Mode::GrooveBrowser => return self.handle_groove_browser(key),
             Mode::SongProperties => return self.handle_song_properties(key),
             Mode::Palette => return self.handle_palette(key),
+            Mode::ContextMenu => return self.handle_context_menu(key),
             Mode::FileHub => return self.handle_file_hub(key),
             Mode::Pick => return self.handle_picker(key),
             Mode::Authoring => return self.handle_authoring(key),
@@ -157,6 +163,7 @@ impl App {
             | Mode::GrooveBrowser
             | Mode::SongProperties
             | Mode::Palette
+            | Mode::ContextMenu
             | Mode::FileHub
             | Mode::Pick
             | Mode::Authoring
@@ -346,9 +353,8 @@ impl App {
     }
 
     fn handle_escape(&mut self) -> Result<Outcome> {
-        if self.input.mode == Mode::Normal && self.midi.learn.take().is_some() {
-            self.status = "MIDI Learn cancelled".into();
-            return Ok(Outcome::default());
+        if matches!(self.input.mode, Mode::Normal | Mode::Edit) && self.midi.learn.is_some() {
+            return Ok(self.toggle_midi_learn());
         }
         if self.input.mode == Mode::Normal && self.input.count.take().is_some() {
             self.status = "Count cleared".into();

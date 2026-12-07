@@ -15,6 +15,20 @@ impl App {
 
     /// Determine the most natural `MidiTarget` for 1-key MIDI Learn (`M`) based on current UI focus.
     pub fn learn_target_from_focus(&self) -> Option<(MidiTarget, String)> {
+        if self.input.mode == Mode::SongProperties {
+            if let Some(sp) = self.modal.song_props() {
+                let row = crate::song_props::SongPropRow::from_index(sp.cursor);
+                let slot = match row {
+                    crate::song_props::SongPropRow::Tempo => Some(ConductorSlotParam::Tempo),
+                    crate::song_props::SongPropRow::Feel => Some(ConductorSlotParam::Feel),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    let address = ParamAddress::Song { slot };
+                    return Some((MidiTarget::Param { address }, self.param_label(address)));
+                }
+            }
+        }
         if self.macros_focused() {
             let slot = self
                 .view_state
@@ -41,14 +55,75 @@ impl App {
             return None;
         }
         if self.deck_focused() {
+            if let Detail::Instrument(inst_id) = self.detail {
+                if self.rack_ui.tab == RackTab::Patchbay {
+                    if let (Some(zone), Some(cable)) = (
+                        self.active_rack_zone(inst_id),
+                        self.rack_ui.patchbay_cable_id,
+                    ) {
+                        let address = ParamAddress::Cable {
+                            instrument: inst_id,
+                            zone: zone.id,
+                            cable,
+                        };
+                        return Some((MidiTarget::Param { address }, self.param_label(address)));
+                    }
+                }
+            }
             if let Some(ctrl) = self.control_descriptors().get(self.control_cursor) {
-                if let ControlTarget::Param(address) = ctrl.target {
-                    return address.is_automatable().then(|| {
-                        (
-                            MidiTarget::Param { address },
-                            format!("{} · {}", ctrl.group, ctrl.label),
-                        )
-                    });
+                match ctrl.target {
+                    ControlTarget::Param(address)
+                    | ControlTarget::SectionValue { address, .. }
+                    | ControlTarget::InstanceValue { address, .. } => {
+                        return address.is_automatable().then(|| {
+                            (
+                                MidiTarget::Param { address },
+                                format!("{} · {}", ctrl.group, ctrl.label),
+                            )
+                        });
+                    }
+                    ControlTarget::SongFeel => {
+                        let address = ParamAddress::Song {
+                            slot: ConductorSlotParam::Feel,
+                        };
+                        return Some((MidiTarget::Param { address }, self.param_label(address)));
+                    }
+                    ControlTarget::Chain { node, .. } => {
+                        if let Some(param) =
+                            self.node(node).and_then(|n| n.body.primary_node_param())
+                        {
+                            let address = ParamAddress::Node { node, param };
+                            return Some((
+                                MidiTarget::Param { address },
+                                self.param_label(address),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.pattern_canvas_focused() {
+            if let Some(node) = self.selected_node_object() {
+                if let Some(param) = node.body.primary_node_param() {
+                    let address = ParamAddress::Node {
+                        node: node.id,
+                        param,
+                    };
+                    return Some((MidiTarget::Param { address }, self.param_label(address)));
+                }
+            }
+        }
+        if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition {
+            if let Some(crate::view::CompositionTarget::Node(node_id)) =
+                self.selected_composition_target()
+            {
+                if let Some(param) = self.node(node_id).and_then(|n| n.body.primary_node_param()) {
+                    let address = ParamAddress::Node {
+                        node: node_id,
+                        param,
+                    };
+                    return Some((MidiTarget::Param { address }, self.param_label(address)));
                 }
             }
         }

@@ -390,7 +390,7 @@ impl App {
             "Save Instrument Preset",
             format!("Save {active_inst_label} to disk"),
             "save preset export patch json",
-            "gf",
+            "P: s / gf → Save",
             PaletteAction::SavePreset,
         );
         push(
@@ -417,7 +417,7 @@ impl App {
             "Reload External Presets",
             "Rescan configured preset directories and filter groove banks",
             "reload rescan refresh external presets catalog grooves",
-            "P: R / gf: R",
+            "P: R / gf Import: R",
             PaletteAction::ReloadPresets,
         );
         push(
@@ -444,7 +444,7 @@ impl App {
             "Auto-Slice Sample Transients",
             "Detect percussive onsets and place slice markers in Sample deck",
             "slice auto transient onset detect chop drum break beat",
-            "Sample: d",
+            "Sample e: d",
             PaletteAction::SampleAutoSlice,
         );
         push(
@@ -453,7 +453,7 @@ impl App {
             "Grid-Slice Sample Regions",
             "Divide cropped sample into equal zero-crossing-snapped slices",
             "slice grid equal divisions chop loop sample",
-            "Sample: D",
+            "Sample e: D",
             PaletteAction::SampleGridSlice,
         );
         push(
@@ -1162,7 +1162,7 @@ impl App {
             "Audio Panic (Silence All)",
             "Immediately silence ringing voices & FX tails and clear overload latch",
             "audio panic silence all notes off reset overload stop tails",
-            "Ctrl+d",
+            "Ctrl+d → Panic",
             PaletteAction::AudioPanic,
         );
         push(
@@ -1171,7 +1171,7 @@ impl App {
             "Restart Audio Engine",
             "Reopen the active hardware audio stream with current device settings",
             "audio restart engine stream recover device interface",
-            "Ctrl+d",
+            "Ctrl+d → Restart",
             PaletteAction::RestartAudio,
         );
         push(
@@ -1311,7 +1311,7 @@ impl App {
             "Save Active MIDI Profile",
             "Export active controller profile and user MIDI Learn mappings to .midi.json",
             "save export midi profile custom controller json",
-            "gd: Ctrl+Shift+s",
+            "gd MIDI: Ctrl+Shift+s",
             PaletteAction::SaveMidiProfileHub,
         );
         push(
@@ -2074,9 +2074,12 @@ impl App {
 
     pub(super) fn handle_palette(&mut self, key: KeyEvent) -> Result<Outcome> {
         let repeat = key.kind == KeyEventKind::Repeat;
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return Ok(Outcome::default());
+        }
         if key.code == KeyCode::Esc {
-            self.modal = ActiveModal::None;
-            self.input.mode = self.take_resume_mode();
+            let resume = self.take_resume_mode();
+            self.close_modal_to(resume);
             self.status = "Action Palette closed".into();
             return Ok(Outcome::default());
         }

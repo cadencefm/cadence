@@ -213,6 +213,17 @@ impl EngineBridge<'_> {
         }
     }
 
+    fn dispatch_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()> {
+        if outcome.audio_reconfigure.is_some() || outcome.audio_restart || outcome.audio_rescan {
+            self.device_poll_interval = AUDIO_HOTPLUG_POLL_INTERVAL;
+            self.last_device_poll = Instant::now();
+            self.last_device_change_notice = None;
+        }
+        let res = apply_outcome_with_hooks(app, Some(self.engine), outcome, &mut self.hooks);
+        self.refresh_audio_status();
+        res
+    }
+
     fn handle_device_change(&mut self, app: &mut App, change: AudioDeviceChange) -> bool {
         let was_playing = app.transport.playing;
         let active_req = self.engine.active_request().clone();
@@ -276,14 +287,7 @@ impl HostBridge for EngineBridge<'_> {
     }
 
     fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()> {
-        if outcome.audio_reconfigure.is_some() || outcome.audio_restart || outcome.audio_rescan {
-            self.device_poll_interval = AUDIO_HOTPLUG_POLL_INTERVAL;
-            self.last_device_poll = Instant::now();
-            self.last_device_change_notice = None;
-        }
-        let res = apply_outcome_with_hooks(app, Some(self.engine), outcome, &mut self.hooks);
-        self.refresh_audio_status();
-        res
+        self.dispatch_outcome(app, outcome)
     }
 
     fn poll_midi(&mut self) -> Vec<MidiMessage> {
@@ -413,9 +417,7 @@ impl HostBridge for EngineBridge<'_> {
             // so we never bypass `ACTIVE_FRAME_INTERVAL` and stall the Metal swapchain.
             let (_rec_drained, rec_follow_up) = self.hooks.recorder.poll(app, self.engine);
             if let Some(follow_up) = rec_follow_up {
-                if let Err(err) =
-                    apply_outcome_with_hooks(app, Some(self.engine), &follow_up, &mut self.hooks)
-                {
+                if let Err(err) = self.dispatch_outcome(app, &follow_up) {
                     app.status = format!("Audio: {err:#}");
                 }
                 redraw = true;
@@ -534,12 +536,74 @@ pub fn run_gui(
     res
 }
 
+fn open_project_dialog_spec() -> (String, String, Vec<&'static str>) {
+    let formats = cadence_formats::supported_import_formats();
+    let mut exts: Vec<&'static str> = vec!["json"];
+    for fmt in formats {
+        for &ext in fmt.extensions {
+            if !exts.contains(&ext) {
+                exts.push(ext);
+            }
+        }
+    }
+    exts.push("jsonl");
+
+    if formats.is_empty() {
+        (
+            "Open Cadence Project, Take, or Preset".into(),
+            "Cadence / Take".into(),
+            exts,
+        )
+    } else {
+        let labels: Vec<&str> = formats.iter().map(|f| f.label).collect();
+        let badges: Vec<&str> = formats.iter().map(|f| f.badge).collect();
+        (
+            format!(
+                "Open Cadence Project, Take, Preset, or {}",
+                labels.join(", ")
+            ),
+            format!("Cadence / {} / Take", badges.join(" / ")),
+            exts,
+        )
+    }
+}
+
+fn import_asset_dialog_spec() -> (String, String, Vec<&'static str>) {
+    let formats = cadence_formats::supported_import_formats();
+    let mut exts: Vec<&'static str> = Vec::new();
+    for fmt in formats {
+        for &ext in fmt.extensions {
+            if !exts.contains(&ext) {
+                exts.push(ext);
+            }
+        }
+    }
+    exts.push("json");
+    exts.push("jsonl");
+
+    let dot_exts: Vec<String> = exts.iter().map(|e| format!(".{e}")).collect();
+    let filter_label = format!("Supported Imports ({})", dot_exts.join(", "));
+    let title = if formats.is_empty() {
+        "Import Preset, Groove Bank, MIDI Profile, or Take".into()
+    } else {
+        let labels: Vec<&str> = formats.iter().map(|f| f.label).collect();
+        format!(
+            "Import {}, Preset, Groove Bank, MIDI Profile, or Take",
+            labels.join(", ")
+        )
+    };
+    (title, filter_label, exts)
+}
+
 fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
     match req {
-        FileDialogRequest::OpenProject => rfd::FileDialog::new()
-            .set_title("Open Cadence Project, Take, Preset, or ReBirth .rbs")
-            .add_filter("Cadence / ReBirth / Take", &["json", "rbs", "jsonl"])
-            .pick_file(),
+        FileDialogRequest::OpenProject => {
+            let (title, filter_label, exts) = open_project_dialog_spec();
+            rfd::FileDialog::new()
+                .set_title(&title)
+                .add_filter(&filter_label, &exts)
+                .pick_file()
+        }
         FileDialogRequest::SaveProjectAs { default_name } => rfd::FileDialog::new()
             .set_title("Save Cadence Project As")
             .set_file_name(default_name)
@@ -563,13 +627,13 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
             .set_file_name(default_name)
             .add_filter("Cadence Live Take", &["jsonl"])
             .save_file(),
-        FileDialogRequest::ImportAsset => rfd::FileDialog::new()
-            .set_title("Import ReBirth .rbs, Preset, Groove Bank, MIDI Profile, or Take")
-            .add_filter(
-                "Supported Imports (.rbs, .json, .jsonl)",
-                &["rbs", "json", "jsonl"],
-            )
-            .pick_file(),
+        FileDialogRequest::ImportAsset => {
+            let (title, filter_label, exts) = import_asset_dialog_spec();
+            rfd::FileDialog::new()
+                .set_title(&title)
+                .add_filter(&filter_label, &exts)
+                .pick_file()
+        }
         FileDialogRequest::ExportWav { default_name } => rfd::FileDialog::new()
             .set_title("Export Stereo WAV")
             .set_file_name(default_name)
@@ -587,5 +651,40 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
         FileDialogRequest::PickWorkflowSampleFolder => rfd::FileDialog::new()
             .set_title("Choose Sample Folder to Import")
             .pick_folder(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_file_dialog_filters_reflect_enabled_import_formats() {
+        let (open_title, open_filter, open_exts) = open_project_dialog_spec();
+        let (import_title, import_filter, import_exts) = import_asset_dialog_spec();
+
+        assert!(open_exts.contains(&"json"));
+        assert!(open_exts.contains(&"jsonl"));
+        assert!(import_exts.contains(&"json"));
+        assert!(import_exts.contains(&"jsonl"));
+
+        #[cfg(feature = "rbs")]
+        {
+            assert!(open_exts.contains(&"rbs"));
+            assert!(import_exts.contains(&"rbs"));
+            assert!(open_title.contains("ReBirth .rbs"));
+            assert!(open_filter.contains("RBS"));
+            assert!(import_title.contains("ReBirth .rbs"));
+            assert!(import_filter.contains(".rbs"));
+        }
+        #[cfg(not(feature = "rbs"))]
+        {
+            assert!(!open_exts.contains(&"rbs"));
+            assert!(!import_exts.contains(&"rbs"));
+            assert!(!open_title.contains("rbs") && !open_title.contains("ReBirth"));
+            assert!(!open_filter.contains("RBS"));
+            assert!(!import_title.contains("rbs") && !import_title.contains("ReBirth"));
+            assert!(!import_filter.contains(".rbs"));
+        }
     }
 }

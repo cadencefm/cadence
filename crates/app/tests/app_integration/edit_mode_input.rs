@@ -558,13 +558,13 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
         "`i` Step Insert must preserve sibling chord tones"
     );
 
-    // `;` repeats last edit on step 1.
+    // `@` repeats last edit on step 1.
     assert_eq!(app.cursor, 1);
     assert!(read_events(&app, 1).is_empty());
-    app.press_keys([";"]).unwrap();
+    app.press_keys(["@"]).unwrap();
     assert!(
         !read_events(&app, 1).is_empty(),
-        "`;` must repeat last pattern step edit"
+        "`@` must repeat last pattern step edit"
     );
 
     // `x` on step 0 deletes ONLY root and promotes chord[0]; `X` clears whole step.

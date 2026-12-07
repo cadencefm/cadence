@@ -56,8 +56,8 @@ pub use mixer::{
     mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole,
 };
 pub use overlays::{
-    FileHubRowView, FileHubView, HelpEntry, HelpTab, HelpView, OverlayView, SettingsRowView,
-    SettingsView, HELP_ENTRIES,
+    ContextMenuItemKindView, ContextMenuItemView, ContextMenuView, FileHubRowView, FileHubView,
+    HelpEntry, HelpTab, HelpView, OverlayView, SettingsRowView, SettingsView, HELP_ENTRIES,
 };
 pub use pattern::{
     PatternConsumerChip, PatternContentView, PatternDeckView, PatternNoteStep, PatternPlayhead,
@@ -294,7 +294,7 @@ impl App {
         }
         let jam_hud = self.is_jam().then(|| self.build_jam_hud());
         let lane_layer = self.build_lane_layer_hud();
-        let overlay = self.build_overlay_view();
+        let overlay = self.build_overlay_view(snapshot);
         let deck_zoom = DeckZoomView {
             arrange_v: self.arrange_ui.v_zoom.clamp(
                 crate::state::ARRANGE_V_ZOOM_MIN,

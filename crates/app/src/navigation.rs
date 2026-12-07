@@ -640,6 +640,27 @@ impl App {
         self.reset_midi_pickup();
     }
 
+    /// Entity focused in the Graph deck, dispatching Signal Graph vs Composition Graph cleanly.
+    pub(crate) fn focused_graph_entity(&self) -> Option<crate::view::GraphTarget> {
+        match self.view_state.graph_mode {
+            GraphMode::Signal => self.selected_graph_target(),
+            GraphMode::Composition => {
+                self.selected_composition_target()
+                    .map(|target| match target {
+                        crate::view::CompositionTarget::Node(id) => {
+                            crate::view::GraphTarget::Node(id)
+                        }
+                        crate::view::CompositionTarget::Lane(id) => {
+                            crate::view::GraphTarget::Lane(id)
+                        }
+                        crate::view::CompositionTarget::Instrument(id) => {
+                            crate::view::GraphTarget::Instrument(id)
+                        }
+                    })
+            }
+        }
+    }
+
     pub fn set_graph_mode(&mut self, mode: GraphMode) {
         self.view_state.graph_mode = mode;
         self.status = match mode {
@@ -1181,7 +1202,7 @@ impl App {
                         .or_else(|| self.active_instrument())
                 }
             }
-            Some(layout::DeckKind::Graph) => match self.selected_graph_target() {
+            Some(layout::DeckKind::Graph) => match self.focused_graph_entity() {
                 Some(crate::view::GraphTarget::Channel(ch)) => return Some(ch),
                 Some(crate::view::GraphTarget::Effect(dev)) => {
                     return self.effect(dev).map(|(ch, _)| ch);
@@ -1674,5 +1695,50 @@ mod tests {
         app.input.octave = 3;
         app.set_step_insert_mode().unwrap();
         assert_eq!(app.note_octave(), 3);
+    }
+
+    #[test]
+    fn composition_graph_focus_drives_active_track_channel_and_workflow_context() {
+        let mut app = App::new_in_memory(Project::demo(), "comp-graph-focus.json".into()).unwrap();
+        app.press_keys(["g", "G", "v"]).unwrap();
+        assert_eq!(app.view_state.graph_mode, GraphMode::Composition);
+
+        let target_inst = app.doc.project().instruments[1].id;
+        let target_ch = app.instrument(target_inst).unwrap().channel;
+        app.focus_composition_target(crate::view::CompositionTarget::Instrument(target_inst));
+
+        assert_eq!(
+            app.focused_graph_entity(),
+            Some(crate::view::GraphTarget::Instrument(target_inst))
+        );
+        assert_eq!(
+            app.active_track_channel(),
+            Some(ChannelRef::Channel(target_ch))
+        );
+        assert_eq!(app.workflow_context().instrument, Some(target_inst));
+    }
+
+    #[test]
+    fn placement_audition_uses_lane_instrument_rather_than_selected_instrument() {
+        let mut app = App::new_in_memory(Project::demo(), "place-audition.json".into()).unwrap();
+        let lane0 = &app.doc.project().lanes[0];
+        let lane0_inst = lane0.instrument;
+        let pl0_id = lane0.placements[0].id;
+        let other_inst = app
+            .doc
+            .project()
+            .instruments
+            .iter()
+            .find(|i| i.id != lane0_inst)
+            .expect("second demo instrument")
+            .id;
+
+        app.selected_instrument = Some(other_inst);
+        app.placement_audition(pl0_id).unwrap();
+        let aud = app.live.audition.expect("audition started");
+        assert_eq!(
+            aud.instrument, lane0_inst,
+            "placement_audition must audition on placement's lane.instrument, not selected_instrument"
+        );
     }
 }

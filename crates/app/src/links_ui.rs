@@ -69,8 +69,16 @@ pub(crate) enum LinkMenuAction {
     UnlinkFilterEnv {
         device: Id,
     },
+    OpenSongHarmony,
+    UnlinkSongHarmony,
+    EditSectionHarmony(Id),
+    UnlinkSectionHarmony(Id),
     AttachNodeAsModulation(Id),
     PickSiteForCurveControl(Id),
+    PickTargetForCurveControl {
+        site: ChainSite,
+        curve: Id,
+    },
 }
 
 /// Single source of truth for human-readable short instrument parameter labels
@@ -1397,6 +1405,34 @@ impl App {
             ));
         }
 
+        // 1b. Song & Section Conductor Harmony consumers.
+        if project.harmony == Some(node_id) {
+            entries.push((
+                LinkMenuAction::OpenSongHarmony,
+                "Jump to Song Harmony".into(),
+                "Conductor".into(),
+            ));
+            entries.push((
+                LinkMenuAction::UnlinkSongHarmony,
+                "Unlink Song Harmony".into(),
+                "clear song-wide harmony".into(),
+            ));
+        }
+        for sec in &project.sections {
+            if sec.conductor.harmony == Some(node_id) {
+                entries.push((
+                    LinkMenuAction::EditSectionHarmony(sec.id),
+                    format!("Edit Section {} Harmony", sec.name),
+                    "Conductor".into(),
+                ));
+                entries.push((
+                    LinkMenuAction::UnlinkSectionHarmony(sec.id),
+                    format!("Unlink Section {} Harmony", sec.name),
+                    "inherit song harmony".into(),
+                ));
+            }
+        }
+
         // 2. Filter FX envelope triggers using this node.
         for ch in &project.mixer.channels {
             for dev in &ch.inserts {
@@ -1683,6 +1719,28 @@ impl App {
                 })
             }
             LinkMenuAction::UnlinkFilterEnv { device } => self.set_filter_env_source(device, None),
+            LinkMenuAction::OpenSongHarmony => {
+                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
+                Ok(Outcome::default())
+            }
+            LinkMenuAction::UnlinkSongHarmony => self.set_song_harmony(None),
+            LinkMenuAction::EditSectionHarmony(section) => {
+                self.begin_workflow(WorkflowKind::EditSection(section))
+            }
+            LinkMenuAction::UnlinkSectionHarmony(section) => {
+                let mut updated = self
+                    .doc
+                    .project()
+                    .section(section)
+                    .context("Section missing")?
+                    .clone();
+                let sec_name = updated.name.clone();
+                updated.conductor.harmony = None;
+                self.commit(
+                    vec![Edit::PutSection { section: updated }],
+                    format!("Section '{sec_name}' harmony → Inherited"),
+                )
+            }
             LinkMenuAction::AttachNodeAsModulation(node_id) => {
                 let mut ctx = WorkflowContext {
                     node: Some(node_id),
@@ -1700,17 +1758,95 @@ impl App {
                     .into_iter()
                     .map(|(site, name, detail)| {
                         (
-                            LinkMenuAction::WrapControlAtSite {
+                            LinkMenuAction::PickTargetForCurveControl {
                                 site,
-                                target_name: "cutoff".into(),
-                                curve: Some(curve_id),
+                                curve: curve_id,
                             },
                             name,
-                            format!("{detail} · Control cutoff"),
+                            detail,
                         )
                     })
                     .collect();
                 self.open_link_menu_picker(format!("CONTROL CHAIN · {cname}"), entries)
+            }
+            LinkMenuAction::PickTargetForCurveControl { site, curve } => {
+                let cname = self.node_name(curve);
+                let inst_id = match site {
+                    ChainSite::Launch { lane, .. } => self.lane(lane).map(|l| l.instrument),
+                    ChainSite::Placement(id) => self.placement(id).map(|(l, _)| l.instrument),
+                    ChainSite::Node(id) => self.node_instrument_id(id, EditScope::Definition),
+                };
+                let mut entries: Vec<(LinkMenuAction, String, String)> = Vec::new();
+                if let Some(inst) = inst_id.and_then(|id| self.instrument(id)) {
+                    let mut seen: Vec<InstrumentParam> = Vec::new();
+                    let mut push_param = |ip: InstrumentParam, group: &str| {
+                        if !seen.contains(&ip) && inst.rack.supports_automatable_param(ip) {
+                            seen.push(ip);
+                            let target_name = canonical_control_target_name(&inst.rack, ip);
+                            let label =
+                                format_instrument_param_short(self.doc.project(), inst.id, ip);
+                            entries.push((
+                                LinkMenuAction::WrapControlAtSite {
+                                    site,
+                                    target_name: target_name.clone(),
+                                    curve: Some(curve),
+                                },
+                                label,
+                                format!("{group} · Control {target_name}"),
+                            ));
+                        }
+                    };
+                    for pin in &inst.rack.panel_pins {
+                        push_param(pin.target, "Pinned");
+                    }
+                    for p in RackParam::ALL {
+                        push_param(InstrumentParam::Rack { param: p }, "Rack");
+                    }
+                    for zone in &inst.rack.zones {
+                        for zp in ZoneParam::ALL {
+                            push_param(
+                                InstrumentParam::Zone {
+                                    zone: zone.id,
+                                    param: zp,
+                                },
+                                &zone.name,
+                            );
+                        }
+                        for m in &zone.modules {
+                            for &mp in m.kind.tag().params() {
+                                push_param(
+                                    InstrumentParam::Module {
+                                        zone: zone.id,
+                                        module: m.id,
+                                        param: mp,
+                                    },
+                                    &m.name,
+                                );
+                            }
+                        }
+                        for c in &zone.cables {
+                            push_param(
+                                InstrumentParam::Cable {
+                                    zone: zone.id,
+                                    cable: c.id,
+                                },
+                                "Cable",
+                            );
+                        }
+                    }
+                }
+                if entries.is_empty() {
+                    entries.push((
+                        LinkMenuAction::WrapControlAtSite {
+                            site,
+                            target_name: "cutoff".into(),
+                            curve: Some(curve),
+                        },
+                        "Cutoff".into(),
+                        "Control cutoff".into(),
+                    ));
+                }
+                self.open_link_menu_picker(format!("CONTROL TARGET · {cname}"), entries)
             }
         }
     }

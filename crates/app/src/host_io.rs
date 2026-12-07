@@ -434,18 +434,17 @@ impl HostIo for MemoryHostIo {
 
     fn discover_samples(
         &self,
-        extra_dirs: &[PathBuf],
+        _extra_dirs: &[PathBuf],
         project_path: Option<&Path>,
-        config: &UserConfig,
+        _config: &UserConfig,
     ) -> SampleLibrary {
-        let mut roots: Vec<PathBuf> = extra_dirs.to_vec();
-        for dir in &config.sample_dirs {
-            let trimmed = dir.trim();
-            if !trimmed.is_empty() {
-                roots.push(PathBuf::from(trimmed));
-            }
-        }
-        SampleLibrary::from_roots(&roots, project_path)
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let project_dir = project_path
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| normalize_path(&fs.cwd, p))
+            .unwrap_or_else(|| fs.cwd.clone());
+        SampleLibrary::empty_virtual(project_dir)
     }
 
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {

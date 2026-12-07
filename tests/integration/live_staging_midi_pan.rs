@@ -899,7 +899,7 @@ fn staged_release_all_stop_clears_staging_and_alt_enter_exits_empty() {
 }
 
 #[test]
-fn midi_cc_overdub_resets_channel_strip_gain_to_unity() {
+fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
     let mut overdub_proj = Project::demo();
     let ch_id = overdub_proj.mixer.channels[0].id;
     let ch_ref = ChannelRef::Channel(ch_id);
@@ -956,8 +956,8 @@ fn midi_cc_overdub_resets_channel_strip_gain_to_unity() {
         value: 96,
     });
     assert!(
-        (overdub_app.channel(ch_id).unwrap().strip.gain - 1.0).abs() < 1e-4,
-        "CC-overdubbing an existing ChannelGain modulation must reset strip.gain to 1.0"
+        (overdub_app.channel(ch_id).unwrap().strip.gain - 0.5).abs() < 1e-4,
+        "CC-overdubbing a multiplicative ChannelGain modulation must preserve base strip.gain trim"
     );
 }
 

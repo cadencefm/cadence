@@ -190,7 +190,7 @@ impl App {
                         | ']'
                         | '#'
                         | 'd'
-                        | ';'
+                        | '@'
                 ) | KeyCode::Left
                     | KeyCode::Right
                     | KeyCode::Up
@@ -220,7 +220,7 @@ impl App {
         let absolute_nav = matches!(key.code, KeyCode::Char('0' | '$' | 'G') | KeyCode::End);
         let editing = match ws {
             Workspace::Pattern => {
-                matches!(key.code, KeyCode::Char('x' | 'X' | 'i' | ';'))
+                matches!(key.code, KeyCode::Char('x' | 'X' | 'i' | '@'))
                     || (self.value_canvas() && key.code == KeyCode::Enter)
             }
             Workspace::Arrange | Workspace::Mixer => false,

@@ -932,42 +932,22 @@ pub(crate) fn draw_control_list_with_max_cols(
     }
 
     if let Some(sb) = scrollbar_area {
-        draw_vertical_scrollbar(dl, sb, entries.len(), page_step, first, theme);
+        let track = Rect::new(
+            sb.right() - CONTROL_SCROLLBAR_WIDTH - 0.5,
+            sb.y + 2.0,
+            CONTROL_SCROLLBAR_WIDTH,
+            (sb.h - 4.0).max(8.0),
+        );
+        crate::widgets::primitives::draw_vertical_scrollbar(
+            dl,
+            track,
+            first,
+            page_step,
+            entries.len(),
+            theme.dimmed(theme.focus_ring(theme.accent.focus), 0.58),
+            theme,
+        );
     }
-}
-
-/// Draw a crisp vertical scrollbar track + proportional thumb when the control list overflows.
-fn draw_vertical_scrollbar(
-    dl: &mut DisplayList,
-    gutter: Rect,
-    total_entries: usize,
-    page_step: usize,
-    first_entry: usize,
-    theme: &Theme,
-) {
-    if total_entries <= page_step || gutter.h < 16.0 {
-        return;
-    }
-    let track = Rect::new(
-        gutter.right() - CONTROL_SCROLLBAR_WIDTH - 0.5,
-        gutter.y + 2.0,
-        CONTROL_SCROLLBAR_WIDTH,
-        (gutter.h - 4.0).max(8.0),
-    );
-    let radius = CONTROL_SCROLLBAR_WIDTH * 0.5;
-    dl.rounded(track, theme.dimmed(theme.border.subtle, 0.55), radius);
-
-    let ratio = (page_step as f32 / total_entries as f32).clamp(0.08, 1.0);
-    let thumb_h = (track.h * ratio).clamp(14.0_f32.min(track.h), track.h);
-    let max_first = total_entries.saturating_sub(page_step).max(1);
-    let progress = (first_entry.min(max_first) as f32 / max_first as f32).clamp(0.0, 1.0);
-    let thumb_y = track.y + (track.h - thumb_h) * progress;
-    dl.rounded_glow(
-        Rect::new(track.x, thumb_y, track.w, thumb_h),
-        theme.dimmed(theme.focus_ring(theme.accent.focus), 0.58),
-        radius,
-        0.08,
-    );
 }
 
 #[cfg(test)]

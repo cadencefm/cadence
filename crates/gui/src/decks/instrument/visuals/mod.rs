@@ -76,6 +76,7 @@ fn draw_pinned_overview(
 ) {
     let ModuleVisualView::PinnedOverview {
         pin_count,
+        freq_high_hz,
         osc_label,
         osc_curve,
         filter_label,
@@ -153,7 +154,8 @@ fn draw_pinned_overview(
                     dl,
                     plot,
                     filter_curve,
-                    20_000.0,
+                    None,
+                    *freq_high_hz,
                     *filter_cutoff_norm,
                     *filter_mod_cutoff_norm,
                     false,
@@ -402,6 +404,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
         label,
         mode_label,
         freq_high_hz,
+        base_curve,
         curve,
         cutoff_norm,
         mod_cutoff_norm,
@@ -426,6 +429,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
             dl,
             plot,
             curve,
+            (!base_curve.is_empty()).then_some(base_curve.as_slice()),
             *freq_high_hz,
             *cutoff_norm,
             *mod_cutoff_norm,
@@ -542,6 +546,7 @@ fn draw_resonator_visual(
     let ModuleVisualView::Resonator {
         name,
         mode_label,
+        freq_high_hz,
         base_hz,
         decay_ms,
         brightness,
@@ -573,7 +578,7 @@ fn draw_resonator_visual(
             (mix_txt.as_str(), theme.text.secondary),
         ];
         draw_badge_header(dl, hdr, &badges, name, None, accent, theme);
-        draw_resonator_plot(dl, plot, modes, accent, theme);
+        draw_resonator_plot(dl, plot, modes, *freq_high_hz, accent, theme);
     });
 }
 

@@ -225,7 +225,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     // Import .rbs purely from MemoryHostIo (or verify clean feature-disabled error).
     #[cfg(feature = "rbs")]
     {
-        app.apply(Action::ImportRbs {
+        app.apply(Action::ImportExternal {
             path: rbs_path.to_path_buf(),
         })
         .unwrap();
@@ -235,7 +235,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     #[cfg(not(feature = "rbs"))]
     {
         let err = app
-            .apply(Action::ImportRbs {
+            .apply(Action::ImportExternal {
                 path: rbs_path.to_path_buf(),
             })
             .unwrap_err();
@@ -1144,9 +1144,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         );
         assert_eq!(ptr_hzoom["pointer"]["redraw"], true);
 
-        let (ok, ptr_vzoom) = run_ctl(&[
-            "pointer", "wheel", &ax, &ay, "--dy", "2", "--shift", "--alt",
-        ]);
+        let (ok, ptr_vzoom) = run_ctl(&["pointer", "wheel", &ax, &ay, "--dy", "2", "--alt"]);
         assert!(ok, "ctl pointer wheel vertical zoom failed: {ptr_vzoom}");
         assert!(
             ptr_vzoom["status"]
@@ -1751,7 +1749,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
         app.arrange_ui.zoom
     );
 
-    // 3. Shift+Alt+Wheel over Arrange timeline zooms Arrange vertically.
+    // 3. Alt/Option+Wheel over Arrange timeline zooms Arrange vertically.
     let v_zoom_before = app.arrange_ui.v_zoom;
     let (v_resp, v_mutated) = run_ptr(
         &mut app,
@@ -1767,7 +1765,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
             delta_y: 2.0,
             delta: 0.0,
             steps: None,
-            shift: true,
+            shift: false,
             ctrl: false,
             alt: true,
             meta: false,
@@ -1779,7 +1777,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert_eq!(v_resp["pointer"]["redraw"], true);
     assert!(
         app.arrange_ui.v_zoom > v_zoom_before,
-        "Shift+Alt+Wheel must zoom Arrange vertically ({} -> {})",
+        "Alt+Wheel must zoom Arrange vertically ({} -> {})",
         v_zoom_before,
         app.arrange_ui.v_zoom
     );

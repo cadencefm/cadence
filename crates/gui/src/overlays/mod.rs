@@ -3,6 +3,7 @@
 //! Settings, File Hub, Inspect/Assets, Tutorial, WhichKey Prefix Menus, Jam HUD, and Lane Layer HUD.
 mod authoring;
 mod browser;
+mod context_menu;
 mod file_hub;
 mod groove_browser;
 mod help;
@@ -34,12 +35,7 @@ pub(crate) fn draw_vertical_scrollbar(
     accent: Color,
     theme: &Theme,
 ) -> bool {
-    if !total.is_finite()
-        || !visible.is_finite()
-        || total <= visible + 0.5
-        || track_area.h < 14.0
-        || track_area.w < 4.0
-    {
+    if track_area.h < 14.0 || track_area.w < 4.0 {
         return false;
     }
     let track_w = 3.5;
@@ -49,22 +45,15 @@ pub(crate) fn draw_vertical_scrollbar(
         track_w,
         (track_area.h - 4.0).max(8.0),
     );
-    dl.rounded(track, theme.meter.track_bg, track_w * 0.5);
-    let frac = (visible / total).clamp(0.12, 1.0);
-    let thumb_h = (track.h * frac).clamp(14.0_f32.min(track.h), track.h);
-    let max_offset = (total - visible).max(1e-4);
-    let norm = if offset.is_finite() {
-        (offset / max_offset).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let thumb_y = track.y + norm * (track.h - thumb_h);
-    dl.rounded(
-        Rect::new(track.x, thumb_y, track.w, thumb_h),
+    crate::widgets::primitives::draw_vertical_scrollbar_f32(
+        dl,
+        track,
+        offset,
+        visible,
+        total,
         theme.dimmed(accent, 0.78),
-        track_w * 0.5,
-    );
-    true
+        theme,
+    )
 }
 
 /// Shared configuration for [`draw_search_bar`] across browser, palette, help, and file modals.
@@ -214,6 +203,9 @@ pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView,
         OverlayView::Palette(pal) => {
             draw_scrim(dl, viewport, theme);
             palette::draw_palette(dl, centered(viewport, 780.0, 510.0), pal, theme);
+        }
+        OverlayView::ContextMenu(cm) => {
+            context_menu::draw_context_menu(dl, viewport, cm, theme);
         }
         OverlayView::Authoring(draft) => {
             draw_scrim(dl, viewport, theme);

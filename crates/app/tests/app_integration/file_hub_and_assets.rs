@@ -714,7 +714,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
 }
 
 #[test]
-fn import_rbs_command_respects_dirty_confirm_guard_and_force_bang() {
+fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
     let mut app = demo_app();
     app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
     assert!(app.dirty());
@@ -728,15 +728,15 @@ fn import_rbs_command_respects_dirty_confirm_guard_and_force_bang() {
     let fv = app.frame_view(&snap, "ok");
     assert!(
         matches!(fv.overlay, Some(OverlayView::Confirm { .. })),
-        "dirty `.rbs` import via FileHub/Finder must prompt with Confirm overlay, got {:?}",
+        "dirty external import via FileHub/Finder must prompt with Confirm overlay, got {:?}",
         fv.overlay
     );
     app.press_keys(["Esc"]).unwrap();
     assert!(app.frame_view(&snap, "ok").overlay.is_none());
 
-    // Direct `Action::ImportRbs` executes immediately (failing cleanly on missing file or disabled feature).
+    // Direct `Action::ImportExternal` executes immediately (failing cleanly on missing file or disabled feature).
     let err = app
-        .apply(Action::ImportRbs {
+        .apply(Action::ImportExternal {
             path: PathBuf::from("nonexistent_song.rbs"),
         })
         .unwrap_err();
@@ -748,7 +748,7 @@ fn import_rbs_command_respects_dirty_confirm_guard_and_force_bang() {
                 .to_ascii_lowercase()
                 .contains("no such file")
             || err.to_string().to_ascii_lowercase().contains("rbs"),
-        "direct Action::ImportRbs should attempt import immediately, got: {err:#}"
+        "direct Action::ImportExternal should attempt import immediately, got: {err:#}"
     );
 }
 
@@ -874,19 +874,27 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.press_keys(["Esc"]).unwrap();
 
     // 4. `WorkflowOutcome::BrowseFolder` emits `FileDialogRequest::PickWorkflowSampleFolder`
+    //    via `Ctrl+f` (while bare `'F'` types cleanly into the folder path so e.g. `Funk/` works!)
     //    and round-trips through `App::apply_file_dialog_result`!
     let sample_folder = dir.path().join("kit-hits");
     std::fs::create_dir_all(&sample_folder).unwrap();
-    // Open New Instrument workflow (`ni`), accept name (`<Enter>`), choose Kit (`d`), choose Sample folder (`f`), press `F`!
+    // Open New Instrument workflow (`ni`), accept name (`<Enter>`), choose Kit (`d`), choose Sample folder (`f`).
     app.press_keys(["n", "i", "Enter", "d", "f"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    let browse_out = app
+    let typed_f = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(
+        typed_f.file_dialog, None,
+        "Bare 'F' in SampleFolder must type into the path field instead of hijacking to Finder"
+    );
+    let browse_out = app
+        .handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
         browse_out.file_dialog,
         Some(FileDialogRequest::PickWorkflowSampleFolder),
-        "Pressing F on workflow folder step must request PickWorkflowSampleFolder host dialog"
+        "Pressing Ctrl+f on workflow folder step must request PickWorkflowSampleFolder host dialog"
     );
     app.apply_file_dialog_result(
         FileDialogRequest::PickWorkflowSampleFolder,

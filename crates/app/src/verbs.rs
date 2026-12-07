@@ -30,14 +30,15 @@ impl App {
     }
 
     pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
-        let Some((_, placement)) = self.placement(id) else {
+        let Some((lane, placement)) = self.placement(id) else {
             return Ok(Outcome::default());
         };
         let node = placement.node;
+        let instrument = lane.instrument;
         if self.audition_node() == Some(node) {
             self.stop_audition()
         } else {
-            self.start_audition(node, None)
+            self.start_audition_on(node, instrument, None)
         }
     }
 

@@ -203,6 +203,7 @@ impl App {
             NormalVerb::BeginCreate => Some(self.begin_create()),
             NormalVerb::BrowseSamples => Some(self.browse_samples()),
             NormalVerb::OpenLinksMenu => Some(self.open_focused_links_menu()),
+            NormalVerb::OpenContextMenu => Some(self.open_context_menu_from_focus()),
             NormalVerb::RepeatLast => Some(self.repeat_last()),
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
             NormalVerb::BackspaceAction => Some(self.execute_backspace()),
@@ -1046,7 +1047,7 @@ impl App {
         self.start_audition(self.selected_node.context("Select a note node")?, None)
     }
 
-    pub(super) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
+    pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
         let inst = lane.instrument;
         let node = self

@@ -256,6 +256,7 @@ pub(crate) enum NormalVerb {
     BeginCreate,
     BrowseSamples,
     OpenLinksMenu,
+    OpenContextMenu,
     RepeatLast,
     ToggleSongLoop,
     BackspaceAction,
@@ -486,7 +487,13 @@ pub(crate) const NORMAL_BINDINGS: &[NormalBinding] = &[
     ),
     bind(ScopeSet::Global, ch('n'), NormalVerb::BeginCreate, false),
     bind(ScopeSet::Global, ch('B'), NormalVerb::BrowseSamples, false),
-    bind(ScopeSet::Global, ch(';'), NormalVerb::RepeatLast, false),
+    bind(
+        ScopeSet::Global,
+        ch(';'),
+        NormalVerb::OpenContextMenu,
+        false,
+    ),
+    bind(ScopeSet::Global, ch('@'), NormalVerb::RepeatLast, false),
     bind(
         ScopeSet::Global,
         ch('\\'),
@@ -1423,6 +1430,7 @@ pub(crate) enum EditVerb {
     TogglePlay,
     UndoOrPopStaged,
     Redo,
+    OpenContextMenu,
     RepeatLast,
     ToggleFromHere,
     Audition,
@@ -1553,7 +1561,8 @@ pub(crate) const EDIT_BINDINGS: &[EditBinding] = &[
     ebind(ScopeSet::Global, ch(' '), EditVerb::TogglePlay, false),
     ebind(ScopeSet::Global, ch('u'), EditVerb::UndoOrPopStaged, true),
     ebind(ScopeSet::Global, ch('U'), EditVerb::Redo, true),
-    ebind(ScopeSet::Global, ch(';'), EditVerb::RepeatLast, false),
+    ebind(ScopeSet::Global, ch(';'), EditVerb::OpenContextMenu, false),
+    ebind(ScopeSet::Global, ch('@'), EditVerb::RepeatLast, false),
     ebind(ScopeSet::Global, ch('\''), EditVerb::ToggleFromHere, false),
     ebind(ScopeSet::Global, ch('A'), EditVerb::Audition, false),
     ebind(ScopeSet::Global, ch('M'), EditVerb::ToggleMidiLearn, false),
@@ -4669,6 +4678,8 @@ mod tests {
             assert_eq!(e.verb, NormalVerb::EnterEdit);
             let links = resolve_normal_binding(scope, KeyCode::Char('&')).expect("& bound");
             assert_eq!(links.verb, NormalVerb::OpenLinksMenu);
+            let menu = resolve_normal_binding(scope, KeyCode::Char(';')).expect("; bound");
+            assert_eq!(menu.verb, NormalVerb::OpenContextMenu);
             for ch in [',', '.', '<', '>'] {
                 assert!(
                     resolve_normal_binding(scope, KeyCode::Char(ch)).is_none(),
@@ -4886,6 +4897,7 @@ mod tests {
             NormalVerb::BeginCreate,
             NormalVerb::BrowseSamples,
             NormalVerb::OpenLinksMenu,
+            NormalVerb::OpenContextMenu,
             NormalVerb::RepeatLast,
             NormalVerb::ToggleSongLoop,
             NormalVerb::BackspaceAction,
@@ -5053,6 +5065,7 @@ mod tests {
                 | NormalVerb::BeginCreate
                 | NormalVerb::BrowseSamples
                 | NormalVerb::OpenLinksMenu
+                | NormalVerb::OpenContextMenu
                 | NormalVerb::RepeatLast
                 | NormalVerb::ToggleSongLoop
                 | NormalVerb::BackspaceAction
@@ -5203,6 +5216,7 @@ mod tests {
             EditVerb::TogglePlay,
             EditVerb::UndoOrPopStaged,
             EditVerb::Redo,
+            EditVerb::OpenContextMenu,
             EditVerb::RepeatLast,
             EditVerb::ToggleFromHere,
             EditVerb::Audition,
@@ -5370,6 +5384,7 @@ mod tests {
                 EditVerb::TogglePlay
                 | EditVerb::UndoOrPopStaged
                 | EditVerb::Redo
+                | EditVerb::OpenContextMenu
                 | EditVerb::RepeatLast
                 | EditVerb::ToggleFromHere
                 | EditVerb::Audition
@@ -6171,5 +6186,145 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn help_entries_and_edit_hints_reject_keymap_drift() {
+        use crate::hints::edit_hints_for_scope;
+        use crate::input::parse_key_stroke;
+        use crate::view::HELP_ENTRIES;
+
+        // 1. DevicesAudio and DevicesMidi must never advertise dead J/K reorder hints in Edit mode.
+        for scope in [NormalScope::DevicesAudio, NormalScope::DevicesMidi] {
+            for (keys, desc) in edit_hints_for_scope(scope) {
+                assert!(
+                    !keys.contains('J') && !keys.contains('K'),
+                    "Edit hint ({keys:?}, {desc:?}) in {scope:?} must not advertise no-op J/K reorder"
+                );
+            }
+        }
+
+        // 2. DetailChannel, DetailEffect/Filter, PatternNotes, and Sample expose their real Edit verbs.
+        assert!(edit_hints_for_scope(NormalScope::DetailChannel)
+            .iter()
+            .any(|(k, _)| k.contains('m') && k.contains('s') && k.contains('b')));
+        for fx_scope in [NormalScope::DetailEffect, NormalScope::DetailFilterEffect] {
+            assert!(edit_hints_for_scope(fx_scope)
+                .iter()
+                .any(|(k, _)| *k == "m"));
+        }
+        assert!(edit_hints_for_scope(NormalScope::PatternNotes)
+            .iter()
+            .any(|(k, _)| k.contains('#')));
+        assert!(edit_hints_for_scope(NormalScope::Sample)
+            .iter()
+            .any(|(k, _)| k.contains('v')));
+
+        // 3. Cross-check HELP_ENTRIES prefixes, chords, and high-drift scope sections against keymap.
+        for entry in HELP_ENTRIES {
+            for raw_chunk in entry.keys.split(|c: char| c.is_whitespace() || c == '·') {
+                let chunk = raw_chunk.trim_matches(|c| matches!(c, '(' | ')' | ','));
+                if chunk.is_empty() {
+                    continue;
+                }
+                for tok in chunk.split('/') {
+                    let tok = tok.trim();
+                    if tok.is_empty() {
+                        continue;
+                    }
+                    // Validate explicit `g<k>` / `t<k>` / `z<k>` two-char workspace prefixes.
+                    if tok.chars().count() == 2 {
+                        let mut chars = tok.chars();
+                        let prefix = chars.next().unwrap();
+                        let second = chars.next().unwrap();
+                        match prefix {
+                            'g' if second.is_ascii_alphabetic() || second == ',' => {
+                                assert!(
+                                    resolve_go_prefix(KeyCode::Char(second)).is_some(),
+                                    "HELP_ENTRIES[{}] advertises unbound Go prefix {tok:?}",
+                                    entry.category
+                                );
+                            }
+                            't' if second.is_ascii_alphabetic() => {
+                                assert!(
+                                    resolve_transport_prefix(KeyCode::Char(second)).is_some(),
+                                    "HELP_ENTRIES[{}] advertises unbound Transport prefix {tok:?}",
+                                    entry.category
+                                );
+                            }
+                            'z' if matches!(
+                                second,
+                                'z' | 'p' | 'x' | 'o' | '=' | '-' | '0' | '1'..='4'
+                            ) =>
+                            {
+                                assert!(
+                                    resolve_window_prefix(KeyCode::Char(second)).is_some(),
+                                    "HELP_ENTRIES[{}] advertises unbound Window prefix {tok:?}",
+                                    entry.category
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    // Validate single-key `Ctrl+<k>` and `Ctrl+Shift+<k>` chords (excluding shorthand ranges and text-clear `Ctrl+u`).
+                    if tok.starts_with("Ctrl+")
+                        && tok != "Ctrl+u"
+                        && !tok.contains('−')
+                        && !tok.ends_with('+')
+                        && tok.chars().filter(|&c| c == '+').count() <= 2
+                    {
+                        if let Ok(ev) = parse_key_stroke(tok) {
+                            let resolved = ChordContext::ALL
+                                .iter()
+                                .any(|&ctx| resolve_chord_binding(ctx, ev).is_some());
+                            assert!(
+                                resolved,
+                                "HELP_ENTRIES[{}] advertises unbound chord {tok:?}",
+                                entry.category
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Scope-specific drift guardrails in HELP_ENTRIES.
+        let entry_by_cat = |cat: &str| {
+            HELP_ENTRIES
+                .iter()
+                .find(|e| e.category == cat)
+                .unwrap_or_else(|| panic!("missing HELP_ENTRIES category {cat:?}"))
+        };
+        let comp = entry_by_cat("COMPOSITION");
+        assert!(
+            !comp.keys.contains("· b ·") && !comp.summary.contains("b bypasses"),
+            "COMPOSITION Help must not advertise unbound 'b' bypass: {} | {}",
+            comp.keys,
+            comp.summary
+        );
+        for key in ['d', 'x', 'r', 'v'] {
+            assert!(
+                resolve_normal_binding(NormalScope::GraphComposition, KeyCode::Char(key)).is_some(),
+                "COMPOSITION key {key:?} must resolve in GraphComposition Normal"
+            );
+        }
+        assert_eq!(
+            resolve_normal_binding(NormalScope::GraphComposition, KeyCode::Char('b'))
+                .map(|b| b.verb),
+            Some(NormalVerb::JumpPrev),
+            "GraphComposition Normal 'b' is JumpPrev, not bypass"
+        );
+        assert!(
+            resolve_edit_binding(NormalScope::GraphComposition, KeyCode::Char('b')).is_none(),
+            "GraphComposition Edit 'b' is unbound"
+        );
+
+        let staging = entry_by_cat("STAGING");
+        assert!(staging.keys.contains("Enter/f/S"));
+        assert!(!staging.keys.contains("Bksp"));
+
+        let settings = entry_by_cat("SETTINGS");
+        assert!(settings.keys.contains("r defaults"));
+        assert!(settings.keys.contains("Ctrl+s"));
     }
 }

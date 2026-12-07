@@ -337,13 +337,11 @@ fn mixer_choice_enums_and_effect_kind_tag_dispatch_roundtrip() {
         Some(EffectKindTag::Drive)
     );
     assert_eq!(
-        EffectDevice::from_kind_name(1, "pcf").map(|d| d.kind.tag()),
-        Some(EffectKindTag::Filter)
-    );
-    assert_eq!(
         EffectDevice::from_kind_name(1, "lim").map(|d| d.kind.tag()),
         Some(EffectKindTag::Limiter)
     );
+    assert!(ChannelRef::Master.is_master());
+    assert!(!ChannelRef::Channel(1).is_master());
 
     // ChoiceEnum generic cycle wrapping works identically on array-backed and slice-backed enums.
     fn round_cycle<T: ChoiceEnum + std::fmt::Debug>(v: T) {

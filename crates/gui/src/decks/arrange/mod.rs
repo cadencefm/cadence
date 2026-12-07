@@ -9,7 +9,9 @@ use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{ArrangeHit, HitTarget};
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::primitives::{
+    draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen, draw_vertical_scrollbar,
+};
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::view::{ArrangeDeckView, UiModeKind};
 use cadence_app::ArrangeView;
@@ -164,20 +166,19 @@ pub(super) fn draw_gutter_scrollbar(
         3.0,
         (body.h - 4.0).max(8.0),
     );
-    dl.rounded(track, theme.meter.track_bg, 1.5);
-    let frac = (scroll.visible_rows as f32 / scroll.total_rows as f32).clamp(0.14, 1.0);
-    let thumb_h = (track.h * frac).max(12.0).min(track.h);
-    let max_first = scroll.total_rows.saturating_sub(scroll.visible_rows).max(1);
-    let thumb_y = track.y + (scroll.first_row as f32 / max_first as f32) * (track.h - thumb_h);
     let thumb_col = if focused {
         theme.dimmed(theme.accent.focus, 0.75)
     } else {
         theme.dimmed(theme.text.secondary, 0.45)
     };
-    dl.rounded(
-        Rect::new(track.x, thumb_y, track.w, thumb_h),
+    draw_vertical_scrollbar(
+        dl,
+        track,
+        scroll.first_row,
+        scroll.visible_rows,
+        scroll.total_rows,
         thumb_col,
-        1.5,
+        theme,
     );
 }
 
@@ -210,51 +211,6 @@ impl TimelineGeom {
                 block.h,
             )
         })
-    }
-}
-
-/// Draw a crisp dashed outline around `rect` (used for live staging previews across Arrange & Bank).
-pub(crate) fn draw_dashed_rect(
-    dl: &mut DisplayList,
-    rect: Rect,
-    color: Color,
-    dash: f32,
-    gap: f32,
-    thickness: f32,
-) {
-    if rect.w < 2.0 || rect.h < 2.0 {
-        return;
-    }
-    let step = (dash + gap).max(2.0);
-    let mut x = rect.x;
-    while x < rect.right() {
-        let w = dash.min(rect.right() - x);
-        dl.fill(Rect::new(x, rect.y, w, thickness), color);
-        dl.fill(
-            Rect::new(x, (rect.bottom() - thickness).max(rect.y), w, thickness),
-            color,
-        );
-        x += step;
-    }
-    let mut y = rect.y;
-    while y < rect.bottom() {
-        let h = dash.min(rect.bottom() - y);
-        dl.fill(Rect::new(rect.x, y, thickness, h), color);
-        dl.fill(
-            Rect::new((rect.right() - thickness).max(rect.x), y, thickness, h),
-            color,
-        );
-        y += step;
-    }
-}
-
-/// Draw a vertical dashed line (used for the live staging landing boundary).
-pub(crate) fn draw_dashed_vline(dl: &mut DisplayList, x: f32, y0: f32, y1: f32, color: Color) {
-    let mut y = y0;
-    while y < y1 {
-        let h = 5.0_f32.min(y1 - y);
-        dl.fill(Rect::new(x, y, 1.5, h), color);
-        y += 9.0;
     }
 }
 
@@ -595,12 +551,15 @@ pub fn draw_arrange_with_zoom(
                         2.0,
                         0.35,
                     );
-                    draw_dashed_vline(
+                    draw_dashed_segment(
                         dl,
-                        bx,
-                        ruler_row.y + 6.0,
-                        body.bottom(),
+                        [bx, ruler_row.y + 6.0],
+                        [bx, body.bottom()],
+                        1.5,
                         theme.dimmed(theme.accent.modulation, 0.78),
+                        5.0,
+                        4.0,
+                        0.0,
                     );
                 }
             }
@@ -774,7 +733,7 @@ fn draw_section_strip(
                         .with_radius(theme.radii.badge)
                         .with_emissive(0.24),
                 );
-                draw_dashed_rect(dl, r, border, 5.0, 3.0, 1.2);
+                draw_dashed_rect_outline(dl, r, 1.2, border, 5.0, 3.0);
             } else {
                 dl.quad_full(
                     r,

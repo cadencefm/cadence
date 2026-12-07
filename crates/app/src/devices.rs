@@ -432,8 +432,7 @@ impl App {
         self.live.playing = false;
         self.devices.last_overloaded = false;
         if self.recording.is_active() {
-            self.recording.phase = cadence_core::runtime::CapturePhase::Idle;
-            self.recording.active_request = None;
+            self.recording.reset();
             out.recording_command = Some(RecordingHostCommand::Cancel);
         }
         out.transport.push(TransportIntent::Reset { step });

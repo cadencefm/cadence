@@ -634,6 +634,15 @@ impl App {
         self.pattern_canvas_focused() && self.value_cursor().is_some()
     }
 
+    fn value_input_return_mode(&self) -> Mode {
+        match self.input.mode {
+            Mode::SongProperties => Mode::SongProperties,
+            Mode::Settings => Mode::Settings,
+            Mode::Edit => Mode::Edit,
+            _ => Mode::Normal,
+        }
+    }
+
     fn open_value_input_state(
         &mut self,
         target: ValueInputTarget,
@@ -641,8 +650,11 @@ impl App {
         return_mode: Mode,
         status: String,
     ) -> Result<Outcome> {
+        let return_song_props = self.modal.take_song_props();
         let return_mode = if return_mode == Mode::Normal && self.input.mode == Mode::Edit {
             Mode::Edit
+        } else if return_mode == Mode::SongProperties && return_song_props.is_none() {
+            Mode::Normal
         } else {
             return_mode
         };
@@ -654,13 +666,13 @@ impl App {
             error: None,
         };
         self.refresh_value_input_validation(&mut state);
-        let return_song_props = self.modal.take_song_props();
-        self.modal = ActiveModal::ValueInput {
-            state: Box::new(state),
-            return_song_props,
-        };
-        self.input.count = None;
-        self.input.mode = Mode::ValueInput;
+        self.enter_modal(
+            Mode::ValueInput,
+            ActiveModal::ValueInput {
+                state: Box::new(state),
+                return_song_props,
+            },
+        );
         self.status = status;
         Ok(self.release_held())
     }
@@ -1107,10 +1119,11 @@ impl App {
 
     pub(crate) fn begin_song_bpm_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bpm = self.doc.project().bpm;
+        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongBpm { current_bpm },
             initial,
-            Mode::SongProperties,
+            return_mode,
             "Exact tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
         )
     }
@@ -1120,11 +1133,7 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let current = self.doc.project().time_signature;
-        let return_mode = if self.input.mode == Mode::SongProperties {
-            Mode::SongProperties
-        } else {
-            Mode::Normal
-        };
+        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongTimeSignature { current },
             initial,
@@ -1161,20 +1170,22 @@ impl App {
 
     pub(crate) fn begin_song_key_root_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_root = self.doc.project().root_midi;
+        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongKeyRoot { current_root },
             initial,
-            Mode::SongProperties,
+            return_mode,
             "Exact key root (e.g. D4, F#3, 62) · Enter applies · Esc cancels".into(),
         )
     }
 
     pub(crate) fn begin_song_bars_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bars = self.doc.project().bars;
+        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongBars { current_bars },
             initial,
-            Mode::SongProperties,
+            return_mode,
             format!("Exact song length (1–{MAX_BARS} bars) · Enter applies · Esc cancels"),
         )
     }
@@ -1184,10 +1195,11 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let current_bpm = self.config.default_bpm;
+        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultBpm { current_bpm },
             initial,
-            Mode::Settings,
+            return_mode,
             "Exact default tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
         )
     }
@@ -1197,10 +1209,11 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let current_root = self.config.default_root_midi;
+        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultRoot { current_root },
             initial,
-            Mode::Settings,
+            return_mode,
             "Exact default root (C1–C6 or MIDI 24–84) · Enter applies · Esc cancels".into(),
         )
     }
@@ -1703,6 +1716,11 @@ impl App {
             self.status = "Value entry cancelled".into();
             return Ok(Outcome::default());
         }
+        if key.modifiers.contains(KeyModifiers::ALT)
+            || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u'))
+        {
+            return Ok(Outcome::default());
+        }
         if key.code == KeyCode::Enter {
             if key.kind == KeyEventKind::Repeat {
                 return Ok(Outcome::default());
@@ -1794,7 +1812,9 @@ impl App {
                     value: Some(value),
                 };
                 let outcome = self.apply(Action::Edit { edit: edit.clone() })?;
-                self.last_edit = Some(vec![edit]);
+                if !outcome.changed {
+                    self.last_edit = Some(vec![edit]);
+                }
                 self.status = format!("Value committed at step {} / offset {step}", step + 1);
                 Ok(outcome)
             }
@@ -2575,6 +2595,12 @@ impl App {
         if key.kind == KeyEventKind::Repeat {
             return Ok(Outcome::default());
         }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return Ok(Outcome::default());
+        }
         let mode = match key.code {
             KeyCode::Char('h') => Some(Some(ValueMode::Hold)),
             KeyCode::Char('r') => Some(Some(ValueMode::Ramp)),
@@ -2923,5 +2949,66 @@ mod tests {
             .unwrap();
         assert_eq!(app.mode_name(), "NORMAL");
         assert_eq!(app.block(own_id).unwrap().start_step(), 124);
+    }
+
+    #[test]
+    fn value_input_derives_return_mode_dynamically_and_preserves_from_here_fork_repeat() {
+        let mut app = App::new_in_memory(Project::demo(), "val-return-repeat.json".into()).unwrap();
+
+        // 1. Invoking Song BPM / Key Root / Bars ValueInput from Normal returns to Normal (never ghost SongProperties).
+        app.begin_song_bpm_value_input(String::new()).unwrap();
+        assert_eq!(app.mode_name(), "VALUE ENTRY");
+        app.press_keys(["1", "3", "0", "Enter"]).unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+        assert!(app.modal.song_props().is_none());
+        assert!((app.doc.project().bpm - 130.0).abs() < 1e-6);
+
+        app.begin_song_bars_value_input(String::new()).unwrap();
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+
+        // 2. Committing a NodeValue input with `from_here` armed preserves the forked `last_edit`
+        //    instead of clobbering `last_edit` back to the pre-fork node ID.
+        let val_node_id = app
+            .doc
+            .project()
+            .nodes
+            .iter()
+            .find(|n| {
+                matches!(
+                    n.body,
+                    NodeBody::Values {
+                        unit: ValueUnit::Degrees,
+                        ..
+                    }
+                ) && app.doc.project().lanes.iter().any(|l| {
+                    l.placements
+                        .iter()
+                        .any(|p| app.doc.project().derives_from(p.node, n.id))
+                })
+            })
+            .expect("demo placed Values(Degrees) node")
+            .id;
+        app.arrange_ui.step = 16;
+        app.select_node(val_node_id).unwrap();
+        app.press_keys(["g", "p"]).unwrap();
+        app.cursor = 0;
+        app.from_here = true;
+        app.begin_value_input().unwrap();
+        app.press_keys([KeyStep::text("3"), KeyStep::stroke("Enter")])
+            .unwrap();
+        let forked_id = app.selected_node.expect("selected node after fork");
+        assert_ne!(
+            forked_id, val_node_id,
+            "from_here must fork the Values node"
+        );
+        let recorded_edits = app.last_edit.as_ref().expect("last_edit recorded");
+        assert!(
+            recorded_edits.iter().any(|e| matches!(
+                e,
+                Edit::SetValue { node, .. } if *node == forked_id
+            )),
+            "last_edit must retain the forked node edit instead of clobbering to pre-fork node: {recorded_edits:?}"
+        );
     }
 }

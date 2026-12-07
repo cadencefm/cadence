@@ -53,7 +53,11 @@ impl App {
         let in_object_deck = self.deck_focused()
             && matches!(
                 self.detail,
-                Detail::Instrument(_) | Detail::Effect(_) | Detail::Channel(_)
+                Detail::Instrument(_)
+                    | Detail::Effect(_)
+                    | Detail::Channel(_)
+                    | Detail::Lane(_)
+                    | Detail::Placement(_)
             );
         if !in_object_deck && self.doc.project().macro_control(slot as u8).is_some() {
             return Some(slot as u8);
@@ -94,18 +98,74 @@ impl App {
 
     /// Resolve up to 8 smart macro parameter targets for the user's current musical focus.
     pub fn focused_macro_targets(&self) -> Vec<(String, ParamAddress)> {
-        // 1. If an Instrument, Effect, or Channel object deck is focused, map its visible Param controls!
+        // 0. If Song Properties is open, expose Song Conductor Tempo & Feel.
+        if self.input.mode == Mode::SongProperties {
+            return ConductorSlotParam::ALL
+                .iter()
+                .map(|&slot| {
+                    let addr = ParamAddress::Song { slot };
+                    (self.param_label(addr), addr)
+                })
+                .collect();
+        }
+
+        // 1. If an Instrument, Effect, Channel, Lane, or Placement object deck is focused, map its visible Param controls!
         if self.deck_focused()
             && matches!(
                 self.detail,
-                Detail::Instrument(_) | Detail::Effect(_) | Detail::Channel(_)
+                Detail::Instrument(_)
+                    | Detail::Effect(_)
+                    | Detail::Channel(_)
+                    | Detail::Lane(_)
+                    | Detail::Placement(_)
             )
         {
+            if let Detail::Instrument(inst_id) = self.detail {
+                if self.rack_ui.tab == RackTab::Patchbay {
+                    if let Some(zone) = self.active_rack_zone(inst_id) {
+                        let out: Vec<(String, ParamAddress)> = zone
+                            .cables
+                            .iter()
+                            .take(8)
+                            .map(|c| {
+                                let addr = ParamAddress::Cable {
+                                    instrument: inst_id,
+                                    zone: zone.id,
+                                    cable: c.id,
+                                };
+                                (self.param_label(addr), addr)
+                            })
+                            .collect();
+                        if !out.is_empty() {
+                            return out;
+                        }
+                    }
+                }
+            }
             let mut out = Vec::new();
             for c in self.control_descriptors() {
-                if let ControlTarget::Param(addr) = c.target {
-                    if addr.is_automatable() {
-                        out.push((c.label, addr));
+                let maybe_addr = match c.target {
+                    ControlTarget::Param(addr)
+                    | ControlTarget::SectionValue { address: addr, .. }
+                    | ControlTarget::InstanceValue { address: addr, .. } => Some((c.label, addr)),
+                    ControlTarget::SongFeel => {
+                        let addr = ParamAddress::Song {
+                            slot: ConductorSlotParam::Feel,
+                        };
+                        Some((self.param_label(addr), addr))
+                    }
+                    ControlTarget::Chain { node, .. } => self
+                        .node(node)
+                        .and_then(|n| n.body.primary_node_param())
+                        .map(|param| {
+                            let addr = ParamAddress::Node { node, param };
+                            (self.param_label(addr), addr)
+                        }),
+                    _ => None,
+                };
+                if let Some((label, addr)) = maybe_addr {
+                    if addr.is_automatable() && !out.iter().any(|(_, existing)| *existing == addr) {
+                        out.push((label, addr));
                         if out.len() >= 8 {
                             break;
                         }
@@ -114,6 +174,38 @@ impl App {
             }
             if !out.is_empty() {
                 return out;
+            }
+        }
+
+        // 1b. If Pattern deck or Composition Graph focuses a parameterized Node, map its NodeParams.
+        let focused_node_id = if self.pattern_canvas_focused() {
+            self.selected_node
+        } else if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition {
+            match self.selected_composition_target() {
+                Some(crate::view::CompositionTarget::Node(id)) => Some(id),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(node_id) = focused_node_id {
+            if let Some(node) = self.node(node_id) {
+                let out: Vec<(String, ParamAddress)> = node
+                    .body
+                    .supported_params()
+                    .iter()
+                    .take(8)
+                    .map(|&param| {
+                        let addr = ParamAddress::Node {
+                            node: node_id,
+                            param,
+                        };
+                        (self.param_label(addr), addr)
+                    })
+                    .collect();
+                if !out.is_empty() {
+                    return out;
+                }
             }
         }
 
@@ -136,24 +228,24 @@ impl App {
                     param: ChannelParam::Pan,
                 },
             ));
-            let inserts = match ch {
+            let inserts: &[cadence_core::mixer::EffectDevice] = match ch {
                 ChannelRef::Master => &self.doc.project().mixer.master.inserts,
                 ChannelRef::Channel(id) => self
                     .channel(id)
-                    .map(|c| &c.inserts)
-                    .unwrap_or(&self.doc.project().mixer.master.inserts),
+                    .map(|c| c.inserts.as_slice())
+                    .unwrap_or(&[]),
             };
             for dev in inserts {
                 for &param in dev.params() {
-                    out.push((
-                        format!("{} {}", dev.name, param.label()),
-                        ParamAddress::Effect {
-                            device: dev.id,
-                            param,
-                        },
-                    ));
-                    if out.len() >= 8 {
-                        return out;
+                    let addr = ParamAddress::Effect {
+                        device: dev.id,
+                        param,
+                    };
+                    if addr.is_automatable() {
+                        out.push((format!("{} {}", dev.name, param.label()), addr));
+                        if out.len() >= 8 {
+                            return out;
+                        }
                     }
                 }
             }
@@ -173,9 +265,8 @@ impl App {
         };
         let is_continuous = |target: InstrumentParam| match target {
             InstrumentParam::Module { param, .. } => !param.is_discrete(),
-            InstrumentParam::Rack { .. }
-            | InstrumentParam::Zone { .. }
-            | InstrumentParam::Cable { .. } => true,
+            InstrumentParam::Zone { param, .. } => !param.is_discrete(),
+            InstrumentParam::Rack { .. } | InstrumentParam::Cable { .. } => true,
         };
         let mut out: Vec<(String, ParamAddress)> = Vec::new();
         // Prefer continuous performance pins first so hardware rotary knobs sweep smoothly

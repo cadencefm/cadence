@@ -1,6 +1,6 @@
 //! Cohesive state sub-structs and exclusive modal payload enum owned by [`App`].
 use crate::{
-    arrangement, browser, file_hub, groove_browser, midi, overrides, palette, picker,
+    arrangement, browser, context_menu, file_hub, groove_browser, midi, overrides, palette, picker,
     preset_browser, song_props, value_editor, ArrangeView, BankMode, Draft, MixerSlot, Navigation,
     RackTab, SettingsDirKind, WorkflowDraft,
 };
@@ -79,6 +79,7 @@ pub(crate) enum ActiveModal {
     GrooveBrowser(Box<groove_browser::GrooveBrowserState>),
     SongProperties(song_props::SongPropertiesState),
     Palette(Box<palette::PaletteState>),
+    ContextMenu(Box<context_menu::ContextMenuState>),
     Search {
         origin: Option<Navigation>,
     },
@@ -389,6 +390,20 @@ impl ActiveModal {
             }
         } else {
             None
+        }
+    }
+
+    pub(crate) fn context_menu(&self) -> Option<&context_menu::ContextMenuState> {
+        match self {
+            Self::ContextMenu(cm) => Some(cm),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn context_menu_mut(&mut self) -> Option<&mut context_menu::ContextMenuState> {
+        match self {
+            Self::ContextMenu(cm) => Some(cm),
+            _ => None,
         }
     }
 

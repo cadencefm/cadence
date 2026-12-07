@@ -116,7 +116,7 @@ impl App {
                 };
                 self.input.mode = Mode::Stage;
                 self.status =
-                    "Staged change · Enter/S fire on the boundary · x discard · Esc keep staging"
+                    "Staged change · Enter/f/S fire on the boundary · x discard · Esc keep staging"
                         .into();
                 Ok(Outcome::default())
             }

@@ -1770,6 +1770,22 @@ impl WorkflowDraft {
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
+        } else if self.field == DraftField::SampleFolder {
+            vec![
+                (
+                    "type",
+                    if self.replace_on_type {
+                        "replace folder path"
+                    } else {
+                        "edit folder path"
+                    },
+                ),
+                ("Ctrl+f", "browse folder"),
+                ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
+                ("Shift+Tab", "back"),
+                ("Esc", "cancel draft"),
+            ]
         } else {
             vec![
                 (

@@ -374,9 +374,16 @@ impl App {
                 });
                 let mut action = format!("Play {}", note_name(note));
                 if self.midi.record {
-                    if let Ok((rec_out, rec_label)) = self.record_midi_note(note, velocity) {
-                        merge_outcomes(&mut out, rec_out);
-                        action = rec_label;
+                    match self.record_midi_note(note, velocity) {
+                        Ok((rec_out, rec_label)) => {
+                            merge_outcomes(&mut out, rec_out);
+                            action = rec_label;
+                        }
+                        Err(err) => {
+                            let msg = format!("MIDI Rec skipped: {err:#}");
+                            self.status = msg.clone();
+                            action = msg;
+                        }
                     }
                 }
                 self.push_midi_log(src_text, val_text, action);

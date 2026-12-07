@@ -968,7 +968,7 @@ impl App {
             .clone();
         ensure!(
             !smp.slices.is_empty(),
-            "No slice markers to rename · press s, d, or D first"
+            "No slice markers to rename · press e then s, d, or D first"
         );
         let frames = self
             .loaded_sample_for(inst, zone, module)
@@ -1184,7 +1184,8 @@ impl App {
             return Ok(Outcome::default());
         };
         if smp.slices.is_empty() {
-            self.status = "No slice marker to nudge · press s, d, or D to add slices".into();
+            self.status =
+                "No slice marker to nudge · press s, d, or D in e Edit to add slices".into();
             return Ok(Outcome::default());
         }
         let frames = sample.frames;
@@ -1531,7 +1532,7 @@ impl App {
             .context("Load a sample before slicing to a Rack kit")?;
         ensure!(
             !source_smp.slices.is_empty(),
-            "No slice markers yet · press d (auto), D (grid), or s (split) first"
+            "No slice markers yet · press e then d (auto), D (grid), or s (split) first"
         );
         let frames = sample.frames;
         let (crop_start, crop_end) = effective_sampler_bounds(&source_smp, frames);
@@ -1850,7 +1851,7 @@ impl App {
             SampleEditOp::Trim => {
                 ensure!(
                     crop_start > 0 || crop_end < total_frames,
-                    "Set crop bounds with [ and ] before trimming to a new WAV"
+                    "Set crop bounds in e Edit ([ and ]) before trimming to a new WAV"
                 );
                 let (nl, nr) = trim_sample_buffers(
                     &sample.left,

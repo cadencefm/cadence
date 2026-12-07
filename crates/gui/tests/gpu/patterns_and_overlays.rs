@@ -1037,3 +1037,111 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         assert!(frame_diff_ratio(&px_place_dark, &px_form) > 0.01);
     });
 }
+
+#[test]
+fn gpu_renders_anchored_context_menu_and_inline_sculpt_bars() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+
+        let mut app =
+            App::new_in_memory(Project::demo(), PathBuf::from("context_menu_overlays.json"))
+                .unwrap();
+        app.open_deck(DeckKind::Mixer).unwrap();
+        app.set_zoomed(true);
+
+        let ch_id = app.project().mixer.channels[0].id;
+        let ch = cadence_core::mixer::ChannelRef::Channel(ch_id);
+        let gain_addr = ParamAddress::Channel {
+            channel: ch,
+            param: cadence_core::mixer::ChannelParam::Gain,
+        };
+        // Bind Macro M1 to Fader so the Sculpt Strip renders both modulated (violet + M1 pill)
+        // and unmodulated (amber) inline horizontal parameter bars side by side.
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: gain_addr,
+            min: 0.25,
+            max: 0.90,
+        })
+        .unwrap();
+        app.apply(Action::SetMacro {
+            index: 0,
+            value: 0.68,
+        })
+        .unwrap();
+        // Add a Send to the Return channel so Sculpt Strip displays Fader + Pan + Send aligned cleanly.
+        if let Some(ret_id) = app
+            .project()
+            .mixer
+            .channels
+            .iter()
+            .find(|c| c.kind == cadence_core::mixer::ChannelKind::Return)
+            .map(|c| c.id)
+        {
+            app.apply(Action::SetParam {
+                address: ParamAddress::Send {
+                    channel: ch,
+                    target: ret_id,
+                },
+                value: 0.42,
+            })
+            .unwrap();
+        }
+
+        let snap = build_snapshot(app.project(), 16);
+        let fv_closed = app.frame_view(&snap, STATUS);
+        let px_closed = render_checked(gpu, "cm-00-mixer-closed.png", &fv_closed, &dark, 0.15);
+
+        // 1. Anchored root Mixer contextual menu (Dark & Studio Light).
+        app.open_context_menu(
+            cadence_app::ContextMenuTarget::MixerChannel { channel: ch },
+            cadence_app::ContextMenuOrigin::Pointer { x: 260.0, y: 180.0 },
+        );
+        let fv_root_dark = app.frame_view(&snap, STATUS);
+        assert!(matches!(
+            fv_root_dark.overlay,
+            Some(OverlayView::ContextMenu(_))
+        ));
+        let px_root_dark =
+            render_checked(gpu, "cm-01-mixer-root-dark.png", &fv_root_dark, &dark, 0.15);
+        let mut fv_root_light = fv_root_dark.clone();
+        fv_root_light.chrome.theme = ThemeId::StudioLight;
+        let px_root_light = render_checked(
+            gpu,
+            "cm-02-mixer-root-light.png",
+            &fv_root_light,
+            &light,
+            0.15,
+        );
+        assert!(frame_diff_ratio(&px_closed, &px_root_dark) > 0.02);
+        assert!(frame_diff_ratio(&px_root_dark, &px_root_light) > 0.45);
+
+        // 2. Nested `Sculpt Strip` submenu with live inline horizontal scrub bars (Dark & Studio Light).
+        app.press_keys(["s"]).unwrap();
+        let fv_sculpt_dark = app.frame_view(&snap, STATUS);
+        let Some(OverlayView::ContextMenu(ref cm)) = fv_sculpt_dark.overlay else {
+            panic!("expected nested Sculpt Strip ContextMenuView");
+        };
+        assert!(cm.can_go_back);
+        assert_eq!(cm.breadcrumb.len(), 2);
+        let px_sculpt_dark = render_checked(
+            gpu,
+            "cm-03-sculpt-strip-dark.png",
+            &fv_sculpt_dark,
+            &dark,
+            0.15,
+        );
+        let mut fv_sculpt_light = fv_sculpt_dark;
+        fv_sculpt_light.chrome.theme = ThemeId::StudioLight;
+        let px_sculpt_light = render_checked(
+            gpu,
+            "cm-04-sculpt-strip-light.png",
+            &fv_sculpt_light,
+            &light,
+            0.15,
+        );
+        assert!(frame_diff_ratio(&px_root_dark, &px_sculpt_dark) > 0.01);
+        assert!(frame_diff_ratio(&px_sculpt_dark, &px_sculpt_light) > 0.45);
+    });
+}

@@ -205,35 +205,20 @@ impl App {
         if is_channel_gain {
             val_str = format!("{:.0}%", norm * 100.0);
         }
-        let needs_gain_reset = if is_channel_gain {
-            if let ParamAddress::Channel { channel, .. } = address {
-                self.strip(channel)
-                    .is_some_and(|s| (s.gain - 1.0).abs() > 1e-6)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
 
-        let (node_id, step, edits) = self.build_lazy_cc_record_edits(
-            address,
-            &format!("{short_name} CC"),
-            norm,
-            |existed| {
+        // Direct `Channel { Gain }` modulations multiply with the channel's base fader
+        // (`ChannelGainScale`), so preserve the user's mix trim instead of clobbering `strip.gain`.
+        let (node_id, step, edits) =
+            self.build_lazy_cc_record_edits(address, &format!("{short_name} CC"), norm, |_| {
                 if is_channel_gain {
-                    (!existed || needs_gain_reset).then_some(Edit::SetParam {
-                        address,
-                        value: 1.0,
-                    })
+                    None
                 } else {
                     Some(Edit::SetParam {
                         address,
                         value: native,
                     })
                 }
-            },
-        )?;
+            })?;
 
         let label = format!("Rec CC {short_name} = {val_str} @ step {}", step + 1);
         self.midi.feedback_cache.cc_rec.last_target_label = Some(short_name.clone());
@@ -309,46 +294,58 @@ impl App {
         Ok((out, short_name, val_str))
     }
 
-    /// Record a live MIDI NoteOn into the active literal note node (step-entry when stopped,
-    /// quantized live recording with polyphonic chord stacking when playing).
+    /// Record a live MIDI NoteOn into the active literal `Notes` or `Variation` node
+    /// (step-entry when stopped, quantized live recording with polyphonic chord stacking when playing).
     pub(super) fn record_midi_note(&mut self, midi: u8, velocity: u8) -> Result<(Outcome, String)> {
-        let node_id = self
-            .selected_node
-            .filter(|&id| {
-                self.node(id)
-                    .is_some_and(|n| matches!(n.body, NodeBody::Notes { .. }))
-            })
-            .or_else(|| {
-                // Fall back to the selected lane's first literal Notes node.
-                let lane_id = self.selected_lane?;
-                let lane = self.lane(lane_id)?;
-                for entry in &lane.launch {
-                    if self
-                        .node(entry.node)
-                        .is_some_and(|n| matches!(n.body, NodeBody::Notes { .. }))
-                    {
-                        return Some(entry.node);
-                    }
-                }
-                for placement in &lane.placements {
-                    if self
-                        .node(placement.node)
-                        .is_some_and(|n| matches!(n.body, NodeBody::Notes { .. }))
-                    {
-                        return Some(placement.node);
-                    }
-                }
-                None
-            })
-            .context("Select a literal Notes node for MIDI recording")?;
+        let is_recordable_notes =
+            |body: &NodeBody| matches!(body, NodeBody::Notes { .. } | NodeBody::Variation { .. });
 
-        let (node_len, existing_events) = match &self.node(node_id).context("Node missing")?.body {
-            NodeBody::Notes {
-                length_steps,
-                events,
-            } => ((*length_steps as usize).max(1), events.clone()),
-            _ => bail!("Node is not editable notes"),
+        let node_id = if self.pattern_canvas_focused() {
+            let id = self
+                .selected_node
+                .context("Select a literal Notes or Variation node for MIDI recording")?;
+            let node = self.node(id).context("Node missing")?;
+            ensure!(
+                is_recordable_notes(&node.body),
+                "Cannot MIDI-record into '{}' ({}) · select a Notes or Variation node",
+                node.display_name(),
+                kind_label(&node.body)
+            );
+            id
+        } else {
+            self.selected_node
+                .filter(|&id| self.node(id).is_some_and(|n| is_recordable_notes(&n.body)))
+                .or_else(|| {
+                    // Fall back to the selected lane's first recordable Notes/Variation node.
+                    let lane_id = self.selected_lane?;
+                    let lane = self.lane(lane_id)?;
+                    for entry in &lane.launch {
+                        if self
+                            .node(entry.node)
+                            .is_some_and(|n| is_recordable_notes(&n.body))
+                        {
+                            return Some(entry.node);
+                        }
+                    }
+                    for placement in &lane.placements {
+                        if self
+                            .node(placement.node)
+                            .is_some_and(|n| is_recordable_notes(&n.body))
+                        {
+                            return Some(placement.node);
+                        }
+                    }
+                    None
+                })
+                .context("Select a literal Notes or Variation node for MIDI recording")?
         };
+
+        let is_variation = match &self.node(node_id).context("Node missing")?.body {
+            NodeBody::Notes { .. } => false,
+            NodeBody::Variation { .. } => true,
+            _ => bail!("Node is not editable notes or variation"),
+        };
+        let node_len = self.node_period(node_id).max(1);
 
         let vel = (f32::from(velocity) / 127.0).clamp(0.05, 1.0);
 
@@ -371,10 +368,7 @@ impl App {
             // played here: in the key at this step, under the harmony it will follow.
             let pitch = self.pitch_sounding_at(midi, song_step, node_id);
             let idx = ((song_step as usize) % node_len) as u32;
-            let mut step_events: Vec<NoteEvent> = existing_events
-                .into_iter()
-                .filter(|ev| ev.step == idx)
-                .collect();
+            let mut step_events = self.authored_notes_at(node_id, idx)?;
             let same_live_step =
                 self.midi.last_rec_step == Some(song_step) && !step_events.is_empty();
             if same_live_step
@@ -401,13 +395,20 @@ impl App {
             )
         };
 
-        let mut out = self.apply(Action::Edit {
-            edit: Edit::SetNote {
+        let edit = if is_variation {
+            Edit::SetVariationStep {
+                node: node_id,
+                step: step_idx,
+                events: Some(step_events),
+            }
+        } else {
+            Edit::SetNote {
                 node: node_id,
                 step: step_idx,
                 events: step_events,
-            },
-        })?;
+            }
+        };
+        let mut out = self.apply(Action::Edit { edit })?;
         self.status = label.clone();
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "MIDI Record".into(),

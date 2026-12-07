@@ -119,7 +119,9 @@ pub struct SampleSliceView {
     pub frame: usize,
     pub end_frame: usize,
     pub label: Option<String>,
+    pub duration_label: String,
     pub midi_note: Option<u8>,
+    pub midi_note_label: Option<String>,
     pub active: bool,
 }
 
@@ -504,13 +506,21 @@ impl App {
             regions
                 .iter()
                 .enumerate()
-                .map(|(i, &(rs, re, lbl))| SampleSliceView {
-                    index: i,
-                    frame: rs,
-                    end_frame: re,
-                    label: lbl.map(str::to_string),
-                    midi_note: (i < MAX_ZONES).then_some((36 + i).min(127) as u8),
-                    active: active_slice_idx == Some(i),
+                .map(|(i, &(rs, re, lbl))| {
+                    let midi_note = (i < MAX_ZONES).then_some((36 + i).min(127) as u8);
+                    SampleSliceView {
+                        index: i,
+                        frame: rs,
+                        end_frame: re,
+                        label: lbl.map(str::to_string),
+                        duration_label: format_duration_short(
+                            re.saturating_sub(rs),
+                            sample.sample_rate,
+                        ),
+                        midi_note,
+                        midi_note_label: midi_note.map(note_name),
+                        active: active_slice_idx == Some(i),
+                    }
                 })
                 .collect()
         };

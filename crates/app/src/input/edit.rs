@@ -135,6 +135,7 @@ impl App {
                 }
             }
             EditVerb::Redo => Some(self.apply(Action::Redo)),
+            EditVerb::OpenContextMenu => Some(self.open_context_menu_from_focus()),
             EditVerb::RepeatLast => Some(self.repeat_last()),
             EditVerb::ToggleFromHere => {
                 self.from_here = !self.from_here;

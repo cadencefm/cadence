@@ -10,8 +10,7 @@ use cadence_core::material::{
     TransformOp, VoiceSlots,
 };
 use cadence_core::mixer::ChannelRef;
-use cadence_core::music::{NoteEvent, MAX_GATE_STEPS, MAX_RETRIGGER, MIN_GATE_STEPS};
-use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamAddress, VoiceSlotParam};
+use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamAddress};
 use cadence_core::playback::{self, PlaybackUse};
 use cadence_core::rack::{InPort, ModuleKind, ModuleKindTag, PitchTracking, RackModule};
 use cadence_core::runtime::AudioSnapshot;
@@ -88,6 +87,7 @@ pub struct RackModulePillView {
 pub enum ModuleVisualView {
     PinnedOverview {
         pin_count: usize,
+        freq_high_hz: f32,
         osc_label: Option<String>,
         osc_curve: Vec<f32>,
         filter_label: Option<String>,
@@ -164,7 +164,9 @@ pub enum ModuleVisualView {
         label: String,
         mode_label: &'static str,
         freq_high_hz: f32,
-        /// Log-frequency filter response in dB clamped to `[-48.0, 18.0]` via `filter_mix_magnitude_db`.
+        /// Unmodulated static filter response in dB clamped to `[-48.0, 18.0]` via `filter_mix_magnitude_db`.
+        base_curve: Vec<f32>,
+        /// Effective (live-modulated) log-frequency filter response in dB clamped to `[-48.0, 18.0]`.
         curve: Vec<f32>,
         cutoff_norm: f32,
         mod_cutoff_norm: Option<f32>,
@@ -205,6 +207,7 @@ pub enum ModuleVisualView {
         module_id: u16,
         name: String,
         mode_label: &'static str,
+        freq_high_hz: f32,
         base_hz: f32,
         decay_ms: f32,
         brightness: f32,
@@ -642,123 +645,9 @@ struct PlacementPreviewWindow {
     steps: u32,
 }
 
-/// Evaluate placement-local exception events on one step using `cadence_core`'s exact
-/// `EvalContext`, `det_hash`, retrigger spacing, `MIN_GATE_STEPS..=MAX_GATE_STEPS` clamp,
-/// harmony shift, and Voice transpose/dynamics rules.
-#[allow(clippy::too_many_arguments)]
-fn eval_exception_notes(
-    project: &Project,
-    lane: &Lane,
-    placement: &Placement,
-    owner: Option<InstanceAt>,
-    inherits: cadence_core::material::Inheritance,
-    song_step: u32,
-    exc_events: &[NoteEvent],
-    live_values: &[(ParamAddress, f32)],
-    out: &mut Vec<cadence_core::material::SoundingNote>,
-) -> f64 {
-    out.clear();
-    let conductor_owner = project.conductor_owner(u64::from(song_step), placement.context, owner);
-    let ctx = project.context_for(u64::from(song_step), conductor_owner, inherits, live_values);
-    let feel = f64::from(project.feel_for(
-        u64::from(song_step),
-        conductor_owner,
-        lane,
-        &placement.voice,
-        inherits,
-        live_values,
-    ));
-    if exc_events.is_empty() {
-        return feel;
-    }
-
-    let lane_transpose = project
-        .resolve_param_native_at(
-            ParamAddress::Lane {
-                lane: lane.id,
-                slot: VoiceSlotParam::Transpose,
-            },
-            Some(u64::from(song_step)),
-            live_values,
-        )
-        .map_or(0, |v| v.round() as i16);
-    let total_transpose = lane_transpose.saturating_add(placement.voice.transpose.unwrap_or(0));
-    let lane_dynamics = project
-        .resolve_param_native_at(
-            ParamAddress::Lane {
-                lane: lane.id,
-                slot: VoiceSlotParam::Dynamics,
-            },
-            Some(u64::from(song_step)),
-            live_values,
-        )
-        .unwrap_or(1.0);
-    let total_dynamics = lane_dynamics * placement.voice.dynamics.unwrap_or(1.0);
-
-    let mut sorted: Vec<&NoteEvent> = exc_events.iter().collect();
-    if sorted.len() > 1 {
-        sorted.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-    }
-    let time = placement.pattern_time(i64::from(song_step));
-    let resolve_midi = |pitch: cadence_core::music::Pitch| {
-        let shifted = pitch.shifted_degrees(ctx.harmony);
-        let transposed = if total_transpose != 0 {
-            shifted.transposed(i32::from(total_transpose), ctx.root_midi, ctx.scale)
-        } else {
-            shifted
-        };
-        ctx.midi_of(transposed)
-    };
-
-    for (idx, ev) in sorted.iter().enumerate() {
-        if ev.probability < 1.0
-            && (ev.probability <= 0.0
-                || cadence_core::evaluate::det_hash(0, placement.node, time, idx as u32)
-                    >= ev.probability)
-        {
-            continue;
-        }
-        let n = ev.retrigger.clamp(1, MAX_RETRIGGER);
-        let next_offset = sorted[idx + 1..]
-            .iter()
-            .find(|other| other.offset > ev.offset + 1e-6)
-            .map_or(1.0_f32, |other| other.offset);
-        let span = (next_offset - ev.offset).max(1e-4);
-        let step_span = span / f32::from(n);
-        let gate_div = f32::from(n);
-        for k in 0..n {
-            let offset = (ev.offset + f32::from(k) * step_span).clamp(0.0, 0.9999);
-            let gate = if n > 1 {
-                (ev.gate / gate_div).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS)
-            } else {
-                ev.gate
-            };
-            out.push(cadence_core::material::SoundingNote {
-                offset,
-                midi: resolve_midi(ev.pitch),
-                velocity: (ev.velocity * total_dynamics).clamp(0.0, 1.0),
-                gate,
-            });
-            for tone in &ev.chord {
-                let tone_gate = if n > 1 {
-                    (tone.gate / gate_div).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS)
-                } else {
-                    tone.gate
-                };
-                out.push(cadence_core::material::SoundingNote {
-                    offset,
-                    midi: resolve_midi(tone.pitch),
-                    velocity: (tone.velocity * total_dynamics).clamp(0.0, 1.0),
-                    gate: tone_gate,
-                });
-            }
-        }
-    }
-    feel
-}
-
-/// Evaluate a placement preview window using `cadence_core::material::Project::node_notes_at`
-/// as the authoritative compiler SPOT for chain evaluation, retrigger, harmony, voice, and feel.
+/// Evaluate a placement preview window using `cadence_core::material::Project::placement_notes_at`
+/// as the authoritative compiler SPOT for chain evaluation, local step exceptions, retrigger,
+/// harmony, voice, and feel.
 fn evaluate_placement_window(
     project: &Project,
     lane: &Lane,
@@ -767,203 +656,30 @@ fn evaluate_placement_window(
     live_values: &[(ParamAddress, f32)],
     out: &mut Vec<ObjectPreviewNote>,
 ) {
-    let inherits = project.inheritance(placement.node);
-    let mut exc_buf = Vec::with_capacity(8);
-
+    let mut sounding = Vec::with_capacity(8);
     for rel in 0..window.steps {
         let song_step = window.start + rel;
-        let local_step = (i64::from(song_step) - i64::from(placement.start_step)) as u32;
-        let cur_exc = placement.exceptions.iter().find(|o| o.step == local_step);
-        let prev_exc = if song_step.is_multiple_of(2) && song_step > window.audible_from {
-            placement
-                .exceptions
-                .iter()
-                .find(|o| o.step == local_step - 1)
-        } else {
-            None
-        };
-
-        if cur_exc.is_none() && prev_exc.is_none() {
-            let time = placement.pattern_time(i64::from(song_step));
-            let time_before = (song_step > window.audible_from)
-                .then(|| placement.pattern_time(i64::from(song_step - 1)));
-            if let Ok(sounding) = project.node_notes_at(
+        sounding.clear();
+        if project
+            .placement_notes_at(
                 lane,
-                placement.node,
-                &placement.voice,
-                placement.context,
+                placement,
                 window.owner,
-                u64::from(song_step),
-                time,
-                time_before,
+                window.audible_from,
+                song_step,
                 live_values,
-            ) {
-                for note in sounding {
-                    out.push(ObjectPreviewNote {
-                        step: rel as f32 + note.offset.clamp(0.0, 0.9999),
-                        gate: note.gate,
-                        midi: note.midi,
-                        velocity: note.velocity,
-                        local_exception: false,
-                    });
-                }
-            }
-            continue;
-        }
-
-        if song_step % 2 == 1 {
-            if let Some(exc) = cur_exc {
-                let feel = eval_exception_notes(
-                    project,
-                    lane,
-                    placement,
-                    window.owner,
-                    inherits,
-                    song_step,
-                    &exc.events,
-                    live_values,
-                    &mut exc_buf,
-                );
-                for note in &exc_buf {
-                    let late = f64::from(note.offset) + feel;
-                    if late < 1.0 {
-                        out.push(ObjectPreviewNote {
-                            step: rel as f32 + (late as f32).clamp(0.0, 0.9999),
-                            gate: note.gate,
-                            midi: note.midi,
-                            velocity: note.velocity,
-                            local_exception: true,
-                        });
-                    }
-                }
-            }
-        } else {
-            if let Some(pe) = prev_exc {
-                let prev_feel = eval_exception_notes(
-                    project,
-                    lane,
-                    placement,
-                    window.owner,
-                    inherits,
-                    song_step - 1,
-                    &pe.events,
-                    live_values,
-                    &mut exc_buf,
-                );
-                if prev_feel > 0.0 {
-                    for note in &exc_buf {
-                        let late = f64::from(note.offset) + prev_feel;
-                        if late >= 1.0 {
-                            out.push(ObjectPreviewNote {
-                                step: rel as f32 + ((late - 1.0) as f32).clamp(0.0, 0.9999),
-                                gate: note.gate,
-                                midi: note.midi,
-                                velocity: note.velocity,
-                                local_exception: true,
-                            });
-                        }
-                    }
-                }
-            } else if song_step > window.audible_from && cur_exc.is_some() {
-                // Previous odd step was non-exception: compute its carried-over notes via core `node_notes_at`
-                // by subtracting the unswung step's own notes (only needed when swing feel > 0).
-                let prev_step = u64::from(song_step - 1);
-                let prev_owner =
-                    project.conductor_owner(prev_step, placement.context, window.owner);
-                let prev_feel = f64::from(project.feel_for(
-                    prev_step,
-                    prev_owner,
-                    lane,
-                    &placement.voice,
-                    inherits,
-                    live_values,
-                ));
-                if prev_feel > 0.0 {
-                    let cur_time = placement.pattern_time(i64::from(song_step));
-                    let prev_time = placement.pattern_time(i64::from(song_step - 1));
-                    let carry_and_now = project
-                        .node_notes_at(
-                            lane,
-                            placement.node,
-                            &placement.voice,
-                            placement.context,
-                            window.owner,
-                            u64::from(song_step),
-                            cur_time,
-                            Some(prev_time),
-                            live_values,
-                        )
-                        .unwrap_or_default();
-                    let now_only_len = project
-                        .node_notes_at(
-                            lane,
-                            placement.node,
-                            &placement.voice,
-                            placement.context,
-                            window.owner,
-                            u64::from(song_step),
-                            cur_time,
-                            None,
-                            live_values,
-                        )
-                        .map_or(0, |v| v.len());
-                    let carry_len = carry_and_now.len().saturating_sub(now_only_len);
-                    for note in &carry_and_now[..carry_len] {
-                        out.push(ObjectPreviewNote {
-                            step: rel as f32 + note.offset.clamp(0.0, 0.9999),
-                            gate: note.gate,
-                            midi: note.midi,
-                            velocity: note.velocity,
-                            local_exception: false,
-                        });
-                    }
-                }
-            }
-
-            if let Some(exc) = cur_exc {
-                let _ = eval_exception_notes(
-                    project,
-                    lane,
-                    placement,
-                    window.owner,
-                    inherits,
-                    song_step,
-                    &exc.events,
-                    live_values,
-                    &mut exc_buf,
-                );
-                for note in &exc_buf {
-                    out.push(ObjectPreviewNote {
-                        step: rel as f32 + note.offset.clamp(0.0, 0.9999),
-                        gate: note.gate,
-                        midi: note.midi,
-                        velocity: note.velocity,
-                        local_exception: true,
-                    });
-                }
-            } else {
-                let time = placement.pattern_time(i64::from(song_step));
-                if let Ok(sounding) = project.node_notes_at(
-                    lane,
-                    placement.node,
-                    &placement.voice,
-                    placement.context,
-                    window.owner,
-                    u64::from(song_step),
-                    time,
-                    None,
-                    live_values,
-                ) {
-                    for note in sounding {
-                        out.push(ObjectPreviewNote {
-                            step: rel as f32 + note.offset.clamp(0.0, 0.9999),
-                            gate: note.gate,
-                            midi: note.midi,
-                            velocity: note.velocity,
-                            local_exception: false,
-                        });
-                    }
-                }
+                &mut sounding,
+            )
+            .is_ok()
+        {
+            for note in &sounding {
+                out.push(ObjectPreviewNote {
+                    step: rel as f32 + note.offset.clamp(0.0, 0.9999),
+                    gate: note.gate,
+                    midi: note.midi,
+                    velocity: note.velocity,
+                    local_exception: note.local_exception,
+                });
             }
         }
     }
@@ -1706,6 +1422,7 @@ mod tests {
     use super::*;
     use crate::view::DeckView;
     use cadence_core::material::Project;
+    use cadence_core::music::NoteEvent;
     use cadence_core::rack::{ModuleParam, PanelPin};
 
     #[test]

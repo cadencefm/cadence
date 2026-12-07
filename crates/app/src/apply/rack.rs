@@ -169,6 +169,8 @@ impl App {
                 if lane_ids.len() == 1 { "" } else { "s" }
             )
         };
+        let was_viewing_deleted = self.detail == Detail::Instrument(id)
+            || matches!(self.detail, Detail::Lane(lid) if lane_ids.contains(&lid));
         let out = self.commit(edits, label)?;
         if self
             .selected_lane
@@ -176,20 +178,16 @@ impl App {
         {
             self.selected_lane = self.doc.project().lanes.first().map(|l| l.id);
         }
-        if self.detail == Detail::Instrument(id)
-            || matches!(self.detail, Detail::Lane(lid) if lane_ids.contains(&lid))
-        {
+        if was_viewing_deleted {
+            self.rack_ui.zone_cursor = 0;
+            self.rack_ui.panel_slot = 0;
+            self.rack_ui.patchbay_cable_id = None;
+            self.control_cursor = 0;
             if let Some(next_id) = self.doc.project().instruments.first().map(|i| i.id) {
                 self.selected_instrument = Some(next_id);
-                self.detail = Detail::Instrument(next_id);
-                self.rack_ui.zone_cursor = 0;
-                self.rack_ui.panel_slot = 0;
-                self.rack_ui.patchbay_cable_id = None;
-                self.control_cursor = 0;
+                self.show_detail(Detail::Instrument(next_id));
             } else {
-                self.detail = Detail::None;
-                self.view_state.deck_visible = false;
-                self.control_cursor = 0;
+                self.selected_instrument = None;
             }
         }
         self.normalize_focus();
@@ -486,11 +484,21 @@ impl App {
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
             .or_else(|| Some(Self::default_preset_category(&inst.rack).into()));
+        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
+        let mut patch = inst.rack.clone();
+        for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
+            if let Some(locator) = smp.path.as_deref() {
+                let key = cadence_core::rack::module_sample_key(instrument_id, zone_id, mod_id);
+                if let Some(next) = self.relativize_sample_locator(key, locator, &parent) {
+                    smp.path = Some(next);
+                }
+            }
+        }
         let preset = InstrumentPreset {
             version: INSTRUMENT_PRESET_VERSION,
             name: clean_name.clone(),
             category: resolved_category,
-            patch: inst.rack.clone(),
+            patch,
         };
         let bytes = preset.to_json_bytes()?;
         self.io

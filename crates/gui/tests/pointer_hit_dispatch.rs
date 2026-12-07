@@ -503,7 +503,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(find_pl(&app).1, pl_len);
 
-    // 4. Ctrl+Wheel horizontal zoom, Shift+Alt+Wheel vertical zoom, and reset.
+    // 4. Cmd/Ctrl+Wheel horizontal zoom, Alt/Option+Wheel vertical zoom, and reset.
     let (frame, dl) = render_frame(&app);
     let body_pt = visible_hit_point(&dl, HitTarget::Arrange(ArrangeHit::TimelineBody));
     let h_before = find_arrange_view(&frame).zoom;
@@ -533,7 +533,6 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
             delta_x: 0.0,
             delta_y: 3.0,
             mods: PointerMods {
-                shift: true,
                 alt: true,
                 ..PointerMods::default()
             },
@@ -715,7 +714,6 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
             delta_x: 0.0,
             delta_y: 3.0,
             mods: PointerMods {
-                shift: true,
                 alt: true,
                 ..PointerMods::default()
             },
@@ -1417,7 +1415,6 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
             delta_x: 0.0,
             delta_y: 3.0,
             mods: PointerMods {
-                shift: true,
                 alt: true,
                 ..PointerMods::default()
             },
@@ -1539,7 +1536,6 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
             delta_x: 0.0,
             delta_y: 3.0,
             mods: PointerMods {
-                shift: true,
                 alt: true,
                 ..PointerMods::default()
             },
@@ -1698,4 +1694,153 @@ fn right_click_context_menu_anchors_without_mutating_toggles() {
         })
     );
     assert_eq!(ctrl.take_context_request(), res.context_menu);
+}
+
+#[test]
+fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdrop_closes() {
+    let mut app = demo_app("context_menu_pointer_scrub");
+    app.open_deck(DeckKind::Mixer).unwrap();
+    app.set_zoomed(true);
+    let mut ctrl = PointerController::new();
+
+    let ch_id = app.project().mixer.channels[0].id;
+    let ch = ChannelRef::Channel(ch_id);
+    let gain_addr = ParamAddress::Channel {
+        channel: ch,
+        param: ChannelParam::Gain,
+    };
+    let gain_before = app.read_param_native(gain_addr).unwrap();
+
+    // 1. Right-click on the channel strip opens the anchored Context Menu.
+    let (frame, dl) = render_frame(&app);
+    let strip_target = HitTarget::Mixer(MixerHit::Strip(ch));
+    let [sx, sy] = visible_hit_point(&dl, strip_target);
+    let rc = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::RightClick {
+            x: sx,
+            y: sy,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert!(rc.context_menu.is_some());
+    assert_eq!(app.mode_name(), "CONTEXT MENU");
+
+    let (frame_root, dl_root) = render_frame(&app);
+    let Some(OverlayView::ContextMenu(ref cm_root)) = frame_root.overlay else {
+        panic!("expected OverlayView::ContextMenu after right-click");
+    };
+    assert_eq!(cm_root.anchor, Some((sx, sy)));
+    assert_eq!(cm_root.entries[0].label, "Sculpt Strip");
+
+    // 2. Hover row 1 (`Toggle Mute`) moves cursor without activating.
+    let [item1_x, item1_y] = visible_hit_point(
+        &dl_root,
+        HitTarget::ContextMenu(cadence_gui::hit::ContextMenuHit::Item(1)),
+    );
+    let mv = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Move {
+            x: item1_x,
+            y: item1_y,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_root,
+        dl_root.hits(),
+    );
+    assert_eq!(mv.cursor, cadence_gui::pointer::PointerCursorKind::Pointer);
+    assert_eq!(app.context_menu().unwrap().active_page().unwrap().cursor, 1);
+
+    // 3. Click row 0 (`Sculpt Strip`) drills into the nested inline ParamBar page.
+    let (frame_root2, dl_root2) = render_frame(&app);
+    let [item0_x, item0_y] = visible_hit_point(
+        &dl_root2,
+        HitTarget::ContextMenu(cadence_gui::hit::ContextMenuHit::Item(0)),
+    );
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: item0_x,
+            y: item0_y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_root2,
+        dl_root2.hits(),
+    );
+    assert_eq!(app.context_menu().unwrap().stack.len(), 2);
+
+    // 4. Horizontal drag on inline Fader ParamBar (index 0) updates channel gain in ONE Undo step.
+    let (frame_sculpt, dl_sculpt) = render_frame(&app);
+    let bar_target = HitTarget::ContextMenu(cadence_gui::hit::ContextMenuHit::ParamBar(0));
+    let bar_entry = dl_sculpt
+        .hits()
+        .find_target(bar_target)
+        .expect("Fader ParamBar hit entry");
+    let bar_y = bar_entry.bounds.center()[1];
+    let from_x = bar_entry.bounds.x + bar_entry.bounds.w * 0.70;
+    let to_x = bar_entry.bounds.x + bar_entry.bounds.w * 0.25;
+
+    let drag_res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x,
+            from_y: bar_y,
+            to_x,
+            to_y: bar_y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 8,
+        },
+        &mut app,
+        &frame_sculpt,
+        dl_sculpt.hits(),
+    );
+    assert!(drag_res.outcome.changed);
+    let gain_after_drag = app.read_param_native(gain_addr).unwrap();
+    assert!(
+        gain_after_drag < gain_before - 0.1,
+        "dragging Fader ParamBar left must lower gain: before={gain_before}, after={gain_after_drag}"
+    );
+
+    // 5. Click Backdrop closes the Context Menu cleanly.
+    let (frame_after, dl_after) = render_frame(&app);
+    let card_bounds = dl_after
+        .hits()
+        .find_target(HitTarget::ContextMenu(
+            cadence_gui::hit::ContextMenuHit::Card,
+        ))
+        .expect("ContextMenu Card hit entry")
+        .bounds;
+    let outside_x = if card_bounds.x > 24.0 {
+        12.0
+    } else {
+        card_bounds.right() + 24.0
+    };
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: outside_x,
+            y: 12.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_after,
+        dl_after.hits(),
+    );
+    assert_eq!(app.mode_name(), "NORMAL");
+    assert!(app.context_menu().is_none());
+
+    // 6. Single Undo restores the exact pre-drag Fader gain (confirming all 8 drag frames
+    // coalesced into ONE Undo entry) and leaves nothing further to undo.
+    app.apply(Action::Undo).unwrap();
+    assert!(
+        (app.read_param_native(gain_addr).unwrap() - gain_before).abs() < 1e-4,
+        "single Undo must restore pre-drag channel gain"
+    );
+    assert!(
+        !app.apply(Action::Undo).unwrap().changed,
+        "no residual undo entries should remain from the coalesced ParamBar drag"
+    );
 }

@@ -13,7 +13,6 @@ use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, Oscilloscope, StereoMeter};
 use cadence_app::view::{SampleDeckView, SampleRecordMonitorView, SampleSliceView, UiModeKind};
 use cadence_app::SampleToolbarField;
-use cadence_core::music::note_name;
 use cadence_core::rack::SampleLoopMode;
 use cadence_core::runtime::CapturePhase;
 
@@ -21,20 +20,6 @@ const TOP_STRIP_H: f32 = 24.0;
 const MINIMAP_H: f32 = 18.0;
 const RULER_H: f32 = 18.0;
 const TOOLBAR_H: f32 = 30.0;
-
-fn fmt_slice_duration(frame: usize, sample_rate: u32) -> String {
-    if sample_rate == 0 {
-        return format!("{frame}f");
-    }
-    let secs = frame as f64 / f64::from(sample_rate);
-    if secs < 1.0 {
-        format!("{:.0}ms", secs * 1000.0)
-    } else if secs < 10.0 {
-        format!("{secs:.2}s")
-    } else {
-        format!("{secs:.1}s")
-    }
-}
 
 fn recessed_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
@@ -414,15 +399,15 @@ fn draw_top_strip(
                     .map(|s| format!(" '{}'", trim_label(s, 14)))
                     .unwrap_or_default();
                 let note = sl
-                    .midi_note
-                    .map(|m| format!(" {}", note_name(m)))
+                    .midi_note_label
+                    .as_deref()
+                    .map(|n| format!(" {n}"))
                     .unwrap_or_default();
-                let dur =
-                    fmt_slice_duration(sl.end_frame.saturating_sub(sl.frame), view.sample_rate);
                 format!(
-                    "  ·  SLICE {:02}/{:02}{lbl}{note} ({dur})",
+                    "  ·  SLICE {:02}/{:02}{lbl}{note} ({})",
                     sl.index + 1,
-                    view.slices.len()
+                    view.slices.len(),
+                    sl.duration_label
                 )
             })
             .unwrap_or_default();
@@ -953,8 +938,8 @@ fn draw_slice_markers(
             } else {
                 format!("{:02}", sl.index + 1)
             }
-        } else if let Some(midi) = sl.midi_note {
-            let with_note = format!("{:02} {}", sl.index + 1, note_name(midi));
+        } else if let Some(note_lbl) = sl.midi_note_label.as_deref() {
+            let with_note = format!("{:02} {note_lbl}", sl.index + 1);
             if with_note.chars().count() as f32 * cw + 10.0 <= avail_w {
                 with_note
             } else {

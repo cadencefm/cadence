@@ -1047,6 +1047,9 @@ impl WorkflowDraft {
                     } else if let Some(text) = self.text_mut() {
                         text.clear();
                         self.replace_on_type = false;
+                        if is_name(self.field) {
+                            self.name_edited = true;
+                        }
                     }
                     self.error = None;
                 }
@@ -1119,13 +1122,6 @@ impl WorkflowDraft {
             return WorkflowOutcome::Continue;
         }
         match key.code {
-            KeyCode::Char('F')
-                if self.field == DraftField::SampleFolder
-                    && self.sample_folder.is_empty()
-                    && key.kind != KeyEventKind::Repeat =>
-            {
-                WorkflowOutcome::BrowseFolder
-            }
             KeyCode::Enter => self.advance(project),
             KeyCode::Backspace => {
                 let replace = self.replace_on_type;
@@ -1135,6 +1131,9 @@ impl WorkflowDraft {
                     } else {
                         text.pop();
                     }
+                }
+                if is_name(self.field) {
+                    self.name_edited = true;
                 }
                 self.replace_on_type = false;
                 self.error = None;

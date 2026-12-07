@@ -221,6 +221,11 @@ pub struct PickerView {
 }
 
 impl Picker {
+    #[cfg(test)]
+    pub(crate) fn purpose(&self) -> &Purpose {
+        &self.purpose
+    }
+
     pub(crate) fn visible_len(&self) -> usize {
         self.visible().len()
     }
@@ -1478,7 +1483,7 @@ impl App {
             .context("Sampler module missing")?;
         ensure!(
             !smp.slices.is_empty(),
-            "No slice markers yet · press d (auto), D (grid), or s (split) first"
+            "No slice markers yet · press e then d (auto), D (grid), or s (split) first"
         );
         let sample = self
             .loaded_sample_for(instrument, zone, module)
@@ -1546,7 +1551,7 @@ impl App {
             let dur = crate::sample_deck::format_sample_time(crop_end - crop_start, sr);
             format!("Crop ({dur}) → new WAV (u undoes)")
         } else {
-            "Set crop bounds ([ / ]) first to trim".into()
+            "Set crop bounds in e Edit ([ / ]) first to trim".into()
         };
         let fi_frames = crate::sample_deck::compute_fade_frames_for_cursor(
             crop_start,
@@ -1702,12 +1707,13 @@ impl App {
         }
 
         // 4. Master & Lanes (Gain / Mute / Solo / Bank Part launch)
+        let master_gain = ParamAddress::Channel {
+            channel: ChannelRef::Master,
+            param: ChannelParam::Gain,
+        };
         push_target(
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
-                },
+                address: master_gain,
             },
             "Master · Gain".into(),
             "Master output channel fader".into(),
@@ -1748,6 +1754,19 @@ impl App {
                     );
                 }
             }
+        }
+
+        // 5. All automatable ParamAddress targets across Rack, Zone, Module, Cable, Channel,
+        //    Send, Effect, Node, Lane, Song, and Section (shared SPOT with Macro Bind picker).
+        for (address, label, current) in self.all_bindable_macro_targets() {
+            if address == master_gain {
+                continue;
+            }
+            push_target(
+                MidiTarget::Param { address },
+                label,
+                format!("Direct parameter · {current}"),
+            );
         }
 
         self.open_picker(Picker {
@@ -2021,11 +2040,17 @@ impl App {
 
     pub(super) fn handle_picker(&mut self, key: KeyEvent) -> Result<Outcome> {
         let Some(picker) = self.modal.picker_mut() else {
-            self.input.mode = Mode::Normal;
+            self.close_modal();
             return Ok(Outcome::default());
         };
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return Ok(Outcome::default());
+        }
         let count = picker.visible().len();
         if picker.searching {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u') {
+                return Ok(Outcome::default());
+            }
             match key.code {
                 KeyCode::Esc => {
                     picker.searching = false;
@@ -2060,6 +2085,9 @@ impl App {
             }
             return Ok(Outcome::default());
         }
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Ok(Outcome::default());
+        }
         match key.code {
             KeyCode::Esc => {
                 if !picker.query.is_empty() {
@@ -2071,8 +2099,7 @@ impl App {
                     .modal
                     .picker()
                     .map_or("Cancelled", |p| p.purpose.cancel_message());
-                self.modal = ActiveModal::None;
-                self.input.mode = Mode::Normal;
+                self.close_modal();
                 let out = if self.is_any_auditioning() {
                     self.stop_audition()?
                 } else {

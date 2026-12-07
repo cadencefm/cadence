@@ -11,28 +11,6 @@ use crate::theme::{Color, Theme};
 use cadence_core::params::format_pan;
 use cadence_core::sampler::SampleLoopMode;
 
-/// Linearly interpolate `values` at normalized x in `[0.0, 1.0]`.
-#[inline]
-fn sample_scalar(values: &[f32], norm_x: f32) -> f32 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    if values.len() == 1 {
-        return values[0];
-    }
-    let last = values.len() - 1;
-    let nx = if norm_x.is_finite() {
-        norm_x.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let fidx = nx * last as f32;
-    let i0 = (fidx.floor() as usize).min(last);
-    let i1 = (i0 + 1).min(last);
-    let t = fidx - i0 as f32;
-    values[i0] * (1.0 - t) + values[i1] * t
-}
-
 /// Extract visual stage corner coordinates from envelope screen points so both sparse
 /// piecewise fixtures and dense `eval_modular_env_curve` curves render crisp glowing
 /// ADSR / HoldDecay / burst breakpoint nodes without crowding.
@@ -137,6 +115,7 @@ pub(super) fn draw_filter_plot(
     dl: &mut DisplayList,
     area: Rect,
     values: &[f32],
+    base_curve: Option<&[f32]>,
     freq_high_hz: f32,
     cutoff_norm: f32,
     mod_cutoff_norm: Option<f32>,
@@ -167,27 +146,15 @@ pub(super) fn draw_filter_plot(
         let _ = draw_zero_db_line(dl, plot, bounds, theme);
 
         let base_x = plot.x + plot.w * cutoff_norm.clamp(0.0, 1.0);
-
-        // `ModuleVisualView::Filter::curve` is evaluated at the effective (modulated) cutoff
-        // when modulated. Reconstruct the static base Bode silhouette by translating along the
-        // log-frequency axis by `mod_norm - cutoff_norm` so the static curve, modulated curve,
-        // shaded sweep corridor, and both 2D handle rings align 1:1 on their resonant peaks.
-        let base_shifted: Option<(f32, Vec<f32>)> = mod_cutoff_norm.and_then(|mod_norm| {
-            let mn = mod_norm.clamp(0.0, 1.0);
-            let delta = mn - cutoff_norm.clamp(0.0, 1.0);
-            if delta.abs() <= 0.002 {
-                return None;
-            }
-            let n = values.len();
-            let denom = (n - 1).max(1) as f32;
-            let base = (0..n)
-                .map(|i| {
-                    let nx = i as f32 / denom;
-                    sample_scalar(values, (nx + delta).clamp(0.0, 1.0))
-                })
-                .collect();
-            Some((mn, base))
+        let valid_base = base_curve.filter(|bc| bc.len() >= 2);
+        let curve_differs = valid_base.is_some_and(|bc| {
+            bc.len() != values.len()
+                || bc
+                    .iter()
+                    .zip(values.iter())
+                    .any(|(a, b)| (a - b).abs() > 0.15)
         });
+        let show_dual = valid_base.is_some() && (mod_cutoff_norm.is_some() || curve_differs);
 
         if let Some(mod_norm) = mod_cutoff_norm {
             let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
@@ -199,21 +166,19 @@ pub(super) fn draw_filter_plot(
                     theme.translucent_tint(theme.accent.modulation, 0.50),
                 );
             }
-            if let Some((_, ref base_curve)) = base_shifted {
-                draw_curve_corridor(
-                    dl,
-                    plot,
-                    base_curve,
-                    values,
-                    bounds,
-                    theme.accent.modulation,
-                    theme,
-                );
-            }
         }
 
-        if let Some((mn, ref base_curve)) = base_shifted {
-            let base_pts = build_curve_pts(base_curve, bounds, plot);
+        if let Some(base) = valid_base.filter(|_| show_dual) {
+            draw_curve_corridor(
+                dl,
+                plot,
+                base,
+                values,
+                bounds,
+                theme.accent.modulation,
+                theme,
+            );
+            let base_pts = build_curve_pts(base, bounds, plot);
             dl.polyline(
                 &base_pts,
                 1.85,
@@ -230,18 +195,21 @@ pub(super) fn draw_filter_plot(
                 Some((plot.bottom() - 2.0, 0.10)),
             );
 
-            let base_y = sample_curve_y(base_curve, cutoff_norm, bounds, plot);
-            let mod_x = plot.x + plot.w * mn;
-            let mod_y = sample_curve_y(values, mn, bounds, plot);
+            let base_y = sample_curve_y(base, cutoff_norm, bounds, plot);
+            let eff_norm = mod_cutoff_norm.unwrap_or(cutoff_norm).clamp(0.0, 1.0);
+            let mod_x = plot.x + plot.w * eff_norm;
+            let mod_y = sample_curve_y(values, eff_norm, bounds, plot);
 
             dl.fill(
                 Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
                 theme.dimmed(theme.accent.warning_key, 0.48),
             );
-            dl.fill(
-                Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
-                theme.dimmed(theme.accent.modulation, 0.72),
-            );
+            if mod_cutoff_norm.is_some() {
+                dl.fill(
+                    Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
+                    theme.dimmed(theme.accent.modulation, 0.72),
+                );
+            }
             draw_control_handle(
                 dl,
                 base_x,
@@ -282,8 +250,13 @@ pub(super) fn draw_filter_plot(
                 theme.dimmed(theme.accent.warning_key, 0.48),
             );
             if let Some(mod_norm) = mod_cutoff_norm {
-                let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
-                let mod_y = sample_curve_y(values, mod_norm, bounds, plot);
+                let mn = mod_norm.clamp(0.0, 1.0);
+                let mod_x = plot.x + plot.w * mn;
+                let mod_y = sample_curve_y(values, mn, bounds, plot);
+                dl.fill(
+                    Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
+                    theme.dimmed(theme.accent.modulation, 0.72),
+                );
                 draw_control_handle(
                     dl,
                     mod_x,
@@ -320,6 +293,7 @@ pub(super) fn draw_resonator_plot(
     dl: &mut DisplayList,
     plot: Rect,
     modes: &[(f32, f32, f32)],
+    freq_high_hz: f32,
     accent: Color,
     theme: &Theme,
 ) {
@@ -327,7 +301,7 @@ pub(super) fn draw_resonator_plot(
         return;
     }
     dl.with_clip(plot, |dl| {
-        draw_log_freq_grid(dl, plot, 20_000.0, true, theme);
+        draw_log_freq_grid(dl, plot, freq_high_hz, true, theme);
         let baseline = plot.bottom() - 4.0;
         let usable_h = (plot.h - 10.0).max(4.0);
         dl.fill(

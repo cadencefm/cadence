@@ -78,18 +78,43 @@ impl App {
     }
 
     pub(super) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
-        self.save_project(&path)?;
-        self.doc.mark_saved();
-        self.doc.set_save_path(path.clone());
+        let parent = absolute_parent_with_io(self.io.as_ref(), &path)?;
+        let saved = self.build_saved_project(&parent);
+        document::atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
+        let base_changed = parent != *self.doc.asset_base();
+        let bindings_changed = document::sample_bindings_changed(self.doc.project(), &saved);
+        self.doc
+            .record_saved_at(saved, parent.clone(), path.clone());
+        let file_name = path
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("project.json"));
+        self.assets
+            .library
+            .set_project_path(&parent.join(file_name));
+        if base_changed || bindings_changed {
+            self.sync_loaded_samples();
+        }
+        if base_changed {
+            if !self.assets.custom_presets {
+                self.reload_presets();
+            } else {
+                self.reload_filter_grooves();
+            }
+        }
         self.record_recent_project(&path);
         self.maybe_persist_config();
         self.status = format!("Saved {}", path.display());
-        Ok(Outcome::default())
+        Ok(Outcome {
+            samples_changed: base_changed || bindings_changed,
+            ..Outcome::default()
+        })
     }
 
     pub(super) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
-        if cadence_formats::find_import_format_for_path(&path).is_some() {
-            return self.apply_import_rbs(path);
+        if cadence_formats::find_import_format_for_path(&path).is_some()
+            || cadence_formats::is_known_import_path(&path)
+        {
+            return self.apply_import_external(path);
         }
         let (project, flags) = load_document_with_io(self.io.as_ref(), &path)?;
         let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
@@ -98,12 +123,12 @@ impl App {
         self.replace_document(project, flags, base, path, false)
     }
 
-    pub(super) fn apply_import_rbs(&mut self, path: PathBuf) -> Result<Outcome> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("rbs");
-        let Some(spec) = cadence_formats::find_import_format_by_ext(ext) else {
-            anyhow::bail!(
-                "ReBirth .rbs support is disabled in this build (compile with --features rbs)"
-            );
+    pub(super) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let Some(spec) = cadence_formats::find_import_format_for_path(&path) else {
+            // Surface `cadence_formats`'s format-specific disabled-feature or unsupported-format error.
+            let _ = cadence_formats::import_bytes_with_presets(ext, &[], "", &self.assets.presets)?;
+            anyhow::bail!("Unsupported import format for {}", path.display());
         };
         let bytes = self
             .io
@@ -112,7 +137,7 @@ impl App {
         let fallback = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("ReBirth Song");
+            .unwrap_or(spec.label);
         let imported = cadence_formats::import_bytes_with_presets(
             ext,
             &bytes,
@@ -179,9 +204,10 @@ impl App {
             "id": id,
             "ok": true,
             "revision": self.doc.revision(),
+            "mode": self.mode_name(),
             "message": self.status,
             "status": self.status,
-            "dirty": self.doc.dirty(),
+            "dirty": self.dirty(),
             "bpm": self.doc.project().bpm,
             "time_signature": self.doc.project().time_signature.label(),
             "project": self.doc.project(),
@@ -224,13 +250,14 @@ impl App {
             "id": id,
             "ok": true,
             "revision": self.doc.revision(),
+            "mode": self.mode_name(),
             "playing": self.transport.playing,
             "step": self.transport.step,
             "bpm": self.doc.project().bpm,
             "time_signature": self.doc.project().time_signature.label(),
             "status": self.status,
             "message": self.status,
-            "dirty": self.doc.dirty(),
+            "dirty": self.dirty(),
             "ready": self.ready(),
             "channel_meters": serde_json::json!([]),
             "effect_meters": serde_json::json!([]),

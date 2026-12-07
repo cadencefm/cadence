@@ -479,7 +479,7 @@ impl App {
             Action::Redo => self.step_history(HistoryStep::Redo),
             Action::Save { path } => self.apply_save(path),
             Action::Load { path } => self.apply_load(path),
-            Action::ImportRbs { path } => self.apply_import_rbs(path),
+            Action::ImportExternal { path } => self.apply_import_external(path),
             Action::New { title } => self.apply_new(title),
             Action::Export { path, bars } => self.apply_export(path, bars),
             Action::ZoneSelect { instrument, zone } => self.apply_zone_select(instrument, &zone),

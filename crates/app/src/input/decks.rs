@@ -468,7 +468,7 @@ impl App {
         }
     }
 
-    pub(super) fn bank_parts_audition_part(&mut self) -> Result<Outcome> {
+    pub(crate) fn bank_parts_audition_part(&mut self) -> Result<Outcome> {
         let Some((_, inst_id, slots)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };

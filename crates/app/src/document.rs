@@ -103,7 +103,6 @@ pub(super) enum CoalesceKey {
         target: ParamAddress,
         node: Id,
     },
-    SongTempo,
     SongTimeSignature,
     SongKey,
     SongFeel,
@@ -437,33 +436,20 @@ impl Document {
         self.undo.push(self.snapshot());
         self.redo.clear();
     }
-    pub(super) fn can_step(&self, step: HistoryStep) -> bool {
+    pub(super) fn peek_step(&self, step: HistoryStep) -> Option<&History> {
         match step {
-            HistoryStep::Undo => !self.undo.is_empty(),
-            HistoryStep::Redo => !self.redo.is_empty(),
+            HistoryStep::Undo => self.undo.last(),
+            HistoryStep::Redo => self.redo.last(),
         }
     }
-    /// Take the entry to restore, moving the current project onto the
-    /// opposite stack.
-    pub(super) fn step(&mut self, step: HistoryStep) -> Option<History> {
-        self.coalesce_key = None;
-        let entry = match step {
-            HistoryStep::Undo => self.undo.pop(),
-            HistoryStep::Redo => self.redo.pop(),
-        }?;
-        let current = self.snapshot();
-        match step {
-            HistoryStep::Undo => self.redo.push(current),
-            HistoryStep::Redo => self.undo.push(current),
-        }
-        Some(entry)
-    }
-    /// Restore an undo or redo entry as a new revision. Same-document undo/redo
-    /// preserves current live flags untouched.
-    pub(super) fn restore(&mut self, entry: History) -> Result<()> {
+    /// Compile and restore the top undo/redo entry atomically: if compilation fails,
+    /// neither the undo nor redo stack is mutated. Same-document undo/redo preserves
+    /// current live flags untouched.
+    pub(super) fn apply_step(&mut self, step: HistoryStep) -> Result<bool> {
+        let entry = self.peek_step(step).context("History entry missing")?;
         let boundary = entry.identity != self.identity;
         let mut flags = if boundary {
-            entry.boundary_flags
+            entry.boundary_flags.clone()
         } else {
             self.flags.clone()
         };
@@ -473,6 +459,18 @@ impl Document {
             &[],
             Arc::clone(&self.filter_grooves_bank),
         )?;
+        // Compilation succeeded; now mutate history stacks atomically.
+        self.coalesce_key = None;
+        let entry = match step {
+            HistoryStep::Undo => self.undo.pop(),
+            HistoryStep::Redo => self.redo.pop(),
+        }
+        .context("History entry missing")?;
+        let current = self.snapshot();
+        match step {
+            HistoryStep::Undo => self.redo.push(current),
+            HistoryStep::Redo => self.undo.push(current),
+        }
         self.high_water = self.high_water.max(entry.project.max_id());
         self.project = entry.project;
         self.flags = flags;
@@ -482,19 +480,41 @@ impl Document {
         self.untitled = entry.untitled;
         self.identity = entry.identity;
         self.revision += 1;
+        Ok(boundary)
+    }
+    /// Validate, prune flags, and compile a crash-recovery snapshot inside `Document`
+    /// using the active filter-groove bank, installing it cleanly on the undo stack.
+    pub(super) fn install_recovered(
+        &mut self,
+        project: Project,
+        mut flags: LiveFlags,
+    ) -> Result<()> {
+        project.validate()?;
+        project.prune_flags(&mut flags);
+        let compiled =
+            project.compile_with_grooves(&flags, &[], Arc::clone(&self.filter_grooves_bank))?;
+        self.coalesce_key = None;
+        self.push_undo();
+        self.revision += 1;
+        self.high_water = self.high_water.max(project.max_id());
+        self.project = project;
+        self.flags = flags;
+        self.compiled = compiled;
         Ok(())
     }
     /// Replace the document for New or Open. The previous one stays reachable
-    /// through undo.
+    /// through undo. Compiles strictly inside `Document` using the active groove bank.
     pub(super) fn adopt(
         &mut self,
         project: Project,
         mut flags: LiveFlags,
-        compiled: ScoreWindow,
         base: PathBuf,
         path: PathBuf,
         is_new: bool,
     ) -> Result<()> {
+        project.prune_flags(&mut flags);
+        let compiled =
+            project.compile_with_grooves(&flags, &[], Arc::clone(&self.filter_grooves_bank))?;
         self.coalesce_key = None;
         let identity = self
             .identity_high_water
@@ -505,12 +525,9 @@ impl Document {
         }
         self.undo.push(self.snapshot());
         self.redo.clear();
-        project.prune_flags(&mut flags);
         self.high_water = self.high_water.max(project.max_id());
         self.project = project;
         self.flags = flags;
-        let mut compiled = compiled;
-        compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
         self.compiled = compiled;
         self.asset_base = base;
         self.save_path = path;
@@ -523,15 +540,19 @@ impl Document {
         }
         Ok(())
     }
+    /// Record that the project on disk now matches at `path` / `asset_base`, updating
+    /// in-memory relativized sample locators when saving to a new directory.
+    pub(super) fn record_saved_at(&mut self, project: Project, asset_base: PathBuf, path: PathBuf) {
+        self.project = project;
+        self.asset_base = asset_base;
+        self.save_path = path;
+        self.mark_saved();
+    }
     /// Record that the project on disk now matches, at `path` if given.
     pub(super) fn mark_saved(&mut self) {
         self.saved = self.project.clone();
         self.saved_flags = self.flags.clone();
         self.saved_asset_base = self.asset_base.clone();
-        self.untitled = false;
-    }
-    pub(super) fn set_save_path(&mut self, path: PathBuf) {
-        self.save_path = path;
         self.untitled = false;
     }
     fn snapshot(&self) -> History {
@@ -612,7 +633,7 @@ pub(super) fn sample_bindings_changed(before: &Project, after: &Project) -> bool
 }
 
 impl App {
-    fn relativize_sample_locator(
+    pub(crate) fn relativize_sample_locator(
         &self,
         sample_key: cadence_core::rack::ModuleSampleKey,
         locator: &str,
@@ -650,20 +671,25 @@ impl App {
         }
     }
 
-    pub fn save_project(&self, path: &Path) -> Result<()> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
+    pub(crate) fn build_saved_project(&self, parent: &Path) -> Project {
         let mut saved = self.doc.project().clone();
         for instrument in &mut saved.instruments {
             let inst_id = instrument.id;
             for (zone_id, mod_id, smp) in instrument.rack.sampler_modules_mut() {
                 if let Some(locator) = smp.path.as_deref() {
                     let key = module_sample_key(inst_id, zone_id, mod_id);
-                    if let Some(next) = self.relativize_sample_locator(key, locator, &parent) {
+                    if let Some(next) = self.relativize_sample_locator(key, locator, parent) {
                         smp.path = Some(next);
                     }
                 }
             }
         }
+        saved
+    }
+
+    pub fn save_project(&self, path: &Path) -> Result<()> {
+        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
+        let saved = self.build_saved_project(&parent);
         atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), path)
     }
     pub(super) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
@@ -1288,6 +1314,11 @@ impl App {
         self.assets
             .library
             .set_project_path(&self.doc.asset_base().join("project.json"));
+        if !self.assets.custom_presets {
+            self.reload_presets();
+        } else {
+            self.reload_filter_grooves();
+        }
         if invalidate_cache {
             self.assets.library.invalidate_decoded_cache();
         }
@@ -1327,16 +1358,15 @@ impl App {
     pub(super) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
         self.takes.growing_keeps.clear();
         self.takes.growing_keep_revision = None;
-        if !self.doc.can_step(step) {
+        let Some(peeked) = self.doc.peek_step(step) else {
             self.status = match step {
                 HistoryStep::Undo => "Nothing to undo",
                 HistoryStep::Redo => "Nothing to redo",
             }
             .into();
             return Ok(Outcome::default());
-        }
-        let entry = self.doc.step(step).context("History entry missing")?;
-        let boundary = entry.identity() != self.doc.identity();
+        };
+        let boundary = peeked.identity() != self.doc.identity();
         let cancel_rec = if boundary && self.recording.is_active() {
             self.cancel_audio_recording()?
         } else {
@@ -1345,7 +1375,7 @@ impl App {
         if boundary {
             self.finish_active_take()?;
         }
-        let (boundary_out, samples_changed) = self.restore_history(entry)?;
+        let (boundary_out, samples_changed) = self.restore_history(step)?;
         self.status = match step {
             HistoryStep::Undo => "Undid one musical transaction",
             HistoryStep::Redo => "Redid one musical transaction",
@@ -1363,14 +1393,20 @@ impl App {
         self.validate_active_audition(&mut out)?;
         Ok(out)
     }
-    pub(super) fn restore_history(&mut self, entry: History) -> Result<(Option<Outcome>, bool)> {
-        let boundary = entry.identity() != self.doc.identity();
+    pub(super) fn restore_history(&mut self, step: HistoryStep) -> Result<(Option<Outcome>, bool)> {
+        let (boundary, material_changed) = {
+            let entry = self.doc.peek_step(step).context("History entry missing")?;
+            let boundary = entry.identity() != self.doc.identity();
+            let changed =
+                !boundary && follow::material_changed(self.doc.project(), entry.project());
+            (boundary, changed)
+        };
         let previous = (!boundary).then(|| self.doc.project().clone());
-        if !boundary && follow::material_changed(self.doc.project(), entry.project()) {
+        let restored_boundary = self.doc.apply_step(step)?;
+        if material_changed {
             self.suspend_follow();
         }
-        self.doc.restore(entry)?;
-        if boundary {
+        if restored_boundary {
             return Ok((Some(self.reset_session_for_document(false)?), true));
         }
         self.assets
@@ -1394,20 +1430,8 @@ impl App {
     }
     /// Install a crash-recovery snapshot on top of the on-disk document without
     /// modifying the saved file. The document remains dirty and `u` reverts to disk.
-    pub fn restore_recovered_snapshot(
-        &mut self,
-        project: Project,
-        mut flags: LiveFlags,
-    ) -> Result<()> {
-        project.validate()?;
-        project.prune_flags(&mut flags);
-        let compiled = project.compile_with_grooves(
-            &flags,
-            &[],
-            self.assets.filter_grooves.compiled_bank(),
-        )?;
-        self.doc.install(project, compiled);
-        self.doc.set_flags(flags)?;
+    pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
+        self.doc.install_recovered(project, flags)?;
         self.sync_loaded_samples();
         self.live.reset_heard(self.doc.project(), self.doc.flags());
         self.normalize_focus();
@@ -1433,16 +1457,7 @@ impl App {
             Outcome::default()
         };
         self.finish_active_take()?;
-        let compiled = project.compile_with_grooves(
-            &flags,
-            &[],
-            self.assets.filter_grooves.compiled_bank(),
-        )?;
-        self.doc
-            .adopt(project, flags, compiled, base, path, is_new)?;
-        if !self.assets.custom_presets {
-            self.reload_presets();
-        }
+        self.doc.adopt(project, flags, base, path, is_new)?;
         let mut out = self.reset_session_for_document(true)?;
         if cancel_rec.recording_command.is_some() {
             out.recording_command = cancel_rec.recording_command;

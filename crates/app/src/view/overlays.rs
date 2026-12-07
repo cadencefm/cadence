@@ -2,11 +2,52 @@
 //! Event Provenance, Confirm, Tabbed & Searchable Help, Settings, Inspect/Assets,
 //! Tutorial, and Prefix key legends).
 use crate::authoring::DraftView;
+use crate::context_menu::{ContextMenuEntryKind, ContextMenuOrigin};
 use crate::{
     App, BrowserView, EventInspectionView, GrooveBrowserView, Mode, PaletteView, PickerView,
     PresetBrowserView, SongPropertiesView, ValueInputView, TUTORIAL,
 };
 use cadence_core::music::note_name;
+use cadence_core::params::{ParamAddress, VoiceSlotParam};
+use cadence_core::runtime::AudioSnapshot;
+
+/// Live semantic view of one row inside an anchored [`ContextMenuView`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextMenuItemKindView {
+    Action {
+        badge: Option<String>,
+        destructive: bool,
+    },
+    ParamBar {
+        norm: f32,
+        value_label: String,
+        driver_badge: Option<String>,
+        automated: bool,
+    },
+    SubMenu {
+        count: usize,
+    },
+}
+
+/// One projected row inside [`ContextMenuView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextMenuItemView {
+    pub tag: Option<char>,
+    pub label: String,
+    pub kind: ContextMenuItemKindView,
+}
+
+/// Live projected snapshot of the active anchored contextual & sculpt menu (`Mode::ContextMenu`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextMenuView {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub breadcrumb: Vec<String>,
+    pub anchor: Option<(f32, f32)>,
+    pub cursor: usize,
+    pub entries: Vec<ContextMenuItemView>,
+    pub can_go_back: bool,
+}
 
 #[derive(Clone, Debug)]
 pub enum OverlayView {
@@ -15,6 +56,7 @@ pub enum OverlayView {
     GrooveBrowser(GrooveBrowserView),
     SongProperties(SongPropertiesView),
     Palette(PaletteView),
+    ContextMenu(ContextMenuView),
     Authoring(DraftView),
     ValueInput(ValueInputView),
     Picker(PickerView),
@@ -159,6 +201,12 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     },
     HelpEntry {
         tab: HelpTab::Navigate,
+        category: "CONTEXT MENU",
+        keys: "; · Right-Click · j/k · h/l H/L · Alt+h/l · Enter · Bksp · Esc",
+        summary: "Anchored contextual & sculpt menu on any deck: 1-char mnemonics, nested sub-menus, live inline parameter scrub bars & drag-to-scrub",
+    },
+    HelpEntry {
+        tab: HelpTab::Navigate,
         category: "MODALS",
         keys: "Ctrl+Shift+f/o/s/e/i/,/b/n/? · Ctrl+Shift+j · gj",
         summary: "File Hub · Open · Save As · Export · Song Properties · Settings (Ctrl+,) · Sample Browser · Create Menu · Help · Jam",
@@ -190,8 +238,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "COMPOSITION",
-        keys: "gG then v · hjkl · Enter · e edit (h/l param) · d · b · x · r · v",
-        summary: "Sources, each stage of transforms, lanes and instruments · solid cable main input, dashed side input · unnamed 1-pointer transforms fold inline · e sculpts, b bypasses",
+        keys: "gG then v · hjkl · Enter · e edit (h/l param) · d · x · r · v",
+        summary: "Sources, each stage of transforms, lanes and instruments · solid cable main input, dashed side input · unnamed 1-pointer transforms fold inline · e sculpts parameters in place",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
@@ -245,8 +293,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Compose,
         category: "CREATE & EDIT",
-        keys: "n · d · r · [N]y/p/P · ; repeat · u/Ctrl+z · U/Ctrl+r/Ctrl+Shift+z",
-        summary: "Create sources, transforms, variations, lanes & sections · wrap any transform · edit in-place · repeat last step edit (;) · undo/redo",
+        keys: "n · d · r · [N]y/p/P · @ repeat · ; menu · u/Ctrl+z · U/Ctrl+r/Ctrl+Shift+z",
+        summary: "Create sources, transforms, variations, lanes & sections · wrap any transform · edit in-place · repeat last edit (@) · context menu (;) · undo/redo",
     },
     // Node Algebra, Context & Variations
     HelpEntry {
@@ -362,8 +410,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "STAGING",
-        keys: "S · Alt+Enter · Enter/f · x · Bksp",
-        summary: "Stage synchronized multi-lane launches/mutes/solos/releases (S never shadowed) · fire on boundary · discard · cancel",
+        keys: "S · Alt+Enter · Enter/f/S · x · u · Esc",
+        summary: "Stage synchronized multi-lane launches/mutes/solos/releases (S never shadowed) · Enter/f/S fire on boundary · x discard · u pop · Esc keep/discard",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,
@@ -374,7 +422,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "AUDIO DEV",
-        keys: "Ctrl+d · H/L tab · j/k row · w/b group · e EDIT (h/l cycle · Bksp reset) · Enter pick/run · r rescan · Ctrl+s",
+        keys: "gd/Ctrl+d · H/L tab · j/k row · w/b group · e EDIT (h/l cycle · Bksp reset) · Enter pick/run · r rescan · Ctrl+s",
         summary: "Audio Output/Input/Cue, Input Mode/Monitor & Latency Trim, Sample Rate & Buffer Size with ms latency, live CPU/xruns/input meters, Audio Panic & Restart",
     },
     HelpEntry {
@@ -411,8 +459,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "FILE HUB",
-        keys: "gf · Ctrl+Shift+f/o/s/e · Ctrl+s save · H/L Tab 1–5 · e edit/path · / · F · R",
-        summary: "5-tab Hub: Quick Open · Browse · Save (+ Bundle/Preset/MIDI/Take) · Import (.rbs/Presets/Grooves/MIDI) · Export WAV/Stems",
+        keys: "gf · Ctrl+Shift+f/o/s/e · Ctrl+s save · H/L Tab 1–5 · e edit/path · / · F · Import: R",
+        summary: "5-tab Hub: Quick Open · Browse · Save (+ Bundle/Preset/MIDI/Take) · Import (External Songs/Presets/Grooves/MIDI) · Export WAV/Stems",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
@@ -423,7 +471,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "SETTINGS",
-        keys: "g,/Ctrl+,/Ctrl+Shift+, · j/k · w/b · e EDIT (h/l adjust · Bksp reset) · Enter exact/toggle · a/x · F · Ctrl+s save",
+        keys: "g,/Ctrl+,/Ctrl+Shift+, · j/k · w/b · e EDIT (h/l adjust · Bksp reset) · Enter exact/toggle · a/x · F · r defaults · Ctrl+s save",
         summary: "Theme · layout · key hints · follow · auto-arm takes · default BPM/key/scale · LiveTiming · sample_dirs/preset_dirs",
     },
     HelpEntry {
@@ -761,8 +809,19 @@ impl App {
                     .and_then(|e| hub.preview_cache.get(&e.path).cloned())
                     .unwrap_or_else(|| match hub.tab {
                         crate::FileHubTab::Import => {
-                            "Select an .rbs song, Instrument preset, or MIDI profile · press F for native Finder"
-                                .into()
+                            let formats: Vec<&str> = cadence_formats::supported_import_formats()
+                                .iter()
+                                .map(|spec| spec.label)
+                                .collect();
+                            if formats.is_empty() {
+                                "Select an Instrument preset, Groove bank, or MIDI profile · press F for native Finder"
+                                    .into()
+                            } else {
+                                format!(
+                                    "Select a {} song, Instrument preset, Groove bank, or MIDI profile · press F for native Finder",
+                                    formats.join("/")
+                                )
+                            }
                         }
                         crate::FileHubTab::Browse => {
                             "Browse folders & projects · Backspace parent · ~ home · . project · F Finder"
@@ -1003,12 +1062,119 @@ impl App {
         text.lines().map(str::to_owned).collect()
     }
 
-    pub(super) fn build_overlay_view(&self) -> Option<OverlayView> {
+    pub(crate) fn build_context_menu_view(
+        &self,
+        snapshot: &AudioSnapshot,
+    ) -> Option<ContextMenuView> {
+        let state = self.context_menu()?;
+        let page = state.active_page()?;
+        let query_time = self.live_query_time(snapshot);
+        let mut cache = crate::view::live_params::LiveParamCache::default();
+
+        let entries = page
+            .entries
+            .iter()
+            .map(|entry| {
+                let (label, kind) = match &entry.kind {
+                    ContextMenuEntryKind::Action {
+                        badge, destructive, ..
+                    } => (
+                        entry.label.clone(),
+                        ContextMenuItemKindView::Action {
+                            badge: badge.clone(),
+                            destructive: *destructive,
+                        },
+                    ),
+                    ContextMenuEntryKind::SubMenu { entries, .. } => (
+                        entry.label.clone(),
+                        ContextMenuItemKindView::SubMenu {
+                            count: entries.len(),
+                        },
+                    ),
+                    ContextMenuEntryKind::ParamBar {
+                        address,
+                        label_override,
+                    } => {
+                        let live_norm =
+                            self.evaluate_live_param_cached(*address, query_time, &mut cache);
+                        let raw_native = self.read_param_native(*address);
+                        let base_norm = self
+                            .read_param_normalized(*address)
+                            .or_else(|| {
+                                self.default_param_native(*address)
+                                    .and_then(|v| self.normalized_for_native(*address, v))
+                            })
+                            .unwrap_or(0.0);
+                        let norm = live_norm.unwrap_or(base_norm).clamp(0.0, 1.0);
+                        let is_inherited_unset = live_norm.is_none()
+                            && raw_native.is_none()
+                            && matches!(
+                                address,
+                                ParamAddress::Section { .. }
+                                    | ParamAddress::Lane {
+                                        slot: VoiceSlotParam::Feel,
+                                        ..
+                                    }
+                            );
+                        let value_label = if let Some(ln) = live_norm {
+                            self.format_param_normalized_value(*address, ln)
+                        } else if is_inherited_unset {
+                            "Inherited".into()
+                        } else if let Some(native) = raw_native {
+                            self.format_param(*address, native)
+                        } else {
+                            self.format_param_normalized_value(*address, norm)
+                        };
+                        let pills = self.param_driver_pills_cached(*address, &mut cache);
+                        let automated = live_norm.is_some() || !pills.is_empty();
+                        let driver_badge = pills.into_iter().next();
+                        let display_label = label_override
+                            .clone()
+                            .unwrap_or_else(|| entry.label.clone());
+                        (
+                            display_label,
+                            ContextMenuItemKindView::ParamBar {
+                                norm,
+                                value_label,
+                                driver_badge,
+                                automated,
+                            },
+                        )
+                    }
+                };
+                ContextMenuItemView {
+                    tag: entry.tag,
+                    label,
+                    kind,
+                }
+            })
+            .collect();
+
+        let anchor = match state.origin {
+            ContextMenuOrigin::Keyboard => None,
+            ContextMenuOrigin::Pointer { x, y } => Some((x, y)),
+        };
+
+        Some(ContextMenuView {
+            title: page.title.clone(),
+            subtitle: page.subtitle.clone(),
+            breadcrumb: state.breadcrumb(),
+            anchor,
+            cursor: page.clamped_cursor(),
+            entries,
+            can_go_back: state.can_go_back(),
+        })
+    }
+
+    pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {
         if let Some((title, fallback)) = self.confirm_prompt() {
             let message = self
                 .confirm_detail()
                 .unwrap_or_else(|| fallback.to_string());
             return Some(OverlayView::Confirm { title, message });
+        }
+        if let Some(cm) = self.build_context_menu_view(snapshot) {
+            return Some(OverlayView::ContextMenu(cm));
         }
         if self.input.mode == Mode::FileHub {
             if let Some(hub) = self.build_file_hub_view() {

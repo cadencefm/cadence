@@ -269,7 +269,7 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
     .unwrap();
     assert!((app.channel(ch_id).unwrap().strip.gain - expected_mid).abs() < 1e-5);
 
-    // 3. Armed & playing live CC recording resets strip.gain = 1.0, records 0..1 scale, and displays %.
+    // 3. Armed & playing live CC recording preserves the user's base strip.gain trim, records 0..1 scale, and displays %.
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
     let out_rec = app
@@ -279,7 +279,10 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
             value: 64,
         })
         .unwrap();
-    assert!((app.channel(ch_id).unwrap().strip.gain - 1.0).abs() < 1e-6);
+    assert!(
+        (app.channel(ch_id).unwrap().strip.gain - expected_mid).abs() < 1e-5,
+        "Channel Gain CC recording must preserve base fader trim instead of clobbering to 1.0"
+    );
     assert!(out_rec.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line2, .. } if line2 == "50%"
@@ -379,4 +382,252 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     app.handle_midi(knob(64)).unwrap();
     assert_eq!(app.live.live_value(target), None);
     assert!(app.revision() > revision);
+}
+
+#[test]
+fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes() {
+    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("midi-var-rec.json")).unwrap();
+    let base_notes_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+        .expect("demo literal Notes node")
+        .id;
+    let var_id = app.doc.fresh_ids(1).unwrap()[0];
+    app.apply(Action::Edit {
+        edit: Edit::PutNode {
+            node: Node::named(
+                var_id,
+                "Lead Var",
+                NodeBody::Variation {
+                    base: base_notes_id,
+                    changes: Vec::new(),
+                },
+            ),
+        },
+    })
+    .unwrap();
+    app.select_node(var_id).unwrap();
+    app.cursor = 2;
+    app.toggle_midi_record();
+
+    // Recording a MIDI note into a Variation writes Edit::SetVariationStep onto step 2.
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note: 64,
+        velocity: 100,
+    })
+    .unwrap();
+    let var_node = app.node(var_id).unwrap();
+    let NodeBody::Variation { changes, .. } = &var_node.body else {
+        panic!("expected Variation node");
+    };
+    assert!(
+        changes.iter().any(|c| c.step == 2 && !c.events.is_empty()),
+        "Variation must receive SetVariationStep on step 2, got: {changes:?}"
+    );
+
+    // Selecting a Rhythm node in Pattern deck surfaces a clear status error instead of
+    // silently writing into an unrelated Notes node on the lane.
+    let rhythm_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, NodeBody::Rhythm { .. }))
+        .expect("demo Rhythm node")
+        .id;
+    app.select_node(rhythm_id).unwrap();
+    app.show_workspace(Workspace::Pattern);
+    let rev_before = app.revision();
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note: 60,
+        velocity: 100,
+    })
+    .unwrap();
+    assert_eq!(
+        app.revision(),
+        rev_before,
+        "must not silently record into an unrelated literal Notes node"
+    );
+    assert!(
+        app.status.contains("MIDI Rec skipped"),
+        "expected error surfaced in status, got: {}",
+        app.status
+    );
+}
+
+#[test]
+fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_channel() {
+    use cadence_core::rack::{ModuleKind, ZoneParam};
+
+    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("midi-families.json")).unwrap();
+
+    // 1. Missing ChannelRef::Channel(id) in Mixer must not fall back to Master inserts.
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Master,
+        kind: "delay".into(),
+    })
+    .unwrap();
+    app.show_workspace(Workspace::Mixer);
+    app.selected_channel = ChannelRef::Channel(999_999);
+    let targets = app.focused_macro_targets();
+    assert!(
+        !targets
+            .iter()
+            .any(|(_, addr)| matches!(addr, ParamAddress::Effect { .. })),
+        "missing channel must never inherit Master inserts: {targets:?}"
+    );
+
+    // 2. Discrete ZoneParam pins are skipped as continuous Smart Macro targets.
+    let inst_id = app.project().instruments[0].id;
+    let zone_id = app.project().instruments[0].rack.zones[0].id;
+    let mut rack = app.project().instruments[0].rack.clone();
+    rack.panel_pins.insert(
+        0,
+        cadence_core::rack::PanelPin::zone(zone_id, ZoneParam::RootMidi, "Root"),
+    );
+    app.apply(Action::Edit {
+        edit: Edit::UpdateRackPatch { id: inst_id, rack },
+    })
+    .unwrap();
+    app.show_workspace(Workspace::Arrange);
+    app.selected_instrument = Some(inst_id);
+    let macro_targets = app.focused_macro_targets();
+    assert!(
+        !macro_targets.iter().any(|(_, a)| matches!(
+            a,
+            ParamAddress::Zone {
+                param: ZoneParam::RootMidi,
+                ..
+            }
+        )),
+        "discrete ZoneParam::RootMidi must not be chosen as a continuous Smart Macro knob"
+    );
+
+    // 3. 1-key MIDI Learn covers Patchbay Cable, Pattern Node, and SongProperties Song targets.
+    app.open_instrument(inst_id).unwrap();
+    app.rack_ui.tab = RackTab::Patchbay;
+    let cable_id = app.instrument(inst_id).unwrap().rack.zones[0].cables[0].id;
+    app.rack_ui.patchbay_cable_id = Some(cable_id);
+    assert_eq!(
+        app.learn_target_from_focus().map(|(t, _)| t),
+        Some(MidiTarget::Param {
+            address: ParamAddress::Cable {
+                instrument: inst_id,
+                zone: zone_id,
+                cable: cable_id,
+            }
+        })
+    );
+
+    let derived_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| n.body.primary_node_param().is_some())
+        .expect("demo parameterized node")
+        .id;
+    let expected_node_param = app
+        .node(derived_id)
+        .unwrap()
+        .body
+        .primary_node_param()
+        .unwrap();
+    app.select_node(derived_id).unwrap();
+    app.show_workspace(Workspace::Pattern);
+    assert_eq!(
+        app.learn_target_from_focus().map(|(t, _)| t),
+        Some(MidiTarget::Param {
+            address: ParamAddress::Node {
+                node: derived_id,
+                param: expected_node_param,
+            }
+        })
+    );
+
+    app.open_song_properties(crate::song_props::SongPropRow::Tempo, false);
+    assert_eq!(
+        app.learn_target_from_focus().map(|(t, _)| t),
+        Some(MidiTarget::Param {
+            address: ParamAddress::Song {
+                slot: ConductorSlotParam::Tempo,
+            }
+        })
+    );
+    app.close_modal();
+
+    // 4. ADD MIDI MAPPING picker includes all ParamAddress families (Rack, Zone, Module, Cable,
+    //    Channel, Send, Effect, Node, Lane, Song, Section, plus ProjectMacro).
+    app.open_midi_add_mapping_picker().unwrap();
+    let Some(picker) = app.modal.picker() else {
+        panic!("expected ADD MIDI MAPPING picker");
+    };
+    let crate::picker::Purpose::MidiAddMapping { targets } = picker.purpose() else {
+        panic!("expected MidiAddMapping purpose");
+    };
+    let has = |pred: fn(&MidiTarget) -> bool| targets.iter().any(|(t, _)| pred(t));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Rack { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Zone { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Module { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Cable { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Channel { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Effect { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Node { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Lane { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Song { .. }
+        }
+    )));
+    assert!(has(|t| matches!(
+        t,
+        MidiTarget::Param {
+            address: ParamAddress::Section { .. }
+        }
+    )));
+    assert!(has(|t| matches!(t, MidiTarget::ProjectMacro { .. })));
+    let _ = ModuleKind::Vco(Default::default());
 }

@@ -224,6 +224,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
     let visuals = vec![
         ModuleVisualView::PinnedOverview {
             pin_count: 6,
+            freq_high_hz: 20_000.0,
             osc_label: Some("VCO 1 · Saw".into()),
             osc_curve: wave.clone(),
             filter_label: Some("Filter · LP12 · 1.2 kHz".into()),
@@ -296,6 +297,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             label: "Filter · Acid · 840 Hz → 2.4 kHz".into(),
             mode_label: "Acid",
             freq_high_hz: 20_000.0,
+            base_curve: vec![0.0; 32],
             curve: vec![0.0; 32],
             cutoff_norm: 0.45,
             mod_cutoff_norm: Some(0.72),
@@ -333,6 +335,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             module_id: 11,
             name: "Plate Res".into(),
             mode_label: "Plate",
+            freq_high_hz: 20_000.0,
             base_hz: 535.0,
             decay_ms: 1350.0,
             brightness: 0.9,
@@ -906,6 +909,7 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
             RackTab::Panel,
             ModuleVisualView::PinnedOverview {
                 pin_count: 2,
+                freq_high_hz: 20_000.0,
                 osc_label: Some("303 Saw".into()),
                 osc_curve: sample_wave(),
                 filter_label: Some("Diode 303".into()),
@@ -978,16 +982,20 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
     // 1. Low sample-rate Filter (`freq_high_hz = 9_900.0 Hz` for 22.05 kHz SR) labels `"9.9k"`
     //    and omits `"10k"`, while 48 kHz (`20_000.0 Hz`) labels both `"10k"` and `"20k"`.
     let make_filter = |freq_high_hz: f32, mod_cutoff_norm: Option<f32>| {
-        let curve: Vec<f32> = (0..64)
-            .map(|i| {
-                let x = i as f32 / 63.0;
-                if x < 0.45 {
-                    0.0
-                } else {
-                    -((x - 0.45) * 72.0).clamp(0.0, 48.0)
-                }
-            })
-            .collect();
+        let make_curve = |cut: f32| -> Vec<f32> {
+            (0..64)
+                .map(|i| {
+                    let x = i as f32 / 63.0;
+                    if x < cut {
+                        0.0
+                    } else {
+                        -((x - cut) * 72.0).clamp(0.0, 48.0)
+                    }
+                })
+                .collect()
+        };
+        let base_curve = make_curve(0.45);
+        let curve = make_curve(mod_cutoff_norm.unwrap_or(0.45));
         base_rack_view(
             RackTab::Panel,
             ModuleVisualView::Filter {
@@ -996,6 +1004,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
                 label: "Filter · LP24 · 840 Hz".into(),
                 mode_label: "LP24",
                 freq_high_hz,
+                base_curve,
                 curve,
                 cutoff_norm: 0.45,
                 mod_cutoff_norm,
@@ -1122,5 +1131,49 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
     assert!(
         radial_halos >= 3,
         "dense 64-point ADSR envelope must emit glowing breakpoint handle halos, got {radial_halos}"
+    );
+
+    // 4. Resonator honors `freq_high_hz` on its log-frequency grid (22.05 kHz drops 10 kHz line).
+    let make_res = |freq_high_hz: f32| {
+        base_rack_view(
+            RackTab::Panel,
+            ModuleVisualView::Resonator {
+                module_id: 11,
+                name: "Plate Res".into(),
+                mode_label: "Plate",
+                freq_high_hz,
+                base_hz: 440.0,
+                decay_ms: 800.0,
+                brightness: 0.7,
+                position: 0.5,
+                mix: 1.0,
+                modes: vec![(0.3, 1.0, 1.0), (0.6, 0.6, 0.7)],
+                live_waveform: sample_wave(),
+            },
+        )
+    };
+    let mut dl_res_22k = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_res_22k,
+        area,
+        &make_res(9_900.0),
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    let mut dl_res_48k = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_res_48k,
+        area,
+        &make_res(20_000.0),
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert_eq!(dl_res_22k.clip_depth(), 1);
+    assert_eq!(dl_res_48k.clip_depth(), 1);
+    assert!(
+        dl_res_48k.base.quads.len() > dl_res_22k.base.quads.len(),
+        "48 kHz Resonator log grid must emit 10 kHz reference line omitted at 9.9 kHz Nyquist"
     );
 }

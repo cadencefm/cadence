@@ -32,6 +32,12 @@ impl fmt::Display for ChannelRef {
 }
 
 impl ChannelRef {
+    /// Whether this reference targets the Master bus.
+    #[inline]
+    pub const fn is_master(self) -> bool {
+        matches!(self, Self::Master)
+    }
+
     pub fn parse(input: &str) -> Option<Self> {
         let input = input.trim().to_ascii_lowercase();
         if input == "master" {

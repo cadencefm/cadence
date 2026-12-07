@@ -416,6 +416,9 @@ impl App {
 
     pub(super) fn handle_groove_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
         let repeat = key.kind == KeyEventKind::Repeat;
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return Ok(Outcome::default());
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('u') {
                 if let Some(gb) = self.modal.groove_browser_mut() {

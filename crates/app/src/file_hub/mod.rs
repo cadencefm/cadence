@@ -151,7 +151,7 @@ pub enum FileEntryKind {
     Project,
     Example,
     Take,
-    Rbs,
+    ExternalImport(&'static str),
     InstrumentPreset,
     FilterGrooveBank,
     MidiProfile,
@@ -166,7 +166,7 @@ impl FileEntryKind {
             Self::Project => "PROJ",
             Self::Example => "DEMO",
             Self::Take => "TAKE",
-            Self::Rbs => "RBS",
+            Self::ExternalImport(badge) => badge,
             Self::InstrumentPreset => "PRESET",
             Self::FilterGrooveBank => "GROOVE",
             Self::MidiProfile => "MIDI",
@@ -466,7 +466,13 @@ impl App {
                     hub.editing_field = Some(buf);
                     return Ok(Outcome::default());
                 }
-                KeyCode::Char(c) if !c.is_control() && buf.len() < 512 => {
+                KeyCode::Char(c)
+                    if !c.is_control()
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && buf.len() < 512 =>
+                {
                     buf.push(c);
                     hub.editing_field = Some(buf);
                     return Ok(Outcome::default());
@@ -480,6 +486,11 @@ impl App {
 
         // 2. Live search filter on Quick / Browse / Import tabs.
         if hub.searching {
+            if key.modifiers.contains(KeyModifiers::ALT)
+                || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u'))
+            {
+                return Ok(Outcome::default());
+            }
             match key.code {
                 KeyCode::Esc => {
                     hub.searching = false;
@@ -547,16 +558,34 @@ impl App {
             }
         }
 
+        // Reject unhandled Ctrl/Alt chords before Export edit mode and tab-switching keys.
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return Ok(Outcome::default());
+        }
+
+        // 2b. Export tab value-edit sub-mode runs BEFORE global tab-switching keys (`H`/`L`/`Tab`/`1..5`/`F`).
+        if hub.tab == FileHubTab::Export && hub.editing_export {
+            if key.code == KeyCode::Esc {
+                hub.editing_export = false;
+                self.status = "File Hub · Export browse".into();
+                return Ok(Outcome::default());
+            }
+            if key.code == KeyCode::Char(' ') && key.kind != KeyEventKind::Repeat {
+                return self.apply(Action::Play {
+                    playing: !self.transport.playing,
+                });
+            }
+            return self.handle_file_hub_export_key(hub, key);
+        }
+
         // 3. Global File Hub keys: Esc clears active filter first then closes, H/L / Tab / 1-5 switch tabs,
         //    Space toggles transport, 0/$/G/End/PgUp/PgDn navigate rows, F native OS Finder.
         let max_row = hub.row_count().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
-                if hub.editing_export {
-                    hub.editing_export = false;
-                    self.status = "File Hub · Export browse".into();
-                    return Ok(Outcome::default());
-                }
                 if !hub.query.is_empty() {
                     hub.query.clear();
                     self.refresh_file_hub_entries(hub);
@@ -568,7 +597,7 @@ impl App {
                     self.warm_file_hub_preview(hub);
                     return Ok(Outcome::default());
                 }
-                self.input.mode = Mode::Normal;
+                self.close_modal();
                 return Ok(Outcome::default());
             }
             KeyCode::Char(' ') if key.kind != KeyEventKind::Repeat => {
@@ -1238,5 +1267,59 @@ mod tests {
             "05 Weird Polyrhythm",
             "failed groove bank load must preserve previous bank"
         );
+    }
+
+    #[test]
+    fn file_hub_rejects_ctrl_alt_leaks_and_handles_export_edit_before_tab_switch() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+
+        // 1. Save path edit rejects Ctrl+s / Ctrl+a / Alt+z instead of typing characters.
+        app.open_file_hub(FileHubTab::Save);
+        app.press_keys(["j", "e"]).unwrap();
+        let orig_path = app
+            .modal
+            .file_hub()
+            .unwrap()
+            .editing_field
+            .clone()
+            .expect("Save As path edit active");
+        for ev in [
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT),
+        ] {
+            app.handle_key(ev).unwrap();
+        }
+        assert_eq!(
+            app.modal.file_hub().unwrap().editing_field.as_deref(),
+            Some(orig_path.as_str()),
+            "Ctrl/Alt chords must never type characters into FileHub path editor"
+        );
+        app.press_keys(["Esc"]).unwrap();
+
+        // 2. Unhandled Ctrl+1..5 does not switch FileHub tabs.
+        assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Save);
+        app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL))
+            .unwrap();
+        assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Save);
+
+        // 3. Export edit sub-mode handles keys BEFORE global tab-switching keys (`L`, `1`, `Tab`).
+        app.press_keys(["5"]).unwrap();
+        assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Export);
+        app.press_keys(["e"]).unwrap();
+        assert!(app.modal.file_hub().unwrap().editing_export);
+        for key in [KeyCode::Char('L'), KeyCode::Char('1'), KeyCode::Tab] {
+            app.handle_key(KeyEvent::new(key, KeyModifiers::NONE))
+                .unwrap();
+            assert_eq!(
+                app.modal.file_hub().unwrap().tab,
+                FileHubTab::Export,
+                "Export edit mode must not switch tabs on {key:?}"
+            );
+            assert!(app.modal.file_hub().unwrap().editing_export);
+        }
+        app.press_keys(["Esc"]).unwrap();
+        assert!(!app.modal.file_hub().unwrap().editing_export);
+        assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Export);
     }
 }

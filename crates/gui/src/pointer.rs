@@ -17,11 +17,12 @@ use crate::widgets::primitives::{draw_circle_outline, eval_cubic_bezier};
 use cadence_app::layout::{DeckKind, Spot};
 use cadence_app::pointer::PointerOp;
 use cadence_app::view::{
-    ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
-    InstrumentDeckView, InstrumentVisualView, MacrosDeckView, MixerDeckView, MixerSlot,
-    ModuleVisualView, OverlayView, PatternContentView, PatternDeckView, SampleDeckView,
+    ArrangeDeckView, ContextMenuItemKindView, ControlView, DeckView, EffectDeckView,
+    EffectVisualView, FrameView, InstrumentDeckView, InstrumentVisualView, MacrosDeckView,
+    MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView, PatternDeckView,
+    SampleDeckView,
 };
-use cadence_app::{App, Outcome};
+use cadence_app::{App, ContextMenuTarget, Outcome};
 use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
 use cadence_core::material::ValueUnit;
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam};
@@ -368,6 +369,7 @@ enum Param1DKind {
     Pan(ChannelRef),
     Macro(u8),
     Param(ParamAddress),
+    ContextMenuParam(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -705,9 +707,33 @@ impl PointerController {
                     return self.handle_drag_move(x, y, mods, app, frame, hits);
                 }
 
+                let mut outcome = Outcome::default();
+                let mut redraw = hover_changed;
+                if let Some(HoverState {
+                    target:
+                        HitTarget::ContextMenu(
+                            ContextMenuHit::Item(index) | ContextMenuHit::ParamBar(index),
+                        ),
+                    ..
+                }) = self.hovered
+                {
+                    let cursor_differs = match frame.overlay.as_ref() {
+                        Some(OverlayView::ContextMenu(cm)) => cm.cursor != index,
+                        _ => false,
+                    };
+                    if hover_changed || cursor_differs {
+                        apply_op(
+                            app,
+                            PointerOp::HoverContextMenuItem { index },
+                            &mut outcome,
+                            &mut redraw,
+                        );
+                    }
+                }
+
                 PointerResult {
-                    outcome: Outcome::default(),
-                    redraw: hover_changed,
+                    outcome,
+                    redraw,
                     cursor: self.current_cursor(frame),
                     context_menu: None,
                     hovered: self.hovered.map(|h| h.target),
@@ -1049,7 +1075,7 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = true;
 
-        match entry.target {
+        let effective_target = match entry.target {
             HitTarget::Overlay(OverlayHit::Backdrop) => {
                 apply_op(app, PointerOp::DismissOverlay, &mut outcome, &mut redraw);
                 return PointerResult {
@@ -1061,6 +1087,31 @@ impl PointerController {
                 };
             }
             HitTarget::ContextMenu(ContextMenuHit::Backdrop) => {
+                // Re-anchor cleanly if right-clicking a deck target underneath the backdrop;
+                // otherwise close the open menu.
+                let underlying = hits
+                    .hit_test_all(x, y)
+                    .into_iter()
+                    .find(|e| {
+                        !matches!(e.target, HitTarget::Overlay(_) | HitTarget::ContextMenu(_))
+                    })
+                    .copied();
+                if let Some(under) = underlying {
+                    under.target
+                } else {
+                    apply_op(app, PointerOp::CloseContextMenu, &mut outcome, &mut redraw);
+                    self.last_context_request = None;
+                    return PointerResult {
+                        outcome,
+                        redraw,
+                        cursor: self.current_cursor(frame),
+                        context_menu: None,
+                        hovered: self.hovered.map(|h| h.target),
+                    };
+                }
+            }
+            HitTarget::ContextMenu(_) => {
+                apply_op(app, PointerOp::CloseContextMenu, &mut outcome, &mut redraw);
                 self.last_context_request = None;
                 return PointerResult {
                     outcome,
@@ -1070,24 +1121,37 @@ impl PointerController {
                     hovered: self.hovered.map(|h| h.target),
                 };
             }
-            _ => {}
-        }
+            other => other,
+        };
 
-        // Focus clicked deck & select entity non-destructively before returning the menu request.
+        // Focus clicked deck & select entity non-destructively before opening the anchored menu.
         if !matches!(
-            entry.target,
+            effective_target,
             HitTarget::Overlay(_) | HitTarget::ContextMenu(_) | HitTarget::Chrome(_)
         ) {
-            if let Some(spot) = resolve_spot_at(x, y, entry.target, frame, hits) {
+            if let Some(spot) = resolve_spot_at(x, y, effective_target, frame, hits) {
                 if spot != frame.focused {
                     apply_op(app, PointerOp::FocusSpot(spot), &mut outcome, &mut redraw);
                 }
             }
         }
-        select_for_context_menu(entry.target, app, &mut outcome, &mut redraw);
+        select_for_context_menu(effective_target, app, &mut outcome, &mut redraw);
+
+        if let Some(cm_target) = context_menu_target_for_hit(effective_target, app, frame) {
+            apply_op(
+                app,
+                PointerOp::OpenContextMenu {
+                    target: cm_target,
+                    anchor_x: x,
+                    anchor_y: y,
+                },
+                &mut outcome,
+                &mut redraw,
+            );
+        }
 
         let req = ContextMenuRequest {
-            target: entry.target,
+            target: effective_target,
             anchor_x: x,
             anchor_y: y,
         };
@@ -1128,7 +1192,7 @@ impl PointerController {
             let steps = if dy.abs() >= dx.abs() { dy } else { dx };
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
             PointerOp::ZoomDeckHorizontal { deck, factor }
-        } else if mods.shift && mods.alt {
+        } else if mods.alt {
             let steps = if dy.abs() >= dx.abs() { dy } else { dx };
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
             PointerOp::ZoomDeckVertical { deck, factor }
@@ -1174,7 +1238,7 @@ impl PointerController {
         let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
         let mut outcome = Outcome::default();
         let mut redraw = false;
-        let op = if mods.shift && mods.alt {
+        let op = if mods.alt {
             PointerOp::ZoomDeckVertical { deck, factor }
         } else {
             PointerOp::ZoomDeckHorizontal { deck, factor }
@@ -1256,7 +1320,9 @@ fn should_highlight_hover(target: HitTarget) -> bool {
             | HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas)
             | HitTarget::Graph(GraphHit::Canvas)
             | HitTarget::Overlay(OverlayHit::Backdrop | OverlayHit::Card)
-            | HitTarget::ContextMenu(ContextMenuHit::Backdrop | ContextMenuHit::Card)
+            | HitTarget::ContextMenu(
+                ContextMenuHit::Backdrop | ContextMenuHit::Card | ContextMenuHit::Item(_)
+            )
     )
 }
 
@@ -1631,6 +1697,7 @@ fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool {
         | HitTarget::Object(ObjectHit::ControlRow(_)) => {
             find_control_view(target, frame).is_some_and(control_view_is_draggable)
         }
+        HitTarget::ContextMenu(ContextMenuHit::ParamBar(_)) => true,
         _ => false,
     }
 }
@@ -1874,6 +1941,24 @@ fn promote_drag(
                 kind,
                 axis: DragAxis::Horizontal,
                 span_px: bounds.w.clamp(120.0, 240.0),
+                last_pos: origin,
+                norm,
+            })
+        }
+        HitTarget::ContextMenu(ContextMenuHit::ParamBar(index)) => {
+            let norm = match frame.overlay.as_ref() {
+                Some(OverlayView::ContextMenu(cm)) => {
+                    match cm.entries.get(index).map(|e| &e.kind) {
+                        Some(ContextMenuItemKindView::ParamBar { norm, .. }) => *norm,
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            };
+            Some(ActiveDrag::Param1D {
+                kind: Param1DKind::ContextMenuParam(index),
+                axis: DragAxis::Horizontal,
+                span_px: bounds.w.clamp(60.0, 260.0),
                 last_pos: origin,
                 norm,
             })
@@ -2371,6 +2456,9 @@ fn step_active_drag(
                     address,
                     norm: next,
                 },
+                Param1DKind::ContextMenuParam(index) => {
+                    PointerOp::ScrubContextMenuParam { index, norm: next }
+                }
             };
             apply_op(app, op, outcome, redraw);
         }
@@ -3105,7 +3193,38 @@ fn dispatch_left_click(
             }
             OverlayHit::Card | OverlayHit::Search => {}
         },
-        HitTarget::ContextMenu(_) => {}
+        HitTarget::ContextMenu(h) => match h {
+            ContextMenuHit::Backdrop => {
+                apply_op(app, PointerOp::CloseContextMenu, outcome, redraw);
+            }
+            ContextMenuHit::Item(index) => {
+                apply_op(
+                    app,
+                    PointerOp::ActivateContextMenuItem { index },
+                    outcome,
+                    redraw,
+                );
+            }
+            ContextMenuHit::ParamBar(index) => {
+                if is_double_click {
+                    apply_op(
+                        app,
+                        PointerOp::ActivateContextMenuItem { index },
+                        outcome,
+                        redraw,
+                    );
+                } else {
+                    let norm = ((pos[0] - bounds.x) / bounds.w.max(1.0)).clamp(0.0, 1.0);
+                    apply_op(
+                        app,
+                        PointerOp::ScrubContextMenuParam { index, norm },
+                        outcome,
+                        redraw,
+                    );
+                }
+            }
+            ContextMenuHit::Card => {}
+        },
     }
 }
 
@@ -3299,6 +3418,226 @@ fn select_for_context_menu(
     }
 }
 
+fn context_menu_target_for_hit(
+    target: HitTarget,
+    app: &App,
+    frame: &FrameView,
+) -> Option<ContextMenuTarget> {
+    match target {
+        HitTarget::Arrange(h) => match h {
+            ArrangeHit::Placement {
+                lane_id,
+                placement_id,
+                start_step,
+                ..
+            }
+            | ArrangeHit::PlacementResizeRight {
+                lane_id,
+                placement_id,
+                start_step,
+                ..
+            } => Some(ContextMenuTarget::ArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step,
+            }),
+            ArrangeHit::LaneHeader { lane_id }
+            | ArrangeHit::LaneMute { lane_id }
+            | ArrangeHit::LaneSolo { lane_id } => Some(ContextMenuTarget::ArrangeLane { lane_id }),
+            ArrangeHit::SectionBand { instance_id } => {
+                Some(ContextMenuTarget::ArrangeSection { instance_id })
+            }
+            ArrangeHit::Ruler | ArrangeHit::TimelineBody => Some(ContextMenuTarget::DeckGeneric {
+                deck: DeckKind::Arrange,
+            }),
+        },
+        HitTarget::Pattern(h) => {
+            let node_id = find_pattern_view(frame)
+                .and_then(|p| p.node_id)
+                .or(app.selected_node);
+            match h {
+                PatternHit::SourceChip { node_id } => {
+                    Some(ContextMenuTarget::PatternStep { node_id, step: 0 })
+                }
+                PatternHit::NoteBar { step, .. }
+                | PatternHit::NoteResizeRight { step, .. }
+                | PatternHit::VelocityStem { step, .. }
+                | PatternHit::RhythmPad { step }
+                | PatternHit::ValuePoint { index: step } => node_id
+                    .map(|id| ContextMenuTarget::PatternStep { node_id: id, step })
+                    .or(Some(ContextMenuTarget::DeckGeneric {
+                        deck: DeckKind::Pattern,
+                    })),
+                PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas => {
+                    node_id
+                        .map(|id| ContextMenuTarget::PatternStep {
+                            node_id: id,
+                            step: app.cursor,
+                        })
+                        .or(Some(ContextMenuTarget::DeckGeneric {
+                            deck: DeckKind::Pattern,
+                        }))
+                }
+            }
+        }
+        HitTarget::Rack(h) => {
+            let inst = find_instrument_view(frame);
+            let rack = inst.and_then(|i| match &i.visual {
+                InstrumentVisualView::Rack(r) => Some((i.id, r)),
+                _ => None,
+            });
+            match h {
+                RackHit::PatchbayCable { cable_id } => {
+                    rack.map(|(inst_id, r)| ContextMenuTarget::RackCable {
+                        instrument_id: inst_id,
+                        zone_id: r.active_zone_id,
+                        cable_id,
+                    })
+                }
+                RackHit::PatchbayNode { module_id, .. }
+                | RackHit::PatchbayPort { module_id, .. } => {
+                    rack.map(|(inst_id, r)| ContextMenuTarget::RackModule {
+                        instrument_id: inst_id,
+                        zone_id: r.active_zone_id,
+                        module_id,
+                    })
+                }
+                RackHit::ModulePill(slot) => rack.and_then(|(inst_id, r)| {
+                    r.modules
+                        .get(slot)
+                        .and_then(|m| m.module_id)
+                        .map(|module_id| ContextMenuTarget::RackModule {
+                            instrument_id: inst_id,
+                            zone_id: r.active_zone_id,
+                            module_id,
+                        })
+                        .or(Some(ContextMenuTarget::RackZone {
+                            instrument_id: inst_id,
+                            zone_id: r.active_zone_id,
+                        }))
+                }),
+                RackHit::ZonePill(idx) => rack.and_then(|(inst_id, r)| {
+                    r.zones.get(idx).map(|z| ContextMenuTarget::RackZone {
+                        instrument_id: inst_id,
+                        zone_id: z.id,
+                    })
+                }),
+                RackHit::ZoneBlock { zone_id } => {
+                    rack.map(|(inst_id, _)| ContextMenuTarget::RackZone {
+                        instrument_id: inst_id,
+                        zone_id,
+                    })
+                }
+                RackHit::Tab(_)
+                | RackHit::ControlRow(_)
+                | RackHit::FilterHandle
+                | RackHit::EnvPoint(_) => Some(app.context_menu_target_from_focus()),
+            }
+            .or(Some(ContextMenuTarget::DeckGeneric {
+                deck: DeckKind::Instrument,
+            }))
+        }
+        HitTarget::Effect(_) => find_effect_view(frame)
+            .and_then(|fx| {
+                app.effect(fx.id)
+                    .map(|(channel, _)| ContextMenuTarget::Effect {
+                        channel,
+                        device_id: fx.id,
+                    })
+            })
+            .or_else(|| Some(app.context_menu_target_from_focus())),
+        HitTarget::Mixer(h) => match h {
+            MixerHit::DetailRow {
+                channel,
+                slot: MixerSlot::Insert(idx),
+            } => {
+                let device_id = match channel {
+                    ChannelRef::Master => app.project().mixer.master.inserts.get(idx).map(|d| d.id),
+                    ChannelRef::Channel(id) => app
+                        .channel(id)
+                        .and_then(|c| c.inserts.get(idx))
+                        .map(|d| d.id),
+                };
+                if let Some(device_id) = device_id {
+                    Some(ContextMenuTarget::Effect { channel, device_id })
+                } else {
+                    Some(ContextMenuTarget::MixerChannel { channel })
+                }
+            }
+            MixerHit::Strip(channel)
+            | MixerHit::Fader(channel)
+            | MixerHit::Pan(channel)
+            | MixerHit::Mute(channel)
+            | MixerHit::Solo(channel)
+            | MixerHit::DetailRow { channel, .. } => {
+                Some(ContextMenuTarget::MixerChannel { channel })
+            }
+        },
+        HitTarget::Sample(h) => {
+            let slice_index = match h {
+                SampleHit::SliceFlag(idx) => Some(idx),
+                _ => None,
+            };
+            find_sample_view(frame)
+                .map(|s| ContextMenuTarget::Sample {
+                    instrument_id: s.instrument_id,
+                    zone_id: s.zone_id,
+                    module_id: s.module_id,
+                    slice_index,
+                })
+                .or(Some(ContextMenuTarget::DeckGeneric {
+                    deck: DeckKind::Sample,
+                }))
+        }
+        HitTarget::Bank(h) => match h {
+            BankHit::LaunchSlot { lane_idx, slot_idx } => Some(ContextMenuTarget::Bank {
+                lane_idx,
+                slot_idx: Some(slot_idx),
+            }),
+            BankHit::MaterialRow(_) => app
+                .selected_node
+                .map(|node_id| ContextMenuTarget::PatternStep { node_id, step: 0 })
+                .or(Some(ContextMenuTarget::Bank {
+                    lane_idx: app.view_state.bank_lane_idx,
+                    slot_idx: None,
+                })),
+            BankHit::SectionPill(_) => Some(ContextMenuTarget::Bank {
+                lane_idx: app.view_state.bank_lane_idx,
+                slot_idx: None,
+            }),
+        },
+        HitTarget::Graph(h) => match h {
+            GraphHit::SignalNode { col, row } => Some(ContextMenuTarget::GraphNode {
+                is_composition: false,
+                col,
+                row,
+            }),
+            GraphHit::CompNode { col, row } => Some(ContextMenuTarget::GraphNode {
+                is_composition: true,
+                col,
+                row,
+            }),
+            GraphHit::SignalCable(_) | GraphHit::Canvas => {
+                Some(app.context_menu_target_from_focus())
+            }
+        },
+        HitTarget::Macros(h) => match h {
+            MacroHit::Dial(index)
+            | MacroHit::BindingRow {
+                macro_index: index, ..
+            } => Some(ContextMenuTarget::MacroSlot { index }),
+        },
+        HitTarget::Devices(_) => Some(ContextMenuTarget::DeckGeneric {
+            deck: DeckKind::Midi,
+        }),
+        HitTarget::Object(_) => Some(app.context_menu_target_from_focus()),
+        HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => {
+            Some(ContextMenuTarget::DeckGeneric { deck: kind })
+        }
+        HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::ContextMenu(_) => None,
+    }
+}
+
 // ── GPU Hover Halo & Magnetic Drag-to-Patch Overlay Rendering ─────────────────
 
 fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
@@ -3311,7 +3650,8 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
             | EffectHit::DynamicsThresholdHandle
             | EffectHit::DriveHandle,
         )
-        | HitTarget::Rack(RackHit::FilterHandle | RackHit::EnvPoint(_)) => theme.accent.edit,
+        | HitTarget::Rack(RackHit::FilterHandle | RackHit::EnvPoint(_))
+        | HitTarget::ContextMenu(ContextMenuHit::ParamBar(_)) => theme.accent.edit,
         _ => theme.accent.focus,
     };
     let ring = theme.focus_ring(accent);
@@ -3908,7 +4248,7 @@ mod tests {
         let after_h = snapshot_frame(&app);
         assert!(find_arrange_view(&after_h).unwrap().zoom > h_before);
 
-        // Shift+Alt+Wheel zooms vertically.
+        // Alt/Option+Wheel zooms vertically.
         ctrl.apply_synthetic_gesture(
             SyntheticPointerGesture::Wheel {
                 x: 400.0,
@@ -3916,7 +4256,6 @@ mod tests {
                 delta_x: 0.0,
                 delta_y: 2.0,
                 mods: PointerMods {
-                    shift: true,
                     alt: true,
                     ..PointerMods::default()
                 },

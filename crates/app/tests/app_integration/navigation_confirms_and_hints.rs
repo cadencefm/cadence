@@ -754,3 +754,378 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     assert_eq!(app.config.midi_pickup, pickup_before);
     assert_eq!(app.mode_name(), "NORMAL");
 }
+
+#[test]
+fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording() {
+    let (mut app, _) = memory_app(Project::demo());
+
+    // 1. Settings LaunchQuantize adjust & reset return Outcome { changed: true }.
+    app.press_keys(["g", ","]).unwrap();
+    let fv = app.frame_view(&AudioSnapshot::default(), "ok");
+    let Some(OverlayView::Settings(sv)) = fv.overlay else {
+        panic!("expected Settings overlay");
+    };
+    let launch_row = sv
+        .rows
+        .iter()
+        .position(|r| r.label == "Launch Quantize")
+        .expect("Launch Quantize row");
+    app.settings_ui.cursor = launch_row;
+    app.press_keys(["e"]).unwrap();
+    let out_adj = app
+        .handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        out_adj.changed,
+        "Settings LaunchQuantize edit must return changed=true so audio syncs"
+    );
+    let out_rst = app
+        .handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        out_rst.changed,
+        "Settings LaunchQuantize reset must return changed=true so audio syncs"
+    );
+    app.press_keys(["Esc", "Esc"]).unwrap();
+
+    // 2. Audio Panic resets recording stats/peaks and stops live audition with changed=true.
+    app.recording.phase = cadence_core::runtime::CapturePhase::Recording;
+    app.recording.captured_frames = 4096;
+    app.recording.dropped_frames = 12;
+    app.recording.live_peaks = vec![(0.5, 0.5)];
+    let panic_out = app.apply(Action::AudioPanic).unwrap();
+    assert_eq!(app.recording.captured_frames, 0);
+    assert_eq!(app.recording.dropped_frames, 0);
+    assert!(app.recording.live_peaks.is_empty());
+    assert!(panic_out.recording_command.is_some());
+}
+
+#[test]
+fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermetic() {
+    let (mut app, io) = memory_app(Project::demo());
+    let sample_path = PathBuf::from("/virtual/samples/kick.wav");
+    let wav_bytes = cadence_core::sampler::encode_wav_with_metadata_bytes(
+        &[0.1; 128],
+        Some(&[0.1; 128]),
+        44_100,
+        &cadence_core::sampler::SampleMetadata::default(),
+    )
+    .unwrap();
+    io.insert_file(&sample_path, wav_bytes);
+
+    let inst_id = app.project().instruments[0].id;
+    let mut rack = cadence_core::rack::RackPatch::default_sampler();
+    for (_, _, smp) in rack.sampler_modules_mut() {
+        smp.path = Some("./samples/kick.wav".into());
+    }
+    rack.validate().unwrap();
+    app.apply(Action::Edit {
+        edit: Edit::UpdateRackPatch { id: inst_id, rack },
+    })
+    .unwrap();
+
+    // Save As into a nested directory updates asset_base and relativizes in-memory sample paths.
+    let nested_save = PathBuf::from("/virtual/nested/remixed.json");
+    let out = app
+        .apply(Action::Save {
+            path: nested_save.clone(),
+        })
+        .unwrap();
+    assert!(out.samples_changed);
+    assert_eq!(app.document().save_path(), &nested_save);
+    assert_eq!(
+        app.document().asset_base(),
+        &PathBuf::from("/virtual/nested")
+    );
+    assert!(!app.dirty());
+    let in_mem_path = app
+        .instrument(inst_id)
+        .unwrap()
+        .rack
+        .sampler_modules()
+        .next()
+        .and_then(|(_, _, _, s)| s.path.as_deref())
+        .unwrap();
+    assert_eq!(in_mem_path, "../samples/kick.wav");
+
+    // Save Preset into a sibling presets directory relativizes sample paths against preset parent.
+    let preset_path = PathBuf::from("/virtual/presets/kick.preset.json");
+    app.apply(Action::SavePreset {
+        instrument: inst_id,
+        path: preset_path.clone(),
+    })
+    .unwrap();
+    let preset_bytes = io.read_file(&preset_path).expect("saved preset bytes");
+    let parsed = cadence_core::presets::InstrumentPreset::from_json_bytes(&preset_bytes).unwrap();
+    let preset_smp = parsed
+        .patch
+        .sampler_modules()
+        .next()
+        .and_then(|(_, _, _, s)| s.path.as_deref())
+        .unwrap();
+    assert_eq!(preset_smp, "../samples/kick.wav");
+
+    // MemoryHostIo::discover_samples stays strictly hermetic (zero OS probes).
+    let mut cfg = cadence_core::config::UserConfig::default();
+    cfg.sample_dirs.push("/tmp".into());
+    let lib = cadence_app::HostIo::discover_samples(
+        io.as_ref(),
+        &[PathBuf::from("/tmp")],
+        Some(&nested_save),
+        &cfg,
+    );
+    assert_eq!(lib.total_count(), 0);
+    assert_eq!(
+        lib.project_directory(),
+        Some(std::path::Path::new("/virtual/nested"))
+    );
+}
+
+#[test]
+fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation() {
+    use cadence_core::params::ConductorSlotParam;
+
+    let (mut app, _) = memory_app(Project::demo());
+
+    // 1. Delete Instrument updates layout cleanly via show_detail (no dead shadow writes).
+    let inst0 = app.project().instruments[0].id;
+    let inst1 = app.project().instruments[1].id;
+    app.open_instrument(inst0).unwrap();
+    assert_eq!(app.detail, Detail::Instrument(inst0));
+    app.press_keys(["X", "y"]).unwrap();
+    assert_eq!(
+        app.detail,
+        Detail::Instrument(inst1),
+        "deleting active instrument must switch layout deck to next surviving instrument"
+    );
+
+    // 2. SongProperties Tempo rides live when modulated instead of writing an unheard constant.
+    let curve_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| {
+            matches!(
+                n.body,
+                NodeBody::Values {
+                    unit: cadence_core::material::ValueUnit::Normalized,
+                    ..
+                }
+            )
+        })
+        .unwrap()
+        .id;
+    let tempo_addr = ParamAddress::Song {
+        slot: ConductorSlotParam::Tempo,
+    };
+    app.apply(Action::AddModulation {
+        name: "Tempo Curve".into(),
+        target: tempo_addr,
+        node: curve_id,
+    })
+    .unwrap();
+    let rev_before = app.revision();
+    app.press_keys(["g", "P", "j", "e", "l", "Esc", "Esc"])
+        .unwrap();
+    assert!(
+        app.live.live_value(tempo_addr).is_some(),
+        "nudging modulated Tempo in SongProperties must ride live value"
+    );
+    assert_eq!(app.revision(), rev_before);
+
+    // 3. Unhandled Ctrl/Alt modifiers never leak into Palette or Create modals.
+    app.press_keys([":"]).unwrap();
+    assert_eq!(app.mode_name(), "PALETTE");
+    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT))
+        .unwrap();
+    let fv = app.frame_view(&AudioSnapshot::default(), "ok");
+    if let Some(OverlayView::Palette(pv)) = fv.overlay {
+        assert!(
+            pv.query.is_empty(),
+            "Alt+z must not type into Palette query"
+        );
+    } else {
+        panic!("expected Palette overlay");
+    }
+    app.press_keys(["Esc"]).unwrap();
+
+    app.press_keys(["n"]).unwrap();
+    assert_eq!(app.mode_name(), "NEW");
+    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.mode_name(),
+        "NEW",
+        "unbound Ctrl+p must not trigger bare 'p' choice in Create modal"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 4. LoadTake via FileHub prompts Mode::Confirm when an unsaved take has events.
+    let saved_take = PathBuf::from("/virtual/saved.take.jsonl");
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::SetTempo { bpm: 128.0 }).unwrap();
+    app.advance(1);
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply(Action::SaveTake {
+        path: Some(saved_take.clone()),
+    })
+    .unwrap();
+
+    // Record a second unsaved take with a live event, then try loading the first take via Finder.
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
+    app.advance(1);
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply_file_dialog_result(cadence_app::FileDialogRequest::OpenProject, saved_take)
+        .unwrap();
+    assert_eq!(
+        app.mode_name(),
+        "CONFIRM",
+        "loading a take while an unsaved take has events must prompt Confirm"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 5. RPC response JSON reports `app.dirty()` accurately.
+    let (resp, _) = app.execute_request(cadence_app::Request {
+        id: None,
+        expected_revision: None,
+        compact: true,
+        action: Action::InspectAssets,
+    });
+    assert_eq!(resp["dirty"], serde_json::json!(app.dirty()));
+}
+
+#[test]
+fn midi_learn_escape_cancels_with_oled_feedback_in_normal_and_edit_modes() {
+    use cadence_core::midi_map::MidiFeedback;
+
+    let (mut app, _) = memory_app(Project::demo());
+    app.press_keys(["g", "m"]).unwrap();
+
+    // 1. Normal mode: Esc cancels armed MIDI Learn and emits OLED "Learn cancelled".
+    app.press_keys(["M"]).unwrap();
+    assert!(app.midi.learn.is_some());
+    let out_norm = app
+        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.midi.learn.is_none());
+    assert_eq!(app.status, "MIDI Learn cancelled");
+    assert!(out_norm.midi_feedback.iter().any(|f| matches!(
+        f,
+        MidiFeedback::Display { line2, .. } if line2 == "Learn cancelled"
+    )));
+
+    // 2. Edit mode: Esc cancels armed MIDI Learn first (staying in Edit) and emits OLED feedback.
+    app.press_keys(["e", "M"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
+    assert!(app.midi.learn.is_some());
+    let out_edit = app
+        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.midi.learn.is_none());
+    assert_eq!(app.mode_name(), "EDIT");
+    assert!(out_edit.midi_feedback.iter().any(|f| matches!(
+        f,
+        MidiFeedback::Display { line2, .. } if line2 == "Learn cancelled"
+    )));
+}
+
+#[test]
+fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bounds() {
+    use cadence_core::params::InstrumentParam;
+    use cadence_core::rack::{ModuleKind, RackPatch, RackZone};
+    use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+
+    // 1. Loading a preset into a zone prunes panel_pins that pointed to replaced modules.
+    let (mut app, _io) = memory_app(Project::demo());
+    let inst_id = app.project().instruments[0].id;
+    let rack = &app.instrument(inst_id).unwrap().rack;
+    let old_module_id = rack.zones[0]
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        .expect("demo instrument has Filter module")
+        .id;
+    assert!(
+        rack.panel_pins.iter().any(|p| matches!(
+            p.target,
+            InstrumentParam::Module { module, .. } if module == old_module_id
+        )),
+        "demo instrument starts with a panel pin targeting its Filter module"
+    );
+    app.open_instrument(inst_id).unwrap();
+    app.apply(Action::ZoneLoadPreset {
+        instrument: Some(inst_id),
+        preset: "blank".into(),
+    })
+    .unwrap();
+    let updated_rack = &app.instrument(inst_id).unwrap().rack;
+    assert!(
+        updated_rack.validate().is_ok(),
+        "rack must remain valid after loading zone preset"
+    );
+    assert!(
+        !updated_rack.panel_pins.iter().any(|p| matches!(
+            p.target,
+            InstrumentParam::Module { module, .. } if module == old_module_id
+        )),
+        "dangling panel_pin pointing to replaced module must be pruned"
+    );
+
+    // 2. Adding a sample with wide RIFF inst key bounds to a pad kit preserves single-key pad bounds.
+    let tmp = tempfile::tempdir().unwrap();
+    let wav_path = tmp.path().join("WideInst_C4.wav");
+    let meta = SampleMetadata {
+        root_midi: 60,
+        has_root: true,
+        low_midi: Some(24),
+        high_midi: Some(96),
+        ..Default::default()
+    };
+    let wav = encode_wav_with_metadata_bytes(&vec![0.1; 128], None, 48_000, &meta).unwrap();
+    std::fs::write(&wav_path, wav).unwrap();
+
+    let mut kit_app = App::new(Project::demo(), tmp.path().join("kit.json")).unwrap();
+    let kit_inst = kit_app.project().instruments[0].id;
+    let kit_rack = RackPatch {
+        zones: vec![RackZone::sample_pad(1, "Kick", 36, "WideInst_C4.wav")],
+        ..Default::default()
+    };
+    kit_app
+        .apply(Action::Edit {
+            edit: Edit::UpdateRackPatch {
+                id: kit_inst,
+                rack: kit_rack,
+            },
+        })
+        .unwrap();
+    kit_app.open_instrument(kit_inst).unwrap();
+    // Switch Panel -> Patchbay -> Zones (`L`, `L`), open Add Zone (`a`), pick "Sample from library…" (`4`).
+    kit_app.press_keys(["L", "L", "a", "4"]).unwrap();
+    assert_eq!(kit_app.mode_name(), "SAMPLES");
+    // Accept the WideInst_C4.wav entry and wait for background decode if needed.
+    kit_app.press_keys(["Enter"]).unwrap();
+    for _ in 0..80 {
+        if kit_app.mode_name() != "SAMPLES" {
+            break;
+        }
+        let _ = kit_app.poll_browser_updates();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let final_zones = &kit_app.instrument(kit_inst).unwrap().rack.zones;
+    assert_eq!(final_zones.len(), 2, "pad kit should now have 2 zones");
+    let pad = &final_zones[1];
+    assert_eq!(pad.low_midi, 37);
+    assert_eq!(pad.high_midi, 37);
+    assert_eq!(pad.root_midi, 37);
+    let sampler_root = pad
+        .modules
+        .iter()
+        .find_map(|m| match &m.kind {
+            ModuleKind::Sampler(s) => Some(s.root_midi),
+            _ => None,
+        })
+        .expect("pad zone sampler");
+    assert_eq!(sampler_root, 37);
+}

@@ -690,6 +690,69 @@ pub fn draw_arc_polyline(
     dl.stroke_pts(&pts, width, color, emissive);
 }
 
+/// Render a rounded vertical scrollbar track and proportional thumb inside `track`
+/// whenever `total > visible`. Callers supply the exact `track` rect (e.g. `3.0` px
+/// gutter tracks or `3.5` px overlay/list tracks) and final thumb `accent` color.
+pub fn draw_vertical_scrollbar(
+    dl: &mut DisplayList,
+    track: Rect,
+    first: usize,
+    visible: usize,
+    total: usize,
+    accent: Color,
+    theme: &Theme,
+) {
+    draw_vertical_scrollbar_f32(
+        dl,
+        track,
+        first as f32,
+        visible as f32,
+        total as f32,
+        accent,
+        theme,
+    );
+}
+
+/// Render a rounded vertical scrollbar track and proportional thumb inside `track`
+/// for discrete row windows or continuous pixel-scroll viewports.
+/// Returns `true` when the scrollbar was drawn (`total > visible`).
+pub fn draw_vertical_scrollbar_f32(
+    dl: &mut DisplayList,
+    track: Rect,
+    offset: f32,
+    visible: f32,
+    total: f32,
+    accent: Color,
+    theme: &Theme,
+) -> bool {
+    if !total.is_finite()
+        || !visible.is_finite()
+        || total <= visible + 0.5
+        || track.w <= 0.0
+        || track.h < 8.0
+    {
+        return false;
+    }
+    let radius = track.w * 0.5;
+    dl.rounded(track, theme.meter.track_bg, radius);
+    let frac = (visible / total).clamp(0.12, 1.0);
+    let min_thumb = 12.0_f32.min(track.h);
+    let thumb_h = (track.h * frac).clamp(min_thumb, track.h);
+    let max_offset = (total - visible).max(1e-4);
+    let norm = if offset.is_finite() {
+        (offset / max_offset).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thumb_y = track.y + norm * (track.h - thumb_h);
+    dl.rounded(
+        Rect::new(track.x, thumb_y, track.w, thumb_h),
+        accent,
+        radius,
+    );
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,6 +823,15 @@ mod tests {
             3.0,
         );
         draw_circle_outline(&mut dl, [280.0, 130.0], 28.0, 1.5, theme.accent.routing, 24);
+        draw_vertical_scrollbar(
+            &mut dl,
+            Rect::new(390.0, 10.0, 3.5, 180.0),
+            4,
+            8,
+            20,
+            theme.accent.focus,
+            &theme,
+        );
         let mid = eval_cubic_bezier([0.0, 0.0], [10.0, 40.0], [30.0, 40.0], [40.0, 0.0], 0.5);
         assert!((mid[0] - 20.0).abs() < 1e-4 && (mid[1] - 30.0).abs() < 1e-4);
 

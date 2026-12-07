@@ -372,7 +372,7 @@ impl App {
 
     pub(crate) fn workflow_context(&self) -> WorkflowContext {
         if self.graph_focused() {
-            if let Some(target) = self.selected_graph_target() {
+            if let Some(target) = self.focused_graph_entity() {
                 let mut ctx = WorkflowContext {
                     node: self.selected_node,
                     instrument: self.active_instrument(),
@@ -592,8 +592,7 @@ impl App {
     pub(crate) fn begin_create(&mut self) -> Result<Outcome> {
         self.clear_entry_state();
         let origin = Some(self.navigation());
-        self.modal = ActiveModal::Create { cursor: 0, origin };
-        self.input.mode = Mode::Create;
+        self.enter_modal(Mode::Create, ActiveModal::Create { cursor: 0, origin });
         Ok(self.release_held())
     }
 
@@ -638,6 +637,12 @@ impl App {
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
         {
             self.cancel_workflow_origin();
+            return Ok(Outcome::default());
+        }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
             return Ok(Outcome::default());
         }
         let chosen = match key.code {

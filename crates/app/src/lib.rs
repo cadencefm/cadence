@@ -45,6 +45,7 @@ mod arrangement;
 mod bounce;
 mod browser;
 mod clipboard;
+pub mod context_menu;
 mod controls;
 mod decks;
 mod devices;
@@ -88,6 +89,11 @@ pub use action::{Action, ChainSite, PlacedSound, Request, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserEntryView, BrowserView};
+pub use context_menu::{
+    is_safe_mnemonic, ContextMenuCommand, ContextMenuEntry, ContextMenuEntryKind,
+    ContextMenuOrigin, ContextMenuPage, ContextMenuState, ContextMenuTarget, PatternQuickTransform,
+    PlacementQuickWrap, SafeTag, RESERVED_NAV_TAGS,
+};
 pub use controls::{Control, ControlTarget};
 pub use devices::{
     format_buffer_latency, format_sample_rate, AudioDeckRow, AudioDevicesState, DevicesTab,
@@ -204,7 +210,8 @@ enum ConfirmAction {
     Quit,
     New(Option<String>),
     Open(PathBuf),
-    ImportRbs(PathBuf),
+    ImportExternal(PathBuf),
+    LoadTake(PathBuf),
     DeleteChannel(Id),
     DeleteEffect(Id),
     DeleteNode(Id),
@@ -252,6 +259,8 @@ enum Mode {
     Stage,
     /// Choosing from a picker over the working deck.
     Pick,
+    /// Anchored contextual & sculpt popover menu (`;` or pointer right-click).
+    ContextMenu,
 }
 #[derive(Clone, Copy, Debug)]
 struct ArrangeNav {
@@ -1071,9 +1080,17 @@ impl App {
                 "UNSAVED MATERIAL",
                 "y / Enter discard and open · Esc cancel".into(),
             ),
-            ConfirmAction::ImportRbs(_) => (
-                "UNSAVED MATERIAL",
-                "y / Enter discard and import .rbs · Esc cancel".into(),
+            ConfirmAction::ImportExternal(path) => {
+                let label = cadence_formats::find_import_format_for_path(path)
+                    .map_or("external song", |spec| spec.label);
+                (
+                    "UNSAVED MATERIAL",
+                    format!("y / Enter discard and import {label} · Esc cancel"),
+                )
+            }
+            ConfirmAction::LoadTake(_) => (
+                "UNSAVED TAKE",
+                "y / Enter seal & load new take · Esc cancel".into(),
             ),
             ConfirmAction::DeleteChannel(_) => (
                 "DELETE CHANNEL",
@@ -1454,14 +1471,19 @@ impl App {
     pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
         filter_groove_roots_for(self.doc.asset_base(), self.assets.presets.roots())
     }
+    /// Reload `filter_grooves.json` around the current project and preset roots without
+    /// altering an explicitly installed custom `PresetCatalog`.
+    pub(crate) fn reload_filter_grooves(&mut self) {
+        let groove_roots = self.filter_groove_search_roots();
+        let grooves = self.io.load_filter_grooves(&groove_roots);
+        self.set_filter_grooves(grooves);
+    }
     /// Rescan configured `preset_dirs` and `filter_grooves.json` around the current project directory.
     pub fn reload_presets(&mut self) {
         self.assets.presets =
             self.io
                 .discover_presets(&[], Some(self.doc.save_path()), &self.config);
-        let groove_roots = self.filter_groove_search_roots();
-        let grooves = self.io.load_filter_grooves(&groove_roots);
-        self.set_filter_grooves(grooves);
+        self.reload_filter_grooves();
         self.assets.custom_presets = false;
     }
 
@@ -1690,7 +1712,7 @@ impl App {
         self.input.resume_mode = None;
     }
 
-    /// Single authoritative dirty-checked quit flow shared by `Ctrl+q`, Action Palette,
+    /// Single authoritative dirty-checked quit flow shared by Action Palette,
     /// OS window close (`CloseRequested`), and macOS `Cmd+Q` / `Cmd+W`.
     pub fn request_quit(&mut self) -> Outcome {
         let mut out = if self.has_preview_browser() {
@@ -1708,12 +1730,31 @@ impl App {
         out
     }
 
+    /// Atomically install an exclusive modal payload and its matching `Mode`,
+    /// clearing any pending numeric count prefix.
+    pub(crate) fn enter_modal(&mut self, mode: Mode, modal: ActiveModal) {
+        self.input.count = None;
+        self.modal = modal;
+        self.input.mode = mode;
+    }
+
+    /// Clear any active modal payload and transition `Mode` to `next`.
+    pub(crate) fn close_modal_to(&mut self, next: Mode) {
+        self.modal = ActiveModal::None;
+        self.input.mode = next;
+    }
+
+    /// Clear any active modal payload and return to `Mode::Normal`.
+    pub(crate) fn close_modal(&mut self) {
+        self.close_modal_to(Mode::Normal);
+    }
+
     pub(crate) fn take_resume_mode(&mut self) -> Mode {
         self.input.resume_mode.take().unwrap_or(Mode::Normal)
     }
 
     /// Adjust the focused core row in the Settings modal live.
-    pub(crate) fn adjust_setting(&mut self, dir: isize, coarse: bool) {
+    pub(crate) fn adjust_setting(&mut self, dir: isize, coarse: bool) -> Result<Outcome> {
         use cadence_core::config::{
             MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_BPM, MIN_DEFAULT_ROOT_MIDI,
         };
@@ -1721,8 +1762,9 @@ impl App {
         use cadence_core::music::{cycle_scale, named_scale, note_name, scale_label};
         let step_sign = if dir >= 0 { 1isize } else { -1isize };
         let Some(row) = SettingsCoreRow::from_index(self.settings_ui.cursor) else {
-            return;
+            return Ok(Outcome::default());
         };
+        let mut out = Outcome::default();
         match row {
             SettingsCoreRow::Theme => {
                 self.config.theme = self.config.theme.cycle(step_sign as i32);
@@ -1755,9 +1797,9 @@ impl App {
             }
             SettingsCoreRow::Monitor => {
                 self.config.show_output_monitor = !self.config.show_output_monitor;
-                let _ = self.apply(Action::SetMonitor {
+                out.merge(self.apply(Action::SetMonitor {
                     visible: self.config.show_output_monitor,
-                });
+                })?);
                 self.status = format!(
                     "Output monitor: {}",
                     if self.view_state.monitor_visible {
@@ -1819,7 +1861,7 @@ impl App {
             }
             SettingsCoreRow::AutoRecord => {
                 self.config.auto_record_takes = !self.config.auto_record_takes;
-                let _ = self.set_take_armed(self.config.auto_record_takes);
+                out.merge(self.set_take_armed(self.config.auto_record_takes)?);
                 self.status = format!(
                     "Auto-record takes: {} (live take {})",
                     if self.config.auto_record_takes {
@@ -1869,36 +1911,29 @@ impl App {
                 );
             }
             SettingsCoreRow::LaunchQuantize => {
-                if let Err(err) = self.cycle_launch_boundary(step_sign) {
-                    self.status = format!("{err:#}");
-                }
-                return;
+                return self.cycle_launch_boundary(step_sign);
             }
             SettingsCoreRow::EditTiming => {
-                if let Err(err) = self.toggle_edit_timing() {
-                    self.status = format!("{err:#}");
-                }
-                return;
+                return self.toggle_edit_timing();
             }
             SettingsCoreRow::LateTolerance => {
-                if let Err(err) = self.adjust_late_tolerance(step_sign) {
-                    self.status = format!("{err:#}");
-                }
-                return;
+                return self.adjust_late_tolerance(step_sign);
             }
         }
         self.settings_ui.config_dirty = true;
+        Ok(out)
     }
 
     /// Reset the currently focused core row in Settings back to its authoritative default (`Backspace` in Settings edit sub-mode).
-    pub(crate) fn reset_focused_setting(&mut self) {
+    pub(crate) fn reset_focused_setting(&mut self) -> Result<Outcome> {
         use cadence_core::follow::FollowMode;
         use cadence_core::music::{named_scale, note_name, scale_label};
         let Some(row) = SettingsCoreRow::from_index(self.settings_ui.cursor) else {
-            return;
+            return Ok(Outcome::default());
         };
         let def = cadence_core::config::UserConfig::default();
         let proj_def = Project::default();
+        let mut out = Outcome::default();
         match row {
             SettingsCoreRow::Theme => {
                 self.config.theme = def.theme;
@@ -1918,9 +1953,9 @@ impl App {
             }
             SettingsCoreRow::Monitor => {
                 self.config.show_output_monitor = def.show_output_monitor;
-                let _ = self.apply(Action::SetMonitor {
+                out.merge(self.apply(Action::SetMonitor {
                     visible: self.config.show_output_monitor,
-                });
+                })?);
                 self.status = "Reset Output monitor → default".into();
             }
             SettingsCoreRow::TopBarCpu => {
@@ -1948,7 +1983,7 @@ impl App {
             }
             SettingsCoreRow::AutoRecord => {
                 self.config.auto_record_takes = def.auto_record_takes;
-                let _ = self.set_take_armed(def.auto_record_takes);
+                out.merge(self.set_take_armed(def.auto_record_takes)?);
                 self.status = "Reset Auto-record takes → default".into();
             }
             SettingsCoreRow::DefaultBpm => {
@@ -1972,38 +2007,32 @@ impl App {
             SettingsCoreRow::LaunchQuantize => {
                 let mut timing = self.doc.project().timing;
                 timing.launch = proj_def.timing.launch;
-                let _ = self.commit(
-                    vec![Edit::SetLiveTiming { timing }],
-                    format!(
-                        "Reset Launch quantize → {}",
-                        timing.launch.label(self.doc.project())
-                    ),
+                let label = format!(
+                    "Reset Launch quantize → {}",
+                    timing.launch.label(self.doc.project())
                 );
-                return;
+                return self.commit(vec![Edit::SetLiveTiming { timing }], label);
             }
             SettingsCoreRow::EditTiming => {
                 let mut timing = self.doc.project().timing;
                 timing.edits = proj_def.timing.edits;
-                let _ = self.commit(
+                return self.commit(
                     vec![Edit::SetLiveTiming { timing }],
                     "Reset Edit timing → default".into(),
                 );
-                return;
             }
             SettingsCoreRow::LateTolerance => {
                 let mut timing = self.doc.project().timing;
                 timing.late_tolerance_steps = proj_def.timing.late_tolerance_steps;
-                let _ = self.commit(
-                    vec![Edit::SetLiveTiming { timing }],
-                    format!(
-                        "Reset Late tolerance → {} steps",
-                        timing.late_tolerance_steps
-                    ),
+                let label = format!(
+                    "Reset Late tolerance → {} steps",
+                    timing.late_tolerance_steps
                 );
-                return;
+                return self.commit(vec![Edit::SetLiveTiming { timing }], label);
             }
         }
         self.settings_ui.config_dirty = true;
+        Ok(out)
     }
 
     pub(crate) fn reset_config(&mut self) {

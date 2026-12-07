@@ -39,7 +39,7 @@ crate::define_choice_enum! {
         Eq => ("eq", "EQ"),
         Chorus => ("chorus", "Chorus"),
         Drive => ("drive", "Drive", ["sat", "saturator"]),
-        Filter => ("filter", "Filter", ["pcf"]),
+        Filter => ("filter", "Filter"),
         Compressor => ("compressor", "Compressor", ["comp"]),
         Limiter => ("limiter", "Limiter", ["lim"]),
     }

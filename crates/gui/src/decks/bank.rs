@@ -2,12 +2,11 @@
 //! Launch slots as horizontal cards left-to-right `h`/`l` in both compact and zoomed `zz` views),
 //! section launcher strip (⌥1..0 / 1..0), and searchable material library.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::decks::arrange::draw_dashed_rect;
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{BankHit, HitTarget};
 use crate::overlays::{draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::theme::Theme;
-use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::primitives::{draw_dashed_rect_outline, draw_glass_top_sheen};
 use cadence_app::view::{
     BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankSectionItem, UiModeKind,
 };
@@ -205,7 +204,7 @@ pub fn draw_bank(
                                 .with_radius(theme.radii.badge)
                                 .with_emissive(glow),
                         );
-                        draw_dashed_rect(dl, r, border, 4.0, 2.5, 1.2);
+                        draw_dashed_rect_outline(dl, r, 1.2, border, 4.0, 2.5);
                     } else {
                         dl.quad_full(
                             r,
@@ -674,7 +673,7 @@ fn draw_lane_row_header(
                 .with_radius(theme.radii.badge)
                 .with_emissive(0.16),
         );
-        draw_dashed_rect(dl, hdr, border, 5.0, 3.0, 1.2);
+        draw_dashed_rect_outline(dl, hdr, 1.2, border, 5.0, 3.0);
     } else {
         dl.quad_full(
             hdr,
@@ -946,7 +945,7 @@ fn draw_lane_flag_badge(
     let (fill, border, text_col) = theme.pill_colors(badge.accent, false);
     if badge.staged {
         dl.rounded(rect, fill, theme.radii.badge);
-        draw_dashed_rect(dl, rect, theme.accent.modulation, 3.0, 2.0, 1.0);
+        draw_dashed_rect_outline(dl, rect, 1.0, theme.accent.modulation, 3.0, 2.0);
     } else {
         dl.panel(rect, fill, border, theme.radii.badge, 1.0, 0.0);
     }
@@ -986,9 +985,10 @@ fn draw_lane_part_cards(
             theme.dimmed(theme.surface.recessed, 0.50),
             theme.radii.badge,
         );
-        draw_dashed_rect(
+        draw_dashed_rect_outline(
             dl,
             empty_r,
+            1.0,
             if lane_sel {
                 theme.accent.focus
             } else {
@@ -996,7 +996,6 @@ fn draw_lane_part_cards(
             },
             4.0,
             3.0,
-            1.0,
         );
         let msg = if lane_sel {
             "empty · press a to add part"
@@ -1180,13 +1179,13 @@ fn draw_part_card(
                 .with_radius(radius)
                 .with_emissive(glow),
         );
-        draw_dashed_rect(
+        draw_dashed_rect_outline(
             dl,
             cr,
+            if is_cur { 1.6 } else { 1.2 },
             active_border,
             5.0,
             3.0,
-            if is_cur { 1.6 } else { 1.2 },
         );
     } else {
         dl.quad_full(

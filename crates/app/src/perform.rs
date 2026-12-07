@@ -1100,7 +1100,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    /// `S` key in Normal and Jam modes:
+    /// `S` key in Normal mode (in Jam mode `s` plays C# and `Alt+Enter` manages staging):
     /// - First `S`: enters staging.
     /// - Second `S`: fires all staged changes atomically if non-empty,
     ///   or exits staging cleanly with status `"Exited staging"` if empty.
@@ -1394,6 +1394,27 @@ impl App {
         Ok(Outcome::default())
     }
 
+    /// Whether an active or sealed take holds unsaved recorded performance events.
+    pub(crate) fn has_unsaved_take_events(&self) -> bool {
+        !self.takes.saved
+            && self
+                .current_take()
+                .is_some_and(|take| !take.events.is_empty())
+    }
+
+    /// Guard interactive take loading behind `Mode::Confirm` whenever an unsaved take has
+    /// recorded events, closing any open FileHub modal cleanly.
+    pub(crate) fn load_or_confirm_take(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
+        if self.has_unsaved_take_events() {
+            self.close_modal_to(Mode::Confirm(super::ConfirmAction::LoadTake(path)));
+            self.status = "Unsaved take · y / Enter seal & load new take · Esc cancel".into();
+            return Ok(Outcome::default());
+        }
+        let out = self.apply(Action::LoadTake { path })?;
+        self.close_modal();
+        Ok(out)
+    }
+
     /// Load a `.take.jsonl` performance file via `self.io` into the Take deck (`gt`)
     /// so the user can inspect, mark bar ranges, keep into the arrangement, or export it.
     pub(super) fn load_take_action(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
@@ -1413,9 +1434,10 @@ impl App {
             .with_context(|| format!("Reading take {}", resolved.display()))?;
         let take = cadence_core::take::Take::from_jsonl_bytes(&bytes, true)
             .with_context(|| format!("Parsing take {}", resolved.display()))?;
+        // Seal any active take journal cleanly before replacing the take view.
+        self.finish_active_take()?;
         let bars = take.bars();
         let events = take.events.len();
-        self.takes.active = None;
         self.takes.last = Some(take);
         self.takes.last_sealed_path = Some(resolved.clone());
         self.takes.cursor_bar = 0;

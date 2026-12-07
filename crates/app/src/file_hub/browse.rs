@@ -64,8 +64,8 @@ fn scan_dir_entries(
                     .to_ascii_lowercase();
                 let kind = if is_take_jsonl_path(&path) {
                     Some(FileEntryKind::Take)
-                } else if cadence_formats::find_import_format_by_ext(&ext).is_some() {
-                    Some(FileEntryKind::Rbs)
+                } else if let Some(spec) = cadence_formats::find_import_format_by_ext(&ext) {
+                    Some(FileEntryKind::ExternalImport(spec.badge))
                 } else if ext == "json" {
                     Some(classify_json(&path))
                 } else {
@@ -210,21 +210,24 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                 Err(err) => format!("Live Take ({err})"),
             }
         }
-        FileEntryKind::Rbs => {
+        FileEntryKind::ExternalImport(_) => {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let Some(spec) = cadence_formats::find_import_format_for_path(path) else {
+                return match cadence_formats::peek_import_header_bytes(ext, &[], "External Song") {
+                    Ok(line) => line,
+                    Err(err) => format!("{err}"),
+                };
+            };
             let fallback = path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .unwrap_or("ReBirth Song");
-            let Some(max_bytes) = cadence_formats::max_import_bytes_for_path(path) else {
-                return "ReBirth .rbs (disabled in this build)".into();
-            };
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("rbs");
+                .unwrap_or(spec.label);
             let parsed = io
-                .read_bounded(path, max_bytes)
+                .read_bounded(path, spec.max_bytes)
                 .and_then(|bytes| cadence_formats::peek_import_header_bytes(ext, &bytes, fallback));
             match parsed {
                 Ok(line) => line,
-                Err(err) => format!("ReBirth .rbs ({err})"),
+                Err(err) => format!("{} ({err})", spec.label),
             }
         }
         FileEntryKind::Project
@@ -257,12 +260,13 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                         .get("instruments")
                         .and_then(|v| v.as_array())
                         .map_or(0, Vec::len);
-                    let pats = proj
-                        .get("patterns")
+                    let nodes = proj
+                        .get("nodes")
                         .and_then(|v| v.as_array())
                         .map_or(0, Vec::len);
                     return format!(
-                        "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {insts} inst · {pats} pat"
+                        "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {insts} inst · {nodes} node{}",
+                        if nodes == 1 { "" } else { "s" }
                     );
                 }
             }
@@ -417,8 +421,9 @@ impl App {
                 if !io.exists(recent) {
                     continue;
                 }
-                let kind = if cadence_formats::find_import_format_for_path(recent).is_some() {
-                    FileEntryKind::Rbs
+                let kind = if let Some(spec) = cadence_formats::find_import_format_for_path(recent)
+                {
+                    FileEntryKind::ExternalImport(spec.badge)
                 } else {
                     FileEntryKind::Project
                 };
@@ -756,10 +761,7 @@ impl App {
                                 .load_or_confirm_project(entry.path.join("project.json"), false);
                         }
                         FileEntryKind::Take => {
-                            let out = self.apply(Action::LoadTake { path: entry.path })?;
-                            self.input.mode = Mode::Normal;
-                            self.modal = ActiveModal::None;
-                            return Ok(out);
+                            return self.load_or_confirm_take(entry.path);
                         }
                         FileEntryKind::InstrumentPreset => {
                             if let Some(preset_id) = entry.preset_id.as_deref() {
@@ -776,7 +778,7 @@ impl App {
                         _ if hub.tab == FileHubTab::Import => {
                             return self.import_file_hub_asset(&entry.path, true);
                         }
-                        FileEntryKind::Rbs => {
+                        FileEntryKind::ExternalImport(_) => {
                             return self.load_or_confirm_project(entry.path, true);
                         }
                         FileEntryKind::Project | FileEntryKind::Example => {
@@ -846,6 +848,25 @@ mod tests {
                 "glass-cathedral/project.json",
                 "acid-jam.json",
             ]
+        );
+    }
+
+    #[test]
+    fn project_preview_counts_nodes_from_current_schema() {
+        let io = MemoryHostIo::new("/virtual/studio");
+        let demo = Project::demo();
+        let expected_nodes = demo.nodes.len();
+        assert!(expected_nodes > 0);
+        let mut bytes = Vec::new();
+        cadence_core::material::write_document_json(&mut bytes, &demo, &LiveFlags::default())
+            .unwrap();
+        let path = PathBuf::from("/virtual/studio/demo.json");
+        io.insert_file(&path, bytes);
+
+        let preview = peek_file_preview(&io, &path, FileEntryKind::Project);
+        assert!(
+            preview.contains(&format!("{expected_nodes} nodes")),
+            "FileHub preview must count 'nodes' instead of retired 'patterns': {preview}"
         );
     }
 }

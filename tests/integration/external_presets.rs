@@ -182,11 +182,11 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
             summary.status_line()
         );
 
-        // Same path via App::apply(Action::ImportRbs)
+        // Same path via App::apply(Action::ImportExternal)
         let rbs_path = dir.path().join("empty_cat.rbs");
         std::fs::write(&rbs_path, &rbs_bytes).unwrap();
-        app.apply(Action::ImportRbs { path: rbs_path })
-            .expect("Action::ImportRbs must survive empty PresetCatalog");
+        app.apply(Action::ImportExternal { path: rbs_path })
+            .expect("Action::ImportExternal must survive empty PresetCatalog");
         assert!(
             app.status.contains("missing"),
             "app.status after RBS import with empty presets: {}",

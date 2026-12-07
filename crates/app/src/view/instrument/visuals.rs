@@ -37,6 +37,7 @@ struct VisualCtx<'a> {
 pub(super) fn empty_pinned_overview(live_waveform: Vec<f32>) -> ModuleVisualView {
     ModuleVisualView::PinnedOverview {
         pin_count: 0,
+        freq_high_hz: 20_000.0,
         osc_label: None,
         osc_curve: Vec::new(),
         filter_label: None,
@@ -408,6 +409,7 @@ impl App {
 
         ModuleVisualView::PinnedOverview {
             pin_count: ctx.rack.panel_pins.len(),
+            freq_high_hz: ctx.high_hz,
             osc_label,
             osc_curve,
             filter_label,
@@ -767,20 +769,33 @@ fn build_filter_visual(
             format_hz(base_f.cutoff_hz)
         ),
     };
-    let curve = sample_filter_curve(
-        eff_f.mode,
-        eff_f.cutoff_hz,
-        eff_f.resonance,
-        eff_f.mix,
+    let base_curve = sample_filter_curve(
+        base_f.mode,
+        base_f.cutoff_hz,
+        base_f.resonance,
+        base_f.mix,
         ctx.sr,
         ctx.high_hz,
     );
+    let curve = if modded {
+        sample_filter_curve(
+            eff_f.mode,
+            eff_f.cutoff_hz,
+            eff_f.resonance,
+            eff_f.mix,
+            ctx.sr,
+            ctx.high_hz,
+        )
+    } else {
+        base_curve.clone()
+    };
     ModuleVisualView::Filter {
         module_id: base_mod.id,
         name: base_mod.name.clone(),
         label,
         mode_label: eff_f.mode.label(),
         freq_high_hz: ctx.high_hz,
+        base_curve,
         curve,
         cutoff_norm,
         mod_cutoff_norm,
@@ -889,6 +904,7 @@ fn build_resonator_visual(
         module_id: base_mod.id,
         name: base_mod.name.clone(),
         mode_label: r.mode.label(),
+        freq_high_hz: ctx.high_hz,
         base_hz: base_hz as f32,
         decay_ms: r.decay_ms,
         brightness: r.brightness,

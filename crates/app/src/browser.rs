@@ -672,10 +672,13 @@ impl App {
                 } else {
                     RackZone::blank_sample(next_id, zname.clone())
                 };
-                let fallback_midi = if is_pad_kit { free_midi } else { 60 };
-                let resolved_fallback = cadence_core::sampler::parse_filename_midi(&sample.name)
-                    .or_else(|| cadence_core::sampler::parse_filename_midi(&path))
-                    .unwrap_or(fallback_midi);
+                let resolved_fallback = if is_pad_kit {
+                    free_midi
+                } else {
+                    cadence_core::sampler::parse_filename_midi(&sample.name)
+                        .or_else(|| cadence_core::sampler::parse_filename_midi(&path))
+                        .unwrap_or(60)
+                };
                 zone.apply_sample_metadata(
                     Some(1),
                     path.clone(),
@@ -683,6 +686,14 @@ impl App {
                     sample.frames,
                     resolved_fallback,
                 );
+                if is_pad_kit {
+                    zone.low_midi = free_midi;
+                    zone.high_midi = free_midi;
+                    zone.root_midi = free_midi;
+                    if let Some(ModuleKind::Sampler(s)) = zone.module_mut(1).map(|m| &mut m.kind) {
+                        s.root_midi = free_midi;
+                    }
+                }
                 zone.validate()?;
                 created_idx = inst.rack.zones.len();
                 created_label = format!("{inst_name} · {zname}");
@@ -765,6 +776,9 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Ok(self.close_browser());
         }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return Ok(Outcome::default());
+        }
         if key.kind == KeyEventKind::Repeat
             && matches!(
                 key.code,
@@ -775,6 +789,9 @@ impl App {
         }
         let searching = self.modal.browser().is_some_and(|b| b.searching);
         if searching {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u') {
+                return Ok(Outcome::default());
+            }
             match key.code {
                 KeyCode::Enter | KeyCode::Tab => {
                     if let Some(b) = self.modal.browser_mut() {
@@ -804,6 +821,9 @@ impl App {
                 }
                 _ => {}
             }
+            return Ok(Outcome::default());
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(Outcome::default());
         }
         match key.code {

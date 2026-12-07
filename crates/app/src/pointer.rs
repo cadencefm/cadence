@@ -224,6 +224,25 @@ pub enum PointerOp {
         index: usize,
     },
 
+    // ── Anchored Context & Sculpt Menu ──
+    OpenContextMenu {
+        target: ContextMenuTarget,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    HoverContextMenuItem {
+        index: usize,
+    },
+    ActivateContextMenuItem {
+        index: usize,
+    },
+    ScrubContextMenuParam {
+        index: usize,
+        norm: f32,
+    },
+    PopContextMenu,
+    CloseContextMenu,
+
     // ── Scroll & Zoom ──
     ScrollDeck {
         deck: DeckKind,
@@ -259,6 +278,7 @@ fn is_coalesced_drag_op(op: &PointerOp) -> bool {
             | PointerOp::SetSampleLoop { .. }
             | PointerOp::MoveSampleSlice { .. }
             | PointerOp::SetMacroValue { .. }
+            | PointerOp::ScrubContextMenuParam { .. }
     )
 }
 
@@ -638,6 +658,10 @@ impl App {
             }
             Mode::Palette => {
                 self.move_palette_cursor(delta);
+                true
+            }
+            Mode::ContextMenu => {
+                self.context_menu_step_cursor(delta);
                 true
             }
             Mode::Create => {
@@ -1258,6 +1282,43 @@ impl App {
                 self.pointer_activate_overlay_button(index)
             }
 
+            // ── Anchored Context & Sculpt Menu ──
+            PointerOp::OpenContextMenu {
+                target,
+                anchor_x,
+                anchor_y,
+            } => {
+                self.open_context_menu(
+                    target,
+                    ContextMenuOrigin::Pointer {
+                        x: anchor_x,
+                        y: anchor_y,
+                    },
+                );
+                Ok(Outcome::default())
+            }
+            PointerOp::HoverContextMenuItem { index } => {
+                self.context_menu_hover_item(index);
+                Ok(Outcome::default())
+            }
+            PointerOp::ActivateContextMenuItem { index } => self.activate_context_menu_item(index),
+            PointerOp::ScrubContextMenuParam { index, norm } => {
+                let key = self.pointer_coalesce_key(CoalesceKey::PointerDrag(
+                    self.pointer_drag.gesture_id.max(1),
+                ));
+                let out = self.scrub_context_menu_param(index, norm, key)?;
+                self.record_pointer_drag_edit(&out);
+                Ok(out)
+            }
+            PointerOp::PopContextMenu => {
+                self.context_menu_pop_page();
+                Ok(Outcome::default())
+            }
+            PointerOp::CloseContextMenu => {
+                self.close_context_menu();
+                Ok(Outcome::default())
+            }
+
             // ── Scroll & Zoom ──
             PointerOp::ScrollDeck {
                 deck,
@@ -1372,6 +1433,10 @@ impl App {
             Mode::Palette => {
                 self.modal = ActiveModal::None;
                 self.input.mode = self.take_resume_mode();
+                Ok(Outcome::default())
+            }
+            Mode::ContextMenu => {
+                self.close_context_menu();
                 Ok(Outcome::default())
             }
             Mode::FileHub | Mode::SongProperties => {
@@ -1707,6 +1772,20 @@ impl App {
             let key = self.pointer_coalesce_key(CoalesceKey::ParamPair(addr_a, addr_b));
             let committed = self.commit_coalesced(edits, label, key, true)?;
             self.record_pointer_drag_edit(&committed);
+            let suffix_a = (!driven_a)
+                .then(|| self.macro_override_status_suffix(addr_a))
+                .flatten();
+            let suffix_b = (!driven_b)
+                .then(|| self.macro_override_status_suffix(addr_b))
+                .flatten();
+            if let Some(ref sa) = suffix_a {
+                self.status.push_str(sa);
+            }
+            if let Some(ref sb) = suffix_b {
+                if suffix_a.as_deref() != Some(sb.as_str()) {
+                    self.status.push_str(sb);
+                }
+            }
             out.merge(committed);
         }
         Ok(out)
