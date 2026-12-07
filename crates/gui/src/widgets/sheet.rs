@@ -4,16 +4,17 @@
 
 use super::sheet_preview::draw_sheet_preview;
 use crate::display::{
-    centered_window_start, count_wrapped_mono_lines, DisplayList, QuadStyle, Rect, TextAlign,
+    centered_window_start, count_wrapped_mono_lines, DisplayList, Rect, TextAlign,
 };
-use crate::hit::{HitShape, HitTarget};
+use crate::hit::{HitShape, HitTarget, SheetControl};
 use crate::icon::IconId;
+use crate::layout::{CardShell, VStack};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_glass_top_sheen, draw_live_preview_pill, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui,
-    draw_safe_tag_ui, fit_mono_path_ui, fit_mono_text_ui, live_preview_pill_width,
-    measure_capsule_width_ui, NormGaugeSpec, PillStyle,
+    draw_live_preview_pill, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui,
+    fit_mono_path_ui, fit_mono_text_ui, live_preview_pill_width, measure_capsule_width_ui,
+    NormGaugeSpec, PillStyle,
 };
 use cadence_app::sheet::pluralize;
 use cadence_app::view::prelude::{SheetLayout, ThemeId};
@@ -22,24 +23,11 @@ use cadence_app::view::{
 };
 use cadence_app::ConfirmButton;
 
-/// Co-emitted [`HitTarget::SheetControl`] kind identifiers for Sheet & Confirm interactions.
-pub const SHEET_HIT_CARD: u16 = 0;
-pub const SHEET_HIT_CLOSE: u16 = 1;
-pub const SHEET_HIT_TAB: u16 = 2;
-pub const SHEET_HIT_SEARCH: u16 = 3;
-pub const SHEET_HIT_SCOPE_TAB: u16 = 4;
-pub const SHEET_HIT_AUDITION_TOGGLE: u16 = 5;
-pub const SHEET_HIT_FILTER_ROW: u16 = 6;
-pub const SHEET_HIT_FORM_ROW: u16 = 7;
-
 /// Named SPOT glass stage geometry & layout constants (logical pixels).
 const STAGE_RADIUS: f32 = 12.0;
-const STAGE_SHADOW_OFFSET_Y: f32 = 5.0;
-const STAGE_SHADOW_EXPAND: f32 = 2.0;
 const STAGE_PAD_X: f32 = 18.0;
 const STAGE_PAD_Y: f32 = 16.0;
 const STAGE_MARGIN_PX: f32 = 32.0;
-const STAGE_SHEEN_INSET_X: f32 = 12.0;
 
 /// Earned-Split sizing envelope (`SinglePane` vs `SplitPane`).
 const SINGLE_PANE_W_RATIO: f32 = 0.56;
@@ -138,38 +126,9 @@ fn form_row_base_h(metrics: &UiMetrics) -> f32 {
 /// Draw the unified Starfield / Lens floating glass card container with soft
 /// elevation shadow, quiet 1 px hairline rim (`emissive: 0.0`), and subtle top glass sheen.
 fn draw_glass_stage(dl: &mut DisplayList, rect: Rect, rim_color: Color, theme: &Theme) {
-    let shadow = Rect::new(
-        rect.x - STAGE_SHADOW_EXPAND,
-        rect.y + STAGE_SHADOW_OFFSET_Y,
-        rect.w + STAGE_SHADOW_EXPAND * 2.0,
-        rect.h + STAGE_SHADOW_EXPAND,
-    );
-    dl.rounded(
-        shadow,
-        theme.scrim(0.32),
-        STAGE_RADIUS + STAGE_SHADOW_EXPAND,
-    );
-
-    dl.quad_full(
-        rect,
-        QuadStyle {
-            color_top: theme.translucent_overlay(0.96),
-            color_bottom: theme.surface.elevated.with_alpha(0.97),
-            radius: STAGE_RADIUS,
-            border_color: rim_color,
-            border_width: 1.0,
-            emissive: 0.0,
-            hatch_period: 0.0,
-        },
-    );
-
-    let sheen_alpha = if theme.is_light() { 0.35 } else { 0.07 };
-    draw_glass_top_sheen(
-        dl,
-        rect,
-        STAGE_SHEEN_INSET_X,
-        theme.text.primary.with_alpha(sheen_alpha),
-    );
+    CardShell::stage_glass(STAGE_RADIUS, 0.0, 0.0)
+        .with_border(rim_color)
+        .draw(dl, rect, theme);
 }
 
 /// Draw a quiet glass list or form row background with soft accent-tinted active fill
@@ -283,10 +242,7 @@ pub fn draw_sheet_modal(
         };
         draw_glass_stage(dl, modal, rim_color, theme);
         dl.push_hit(
-            HitTarget::SheetControl {
-                kind: SHEET_HIT_CARD,
-                index: 0,
-            },
+            HitTarget::SheetControl(SheetControl::Card),
             HitShape::Rect(modal),
         );
 
@@ -416,10 +372,7 @@ fn draw_sheet_header(
         theme,
     );
     dl.push_hit(
-        HitTarget::SheetControl {
-            kind: SHEET_HIT_CLOSE,
-            index: 0,
-        },
+        HitTarget::SheetControl(SheetControl::Close),
         HitShape::Rect(Rect::new(esc_x, esc_y, esc_w, esc_h)),
     );
 
@@ -557,10 +510,7 @@ fn draw_sheet_header(
                 metrics,
             );
             dl.push_hit(
-                HitTarget::SheetControl {
-                    kind: SHEET_HIT_TAB,
-                    index: tab.index as u32,
-                },
+                HitTarget::SheetControl(SheetControl::Tab(tab.index)),
                 HitShape::Rect(tr),
             );
             tx += clamped_w + HEADER_TAB_GAP;
@@ -663,10 +613,6 @@ fn form_row_height(row: &FormRowView, row_w: f32, label_w: f32, metrics: &UiMetr
         }
         _ => base_h,
     }
-}
-
-fn match_theme_id_label(label: &str) -> Option<ThemeId> {
-    ThemeId::ALL.iter().copied().find(|t| t.label() == label)
 }
 
 fn draw_tagged_form(
@@ -786,10 +732,7 @@ fn draw_tagged_form(
         }
 
         dl.push_hit(
-            HitTarget::SheetControl {
-                kind: SHEET_HIT_FORM_ROW,
-                index: row_idx as u32,
-            },
+            HitTarget::SheetControl(SheetControl::FormRow(row_idx)),
             HitShape::Rect(r_rect),
         );
         ry += row_h + FORM_ROW_GAP;
@@ -868,15 +811,16 @@ fn draw_form_control(
                 TextAlign::Center,
             );
         }
+        FormControlView::ThemeSwatches { themes, selected } => {
+            if !themes.is_empty() {
+                draw_theme_swatch_choices(dl, ctrl_rect, themes, *selected, metrics, theme);
+            }
+        }
         FormControlView::SegmentedChoice { options, selected } => {
             if options.is_empty() {
                 return;
             }
-            let is_theme_row = options.len() == ThemeId::ALL.len()
-                && options.iter().all(|o| match_theme_id_label(o).is_some());
-            if is_theme_row {
-                draw_theme_swatch_choices(dl, ctrl_rect, options, *selected, metrics, theme);
-            } else if options.len() <= 3 {
+            if options.len() <= 3 {
                 let gap = FORM_CHOICE_GAP + 2.0;
                 let seg_w = ((ctrl_rect.w - gap * (options.len().saturating_sub(1) as f32))
                     / options.len() as f32)
@@ -1067,21 +1011,20 @@ fn draw_form_control(
     }
 }
 
-/// Render inline semantic Theme palette swatch chips (`Cadence Dark`, `Midnight Neon`,
-/// `Studio Light`) inside the Settings `[1] Theme & UI` Theme selector row.
+/// Render typed [`ThemeId`] palette swatch chips inside the Settings Theme row (zero string scraping).
 fn draw_theme_swatch_choices(
     dl: &mut DisplayList,
     ctrl_rect: Rect,
-    options: &[String],
+    themes: &[ThemeId],
     selected: usize,
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
     let gap = 6.0;
-    let seg_w = ((ctrl_rect.w - gap * (options.len().saturating_sub(1) as f32))
-        / options.len() as f32)
+    let seg_w = ((ctrl_rect.w - gap * (themes.len().saturating_sub(1) as f32))
+        / themes.len() as f32)
         .max(48.0);
-    for (i, opt) in options.iter().enumerate() {
+    for (i, &tid) in themes.iter().enumerate() {
         let is_sel = i == selected;
         let pill_r = Rect::new(
             ctrl_rect.x + i as f32 * (seg_w + gap),
@@ -1108,45 +1051,43 @@ fn draw_theme_swatch_choices(
             0.0,
         );
 
-        let mut tx = pill_r.x + 8.0;
-        if let Some(tid) = match_theme_id_label(opt) {
-            let sub_t = Theme::from_id(tid);
-            let sw_rect = Rect::new(
-                tx,
-                pill_r.y + (pill_r.h - FORM_SWATCH_H) * 0.5,
-                FORM_SWATCH_W,
-                FORM_SWATCH_H,
-            );
-            dl.panel(
-                sw_rect,
-                sub_t.surface.canvas,
-                sub_t.border.hairline,
-                3.0,
+        let sub_t = Theme::from_id(tid);
+        let sw_rect = Rect::new(
+            pill_r.x + 8.0,
+            pill_r.y + (pill_r.h - FORM_SWATCH_H) * 0.5,
+            FORM_SWATCH_W,
+            FORM_SWATCH_H,
+        );
+        dl.panel(
+            sw_rect,
+            sub_t.surface.canvas,
+            sub_t.border.hairline,
+            3.0,
+            1.0,
+            0.0,
+        );
+        let inner = sw_rect.inset(2.0, 2.0);
+        let bar_w = ((inner.w - 2.0) / 3.0).max(2.0);
+        for (si, col) in [
+            sub_t.surface.canvas.mix(sub_t.surface.elevated, 0.35),
+            sub_t.accent.focus,
+            sub_t.accent.edit,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            dl.rounded(
+                Rect::new(inner.x + si as f32 * (bar_w + 1.0), inner.y, bar_w, inner.h),
+                col,
                 1.0,
-                0.0,
             );
-            let inner = sw_rect.inset(2.0, 2.0);
-            let bar_w = ((inner.w - 2.0) / 3.0).max(2.0);
-            let swatches = [
-                sub_t.surface.canvas.mix(sub_t.surface.elevated, 0.35),
-                sub_t.accent.focus,
-                sub_t.accent.edit,
-            ];
-            for (si, col) in swatches.into_iter().enumerate() {
-                dl.rounded(
-                    Rect::new(inner.x + si as f32 * (bar_w + 1.0), inner.y, bar_w, inner.h),
-                    col,
-                    1.0,
-                );
-            }
-            tx = sw_rect.right() + FORM_SWATCH_GAP;
         }
-
+        let tx = sw_rect.right() + FORM_SWATCH_GAP;
         let avail_w = (pill_r.right() - 8.0 - tx).max(12.0);
         draw_mono_text_ui(
             dl,
             Rect::new(tx, pill_r.y, avail_w, pill_r.h),
-            opt,
+            tid.label(),
             metrics.font.small,
             is_sel,
             text_col,
@@ -1235,10 +1176,7 @@ fn draw_filter_list(
         0.0,
     );
     dl.push_hit(
-        HitTarget::SheetControl {
-            kind: SHEET_HIT_SEARCH,
-            index: 0,
-        },
+        HitTarget::SheetControl(SheetControl::Search),
         HitShape::Rect(search_rect),
     );
 
@@ -1356,10 +1294,7 @@ fn draw_filter_list(
                     TextAlign::Left,
                 );
                 dl.push_hit(
-                    HitTarget::SheetControl {
-                        kind: SHEET_HIT_AUDITION_TOGGLE,
-                        index: 0,
-                    },
+                    HitTarget::SheetControl(SheetControl::AuditionToggle),
                     HitShape::Rect(aud_rect),
                 );
                 first_line_right = aud_rect.x - 8.0;
@@ -1387,10 +1322,7 @@ fn draw_filter_list(
             let chip_rect = Rect::new(sx, cur_y, w, scope_chip_h);
             draw_choice_pill(dl, chip_rect, sc, active, chip_font, metrics, theme);
             dl.push_hit(
-                HitTarget::SheetControl {
-                    kind: SHEET_HIT_SCOPE_TAB,
-                    index: idx as u32,
-                },
+                HitTarget::SheetControl(SheetControl::ScopeTab(idx)),
                 HitShape::Rect(chip_rect),
             );
             sx += w + SCOPE_PILL_GAP;
@@ -1414,11 +1346,15 @@ fn draw_filter_list(
         return;
     }
 
-    if wrap_subtitles {
-        draw_wrapped_filter_rows(dl, list_rect, items, selected, metrics, theme);
-    } else {
-        draw_compact_filter_rows(dl, list_rect, items, selected, metrics, theme);
-    }
+    draw_filter_rows(
+        dl,
+        list_rect,
+        items,
+        selected,
+        wrap_subtitles,
+        metrics,
+        theme,
+    );
 }
 
 fn measure_badge_w(badge: &str, metrics: &UiMetrics) -> f32 {
@@ -1435,11 +1371,15 @@ fn measure_badge_w(badge: &str, metrics: &UiMetrics) -> f32 {
     }
 }
 
-fn draw_wrapped_filter_rows(
+/// Unified FilterList row renderer supporting both variable-height zero-ellipsis wrapped rows
+/// (`wrap_subtitles == true`, SinglePane) and fixed-height path-fitted rows (`wrap_subtitles == false`, SplitPane).
+#[allow(clippy::too_many_arguments)]
+fn draw_filter_rows(
     dl: &mut DisplayList,
     list_rect: Rect,
     items: &[FilterItemView],
     selected: usize,
+    wrap_subtitles: bool,
     metrics: &UiMetrics,
     theme: &Theme,
 ) {
@@ -1448,11 +1388,16 @@ fn draw_wrapped_filter_rows(
     let badge_h = (FILTER_BADGE_H * scale).round();
     let sub_font = metrics.font.small;
     let sub_line_h = metrics.line_height(sub_font);
+    let fixed_row_h = (FILTER_FIXED_ROW_H * scale).round();
+    let fixed_sub_h = (16.0 * scale).round();
 
     let row_layouts: Vec<(f32, f32, usize)> = items
         .iter()
         .map(|item| {
             let bw = measure_badge_w(&item.badge, metrics);
+            if !wrap_subtitles {
+                return (fixed_row_h, bw, usize::from(!item.subtitle.is_empty()));
+            }
             let badge_space = if bw > 0.0 { bw + 12.0 } else { 0.0 };
             let text_w = (list_rect.w - FILTER_ROW_PAD_X * 2.0 - badge_space).max(60.0);
             let max_cols = metrics.max_chars(text_w, sub_font).max(1);
@@ -1462,11 +1407,10 @@ fn draw_wrapped_filter_rows(
                 count_wrapped_mono_lines(&item.subtitle, max_cols, FILTER_MAX_SUBTITLE_WRAP_LINES)
                     .max(FILTER_MIN_SUBTITLE_WRAP_LINES)
             };
-            let sub_h = lines as f32 * sub_line_h;
             let total_h = (FILTER_ROW_PAD_Y * 2.0
                 + title_h
                 + if lines > 0 {
-                    FILTER_TITLE_SUB_GAP + sub_h
+                    FILTER_TITLE_SUB_GAP + lines as f32 * sub_line_h
                 } else {
                     0.0
                 })
@@ -1475,174 +1419,120 @@ fn draw_wrapped_filter_rows(
         })
         .collect();
 
-    // Scroll window keeping `selected` comfortably visible inside `list_rect.h`.
-    let sel = selected.min(items.len() - 1);
-    let mut start = 0_usize;
-    loop {
-        let mut used = 0.0_f32;
-        for &(h, _, _) in &row_layouts[start..=sel] {
-            if used > 0.0 {
-                used += FILTER_ROW_GAP;
+    let start = if wrap_subtitles {
+        let sel = selected.min(items.len() - 1);
+        let mut s = 0_usize;
+        loop {
+            let mut used = 0.0_f32;
+            for &(h, _, _) in &row_layouts[s..=sel] {
+                if used > 0.0 {
+                    used += FILTER_ROW_GAP;
+                }
+                used += h;
             }
-            used += h;
+            if used <= list_rect.h || s >= sel {
+                break;
+            }
+            s += 1;
         }
-        if used <= list_rect.h || start >= sel {
-            break;
-        }
-        start += 1;
-    }
+        s
+    } else {
+        let vis = ((list_rect.h / (fixed_row_h + FILTER_ROW_GAP)).floor() as usize).max(1);
+        centered_window_start(selected, items.len(), vis)
+    };
 
-    let mut ry = list_rect.y;
+    let mut rows_col = VStack::new(list_rect, FILTER_ROW_GAP);
     for (idx, (item, &(row_h, bw, lines))) in
         items.iter().zip(row_layouts.iter()).enumerate().skip(start)
     {
-        if ry + row_h > list_rect.bottom() + 0.5 && ry > list_rect.y {
+        if !rows_col.fits(row_h) && rows_col.cursor_y() > list_rect.y {
             break;
         }
-        let r = Rect::new(
-            list_rect.x,
-            ry,
-            list_rect.w,
-            row_h.min((list_rect.bottom() - ry).max(20.0)),
-        );
+        let r = rows_col.take(row_h);
+        if r.h < 20.0 {
+            break;
+        }
         draw_glass_row_bg(dl, r, item.selected, theme.accent.focus, theme);
 
         let mut right_x = r.right() - FILTER_ROW_PAD_X;
         if bw > 0.0 {
             right_x -= bw;
-            let badge_r = Rect::new(right_x, r.y + FILTER_ROW_PAD_Y, bw, badge_h.min(r.h - 4.0));
+            let by = if wrap_subtitles {
+                r.y + FILTER_ROW_PAD_Y
+            } else {
+                r.y + (r.h - badge_h) * 0.5
+            };
             draw_choice_pill(
                 dl,
-                badge_r,
+                Rect::new(right_x, by, bw, badge_h.min(r.h - 4.0)),
                 &item.badge,
                 item.selected,
                 metrics.font.caption,
                 metrics,
                 theme,
             );
-            right_x -= 12.0;
+            right_x -= if wrap_subtitles { 12.0 } else { 10.0 };
         }
 
         let text_x = r.x + FILTER_ROW_PAD_X;
         let text_w = (right_x - text_x).max(24.0);
-        draw_mono_text_ui(
-            dl,
-            Rect::new(text_x, r.y + FILTER_ROW_PAD_Y, text_w, title_h),
-            &item.title,
-            metrics.font.body,
-            true,
-            theme.text.primary,
-            TextAlign::Left,
-            metrics,
-        );
-        if lines > 0 {
-            let sub_y = r.y + FILTER_ROW_PAD_Y + title_h + FILTER_TITLE_SUB_GAP;
-            let sub_h = (r.bottom() - FILTER_ROW_PAD_Y - sub_y).max(sub_line_h);
-            // Zero-ellipsis multi-line word-wrapped Slug text directly via `dl.text`.
-            dl.text(
-                Rect::new(text_x, sub_y, text_w, sub_h),
-                &item.subtitle,
-                sub_font,
-                false,
-                if item.selected {
-                    theme.text.secondary
-                } else {
-                    theme.text.muted
-                },
-                TextAlign::Left,
-            );
-        }
-
-        dl.push_hit(
-            HitTarget::SheetControl {
-                kind: SHEET_HIT_FILTER_ROW,
-                index: idx as u32,
-            },
-            HitShape::Rect(r),
-        );
-        ry += row_h + FILTER_ROW_GAP;
-    }
-}
-
-fn draw_compact_filter_rows(
-    dl: &mut DisplayList,
-    list_rect: Rect,
-    items: &[FilterItemView],
-    selected: usize,
-    metrics: &UiMetrics,
-    theme: &Theme,
-) {
-    let scale = metrics.ui_scale;
-    let fixed_row_h = (FILTER_FIXED_ROW_H * scale).round();
-    let badge_h = (FILTER_BADGE_H * scale).round();
-    let title_h = (FILTER_TITLE_H * scale).round();
-    let sub_h = (16.0 * scale).round();
-    let vis = ((list_rect.h / (fixed_row_h + FILTER_ROW_GAP)).floor() as usize).max(1);
-    let start = centered_window_start(selected, items.len(), vis);
-
-    for (vi, item) in items.iter().skip(start).take(vis).enumerate() {
-        let ry = list_rect.y + vi as f32 * (fixed_row_h + FILTER_ROW_GAP);
-        let r = Rect::new(list_rect.x, ry, list_rect.w, fixed_row_h);
-        draw_glass_row_bg(dl, r, item.selected, theme.accent.focus, theme);
-
-        let mut right_x = r.right() - FILTER_ROW_PAD_X;
-        let bw = measure_badge_w(&item.badge, metrics);
-        if bw > 0.0 {
-            right_x -= bw;
-            let badge_r = Rect::new(right_x, r.y + (r.h - badge_h) * 0.5, bw, badge_h);
-            draw_choice_pill(
-                dl,
-                badge_r,
-                &item.badge,
-                item.selected,
-                metrics.font.caption,
-                metrics,
-                theme,
-            );
-            right_x -= 10.0;
-        }
-
-        let text_x = r.x + FILTER_ROW_PAD_X;
-        let text_w = (right_x - text_x).max(24.0);
-        draw_mono_text_ui(
-            dl,
-            Rect::new(text_x, r.y + 4.0, text_w, title_h),
-            &item.title,
-            metrics.font.body,
-            true,
-            theme.text.primary,
-            TextAlign::Left,
-            metrics,
-        );
-
-        let sub_display = if item.subtitle.starts_with('/')
-            || item.subtitle.starts_with('~')
-            || item.subtitle.contains(":\\")
-        {
-            fit_mono_path_ui(&item.subtitle, text_w, metrics.font.small, metrics)
+        let top_pad = if wrap_subtitles {
+            FILTER_ROW_PAD_Y
         } else {
-            fit_mono_text_ui(&item.subtitle, text_w, metrics.font.small, metrics)
+            4.0
         };
-        if !sub_display.is_empty() {
-            dl.text(
-                Rect::new(text_x, r.y + 4.0 + title_h, text_w, sub_h),
-                sub_display,
-                metrics.font.small,
-                false,
-                if item.selected {
-                    theme.text.secondary
+        draw_mono_text_ui(
+            dl,
+            Rect::new(text_x, r.y + top_pad, text_w, title_h),
+            &item.title,
+            metrics.font.body,
+            true,
+            theme.text.primary,
+            TextAlign::Left,
+            metrics,
+        );
+
+        if lines > 0 {
+            let sub_col = if item.selected {
+                theme.text.secondary
+            } else {
+                theme.text.muted
+            };
+            if wrap_subtitles {
+                let sub_y = r.y + top_pad + title_h + FILTER_TITLE_SUB_GAP;
+                let sub_h = (r.bottom() - FILTER_ROW_PAD_Y - sub_y).max(sub_line_h);
+                dl.text(
+                    Rect::new(text_x, sub_y, text_w, sub_h),
+                    &item.subtitle,
+                    sub_font,
+                    false,
+                    sub_col,
+                    TextAlign::Left,
+                );
+            } else {
+                let sub_display = if item.subtitle.starts_with('/')
+                    || item.subtitle.starts_with('~')
+                    || item.subtitle.contains(":\\")
+                {
+                    fit_mono_path_ui(&item.subtitle, text_w, sub_font, metrics)
                 } else {
-                    theme.text.muted
-                },
-                TextAlign::Left,
-            );
+                    fit_mono_text_ui(&item.subtitle, text_w, sub_font, metrics)
+                };
+                if !sub_display.is_empty() {
+                    dl.text(
+                        Rect::new(text_x, r.y + top_pad + title_h, text_w, fixed_sub_h),
+                        sub_display,
+                        sub_font,
+                        false,
+                        sub_col,
+                        TextAlign::Left,
+                    );
+                }
+            }
         }
 
         dl.push_hit(
-            HitTarget::SheetControl {
-                kind: SHEET_HIT_FILTER_ROW,
-                index: (start + vi) as u32,
-            },
+            HitTarget::SheetControl(SheetControl::FilterRow(idx)),
             HitShape::Rect(r),
         );
     }
@@ -1703,10 +1593,7 @@ pub fn draw_confirm_modal(
             .with_alpha(0.62);
         draw_glass_stage(dl, modal, rim_color, theme);
         dl.push_hit(
-            HitTarget::SheetControl {
-                kind: SHEET_HIT_CARD,
-                index: 0,
-            },
+            HitTarget::SheetControl(SheetControl::Card),
             HitShape::Rect(modal),
         );
 
@@ -1887,20 +1774,16 @@ mod tests {
         draw_sheet_modal(&mut dl, vp, sheet, &ui, &theme);
 
         assert_eq!(dl.hit_test(8.0, 8.0), Some(HitTarget::ModalBackdrop));
-        assert!(dl.hits.regions().iter().any(|r| {
-            r.target
-                == HitTarget::SheetControl {
-                    kind: SHEET_HIT_TAB,
-                    index: 0,
-                }
-        }));
-        assert!(dl.hits.regions().iter().any(|r| {
-            r.target
-                == HitTarget::SheetControl {
-                    kind: SHEET_HIT_FORM_ROW,
-                    index: 0,
-                }
-        }));
+        assert!(dl
+            .hits
+            .regions()
+            .iter()
+            .any(|r| r.target == HitTarget::SheetControl(SheetControl::Tab(0))));
+        assert!(dl
+            .hits
+            .regions()
+            .iter()
+            .any(|r| r.target == HitTarget::SheetControl(SheetControl::FormRow(0))));
         assert_eq!(dl.clip_depth(), 1);
         press(&mut app, &["Esc"]);
 

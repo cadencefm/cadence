@@ -7,11 +7,7 @@
 
 mod common;
 
-use cadence_app::view::prelude::{
-    ClusterEndpoint, WorkspaceMode, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE,
-    LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_PARAM_ROW,
-};
+use cadence_app::view::prelude::{ClusterEndpoint, LensHandle, WorkspaceMode};
 use cadence_app::view::{
     AudioTelemetry, LensBodyView, PhraseBloomLensView, SoundstageMacroLensView, WorkspaceView,
 };
@@ -21,11 +17,7 @@ use cadence_app::{
 use cadence_core::graph::demo::canonical_open_graph_project;
 use cadence_core::graph::{NodeBody, Project};
 use cadence_core::rack::VcoModule;
-use cadence_gui::canvas::lenses::geometry::{
-    DspStageLayout, PhraseBloomLayout, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE,
-    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
-    LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION, LENS_HEADER_H_PX,
-};
+use cadence_gui::canvas::lenses::geometry::{DspStageLayout, PhraseBloomLayout, LENS_HEADER_H_PX};
 use cadence_gui::canvas::starfield::StarfieldTransform;
 use cadence_gui::display::{DisplayList, Rect};
 use cadence_gui::hit::{HitShape, HitTarget};
@@ -567,15 +559,10 @@ fn right_click_context_radial_and_compound_subring_marking_menu_flick() {
     let view_bus = refresh_frame(&app, &telemetry, &mut dl, &ptr);
     let bus_handle_pt = dl
         .hits
-        .find_region(HitTarget::LensHandle {
-            kind: LENS_HANDLE_BUS_CORE,
-            index: 0,
-        })
+        .find_region(HitTarget::LensHandle(LensHandle::BusCore))
         .or_else(|| {
-            dl.hits.find_region(HitTarget::LensHandle {
-                kind: LENS_HANDLE_FADER,
-                index: 0,
-            })
+            dl.hits
+                .find_region(HitTarget::LensHandle(LensHandle::Fader(0)))
         })
         .expect("Drums Bus core or fader handle")
         .shape
@@ -839,13 +826,7 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
         (s.pan, s.gain_db, s.width)
     };
     let (pan_before, gain_before, width_before) = read_first_bus_strip(&view);
-    let orb_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        },
-    );
+    let orb_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(0)));
 
     let undo_before_orb = app.undo_depth();
     let t0 = Instant::now();
@@ -931,10 +912,10 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
     assert!((width_after - width_before).abs() > 1e-3);
 
     // Double-click a feeder inside Master Out dives deeper on `lens_stack`!
-    if let Some(feeder_reg) = dl.hits.find_region(HitTarget::LensHandle {
-        kind: LENS_HANDLE_BUS_FEEDER,
-        index: 0,
-    }) {
+    if let Some(feeder_reg) = dl
+        .hits
+        .find_region(HitTarget::LensHandle(LensHandle::BusFeeder(0)))
+    {
         let feeder_pt = feeder_reg.shape.anchor_point();
         let dive_feeder = ptr.dispatch_gesture(
             SyntheticPointerGesture::DblClick {
@@ -969,13 +950,8 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
         (b.plot.params[1].base_norm, b.plot.params[2].base_norm)
     };
     let (x0, y0) = read_bode_xy(&view);
-    let bode_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        },
-    );
+    let bode_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(0)));
 
     let undo_before_bode = app.undo_depth();
     ptr.on_cursor_moved(
@@ -1037,13 +1013,8 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
     // Undo and repeat the exact same pixel drag with `Shift` (`0.2x` fine precision)!
     app.apply(Action::Undo).expect("undo coarse BodeEq drag");
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let bode_pt_fine = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        },
-    );
+    let bode_pt_fine =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(0)));
     let fine_mods = PointerMods {
         shift: true,
         ..PointerMods::default()
@@ -1072,13 +1043,8 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
     assert!((y_fine - y0).abs() > 0.005 && (y_fine - y0).abs() < coarse_dy * 0.45);
 
     // Click Filter Mode pill inside BodeEq.
-    let mode_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_FILTER_MODE,
-            index: 0,
-        },
-    );
+    let mode_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::FilterMode(0)));
     let mode_click = ptr.dispatch_gesture(
         SyntheticPointerGesture::Click {
             pos: mode_pt,
@@ -1097,13 +1063,8 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
     // Compact Tethered Lens Radial: right-click handle inside BodeEq to open element-anchored
     // `RadialAnchor::Drawer` radial and verify 0.0 px collision with the 44 px Lens header bar!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let handle_for_radial = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        },
-    );
+    let handle_for_radial =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(0)));
     let open_lens_rad = ptr.dispatch_gesture(
         SyntheticPointerGesture::Click {
             pos: handle_for_radial,
@@ -1177,10 +1138,7 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
     let (count_before, tick_before, midi_before) = read_note0(&view_notes);
     let note_reg = dl
         .hits
-        .find_region(HitTarget::LensHandle {
-            kind: LENS_HANDLE_NOTE_EVENT,
-            index: 0,
-        })
+        .find_region(HitTarget::LensHandle(LensHandle::NoteEvent(0)))
         .expect("first note event handle in PhraseBloom");
     let HitShape::Rect(note_rect) = note_reg.shape else {
         panic!("expected Rect for PhraseBloom note handle");
@@ -1284,13 +1242,8 @@ fn lens_2d_and_1d_continuous_drags_coalesce_undo_and_tether_compact_radials() {
 
     // Activate COMPOSE continuation halo inside PhraseBloom via the `[a] Compose` toolbar pill and click a continuation petal!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let compose_pill_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_PHRASE_COMPOSE,
-            index: 0,
-        },
-    );
+    let compose_pill_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::PhraseCompose));
     let enter_compose = ptr.dispatch_gesture(
         SyntheticPointerGesture::Click {
             pos: compose_pill_pt,
@@ -1479,10 +1432,10 @@ fn waveform_slice_marker_drag_wheel_zoom_pan_and_corner_moon_chrome_clicks() {
 
     // Drag slice 1 (`S2`) marker with single-entry Undo coalescing!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    if let Some(slice_reg) = dl.hits.find_region(HitTarget::LensHandle {
-        kind: cadence_app::view::prelude::LENS_HANDLE_SLICE,
-        index: 1,
-    }) {
+    if let Some(slice_reg) = dl
+        .hits
+        .find_region(HitTarget::LensHandle(LensHandle::Slice(1)))
+    {
         let s_pt = slice_reg.shape.anchor_point();
         let undo_before_slice = app.undo_depth();
         let drag_slice = ptr.dispatch_gesture(
@@ -1557,13 +1510,7 @@ fn four_band_eq_bode_handles_drag_exact_band_parameters_via_pointer_controller()
 
     // Handle 0 (`HPF`): drag right (+X) and down (+Y jitter) -> strictly increases `HPF Hz` (`0`)!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let h0_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        },
-    );
+    let h0_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(0)));
     let before_h0 = read_all_eq(&app);
     let res_h0 = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
@@ -1594,13 +1541,7 @@ fn four_band_eq_bode_handles_drag_exact_band_parameters_via_pointer_controller()
 
     // Handle 1 (`Low Shelf`): drag upward (-Y) with +X jitter -> strictly boosts `Low Gain` (`1`)!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let h1_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 1,
-        },
-    );
+    let h1_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(1)));
     let before_h1 = read_all_eq(&app);
     let res_h1 = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
@@ -1631,13 +1572,7 @@ fn four_band_eq_bode_handles_drag_exact_band_parameters_via_pointer_controller()
 
     // Handle 2 (`Mid Peak`): drag right (+X) and downward (+Y) -> increases `Mid Freq` (`3`) & cuts `Mid Gain` (`2`)!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let h2_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 2,
-        },
-    );
+    let h2_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(2)));
     let before_h2 = read_all_eq(&app);
     let res_h2 = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
@@ -1672,13 +1607,7 @@ fn four_band_eq_bode_handles_drag_exact_band_parameters_via_pointer_controller()
 
     // Handle 3 (`High Shelf`): drag upward (-Y) with -X jitter -> strictly boosts `High Gain` (`5`)!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let h3_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 3,
-        },
-    );
+    let h3_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(3)));
     let before_h3 = read_all_eq(&app);
     let res_h3 = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
@@ -1745,13 +1674,8 @@ fn headless_metal_renders_compact_lens_radial_flick_ray_and_magnetic_patch_cord_
         let mut dl_flick = DisplayList::new(VP_W, VP_H, 1.0);
         let mut ptr = PointerController::new();
         let view0 = refresh_frame(&app, &telemetry, &mut dl_base, &ptr);
-        let handle_pt = find_unobstructed_target_point(
-            &dl_base,
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_2D_POINT,
-                index: 0,
-            },
-        );
+        let handle_pt =
+            find_unobstructed_target_point(&dl_base, HitTarget::LensHandle(LensHandle::Point2d(0)));
 
         let t0 = Instant::now();
         ptr.on_cursor_moved(
@@ -2266,13 +2190,8 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
 
     // 2. Drag the staccato note's white gate-resize dot (`LENS_HANDLE_NOTE_GATE` on `span 0`, `gate_ratio < 1.0`)!
     assert!(pv_after_dbl.spans[0].gate_ratio < 0.75);
-    let gate_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_NOTE_GATE,
-            index: 0,
-        },
-    );
+    let gate_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::NoteGate(0)));
     let undo_before_gate = app.undo_depth();
     let gate_drag = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
@@ -2307,10 +2226,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
         SyntheticPointerGesture::Click {
             pos: find_unobstructed_target_point(
                 &dl,
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_PHRASE_COMPOSE,
-                    index: 0,
-                },
+                HitTarget::LensHandle(LensHandle::PhraseCompose),
             ),
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
@@ -2328,10 +2244,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
         SyntheticPointerGesture::Click {
             pos: find_unobstructed_target_point(
                 &dl,
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_PHRASE_GHOSTS,
-                    index: 0,
-                },
+                HitTarget::LensHandle(LensHandle::PhraseGhosts),
             ),
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
@@ -2351,13 +2264,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
     let sculpt_click = ptr.dispatch_gesture(
         SyntheticPointerGesture::Click {
-            pos: find_unobstructed_target_point(
-                &dl,
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_SCULPT,
-                    index: 0,
-                },
-            ),
+            pos: find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Sculpt)),
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
         },
@@ -2379,13 +2286,8 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
     assert!(app.lens().tuplet_split_prompt);
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
 
-    let backdrop_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_TUPLET_BACKDROP,
-            index: 0,
-        },
-    );
+    let backdrop_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::TupletBackdrop));
     let b_res = ptr.dispatch_gesture(
         SyntheticPointerGesture::Click {
             pos: backdrop_pt,
@@ -2406,10 +2308,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
     let opt3_pt = find_unobstructed_target_point(
         &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_TUPLET_OPTION,
-            index: 3,
-        },
+        HitTarget::LensHandle(LensHandle::TupletOption(Some(3))),
     );
     let split3 = ptr.dispatch_gesture(
         SyntheticPointerGesture::Click {
@@ -2443,13 +2342,8 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
     app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
     assert!(app.lens().tuplet_split_prompt);
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let esc_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_TUPLET_OPTION,
-            index: 0,
-        },
-    );
+    let esc_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::TupletOption(None)));
     let cancel_res = ptr.dispatch_gesture(
         SyntheticPointerGesture::Click {
             pos: esc_pt,
@@ -2520,13 +2414,8 @@ fn waveform_slice_loop_mode_pill_cycles_modes_without_mutating_loop_start_on_dra
         SampleLoopMode::Forward,
     ] {
         let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-        let pill_pt = find_unobstructed_target_point(
-            &dl,
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_SAMPLER_LOOP_MODE,
-                index: 0,
-            },
-        );
+        let pill_pt =
+            find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::SamplerLoopMode));
         let click = ptr.dispatch_gesture(
             SyntheticPointerGesture::Click {
                 pos: pill_pt,
@@ -2552,13 +2441,8 @@ fn waveform_slice_loop_mode_pill_cycles_modes_without_mutating_loop_start_on_dra
 
     // Dragging across the toolbar Loop Mode pill must never arm `SamplerMarker` or mutate `loop_start`!
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
-    let pill_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_SAMPLER_LOOP_MODE,
-            index: 0,
-        },
-    );
+    let pill_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::SamplerLoopMode));
     let _ = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
             from: pill_pt,
@@ -2602,13 +2486,7 @@ fn curve_breakpoint_drag_honors_eight_and_thirty_two_step_lengths_and_selector_p
     let view32 = refresh_frame(&app, &telemetry, &mut dl, &ptr);
     let body32 = active_lens_body_rect(&view32, dl.viewport);
     let plot32 = DspStageLayout::compute(body32, false, false).plot;
-    let bp1_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 1,
-        },
-    );
+    let bp1_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(1)));
     let drag32 = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
             from: bp1_pt,
@@ -2651,13 +2529,7 @@ fn curve_breakpoint_drag_honors_eight_and_thirty_two_step_lengths_and_selector_p
     let view8 = refresh_frame(&app, &telemetry, &mut dl, &ptr);
     let body8 = active_lens_body_rect(&view8, dl.viewport);
     let plot8 = DspStageLayout::compute(body8, false, false).plot;
-    let bp0_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        },
-    );
+    let bp0_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(0)));
     let drag8 = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
             from: bp0_pt,
@@ -2688,13 +2560,8 @@ fn curve_breakpoint_drag_honors_eight_and_thirty_two_step_lengths_and_selector_p
         NodeBody::Curve(cs) => cs.points.clone(),
         _ => panic!("expected Curve node"),
     };
-    let pill1_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_CURVE_POINT_PILL,
-            index: 1,
-        },
-    );
+    let pill1_pt =
+        find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::CurvePointPill(1)));
     let pill_drag = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
             from: pill1_pt,
@@ -2742,10 +2609,7 @@ fn master_medallion_outer_ring_drag_and_euclidean_param_row_scrub() {
 
     let core_reg = dl
         .hits
-        .find_region(HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        })
+        .find_region(HitTarget::LensHandle(LensHandle::Point2d(0)))
         .expect("medallion inner 2D point");
     let HitShape::Circle {
         center,
@@ -2757,10 +2621,7 @@ fn master_medallion_outer_ring_drag_and_euclidean_param_row_scrub() {
     let outer_ring_pt = [center[0] + core_r + 4.5, center[1]];
     assert_eq!(
         dl.hits.hit_test(outer_ring_pt[0], outer_ring_pt[1]),
-        Some(HitTarget::LensHandle {
-            kind: LENS_HANDLE_BUS_STRIP,
-            index: 0,
-        }),
+        Some(HitTarget::LensHandle(LensHandle::BusStrip(0))),
         "outer 8 px meter ring around Master medallion must hit LENS_HANDLE_BUS_STRIP"
     );
     let ring_drag = ptr.dispatch_gesture(
@@ -2792,53 +2653,22 @@ fn master_medallion_outer_ring_drag_and_euclidean_param_row_scrub() {
     );
     assert!(app.pop_lens());
 
-    // 2. Clicking `PolyrhythmMatrix` parameter rows hits authoritative `EUCLID_SPECS` indices
-    //    (`Pulses = 0`, `Velocity = 3`, `Gate = 5`) and dragging `Pulses` scrubs `EuclidSpec.pulses`!
+    // 2. Dragging `PolyrhythmMatrix`'s interactive 2D polygon hub (`LENS_HANDLE_2D_POINT`)
+    //    directly adjusts `EuclidSpec.pulses` (Y) and `EuclidSpec.steps` (X) with zero param rows!
     let euclid_id = find_node(&app, "Euclid Hats");
     app.commit_center(euclid_id);
     assert!(app.dive_active_lens());
     let _ = refresh_frame(&app, &telemetry, &mut dl, &ptr);
 
-    for expected_idx in [0_u32, 5, 3] {
-        let row_pt = find_unobstructed_target_point(
-            &dl,
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_PARAM_ROW,
-                index: expected_idx,
-            },
-        );
-        let click = ptr.dispatch_gesture(
-            SyntheticPointerGesture::Click {
-                pos: row_pt,
-                button: PointerButtonKind::Left,
-                mods: PointerMods::default(),
-            },
-            &mut app,
-            &telemetry,
-            &mut dl,
-            VP_W,
-            VP_H,
-            1.0,
-        );
-        assert_eq!(click.effect, "click_lens_handle");
-        assert_eq!(app.lens().selected_param, expected_idx as usize);
-    }
-
-    let pulses_before = match &app.project().graph.node(euclid_id).unwrap().body {
-        NodeBody::Euclidean(es) => es.pulses,
+    let (pulses_before, steps_before) = match &app.project().graph.node(euclid_id).unwrap().body {
+        NodeBody::Euclidean(es) => (es.pulses, es.steps),
         _ => panic!("expected Euclidean node"),
     };
-    let pulses_row_pt = find_unobstructed_target_point(
-        &dl,
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_PARAM_ROW,
-            index: 0,
-        },
-    );
-    let pulses_scrub = ptr.dispatch_gesture(
+    let hub_pt = find_unobstructed_target_point(&dl, HitTarget::LensHandle(LensHandle::Point2d(0)));
+    let hub_drag = ptr.dispatch_gesture(
         SyntheticPointerGesture::Drag {
-            from: pulses_row_pt,
-            to: [pulses_row_pt[0] + 48.0, pulses_row_pt[1]],
+            from: hub_pt,
+            to: [hub_pt[0] + 64.0, hub_pt[1] - 72.0],
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
         },
@@ -2849,15 +2679,14 @@ fn master_medallion_outer_ring_drag_and_euclidean_param_row_scrub() {
         VP_H,
         1.0,
     );
-    assert_eq!(pulses_scrub.effect, "drag_param_row");
-    assert_eq!(app.lens().selected_param, 0);
-    let pulses_after = match &app.project().graph.node(euclid_id).unwrap().body {
-        NodeBody::Euclidean(es) => es.pulses,
+    assert_eq!(hub_drag.effect, "drag_dsp_2d");
+    let (pulses_after, steps_after) = match &app.project().graph.node(euclid_id).unwrap().body {
+        NodeBody::Euclidean(es) => (es.pulses, es.steps),
         _ => panic!("expected Euclidean node"),
     };
     assert!(
-        pulses_after > pulses_before,
-        "dragging PolyrhythmMatrix Pulses row must scrub EuclidSpec.pulses ({pulses_before} -> {pulses_after})"
+        pulses_after > pulses_before && steps_after > steps_before,
+        "dragging PolyrhythmMatrix 2D hub must adjust both pulses ({pulses_before} -> {pulses_after}) and steps ({steps_before} -> {steps_after})"
     );
 }
 

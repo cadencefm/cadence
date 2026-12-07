@@ -6,12 +6,7 @@
 
 mod common;
 
-use cadence_app::lens::{
-    LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER,
-    LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_SEND_BAR,
-    MASTER_INSERT_HANDLE_STRIDE,
-};
-use cadence_app::view::prelude::{FontFamily, ThemeId, WorkspaceMode};
+use cadence_app::view::prelude::{FontFamily, LensHandle, ThemeId, WorkspaceMode};
 use cadence_app::view::{
     AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry, LensBodyView,
     SoundstageMacroLensView, GROUP_BUS_CONTROLS_HINT, MASTER_OUT_CONTROLS_HINT,
@@ -1000,30 +995,29 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
         );
         assert!(master_dl.first_missing_glyph().is_none());
         // Verify every upstream bus medallion (`0..bus_strips.len()`) and Master Core (`bus_strips.len()`)
-        // emit `LENS_HANDLE_BUS_STRIP` and inline inserts emit `strip_idx * MASTER_INSERT_HANDLE_STRIDE + ins_idx`.
+        // emit `LensHandle::BusStrip` and inline inserts emit typed `LensHandle::BusInsert`.
         for idx in 0..=bus_strips.len() {
             assert!(
-                master_dl.hits.regions().iter().any(|r| {
-                    r.target
-                        == HitTarget::LensHandle {
-                            kind: LENS_HANDLE_BUS_STRIP,
-                            index: idx as u32,
-                        }
-                }),
-                "Master Out must emit LENS_HANDLE_BUS_STRIP for slot {idx}"
+                master_dl
+                    .hits
+                    .regions()
+                    .iter()
+                    .any(|r| r.target == HitTarget::LensHandle(LensHandle::BusStrip(idx))),
+                "Master Out must emit LensHandle::BusStrip({idx})"
             );
         }
         if let Some(synth_strip_idx) = bus_strips.iter().position(|b| b.node_id == synth_bus_id) {
-            let expected_ins_idx = (synth_strip_idx * MASTER_INSERT_HANDLE_STRIDE) as u32;
+            let expected_ins = LensHandle::BusInsert {
+                strip: Some(synth_strip_idx),
+                insert: 0,
+            };
             assert!(
-                master_dl.hits.regions().iter().any(|r| {
-                    r.target
-                        == HitTarget::LensHandle {
-                            kind: LENS_HANDLE_BUS_INSERT,
-                            index: expected_ins_idx,
-                        }
-                }),
-                "Synth Duck inline insert along Synth Bus stream must emit packed handle {expected_ins_idx}"
+                master_dl
+                    .hits
+                    .regions()
+                    .iter()
+                    .any(|r| r.target == HitTarget::LensHandle(expected_ins)),
+                "Synth Duck inline insert along Synth Bus stream must emit handle {expected_ins:?}"
             );
         }
 
@@ -1076,21 +1070,30 @@ fn headless_metal_starfield_moons_all_11_lenses_and_dual_font_showcase() {
             &theme,
         );
         assert!(group_dl.first_missing_glyph().is_none());
-        for expected_kind in [
-            LENS_HANDLE_BUS_FEEDER,
-            LENS_HANDLE_BUS_CORE,
-            LENS_HANDLE_BUS_INSERT,
-            LENS_HANDLE_SEND_BAR,
-            LENS_HANDLE_BUS_DESTINATION,
-        ] {
-            assert!(
-                group_dl.hits.regions().iter().any(|r| matches!(
-                    r.target,
-                    HitTarget::LensHandle { kind, .. } if kind == expected_kind
-                )),
-                "Group Bus Confluence Sub-Graph must emit handle kind {expected_kind}"
-            );
-        }
+        assert!(group_dl
+            .hits
+            .regions()
+            .iter()
+            .any(|r| matches!(r.target, HitTarget::LensHandle(LensHandle::BusFeeder(_)))));
+        assert!(group_dl
+            .hits
+            .regions()
+            .iter()
+            .any(|r| matches!(r.target, HitTarget::LensHandle(LensHandle::BusCore))));
+        assert!(group_dl.hits.regions().iter().any(|r| matches!(
+            r.target,
+            HitTarget::LensHandle(LensHandle::BusInsert { .. })
+        )));
+        assert!(group_dl
+            .hits
+            .regions()
+            .iter()
+            .any(|r| matches!(r.target, HitTarget::LensHandle(LensHandle::SendBar(_)))));
+        assert!(group_dl
+            .hits
+            .regions()
+            .iter()
+            .any(|r| matches!(r.target, HitTarget::LensHandle(LensHandle::BusDestination))));
 
         let group_rgba = gpu
             .render_rgba8(&group_view, &theme)
@@ -1376,13 +1379,10 @@ fn group_bus_confluence_auto_splits_more_than_six_feeders_into_two_columns_witho
     assert!(dl.first_missing_glyph().is_none());
     for idx in 0..8_u32 {
         assert!(
-            dl.hits.regions().iter().any(|r| {
-                r.target
-                    == HitTarget::LensHandle {
-                        kind: LENS_HANDLE_BUS_FEEDER,
-                        index: idx,
-                    }
-            }),
+            dl.hits
+                .regions()
+                .iter()
+                .any(|r| r.target == HitTarget::LensHandle(LensHandle::BusFeeder(idx as usize))),
             "all 8 feeders must be visible simultaneously in 2 staggered columns (missing feeder {idx})"
         );
     }
@@ -1390,7 +1390,6 @@ fn group_bus_confluence_auto_splits_more_than_six_feeders_into_two_columns_witho
 
 #[test]
 fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y() {
-    use cadence_app::lens::{LENS_HANDLE_2D_POINT, LENS_HANDLE_PARAM_ROW};
     use cadence_gui::canvas::lenses::master_soundstage_field_rect;
 
     let out = ScreenshotDir::new();
@@ -1461,10 +1460,7 @@ fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y(
     for (idx, strip) in bus_strips.iter().enumerate() {
         let reg = dl
             .hits
-            .find_region(HitTarget::LensHandle {
-                kind: LENS_HANDLE_2D_POINT,
-                index: idx as u32,
-            })
+            .find_region(HitTarget::LensHandle(LensHandle::Point2d(idx)))
             .unwrap_or_else(|| {
                 panic!(
                     "expected medallion 2D handle for bus {idx} ({})",
@@ -1519,29 +1515,27 @@ fn master_soundstage_same_pan_buses_fan_horizontally_preserving_calibrated_db_y(
         let mut env_dl = DisplayList::new(WIN_W as f32, WIN_H as f32, 1.0);
         populate_display_list(&mut env_dl, &env_v, WIN_W as f32, WIN_H as f32, 1.0, &dark);
         assert!(env_dl.first_missing_glyph().is_none());
-        let param_pills: Vec<Rect> = env_dl
+        let adsr_handles: Vec<[f32; 2]> = env_dl
             .hits
             .regions()
             .iter()
             .filter_map(|r| match (r.target, r.shape) {
                 (
-                    HitTarget::LensHandle {
-                        kind: LENS_HANDLE_PARAM_ROW,
-                        ..
-                    },
-                    cadence_gui::hit::HitShape::Rect(rc),
-                ) => Some(rc),
+                    HitTarget::LensHandle(LensHandle::Point2d(_)),
+                    cadence_gui::hit::HitShape::Circle { center, .. },
+                ) => Some(center),
                 _ => None,
             })
             .collect();
         assert!(
-            param_pills.len() >= 6,
-            "Full-stage ADSR & Contour must expose top-bar interactive parameter pills"
+            adsr_handles.len() >= 2,
+            "Full-stage ADSR & Contour must expose interactive 2D envelope handles on the curve (got {})",
+            adsr_handles.len()
         );
-        for pill in &param_pills {
+        for pt in &adsr_handles {
             assert!(
-                pill.y < lens_body.y + 32.0,
-                "ADSR parameter pill must sit in the top horizontal bar, not a right-hand rack: {pill:?}"
+                pt[1] > lens_body.y + 24.0,
+                "ADSR 2D handle must live inside the envelope curve stage, not a top parameter bar: {pt:?}"
             );
         }
     }
@@ -1644,8 +1638,50 @@ fn starfield_shared_material_badge_faceplate_curves_and_hidden_hints_toast() {
         .find(|n| n.title == "Poly Filter")
         .expect("Poly Filter projected in Starfield");
     assert!(
-        filter_view.faceplate_curve.len() >= 16,
-        "Poly Filter Hero must project real analytical faceplate_curve samples"
+        matches!(
+            &filter_view.faceplate,
+            cadence_app::StarfieldFaceplate::Curve(c) if c.len() >= 16
+        ),
+        "Poly Filter Hero must project real analytical Curve faceplate samples, got {:?}",
+        filter_view.faceplate
+    );
+    // Verify Master projects real live stereo telemetry when active AND strictly 0.0 when silent/stopped.
+    let master_view = view
+        .starfield
+        .nodes
+        .iter()
+        .find(|n| n.title == "Master")
+        .expect("Master projected in Starfield");
+    assert!(
+        matches!(
+            master_view.faceplate,
+            cadence_app::StarfieldFaceplate::StereoMeter {
+                peak: [p0, p1],
+                rms: [r0, r1],
+                ..
+            } if p0 > 0.5 && p1 > 0.5 && r0 > 0.4 && r1 > 0.4
+        ),
+        "Active Master must project real live stereo peak/RMS bars, got {:?}",
+        master_view.faceplate
+    );
+    let silent_view = app.workspace_view(&AudioTelemetry::default());
+    let silent_master = silent_view
+        .starfield
+        .nodes
+        .iter()
+        .find(|n| n.title == "Master")
+        .expect("Master projected in silent Starfield");
+    assert!(
+        matches!(
+            silent_master.faceplate,
+            cadence_app::StarfieldFaceplate::StereoMeter {
+                peak: [p0, p1],
+                rms: [r0, r1],
+                ..
+            } if p0 == 0.0 && p1 == 0.0 && r0 == 0.0 && r1 == 0.0
+        ),
+        "Stopped Master with empty telemetry must show strictly 0.0 stereo bars, got {:?}",
+        silent_master.faceplate
     );
 
     for (tid, suffix) in [

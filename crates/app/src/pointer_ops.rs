@@ -4,28 +4,17 @@
 
 use crate::action::{Action, AppOutcome, ParamValueInput};
 use crate::authoring::plan_cord_plug;
-use crate::document::CoalesceKey;
-use crate::keys::{CompassDir, KeyCode, KeyEvent, KeyModifiers};
+use crate::keys::CompassDir;
 use crate::lens::{
-    activate_orbit_part_action, apply_phrase_plr_extended, collect_bus_inline_insert_ids,
-    collect_bus_mix_targets, collect_master_console_buses, collect_master_mix_targets,
-    expand_note_span_midi_pitches, ordered_split_zones, resolve_bus_destination_node,
-    resolve_section_orbit_parts, BusMixTarget, MasterMixTarget, BUS_PARAM_GAIN, BUS_PARAM_PAN,
-    BUS_PARAM_WIDTH, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE,
-    LENS_HANDLE_CORNER_MOON, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_EUCLID_STEP,
-    LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP, LENS_HANDLE_LOOP_REGION,
-    LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_NOTE_GATE,
-    LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW,
-    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
-    LENS_HANDLE_SCULPT, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_TUPLET_BACKDROP,
-    LENS_HANDLE_TUPLET_OPTION, LENS_HANDLE_ZERO_SNAP, MASTER_INSERT_HANDLE_STRIDE,
-    WAVEFORM_MAX_ZOOM_POWER, WIRE_PARAM_AMOUNT,
+    activate_orbit_part_action, apply_phrase_plr_extended, apply_phrase_tuplet_split,
+    collect_bus_inline_insert_ids, collect_bus_mix_targets, collect_master_console_buses,
+    collect_master_mix_targets, expand_note_span_midi_pitches, ordered_split_zones,
+    phrase_ops::apply_compose_petal, resolve_bus_destination_node, resolve_section_orbit_parts,
+    BusMixTarget, LensHandle, MasterMixTarget, BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH,
+    COMPOSE_PETAL_SPECS, WAVEFORM_MAX_ZOOM_POWER, WIRE_PARAM_AMOUNT,
 };
 use crate::modal::ConfirmButton;
-use crate::param_ops::{
-    nudge_param_action, read_sculpt_norm, sort_curve_points_tracking_index, write_sculpt_norm,
-};
+use crate::param_ops::{nudge_param_action, read_sculpt_norm, write_sculpt_norm};
 use crate::radial::{
     element_menus, lens_menus, menus, topology_menus, PetalRole, RadialEffect, SculptTarget,
     SheetRequest,
@@ -44,23 +33,27 @@ use cadence_core::graph::{
     ParamTarget, PitchSpec, ValueScale, WireId, MAX_DUR_TICKS, MIN_DUR_TICKS, TICKS_PER_STEP,
 };
 use cadence_core::music::NeoRiemannianOp;
-use cadence_core::sampler::{normalize_slices, SampleLoopMode};
+use cadence_core::sampler::SampleLoopMode;
 
-/// Top Chrome Bar hit-slot constants matching `crates/gui/src/widgets/chrome_bar.rs`.
-pub const CHROME_SLOT_MODE: u16 = 1;
-pub const CHROME_SLOT_PLAY_STOP: u16 = 2;
-pub const CHROME_SLOT_TEMPO: u16 = 3;
-pub const CHROME_SLOT_KEY_SCALE: u16 = 4;
-pub const CHROME_SLOT_SECTION: u16 = 5;
-pub const CHROME_SLOT_VAMP: u16 = 6;
-pub const CHROME_SLOT_FOLLOW: u16 = 7;
-pub const CHROME_SLOT_AUDIO_HEALTH: u16 = 8;
-pub const CHROME_SLOT_CLEAR_CLIPS: u16 = 9;
-pub const CHROME_SLOT_TITLE: u16 = 10;
-pub const CHROME_SLOT_ZOOM_FIT: u16 = 11;
-pub const CHROME_SLOT_ZOOM_1X: u16 = 12;
-pub const CHROME_SLOT_RIBBON: u16 = 13;
-pub const CHROME_SLOT_BREADCRUMB: u16 = 14;
+/// Typed interactive slots on the Top Chrome Bar & Footer Breadcrumb.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeSlot {
+    Mode,
+    PlayStop,
+    Tempo,
+    KeyScale,
+    Section,
+    Vamp,
+    Follow,
+    AudioHealth,
+    ClearClips,
+    Title,
+    ZoomFit,
+    Zoom1x,
+    Ribbon,
+    Breadcrumb,
+}
 
 /// Ergonomic endpoint conversion allowing `pointer_click_node` to accept `NodeId`, `GroupId`, or `ClusterEndpoint`.
 pub trait PointerNodeTarget {
@@ -104,10 +97,7 @@ pub enum ContextRadialTarget {
         dir: CompassDir,
         anchor: [f32; 2],
     },
-    LensHandle {
-        kind: u16,
-        index: u32,
-    },
+    LensHandle(LensHandle),
 }
 
 /// Result returned by [`App::pointer_activate_radial_petal`].
@@ -122,10 +112,9 @@ pub enum RadialActivateResult {
 /// Typed pointer & trackpad interactions across all 11 Full-Stage Graphic Lenses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LensPointerOp {
-    /// Click or double-click a `LENS_HANDLE_*` `(kind, index)` target inside the active Lens.
+    /// Click or double-click a typed [`LensHandle`] inside the active Lens.
     ClickHandle {
-        kind: u16,
-        index: u32,
+        handle: LensHandle,
         double_click: bool,
     },
     /// Drag a 2D orb in `SoundstageMacro::Bus` (`pan_norm` in `0..=1`, `gain_norm` in `0..=1`).
@@ -140,7 +129,7 @@ pub enum LensPointerOp {
         delta_steps: i32,
     },
     /// Drag a vertical/horizontal fader or send bar (`norm` in `0..=1`).
-    BusFaderDrag { kind: u16, index: u32, norm: f32 },
+    BusFaderDrag { handle: LensHandle, norm: f32 },
     /// Drag a 2D handle `(x_norm, y_norm)` inside `BodeEq` (`cutoff` / `resonance` or EQ band freq/gain)
     /// or `TransferGr` / `SpaceTapModal` / `Oscilloscope`.
     Dsp2dDrag {
@@ -287,8 +276,7 @@ impl App {
                     corner,
                     RadialAnchor::Drawer,
                 );
-                self.lens.active_radial_target =
-                    Some((LENS_HANDLE_CORNER_MOON, corner.index() as u32));
+                self.lens.active_radial_target = Some(LensHandle::CornerMoon(corner));
                 self.modals.open_radial(rad);
             }
             ContextRadialTarget::EmptySky { dir, anchor } => {
@@ -308,9 +296,9 @@ impl App {
                     self.modals.open_radial(rad);
                 }
             }
-            ContextRadialTarget::LensHandle { kind, index } => {
+            ContextRadialTarget::LensHandle(handle) => {
                 self.starfield.clear_moon_focus();
-                self.open_lens_handle_radial(kind, index);
+                self.open_lens_handle_radial(handle);
             }
         }
         self.empty_outcome()
@@ -346,16 +334,10 @@ impl App {
                 self.modals.open_radial(rad);
                 RadialActivateResult::SelectedParam
             }
-            PetalRole::Action(_effect) => {
+            PetalRole::Action(effect) => {
                 self.lens.active_radial_target = None;
                 self.doc.break_coalesce();
-                // Re-insert radial and drive `Enter` through `route_radial` so every single
-                // `RadialEffect` executes through the exact single authoritative SPOT!
-                self.modals.open_radial(rad);
-                let out = router::radial_exec::route_radial(
-                    self,
-                    KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                );
+                let out = router::radial_exec::execute_radial_effect(self, effect, anchor);
                 RadialActivateResult::ExecutedAndClosed(Box::new(out))
             }
         }
@@ -482,6 +464,41 @@ impl App {
         })
     }
 
+    /// Scroll rows in the open `FilterList` or `TaggedForm` `Sheet` by `delta_rows`
+    /// (`< 0` up, `> 0` down) in O(1) without synthesizing key events.
+    pub fn pointer_sheet_scroll_rows(&mut self, delta_rows: isize) -> AppOutcome {
+        router::sheet_exec::execute_sheet_step(self, |sheet| sheet.scroll_rows_direct(delta_rows))
+    }
+
+    /// Execute one of the 9 `PhraseBloom` `COMPOSE` continuation petals by index (`0..9`).
+    pub fn pointer_click_compose_petal(&mut self, petal_index: usize) -> Option<AppOutcome> {
+        if !self.lens.compose_mode {
+            return None;
+        }
+        let spec = COMPOSE_PETAL_SPECS.get(petal_index)?;
+        let node_id = self.starfield.active_lens()?.node_id;
+        let NodeBody::Notes(ns) = self.doc.project().graph.node(node_id)?.body.clone() else {
+            return None;
+        };
+        let resolved_sec = self
+            .doc
+            .project()
+            .resolve_section(self.nav.active_section)
+            .ok();
+        let scale = resolved_sec
+            .as_ref()
+            .map(|r| r.scale.clone())
+            .unwrap_or_else(|| self.doc.project().meta.scale.clone());
+        let time_sig = resolved_sec
+            .as_ref()
+            .map(|r| r.time_signature)
+            .unwrap_or(self.doc.project().meta.time_signature);
+        let total_ticks = ns.total_ticks(time_sig).max(TICKS_PER_STEP);
+        let lens_out =
+            apply_compose_petal(&mut self.lens, &ns, node_id, &scale, total_ticks, spec.key)?;
+        router::lens_jam_exec::apply_lens_key_outcome(self, lens_out)
+    }
+
     /// Click or double-click item `index` on Corner Moon `quadrant` (`0=TL, 1=TR, 2=BL, 3=BR`).
     pub fn pointer_click_corner_moon(
         &mut self,
@@ -522,7 +539,7 @@ impl App {
                         RadialAnchor::Drawer,
                     );
                     self.lens.active_radial_target =
-                        Some((LENS_HANDLE_CORNER_MOON, MoonCorner::TopLeft.index() as u32));
+                        Some(LensHandle::CornerMoon(MoonCorner::TopLeft));
                     self.modals.open_radial(rad);
                     self.empty_outcome()
                 }
@@ -579,13 +596,13 @@ impl App {
         }
     }
 
-    /// Click a top Chrome Bar slot (`CHROME_SLOT_*`).
-    pub fn pointer_click_chrome(&mut self, slot_id: u16) -> AppOutcome {
+    /// Click a top Chrome Bar slot ([`ChromeSlot`]).
+    pub fn pointer_click_chrome(&mut self, slot: ChromeSlot) -> AppOutcome {
         self.clear_status_toast();
         self.starfield.clear_moon_focus();
         self.lens.active_radial_target = None;
-        match slot_id {
-            CHROME_SLOT_MODE => {
+        match slot {
+            ChromeSlot::Mode => {
                 if self.starfield.mode == WorkspaceMode::Lens {
                     self.pop_lens();
                 } else {
@@ -593,7 +610,7 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            CHROME_SLOT_PLAY_STOP => {
+            ChromeSlot::PlayStop => {
                 if self.audition.is_active() {
                     self.stop_audition()
                 } else {
@@ -601,11 +618,11 @@ impl App {
                     self.run_or_banner(Action::SetPlay { playing: next })
                 }
             }
-            CHROME_SLOT_TEMPO | CHROME_SLOT_TITLE => {
+            ChromeSlot::Tempo | ChromeSlot::Title => {
                 self.open_sheet_request(SheetRequest::SongProperties);
                 self.empty_outcome()
             }
-            CHROME_SLOT_KEY_SCALE => {
+            ChromeSlot::KeyScale => {
                 let rad = menus::build_section_key_subring(
                     self.doc.project(),
                     self.nav.active_section,
@@ -614,7 +631,7 @@ impl App {
                 self.modals.open_radial(rad);
                 self.empty_outcome()
             }
-            CHROME_SLOT_SECTION => {
+            ChromeSlot::Section => {
                 let rad = crate::radial::global_menus::build_cue_radial(
                     self.doc.project(),
                     RadialAnchor::Drawer,
@@ -622,18 +639,18 @@ impl App {
                 self.modals.open_radial(rad);
                 self.empty_outcome()
             }
-            CHROME_SLOT_VAMP => self.run_or_banner(Action::SetVamp {
+            ChromeSlot::Vamp => self.run_or_banner(Action::SetVamp {
                 enabled: !self.transport.vamp,
             }),
-            CHROME_SLOT_FOLLOW => self.run_or_banner(Action::SetFollow {
+            ChromeSlot::Follow => self.run_or_banner(Action::SetFollow {
                 enabled: !self.transport.follow,
             }),
-            CHROME_SLOT_AUDIO_HEALTH => {
+            ChromeSlot::AudioHealth => {
                 self.open_sheet_request(SheetRequest::Devices);
                 self.empty_outcome()
             }
-            CHROME_SLOT_CLEAR_CLIPS => self.run_or_banner(Action::ClearClips),
-            CHROME_SLOT_ZOOM_FIT => {
+            ChromeSlot::ClearClips => self.run_or_banner(Action::ClearClips),
+            ChromeSlot::ZoomFit => {
                 self.pop_all_lenses_to_map();
                 let timeline = self.cached_timeline();
                 let layout = solve_starfield_with_timeline(
@@ -646,20 +663,19 @@ impl App {
                     .zoom_fit(&layout, STARFIELD_VIEWPORT_W, STARFIELD_VIEWPORT_H);
                 self.empty_outcome()
             }
-            CHROME_SLOT_ZOOM_1X => {
+            ChromeSlot::Zoom1x => {
                 self.pop_all_lenses_to_map();
                 self.starfield.zoom_one_to_one();
                 self.empty_outcome()
             }
-            CHROME_SLOT_RIBBON => {
+            ChromeSlot::Ribbon => {
                 self.starfield.toggle_ribbon();
                 self.empty_outcome()
             }
-            CHROME_SLOT_BREADCRUMB => {
+            ChromeSlot::Breadcrumb => {
                 self.pop_lens();
                 self.empty_outcome()
             }
-            _ => self.empty_outcome(),
         }
     }
 
@@ -706,10 +722,9 @@ impl App {
 
         match op {
             LensPointerOp::ClickHandle {
-                kind,
-                index,
+                handle,
                 double_click,
-            } => self.handle_lens_pointer_click(node_id, kind, index, double_click),
+            } => self.handle_lens_pointer_click(node_id, handle, double_click),
             LensPointerOp::SoundstageOrbDrag {
                 strip_index,
                 pan_norm,
@@ -745,9 +760,9 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LensPointerOp::BusFaderDrag { kind, index, norm } => {
+            LensPointerOp::BusFaderDrag { handle, norm } => {
                 let clamped = norm.clamp(0.0, 1.0);
-                let Some(param_target) = self.resolve_bus_fader_target(node_id, kind, index) else {
+                let Some(param_target) = self.resolve_bus_fader_target(node_id, handle) else {
                     return self.empty_outcome();
                 };
                 self.run_or_banner(Action::SetParam {
@@ -801,33 +816,14 @@ impl App {
                 }
                 let (vmin, vmax) = c.domain.value_bounds();
                 let max_step = f32::from(c.length_steps.max(1));
-                let next_step = step_norm.clamp(0.0, 1.0) * max_step;
-                let next_val = vmin + value_norm.clamp(0.0, 1.0) * (vmax - vmin);
-                let res = self.doc.commit(
-                    "Drag Curve Breakpoint",
-                    Some(CoalesceKey::CurvePoint(node_id)),
-                    |p, _| {
-                        let Some(NodeBody::Curve(cm)) =
-                            p.graph.node_mut(node_id).map(|n| &mut n.body)
-                        else {
-                            anyhow::bail!("Node is not Curve");
-                        };
-                        let Some(pt) = cm.points.get_mut(point_index) else {
-                            anyhow::bail!("Curve point index out of range");
-                        };
-                        pt.step_pos = next_step;
-                        pt.value = next_val.clamp(vmin, vmax);
-                        let new_idx = sort_curve_points_tracking_index(&mut cm.points, point_index);
-                        Ok(new_idx)
-                    },
-                );
-                if let Ok(new_idx) = res {
-                    self.lens.selected_breakpoint = new_idx;
-                    if let Some(rad) = self.modals.radial_mut() {
-                        rad.update_curve_point_index(node_id, new_idx);
-                    }
-                }
-                self.empty_outcome()
+                let step_pos = step_norm.clamp(0.0, 1.0) * max_step;
+                let value = vmin + value_norm.clamp(0.0, 1.0) * (vmax - vmin);
+                self.run_or_banner(Action::MoveCurvePoint {
+                    node: node_id,
+                    index: point_index,
+                    step_pos,
+                    value,
+                })
             }
             LensPointerOp::SamplerMarkerDrag {
                 slice_index,
@@ -835,7 +831,6 @@ impl App {
                 is_loop,
                 frame,
             } => {
-                let buf_frames = self.doc.sample_buffer(node_id).map(|b| b.frames);
                 let snapped_frame = if self.lens.zero_snap {
                     if let Some(buf) = self.doc.sample_buffer(node_id) {
                         let radius = ((buf.sample_rate as usize) / 100).max(64);
@@ -853,53 +848,51 @@ impl App {
                 } else {
                     frame
                 };
-                let res = self.doc.commit(
-                    "Drag Sampler Marker",
-                    Some(CoalesceKey::SamplerRegion(node_id)),
-                    |p, _| {
-                        let Some(NodeBody::Sampler(sm)) =
-                            p.graph.node_mut(node_id).map(|n| &mut n.body)
-                        else {
-                            anyhow::bail!("Node is not Sampler");
-                        };
-                        if let Some(idx) = slice_index {
-                            let max_frames =
-                                buf_frames.unwrap_or_else(|| sm.sample_end.max(snapped_frame + 1));
-                            let clamped_target = snapped_frame.min(max_frames.saturating_sub(1));
-                            if let Some(sl) = sm.slices.get_mut(idx) {
-                                sl.frame = clamped_target;
-                            }
-                            normalize_slices(&mut sm.slices, Some(max_frames));
-                            let new_idx = sm
-                                .slices
-                                .iter()
-                                .position(|s| s.frame == clamped_target)
-                                .unwrap_or(0);
-                            return Ok(Some(new_idx));
-                        } else if is_loop {
-                            if is_end {
-                                sm.loop_end = snapped_frame.max(sm.loop_start.saturating_add(1));
-                            } else {
-                                sm.loop_start = snapped_frame;
-                                if sm.loop_end <= sm.loop_start {
-                                    sm.loop_end = sm.loop_start.saturating_add(1);
-                                }
-                            }
-                        } else if is_end {
-                            sm.sample_end = snapped_frame.max(sm.sample_start.saturating_add(1));
-                        } else {
-                            sm.sample_start = snapped_frame;
-                            if sm.sample_end > 0 && sm.sample_end <= sm.sample_start {
-                                sm.sample_end = sm.sample_start.saturating_add(1);
-                            }
-                        }
-                        Ok(None)
-                    },
-                );
-                if let Ok(Some(new_slice_idx)) = res {
-                    self.lens.selected_slice = new_slice_idx;
+                if let Some(idx) = slice_index {
+                    return self.run_or_banner(Action::MoveSamplerSlice {
+                        node: node_id,
+                        index: idx,
+                        frame: snapped_frame,
+                    });
                 }
-                self.empty_outcome()
+                let Some(NodeBody::Sampler(sm)) = self
+                    .doc
+                    .project()
+                    .graph
+                    .node(node_id)
+                    .map(|n| &n.body)
+                    .cloned()
+                else {
+                    return self.empty_outcome();
+                };
+                let (mut sample_start, mut sample_end, mut loop_start, mut loop_end) =
+                    (sm.sample_start, sm.sample_end, sm.loop_start, sm.loop_end);
+                if is_loop {
+                    if is_end {
+                        loop_end = snapped_frame.max(loop_start.saturating_add(1));
+                    } else {
+                        loop_start = snapped_frame;
+                        if loop_end <= loop_start {
+                            loop_end = loop_start.saturating_add(1);
+                        }
+                    }
+                } else if is_end {
+                    sample_end = snapped_frame.max(sample_start.saturating_add(1));
+                } else {
+                    sample_start = snapped_frame;
+                    if sample_end > 0 && sample_end <= sample_start {
+                        sample_end = sample_start.saturating_add(1);
+                    }
+                }
+                self.run_or_banner(Action::SetSamplerRegion {
+                    node: node_id,
+                    sample_start,
+                    sample_end,
+                    loop_mode: sm.loop_mode,
+                    loop_start,
+                    loop_end,
+                    loop_xfade_ms: sm.loop_xfade_ms,
+                })
             }
             LensPointerOp::SamplerViewportWheel {
                 zoom_delta,
@@ -1049,28 +1042,27 @@ impl App {
     fn resolve_bus_fader_target(
         &self,
         lens_node_id: NodeId,
-        kind: u16,
-        index: u32,
+        handle: LensHandle,
     ) -> Option<ParamTarget> {
         let node = self.doc.project().graph.node(lens_node_id)?;
         match &node.body {
-            NodeBody::Macro(_) if kind == LENS_HANDLE_FADER => {
+            NodeBody::Macro(_) if matches!(handle, LensHandle::Fader(_)) => {
                 Some(ParamTarget::node(lens_node_id, MacroSpec::PARAM_VALUE))
             }
-            NodeBody::Bus(bus) if bus.role == BusRole::Master => {
-                if kind == LENS_HANDLE_BUS_CORE {
-                    Some(ParamTarget::node(lens_node_id, BUS_PARAM_GAIN))
-                } else {
+            NodeBody::Bus(bus) if bus.role == BusRole::Master => match handle {
+                LensHandle::BusCore => Some(ParamTarget::node(lens_node_id, BUS_PARAM_GAIN)),
+                LensHandle::Fader(idx) | LensHandle::BusStrip(idx) => {
                     let buses = collect_master_console_buses(self.doc.project(), lens_node_id);
-                    let target_bus = buses.get(index as usize).copied().unwrap_or(lens_node_id);
+                    let target_bus = buses.get(idx).copied().unwrap_or(lens_node_id);
                     Some(ParamTarget::node(target_bus, BUS_PARAM_GAIN))
                 }
-            }
-            NodeBody::Bus(_) => match kind {
-                LENS_HANDLE_FADER | LENS_HANDLE_BUS_CORE => {
+                _ => None,
+            },
+            NodeBody::Bus(_) => match handle {
+                LensHandle::Fader(_) | LensHandle::BusCore => {
                     Some(ParamTarget::node(lens_node_id, BUS_PARAM_GAIN))
                 }
-                LENS_HANDLE_BUS_FEEDER => {
+                LensHandle::BusFeeder(idx) => {
                     let targets = collect_bus_mix_targets(self.doc.project(), lens_node_id);
                     targets
                         .into_iter()
@@ -1078,10 +1070,10 @@ impl App {
                             BusMixTarget::Feeder { wire_id, .. } => Some(wire_id),
                             _ => None,
                         })
-                        .nth(index as usize)
+                        .nth(idx)
                         .map(|wid| ParamTarget::wire(wid, WIRE_PARAM_AMOUNT))
                 }
-                LENS_HANDLE_SEND_BAR => {
+                LensHandle::SendBar(idx) => {
                     let targets = collect_bus_mix_targets(self.doc.project(), lens_node_id);
                     targets
                         .into_iter()
@@ -1089,7 +1081,7 @@ impl App {
                             BusMixTarget::AuxSend { wire_id, .. } => Some(wire_id),
                             _ => None,
                         })
-                        .nth(index as usize)
+                        .nth(idx)
                         .map(|wid| ParamTarget::wire(wid, WIRE_PARAM_AMOUNT))
                 }
                 _ => None,
@@ -1120,6 +1112,15 @@ impl App {
             NodeBody::Noise(_) => DspPlotKind::Noise,
             NodeBody::Env(_) => DspPlotKind::Env,
             NodeBody::Lfo(_) => DspPlotKind::Lfo,
+            NodeBody::Euclidean(_) => {
+                // Direct polygon 2D drag: X = Steps (ParamId(1)), Y = Pulses (ParamId(0)).
+                return Some((Some(ParamId(1)), Some(ParamId(0))));
+            }
+            NodeBody::Transform(_) | NodeBody::Variation(_) => {
+                let x_pid = specs.first().map(|s| s.id);
+                let y_pid = specs.get(1).map(|s| s.id);
+                return (x_pid.is_some() || y_pid.is_some()).then_some((x_pid, y_pid));
+            }
             _ => {
                 if specs.len() < 2 {
                     return None;
@@ -1140,19 +1141,27 @@ impl App {
     fn handle_lens_pointer_click(
         &mut self,
         node_id: NodeId,
-        kind: u16,
-        index: u32,
+        handle: LensHandle,
         double_click: bool,
     ) -> AppOutcome {
-        match kind {
-            LENS_HANDLE_CLOSE => {
+        match handle {
+            LensHandle::Close => {
                 self.pop_lens();
                 self.empty_outcome()
             }
-            LENS_HANDLE_SCULPT => {
-                self.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
+            LensHandle::Sculpt => {
+                let sample_frames = self.doc.sample_buffer(node_id).map(|s| s.frames);
+                let lens_out = crate::lens::input::lens_sculpt_outcome(
+                    &mut self.lens,
+                    self.doc.project(),
+                    self.nav.active_section,
+                    node_id,
+                    sample_frames,
+                );
+                router::lens_jam_exec::apply_lens_key_outcome(self, lens_out)
+                    .unwrap_or_else(|| self.empty_outcome())
             }
-            LENS_HANDLE_PHRASE_GHOSTS => {
+            LensHandle::PhraseGhosts => {
                 let next = !self.lens.phrase_ghosts_visible;
                 self.lens.phrase_ghosts_visible = next;
                 self.set_status_toast(
@@ -1165,26 +1174,60 @@ impl App {
                 );
                 self.empty_outcome()
             }
-            LENS_HANDLE_PHRASE_COMPOSE => {
-                let code = if self.lens.compose_mode {
-                    KeyCode::Esc
-                } else {
-                    KeyCode::Char('a')
-                };
-                self.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+            LensHandle::PhraseCompose => {
+                self.lens.compose_mode = !self.lens.compose_mode;
+                self.set_status_toast(
+                    if self.lens.compose_mode {
+                        "Phrase Bloom: COMPOSE Mode (uiopymnbr · 1-4 dur · . dot · Esc browse)"
+                    } else {
+                        "Phrase Bloom: Browse Mode"
+                    },
+                    DEFAULT_TOAST_TTL_SECS,
+                );
+                self.empty_outcome()
             }
-            LENS_HANDLE_TUPLET_OPTION => {
-                let code = match index {
-                    2 => KeyCode::Char('2'),
-                    3 => KeyCode::Char('3'),
-                    4 => KeyCode::Char('4'),
-                    5 => KeyCode::Char('5'),
-                    _ => KeyCode::Esc,
+            LensHandle::TupletOption(divisor_opt) => {
+                let Some(divisor) = divisor_opt else {
+                    self.lens.tuplet_split_prompt = false;
+                    return self.empty_outcome();
                 };
-                self.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                let Some(NodeBody::Notes(ns)) = self
+                    .doc
+                    .project()
+                    .graph
+                    .node(node_id)
+                    .map(|n| n.body.clone())
+                else {
+                    self.lens.tuplet_split_prompt = false;
+                    return self.empty_outcome();
+                };
+                let resolved_sec = self
+                    .doc
+                    .project()
+                    .resolve_section(self.nav.active_section)
+                    .ok();
+                let scale = resolved_sec
+                    .as_ref()
+                    .map(|r| r.scale.clone())
+                    .unwrap_or_else(|| self.doc.project().meta.scale.clone());
+                let time_sig = resolved_sec
+                    .as_ref()
+                    .map(|r| r.time_signature)
+                    .unwrap_or(self.doc.project().meta.time_signature);
+                let total_ticks = ns.total_ticks(time_sig).max(TICKS_PER_STEP);
+                let lens_out = apply_phrase_tuplet_split(
+                    &mut self.lens,
+                    &ns,
+                    node_id,
+                    &scale,
+                    total_ticks,
+                    divisor,
+                );
+                router::lens_jam_exec::apply_lens_key_outcome(self, lens_out)
+                    .unwrap_or_else(|| self.empty_outcome())
             }
-            LENS_HANDLE_TUPLET_BACKDROP => self.empty_outcome(),
-            LENS_HANDLE_SAMPLER_LOOP_MODE => {
+            LensHandle::TupletBackdrop => self.empty_outcome(),
+            LensHandle::SamplerLoopMode => {
                 let Some(NodeBody::Sampler(sm)) = self
                     .doc
                     .project()
@@ -1220,11 +1263,7 @@ impl App {
                     loop_xfade_ms: sm.loop_xfade_ms,
                 })
             }
-            LENS_HANDLE_PARAM_ROW => {
-                self.lens.selected_param = index as usize;
-                self.empty_outcome()
-            }
-            LENS_HANDLE_FILTER_MODE => {
+            LensHandle::FilterMode(index) => {
                 let Some(node) = self.doc.project().graph.node(node_id) else {
                     return self.empty_outcome();
                 };
@@ -1240,22 +1279,23 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_ZERO_SNAP => {
+            LensHandle::ZeroSnap => {
                 self.lens.toggle_zero_snap();
                 self.empty_outcome()
             }
-            LENS_HANDLE_SLICE => {
-                self.lens.selected_slice = index as usize;
+            LensHandle::Slice(index) => {
+                self.lens.selected_slice = index;
                 self.empty_outcome()
             }
-            LENS_HANDLE_NOTE_EVENT | LENS_HANDLE_NOTE_GATE => {
+            LensHandle::NoteEvent(index) | LensHandle::NoteGate(index) => {
+                let is_note_event = matches!(handle, LensHandle::NoteEvent(_));
                 if let Some(NodeBody::Notes(ns)) =
                     self.doc.project().graph.node(node_id).map(|n| &n.body)
                 {
-                    if let Some(ev) = ns.events.get(index as usize) {
-                        if double_click && kind == LENS_HANDLE_NOTE_EVENT {
+                    if let Some(ev) = ns.events.get(index) {
+                        if double_click && is_note_event {
                             let mut events = ns.events.clone();
-                            events.remove(index as usize);
+                            events.remove(index);
                             return self.run_or_banner(Action::SetNotesEvents {
                                 node: node_id,
                                 events,
@@ -1277,7 +1317,7 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_HARMONY_OP => {
+            LensHandle::HarmonyOp(index) => {
                 let op = match index {
                     0 => NeoRiemannianOp::Parallel,
                     1 => NeoRiemannianOp::Leittonwechsel,
@@ -1310,19 +1350,19 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_ORBIT_PART => {
-                self.lens.orbit_selected_part = index as usize;
+            LensHandle::OrbitPart(index) => {
+                self.lens.orbit_selected_part = index;
                 if double_click {
                     let orbit = resolve_section_orbit_parts(self.doc.project(), node_id);
-                    if let Some(&part_id) = orbit.orbit_part_ids.get(index as usize) {
+                    if let Some(&part_id) = orbit.orbit_part_ids.get(index) {
                         self.dive_lens_to(part_id);
                     }
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_ORBIT_STANDBY => {
+            LensHandle::OrbitStandby(index) => {
                 let orbit = resolve_section_orbit_parts(self.doc.project(), node_id);
-                if let Some(&sb_id) = orbit.standby_ids.get(index as usize) {
+                if let Some(&sb_id) = orbit.standby_ids.get(index) {
                     if double_click {
                         self.dive_lens_to(sb_id);
                         return self.empty_outcome();
@@ -1332,7 +1372,7 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_EUCLID_STEP => {
+            LensHandle::EuclidStep(index) => {
                 if let Some(NodeBody::Euclidean(eu)) = self
                     .doc
                     .project()
@@ -1341,7 +1381,7 @@ impl App {
                     .map(|n| &n.body)
                     .cloned()
                 {
-                    let cur_hit = eu.hit(i64::from(index));
+                    let cur_hit = eu.hit(index as i64);
                     let next_pulses = if cur_hit {
                         eu.pulses.saturating_sub(1)
                     } else {
@@ -1364,10 +1404,10 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_PAD_ZONE => {
-                self.lens.selected_zone = index as usize;
+            LensHandle::PadZone(index) => {
+                self.lens.selected_zone = index;
                 let zones = ordered_split_zones(self.doc.project(), node_id);
-                if let Some(&wid) = zones.get(index as usize) {
+                if let Some(&wid) = zones.get(index) {
                     if let Some(dst) = self.doc.project().graph.wire(wid).map(|w| w.to.0) {
                         if double_click {
                             self.dive_lens_to(dst);
@@ -1378,8 +1418,8 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_MACRO_TARGET => {
-                self.lens.selected_send = index as usize;
+            LensHandle::MacroTarget(index) => {
+                self.lens.selected_send = index;
                 if double_click {
                     let targets: Vec<NodeId> = self
                         .doc
@@ -1389,27 +1429,20 @@ impl App {
                         .values()
                         .filter_map(|w| (w.from.0 == node_id).then_some(w.to.0))
                         .collect();
-                    if let Some(&dst) = targets.get(index as usize) {
+                    if let Some(&dst) = targets.get(index) {
                         self.dive_lens_to(dst);
                     }
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_FADER | LENS_HANDLE_BUS_CORE => {
+            LensHandle::Fader(index) => {
                 match self.doc.project().graph.node(node_id).map(|n| &n.body) {
                     Some(NodeBody::Bus(b)) if b.role == BusRole::Master => {
                         let slots = collect_master_mix_targets(self.doc.project(), node_id);
-                        if kind == LENS_HANDLE_BUS_CORE {
-                            if let Some(pos) = slots
-                                .iter()
-                                .position(|s| matches!(s, MasterMixTarget::MasterSelf { .. }))
-                            {
-                                self.lens.selected_send = pos;
-                            }
-                        } else if let Some(pos) = slots.iter().position(|s| match s {
+                        if let Some(pos) = slots.iter().position(|s| match s {
                             MasterMixTarget::UpstreamBus { strip_index, .. }
                             | MasterMixTarget::MasterSelf { strip_index, .. } => {
-                                *strip_index == index as usize
+                                *strip_index == index
                             }
                             _ => false,
                         }) {
@@ -1434,13 +1467,35 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_BUS_STRIP => {
+            LensHandle::BusCore => {
+                match self.doc.project().graph.node(node_id).map(|n| &n.body) {
+                    Some(NodeBody::Bus(b)) if b.role == BusRole::Master => {
+                        let slots = collect_master_mix_targets(self.doc.project(), node_id);
+                        if let Some(pos) = slots
+                            .iter()
+                            .position(|s| matches!(s, MasterMixTarget::MasterSelf { .. }))
+                        {
+                            self.lens.selected_send = pos;
+                        }
+                    }
+                    Some(NodeBody::Bus(_)) => {
+                        let slots = collect_bus_mix_targets(self.doc.project(), node_id);
+                        if let Some(pos) = slots
+                            .iter()
+                            .position(|s| matches!(s, BusMixTarget::BusSelf(_)))
+                        {
+                            self.lens.selected_send = pos;
+                        }
+                    }
+                    _ => {}
+                }
+                self.empty_outcome()
+            }
+            LensHandle::BusStrip(index) => {
                 let slots = collect_master_mix_targets(self.doc.project(), node_id);
                 if let Some(slot_pos) = slots.iter().position(|s| match s {
                     MasterMixTarget::UpstreamBus { strip_index, .. }
-                    | MasterMixTarget::MasterSelf { strip_index, .. } => {
-                        *strip_index == index as usize
-                    }
+                    | MasterMixTarget::MasterSelf { strip_index, .. } => *strip_index == index,
                     _ => false,
                 }) {
                     self.lens.selected_send = slot_pos;
@@ -1452,9 +1507,9 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_BUS_FEEDER => {
+            LensHandle::BusFeeder(index) => {
                 let targets = collect_bus_mix_targets(self.doc.project(), node_id);
-                let mut f_ord = 0u32;
+                let mut f_ord = 0usize;
                 for (slot_idx, t) in targets.into_iter().enumerate() {
                     if let BusMixTarget::Feeder { source_node, .. } = t {
                         if f_ord == index {
@@ -1469,9 +1524,9 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_SEND_BAR => {
+            LensHandle::SendBar(index) => {
                 let targets = collect_bus_mix_targets(self.doc.project(), node_id);
-                let mut s_ord = 0u32;
+                let mut s_ord = 0usize;
                 for (slot_idx, t) in targets.into_iter().enumerate() {
                     if let BusMixTarget::AuxSend { target_node, .. } = t {
                         if s_ord == index {
@@ -1486,15 +1541,15 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_BUS_INSERT => {
-                if let Some(ins_id) = self.resolve_bus_insert_handle(node_id, index) {
+            LensHandle::BusInsert { strip, insert } => {
+                if let Some(ins_id) = self.resolve_bus_insert_handle(node_id, strip, insert) {
                     if double_click {
                         self.dive_lens_to(ins_id);
                     }
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_BUS_DESTINATION => {
+            LensHandle::BusDestination => {
                 if let Some(dest_bus) = resolve_bus_destination_node(self.doc.project(), node_id) {
                     if dest_bus != node_id {
                         self.dive_lens_to(dest_bus);
@@ -1502,19 +1557,19 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            LENS_HANDLE_2D_POINT | LENS_HANDLE_CURVE_POINT_PILL => {
+            LensHandle::Point2d(index) | LensHandle::CurvePointPill(index) => {
                 match self.doc.project().graph.node(node_id).map(|n| &n.body) {
                     Some(NodeBody::Curve(_)) => {
-                        self.lens.selected_breakpoint = index as usize;
+                        self.lens.selected_breakpoint = index;
                     }
                     Some(NodeBody::Eq(_)) => {
-                        if let Some(sel) = eq_handle_primary_param_index(index as usize) {
+                        if let Some(sel) = eq_handle_primary_param_index(index) {
                             self.lens.selected_param = sel;
                         }
                     }
                     Some(NodeBody::Bus(b)) if b.role == BusRole::Master => {
                         let buses = collect_master_console_buses(self.doc.project(), node_id);
-                        if let Some(&bid) = buses.get(index as usize) {
+                        if let Some(&bid) = buses.get(index) {
                             if double_click && bid != node_id {
                                 self.dive_lens_to(bid);
                             } else {
@@ -1522,7 +1577,7 @@ impl App {
                                 if let Some(pos) = slots.iter().position(|s| match s {
                                     MasterMixTarget::UpstreamBus { strip_index, .. }
                                     | MasterMixTarget::MasterSelf { strip_index, .. } => {
-                                        *strip_index == index as usize
+                                        *strip_index == index
                                     }
                                     _ => false,
                                 }) {
@@ -1535,36 +1590,41 @@ impl App {
                 }
                 self.empty_outcome()
             }
-            _ => self.empty_outcome(),
+            LensHandle::LoopRegion | LensHandle::CornerMoon(_) => self.empty_outcome(),
         }
     }
 
-    fn resolve_bus_insert_handle(&mut self, lens_node_id: NodeId, index: u32) -> Option<NodeId> {
+    fn resolve_bus_insert_handle(
+        &mut self,
+        lens_node_id: NodeId,
+        strip: Option<usize>,
+        insert: usize,
+    ) -> Option<NodeId> {
         let NodeBody::Bus(bus) = &self.doc.project().graph.node(lens_node_id)?.body else {
             return None;
         };
         if bus.role == BusRole::Master {
-            let strip_idx = (index as usize) / MASTER_INSERT_HANDLE_STRIDE;
-            let ins_idx = (index as usize) % MASTER_INSERT_HANDLE_STRIDE;
             let slots = collect_master_mix_targets(self.doc.project(), lens_node_id);
-            if let Some((pos, slot)) = slots.iter().enumerate().find(|(_, s)| {
-                matches!(
-                    s,
-                    MasterMixTarget::InlineInsert {
-                        strip_index,
-                        insert_index,
-                        ..
-                    } if *strip_index == strip_idx && *insert_index == ins_idx
-                )
-            }) {
-                self.lens.selected_send = pos;
-                if let MasterMixTarget::InlineInsert { insert_id, .. } = *slot {
-                    return Some(insert_id);
+            if let Some(strip_idx) = strip {
+                if let Some((pos, slot)) = slots.iter().enumerate().find(|(_, s)| {
+                    matches!(
+                        s,
+                        MasterMixTarget::InlineInsert {
+                            strip_index,
+                            insert_index,
+                            ..
+                        } if *strip_index == strip_idx && *insert_index == insert
+                    )
+                }) {
+                    self.lens.selected_send = pos;
+                    if let MasterMixTarget::InlineInsert { insert_id, .. } = *slot {
+                        return Some(insert_id);
+                    }
                 }
             }
             let own =
                 collect_bus_inline_insert_ids(self.doc.project(), lens_node_id, BusRole::Master);
-            own.get(index as usize).copied()
+            own.get(insert).copied()
         } else {
             let targets = collect_bus_mix_targets(self.doc.project(), lens_node_id);
             for (pos, t) in targets.into_iter().enumerate() {
@@ -1573,7 +1633,7 @@ impl App {
                     index: ii,
                 } = t
                 {
-                    if ii == index as usize {
+                    if ii == insert {
                         self.lens.selected_send = pos;
                         return Some(insert_id);
                     }
@@ -1583,18 +1643,18 @@ impl App {
         }
     }
 
-    fn open_lens_handle_radial(&mut self, kind: u16, index: u32) {
+    fn open_lens_handle_radial(&mut self, handle: LensHandle) {
         let Some(frame) = self.starfield.active_lens().copied() else {
             return;
         };
         let node_id = frame.node_id;
         let anchor = RadialAnchor::Drawer;
-        self.lens.active_radial_target = Some((kind, index));
+        self.lens.active_radial_target = Some(handle);
 
-        match kind {
-            LENS_HANDLE_BUS_STRIP => {
+        match handle {
+            LensHandle::BusStrip(index) => {
                 let buses = collect_master_console_buses(self.doc.project(), node_id);
-                if let Some(&bid) = buses.get(index as usize) {
+                if let Some(&bid) = buses.get(index) {
                     if bid == node_id {
                         self.modals.open_radial(lens_menus::build_master_mix_radial(
                             self.doc.project(),
@@ -1611,14 +1671,14 @@ impl App {
                     }
                 }
             }
-            LENS_HANDLE_BUS_CORE | LENS_HANDLE_FADER => {
+            LensHandle::BusCore | LensHandle::Fader(_) => {
                 if matches!(
                     self.doc.project().graph.node(node_id).map(|n| &n.body),
                     Some(NodeBody::Bus(b)) if b.role == BusRole::Master
                 ) {
-                    if kind == LENS_HANDLE_FADER {
+                    if let LensHandle::Fader(index) = handle {
                         let buses = collect_master_console_buses(self.doc.project(), node_id);
-                        if let Some(&bid) = buses.get(index as usize) {
+                        if let Some(&bid) = buses.get(index) {
                             if bid != node_id {
                                 self.modals.open_radial(lens_menus::build_bus_mix_radial(
                                     self.doc.project(),
@@ -1654,7 +1714,7 @@ impl App {
                     self.modals.open_radial(rad);
                 }
             }
-            LENS_HANDLE_BUS_FEEDER => {
+            LensHandle::BusFeeder(index) => {
                 let targets = collect_bus_mix_targets(self.doc.project(), node_id);
                 if let Some((wid, src)) = targets
                     .into_iter()
@@ -1665,7 +1725,7 @@ impl App {
                         } => Some((wire_id, source_node)),
                         _ => None,
                     })
-                    .nth(index as usize)
+                    .nth(index)
                 {
                     self.modals.open_radial(lens_menus::build_bus_feeder_radial(
                         self.doc.project(),
@@ -1675,8 +1735,8 @@ impl App {
                     ));
                 }
             }
-            LENS_HANDLE_BUS_INSERT => {
-                if let Some(ins_id) = self.resolve_bus_insert_handle(node_id, index) {
+            LensHandle::BusInsert { strip, insert } => {
+                if let Some(ins_id) = self.resolve_bus_insert_handle(node_id, strip, insert) {
                     if let Some(rad) =
                         lens_menus::build_inline_insert_radial(self.doc.project(), ins_id, anchor)
                     {
@@ -1684,7 +1744,7 @@ impl App {
                     }
                 }
             }
-            LENS_HANDLE_SEND_BAR => {
+            LensHandle::SendBar(index) => {
                 let targets = collect_bus_mix_targets(self.doc.project(), node_id);
                 if let Some((wid, dst)) = targets
                     .into_iter()
@@ -1695,7 +1755,7 @@ impl App {
                         } => Some((wire_id, target_node)),
                         _ => None,
                     })
-                    .nth(index as usize)
+                    .nth(index)
                 {
                     let is_pre = self
                         .doc
@@ -1713,11 +1773,11 @@ impl App {
                     ));
                 }
             }
-            LENS_HANDLE_NOTE_EVENT | LENS_HANDLE_NOTE_GATE => {
+            LensHandle::NoteEvent(index) | LensHandle::NoteGate(index) => {
                 if let Some(NodeBody::Notes(ns)) =
                     self.doc.project().graph.node(node_id).map(|n| &n.body)
                 {
-                    if let Some(ev) = ns.events.get(index as usize) {
+                    if let Some(ev) = ns.events.get(index) {
                         self.modals
                             .open_radial(element_menus::build_note_sculpt_radial_at_tick(
                                 node_id,
@@ -1729,9 +1789,9 @@ impl App {
                     }
                 }
             }
-            LENS_HANDLE_ORBIT_PART => {
+            LensHandle::OrbitPart(index) => {
                 let orbit = resolve_section_orbit_parts(self.doc.project(), node_id);
-                if let Some(&part_id) = orbit.orbit_part_ids.get(index as usize) {
+                if let Some(&part_id) = orbit.orbit_part_ids.get(index) {
                     self.modals.open_radial(lens_menus::build_orbit_ring_radial(
                         self.doc.project(),
                         node_id,
@@ -1740,7 +1800,7 @@ impl App {
                     ));
                 }
             }
-            LENS_HANDLE_ORBIT_STANDBY => {
+            LensHandle::OrbitStandby(_) => {
                 self.modals
                     .open_radial(lens_menus::build_orbit_activate_radial(
                         self.doc.project(),
@@ -1748,12 +1808,15 @@ impl App {
                         anchor,
                     ));
             }
-            LENS_HANDLE_SLICE
-            | LENS_HANDLE_LOOP_REGION
-            | LENS_HANDLE_SAMPLER_LOOP_MODE
-            | LENS_HANDLE_ZERO_SNAP => {
+            LensHandle::Slice(_)
+            | LensHandle::LoopRegion
+            | LensHandle::SamplerLoopMode
+            | LensHandle::ZeroSnap => {
                 let total_frames = self.doc.sample_buffer(node_id).map_or(48_000, |s| s.frames);
-                let slice_idx = (kind == LENS_HANDLE_SLICE).then_some(index as usize);
+                let slice_idx = match handle {
+                    LensHandle::Slice(idx) => Some(idx),
+                    _ => None,
+                };
                 if let Some(rad) = element_menus::build_slice_radial(
                     self.doc.project(),
                     node_id,
@@ -1764,9 +1827,9 @@ impl App {
                     self.modals.open_radial(rad);
                 }
             }
-            LENS_HANDLE_PAD_ZONE => {
+            LensHandle::PadZone(index) => {
                 let zones = ordered_split_zones(self.doc.project(), node_id);
-                if let Some(&wid) = zones.get(index as usize) {
+                if let Some(&wid) = zones.get(index) {
                     if let Some(mut rad) = topology_menus::build_wire_sculpt_radial(
                         self.doc.project(),
                         wid,
@@ -1777,7 +1840,7 @@ impl App {
                     }
                 }
             }
-            LENS_HANDLE_2D_POINT | LENS_HANDLE_CURVE_POINT_PILL => {
+            LensHandle::Point2d(index) | LensHandle::CurvePointPill(index) => {
                 if matches!(
                     self.doc.project().graph.node(node_id).map(|n| &n.body),
                     Some(NodeBody::Curve(_))
@@ -1785,7 +1848,7 @@ impl App {
                     if let Some(rad) = element_menus::build_curve_point_radial(
                         self.doc.project(),
                         node_id,
-                        index as usize,
+                        index,
                         anchor,
                     ) {
                         self.modals.open_radial(rad);
@@ -1795,7 +1858,7 @@ impl App {
                     Some(NodeBody::Bus(b)) if b.role == BusRole::Master
                 ) {
                     let buses = collect_master_console_buses(self.doc.project(), node_id);
-                    if let Some(&bid) = buses.get(index as usize) {
+                    if let Some(&bid) = buses.get(index) {
                         if bid == node_id {
                             self.modals.open_radial(lens_menus::build_master_mix_radial(
                                 self.doc.project(),
@@ -1826,7 +1889,7 @@ impl App {
                         self.doc.project().graph.node(node_id).map(|n| &n.body),
                         Some(NodeBody::Eq(_))
                     ) {
-                        eq_handle_primary_param_index(index as usize)
+                        eq_handle_primary_param_index(index)
                             .map(|pi| (node_id, ParamId(pi as u16)))
                             .or(self.nav.last_sculpted_param)
                     } else {

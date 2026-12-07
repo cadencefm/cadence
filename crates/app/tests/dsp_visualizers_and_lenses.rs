@@ -12,9 +12,8 @@ use cadence_app::lens::dsp_eval::{
 use cadence_app::view::{AudioTelemetry, DspPlotKind, DynamicsMeterTelemetry};
 use cadence_app::{
     Action, App, AuditionCommand, ConfirmAction, ConfirmButton, HostCommand, KeySequence, KeyStep,
-    LensBodyView, LensPointerOp, MemoryHostIo, MoonCorner, ParamValueInput,
-    SoundstageMacroLensView, WorkspaceMode, LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_EUCLID_STEP,
-    LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
+    LensBodyView, LensHandle, LensPointerOp, MemoryHostIo, MoonCorner, ParamValueInput,
+    SoundstageMacroLensView, WorkspaceMode,
 };
 use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::eval::ControlEvalCtx;
@@ -1091,8 +1090,7 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
 
     // Euclid step click normalizes pulses via `EuclidSpec::PARAM_PULSES` scale!
     app.pointer_lens_action(LensPointerOp::ClickHandle {
-        kind: LENS_HANDLE_EUCLID_STEP,
-        index: 1,
+        handle: LensHandle::EuclidStep(1),
         double_click: false,
     });
     let NodeBody::Euclidean(clicked_eu) = &app.project().graph.node(euclid).unwrap().body else {
@@ -1112,7 +1110,7 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         Some(NodeBody::Transform(TransformOp::SamplePitch { .. }))
     ));
 
-    // 6. Multi-hop `LENS_HANDLE_BUS_DESTINATION` dives from `child_group_bus` through `eq_ins` to `parent_group_bus`!
+    // 6. Multi-hop `LensHandle::BusDestination` dives from `child_group_bus` through `eq_ins` to `parent_group_bus`!
     app.dive_lens_to(child_group_bus);
     let bus_vw = app.workspace_view(&AudioTelemetry::default());
     let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
@@ -1127,8 +1125,7 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         "Destination pill must traverse inline inserts to downstream parent Group Bus"
     );
     app.pointer_lens_action(LensPointerOp::ClickHandle {
-        kind: LENS_HANDLE_BUS_DESTINATION,
-        index: 0,
+        handle: LensHandle::BusDestination,
         double_click: false,
     });
     assert_eq!(
@@ -1219,7 +1216,7 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         !orb.standby_parts.iter().any(|s| s.node_id == euclid),
         "Suppressed inherited part must appear as dimmed ring part, never duplicated in Standby"
     );
-    let _ = LENS_HANDLE_ORBIT_STANDBY;
+    let _ = LensHandle::OrbitStandby(0);
 
     // 8. MIDI CC soft-pickup on inherited Section BPM (`sec_child` inherits `120.0` BPM, NOT `0.0`)!
     app.config_mut().midi_pickup = true;
@@ -1280,8 +1277,7 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
     app.dive_lens_to(notes_node);
     let ghosts_before = app.lens().phrase_ghosts_visible;
     app.pointer_lens_action(LensPointerOp::ClickHandle {
-        kind: LENS_HANDLE_PHRASE_GHOSTS,
-        index: 0,
+        handle: LensHandle::PhraseGhosts,
         double_click: false,
     });
     assert_eq!(app.lens().phrase_ghosts_visible, !ghosts_before);
@@ -1300,8 +1296,7 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         .unwrap();
     app.dive_lens_to(smp_node);
     app.pointer_lens_action(LensPointerOp::ClickHandle {
-        kind: LENS_HANDLE_SAMPLER_LOOP_MODE,
-        index: 0,
+        handle: LensHandle::SamplerLoopMode,
         double_click: false,
     });
     assert!(matches!(

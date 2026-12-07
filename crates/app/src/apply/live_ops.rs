@@ -53,6 +53,7 @@ pub fn apply_live_and_transport(app: &mut App, action: Action) -> Result<AppOutc
                 .push(HostCommand::Transport(TransportIntent::Seek { step }));
         }
         Action::ClearClips => {
+            app.status = Some("Cleared meter clip latches".into());
             out.commands.push(HostCommand::ClearClips);
         }
         Action::AuditionNode { node } => {

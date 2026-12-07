@@ -214,7 +214,10 @@ pub fn format_param_value_with_grooves(
             if let Some(preset) = grooves.get(slot) {
                 return format!("[{slot:02}] {}", strip_groove_id_prefix(&preset.name));
             }
-            return format!("[{slot:02}] Off");
+            if slot == 0 {
+                return "Off".into();
+            }
+            return format!("[{slot:02}] Groove #{slot:02}");
         }
     }
     scale.format(norm)

@@ -7,33 +7,24 @@ use crate::canvas::lenses::geometry::{
     resolve_curve_max_steps, workspace_lens_stage_rect, BusHubArcLayout, DspStageLayout,
     PhraseBloomLayout, WaveformSliceLayout, MAX_MIDI_PITCH, MIN_NOTE_VELOCITY,
 };
+use crate::canvas::overlays::{draw_marking_flick_overlay, draw_patch_cord_overlay};
 use crate::canvas::starfield::StarfieldTransform;
-use crate::display::{DisplayList, QuadStyle, Rect};
-use crate::hit::{eval_quad_bezier, HitMap, HitShape, HitTarget};
+use crate::display::{DisplayList, Rect};
+use crate::hit::{HitMap, HitShape, HitTarget, SheetControl};
 use crate::metrics::UiMetrics;
 use crate::theme::Theme;
-use crate::widgets::primitives::draw_circle_outline;
-use crate::widgets::sheet::{
-    SHEET_HIT_AUDITION_TOGGLE, SHEET_HIT_CARD, SHEET_HIT_CLOSE, SHEET_HIT_FILTER_ROW,
-    SHEET_HIT_FORM_ROW, SHEET_HIT_SCOPE_TAB, SHEET_HIT_SEARCH, SHEET_HIT_TAB,
-};
-use cadence_app::keys::{CompassDir, KeyCode, KeyEvent, KeyModifiers};
+use cadence_app::keys::CompassDir;
 use cadence_app::lens::WAVEFORM_MAX_ZOOM_POWER;
 pub use cadence_app::starfield::{
     CAM_ZOOM_MAX as POINTER_CAM_ZOOM_MAX, CAM_ZOOM_MIN as POINTER_CAM_ZOOM_MIN,
     CAM_ZOOM_STEP_FACTOR,
 };
 use cadence_app::view::prelude::{
-    BusRole, ClusterEndpoint, NodeId, WorkspaceMode, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_FADER,
-    LENS_HANDLE_LOOP_REGION, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PARAM_ROW,
-    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
-    LENS_HANDLE_SCULPT, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_TUPLET_BACKDROP,
-    LENS_HANDLE_TUPLET_OPTION, MIN_DUR_TICKS,
+    BusRole, ClusterEndpoint, LensHandle, NodeId, WorkspaceMode, MIN_DUR_TICKS,
 };
 use cadence_app::view::{
-    AudioTelemetry, ComposeContinuationView, DspPlotView, LensBodyView, SoundstageMacroLensView,
-    WaveformSliceLensView, WorkspaceView,
+    AudioTelemetry, DspPlotView, LensBodyView, SoundstageMacroLensView, WaveformSliceLensView,
+    WorkspaceView,
 };
 use cadence_app::{
     App, AppOutcome, ConfirmButton, ContextRadialTarget, LensPointerOp, PetalRole,
@@ -67,14 +58,6 @@ pub const WHEEL_PIXEL_PER_LINE: f32 = 36.0;
 pub const MAX_WHEEL_STEPS: f32 = 6.0;
 /// Number of intermediate steps synthesized for atomic `SyntheticPointerGesture::Drag` requests.
 const SYNTHETIC_DRAG_SUBSTEPS: usize = 4;
-/// Dash count for the `38 px` Marking-Menu Flick threshold ring.
-const FLICK_RING_DASH_COUNT: usize = 32;
-/// Dash duty cycle for the `38 px` Marking-Menu Flick threshold ring.
-const FLICK_RING_DASH_DUTY: f32 = 0.54;
-/// Polyline sample count for the live quadratic Bezier drag-to-patch cord preview.
-const PATCH_CORD_BEZIER_STEPS: usize = 24;
-/// Parameter row 1D drag pixels per discrete nudge step (`7.0 px`).
-const PARAM_ROW_PIXELS_PER_STEP: f32 = 7.0;
 /// Normalized scrub step per wheel line over a Radial Halo parameter petal.
 const RADIAL_WHEEL_STEP_NORM: f32 = 0.04;
 /// Horizontal pan step per wheel line inside `WaveformSlice`.
@@ -87,8 +70,6 @@ const PINCH_MAX_FACTOR: f32 = 2.0;
 const RADIAL_SCULPT_HORIZ_WEIGHT: f32 = 0.65;
 /// Additional damping factor when `Shift` is held during Radial Halo parameter scrubbing.
 const RADIAL_SCULPT_SHIFT_DAMP: f32 = 0.8;
-/// Maximum discrete parameter nudges dispatched in a single pointer motion event.
-const MAX_PARAM_ROW_STEPS_PER_EVENT: u32 = 8;
 
 /// Mouse button normalized across `winit` and `--ctl pointer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +183,45 @@ impl PointerDispatchResult {
         }
     }
 
+    fn handled(outcome: AppOutcome, effect: &'static str, target: Option<HitTarget>) -> Self {
+        Self {
+            outcome,
+            handled: true,
+            mutated: true,
+            redraw: true,
+            effect,
+            target,
+            cursor_grab_change: None,
+        }
+    }
+
+    fn ui_only(
+        app: &App,
+        mutated: bool,
+        redraw: bool,
+        effect: &'static str,
+        target: Option<HitTarget>,
+    ) -> Self {
+        Self {
+            outcome: AppOutcome {
+                revision: app.revision(),
+                dirty: app.dirty(),
+                ..AppOutcome::default()
+            },
+            handled: true,
+            mutated,
+            redraw,
+            effect,
+            target,
+            cursor_grab_change: None,
+        }
+    }
+
+    fn with_grab(mut self, grab: Option<bool>) -> Self {
+        self.cursor_grab_change = grab;
+        self
+    }
+
     fn merge_from(&mut self, next: Self) {
         self.outcome.merge(next.outcome);
         self.handled |= next.handled;
@@ -285,8 +305,7 @@ enum ContinuousDragKind {
         field_h: f32,
     },
     BusFader {
-        kind: u16,
-        index: u32,
+        handle: LensHandle,
         cur_norm: f32,
         horizontal_span: Option<f32>,
     },
@@ -316,9 +335,6 @@ enum ContinuousDragKind {
         span_index: usize,
         origin_pos: [f32; 2],
         mode: PhraseDragKind,
-    },
-    ParamRow {
-        accum_px: f32,
     },
 }
 
@@ -428,157 +444,25 @@ impl PointerController {
         ui: &UiMetrics,
         theme: &Theme,
     ) {
-        if viewport.is_empty() {
-            return;
-        }
-        let s = ui.ui_scale;
         match self.active {
-            Some(ActivePointerSession::MarkingFlick(s_flick)) => {
-                let dx = s_flick.cursor_pos[0] - s_flick.flick_origin[0];
-                let dy = s_flick.cursor_pos[1] - s_flick.flick_origin[1];
-                let dist = dx.hypot(dy);
-                if dist <= FLICK_RAY_MIN_DIST_PX && s_flick.subrings_entered == 0 {
-                    return;
-                }
-                dl.with_clip(viewport, |dl| {
-                    let armed = dist >= MARKING_FLICK_THRESHOLD_PX;
-                    let ring_col = if armed {
-                        theme.accent.playhead.with_alpha(0.78)
-                    } else {
-                        theme.text.secondary.with_alpha(0.46)
-                    };
-                    let step = TAU / FLICK_RING_DASH_COUNT as f32;
-                    let arc = step * FLICK_RING_DASH_DUTY;
-                    let ring_stroke = (1.35 * s).clamp(1.2, 2.0);
-                    for i in 0..FLICK_RING_DASH_COUNT {
-                        let a0 = -FRAC_PI_2 + i as f32 * step;
-                        let a1 = a0 + arc * 0.5;
-                        let a2 = a0 + arc;
-                        let pts = [
-                            [
-                                s_flick.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a0.cos(),
-                                s_flick.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a0.sin(),
-                            ],
-                            [
-                                s_flick.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a1.cos(),
-                                s_flick.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a1.sin(),
-                            ],
-                            [
-                                s_flick.flick_origin[0] + MARKING_FLICK_THRESHOLD_PX * a2.cos(),
-                                s_flick.flick_origin[1] + MARKING_FLICK_THRESHOLD_PX * a2.sin(),
-                            ],
-                        ];
-                        dl.stroke_pts(&pts, ring_stroke, ring_col, 0.0);
-                    }
-
-                    // Origin anchor dot + glowing emerald ray to cursor.
-                    let ray_col = theme.accent.playhead;
-                    let orig_r = (3.2 * s).clamp(2.8, 4.8);
-                    dl.rounded(
-                        Rect::new(
-                            s_flick.flick_origin[0] - orig_r,
-                            s_flick.flick_origin[1] - orig_r,
-                            orig_r * 2.0,
-                            orig_r * 2.0,
-                        ),
-                        ray_col.with_alpha(0.90),
-                        orig_r,
-                    );
-                    if dist > 1.5 {
-                        let seg = [s_flick.flick_origin, s_flick.cursor_pos];
-                        dl.stroke_pts(&seg, 4.8 * s.min(1.25), ray_col.with_alpha(0.22), 0.0);
-                        dl.stroke_pts(
-                            &seg,
-                            2.0 * s.min(1.25),
-                            ray_col.with_alpha(0.95),
-                            theme.glow.playhead * 0.55,
-                        );
-                    }
-                    if armed {
-                        let glow_r = 12.0 * s.min(1.25);
-                        dl.quad(
-                            Rect::new(
-                                s_flick.cursor_pos[0] - glow_r,
-                                s_flick.cursor_pos[1] - glow_r,
-                                glow_r * 2.0,
-                                glow_r * 2.0,
-                            ),
-                            QuadStyle::radial_glow(ray_col.with_alpha(0.42), glow_r, 0.25),
-                        );
-                    }
-                    let tip_r = (4.0 * s).clamp(3.4, 5.6);
-                    dl.rounded(
-                        Rect::new(
-                            s_flick.cursor_pos[0] - tip_r,
-                            s_flick.cursor_pos[1] - tip_r,
-                            tip_r * 2.0,
-                            tip_r * 2.0,
-                        ),
-                        ray_col,
-                        tip_r,
-                    );
-                });
-            }
-            Some(ActivePointerSession::PatchCord(cord)) => {
-                dl.with_clip(viewport, |dl| {
-                    let end_pos = cord.snap_target.map_or(cord.cursor_pos, |(_, pt)| pt);
-                    let snapped = cord.snap_target.is_some();
-                    let col = if snapped {
-                        theme.accent.playhead
-                    } else {
-                        theme.accent.routing
-                    };
-
-                    // Magnetic `+18 px` snap halo around snapped target jack.
-                    if let Some((_, snap_pt)) = cord.snap_target {
-                        let r = MAGNETIC_PORT_SNAP_RADIUS_PX;
-                        dl.quad(
-                            Rect::new(snap_pt[0] - r, snap_pt[1] - r, r * 2.0, r * 2.0),
-                            QuadStyle::radial_glow(col.with_alpha(0.42), r, 0.28),
-                        );
-                        let ring_r = (8.5 * s).clamp(7.5, 11.5);
-                        draw_circle_outline(
-                            dl,
-                            snap_pt,
-                            ring_r,
-                            (1.6 * s).clamp(1.4, 2.2),
-                            col.with_alpha(0.95),
-                            24,
-                        );
-                    }
-
-                    // Glowing quadratic Bezier patch cord from source jack to cursor/snap point.
-                    let p0 = cord.source_pos;
-                    let p2 = end_pos;
-                    let span = (p2[0] - p0[0]).hypot(p2[1] - p0[1]);
-                    let bow = (span * 0.18).clamp(12.0, 56.0);
-                    let p1 = [(p0[0] + p2[0]) * 0.5, (p0[1] + p2[1]) * 0.5 - bow];
-                    let mut pts = Vec::with_capacity(PATCH_CORD_BEZIER_STEPS + 1);
-                    for i in 0..=PATCH_CORD_BEZIER_STEPS {
-                        let t = i as f32 / PATCH_CORD_BEZIER_STEPS as f32;
-                        pts.push(eval_quad_bezier(p0, p1, p2, t));
-                    }
-                    dl.stroke_pts(&pts, 5.2 * s.min(1.25), col.with_alpha(0.24), 0.0);
-                    dl.stroke_pts(
-                        &pts,
-                        2.2 * s.min(1.25),
-                        col.with_alpha(0.96),
-                        theme.glow.playhead * 0.55,
-                    );
-                    let jack_r = (4.0 * s).clamp(3.4, 5.6);
-                    dl.rounded(
-                        Rect::new(p0[0] - jack_r, p0[1] - jack_r, jack_r * 2.0, jack_r * 2.0),
-                        col,
-                        jack_r,
-                    );
-                    let end_r = (4.2 * s).clamp(3.6, 5.8);
-                    dl.rounded(
-                        Rect::new(p2[0] - end_r, p2[1] - end_r, end_r * 2.0, end_r * 2.0),
-                        theme.text.primary.mix(col, 0.55),
-                        end_r,
-                    );
-                });
-            }
+            Some(ActivePointerSession::MarkingFlick(s_flick)) => draw_marking_flick_overlay(
+                dl,
+                viewport,
+                s_flick.flick_origin,
+                s_flick.cursor_pos,
+                s_flick.subrings_entered,
+                ui,
+                theme,
+            ),
+            Some(ActivePointerSession::PatchCord(cord)) => draw_patch_cord_overlay(
+                dl,
+                viewport,
+                cord.source_pos,
+                cord.cursor_pos,
+                cord.snap_target.map(|(_, pt)| pt),
+                ui,
+                theme,
+            ),
             _ => {}
         }
     }
@@ -749,38 +633,15 @@ impl PointerController {
         if let Some(sel_idx) = radial_wheel_idx {
             let delta_norm = dy * RADIAL_WHEEL_STEP_NORM;
             let out = app.pointer_scrub_radial_petal(sel_idx, delta_norm, mods.shift);
-            return PointerDispatchResult {
-                outcome: out,
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "scrub_radial_petal",
-                target: top_hit,
-                cursor_grab_change: None,
-            };
+            return PointerDispatchResult::handled(out, "scrub_radial_petal", top_hit);
         }
 
-        // 2. Over an open Sheet modal: scroll rows cleanly.
+        // 2. Over an open Sheet modal: scroll rows cleanly without synthesizing key events.
         if app.sheet().is_some() {
-            let steps = dy.abs().round().clamp(1.0, 4.0) as usize;
-            let code = if dy > 0.0 { KeyCode::Up } else { KeyCode::Down };
-            let mut combined = AppOutcome {
-                revision: app.revision(),
-                dirty: app.dirty(),
-                ..AppOutcome::default()
-            };
-            for _ in 0..steps {
-                combined.merge(app.handle_key(KeyEvent::new(code, KeyModifiers::NONE)));
-            }
-            return PointerDispatchResult {
-                outcome: combined,
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "scroll_sheet",
-                target: top_hit,
-                cursor_grab_change: None,
-            };
+            let steps = dy.abs().round().clamp(1.0, 4.0) as isize;
+            let delta = if dy > 0.0 { -steps } else { steps };
+            let out = app.pointer_sheet_scroll_rows(delta);
+            return PointerDispatchResult::handled(out, "scroll_sheet", top_hit);
         }
 
         // 3. Modal backdrop firewall when Confirm/Radial is open.
@@ -799,10 +660,9 @@ impl PointerController {
                         ..
                     }) => {
                         let strip_index = match top_hit {
-                            Some(HitTarget::LensHandle {
-                                kind: LENS_HANDLE_2D_POINT | LENS_HANDLE_BUS_STRIP,
-                                index,
-                            }) if *role == BusRole::Master => Some(index as usize),
+                            Some(HitTarget::LensHandle(
+                                LensHandle::Point2d(index) | LensHandle::BusStrip(index),
+                            )) if *role == BusRole::Master => Some(index),
                             _ if *role == BusRole::Master => {
                                 bus_strips.iter().position(|s| s.selected)
                             }
@@ -819,29 +679,21 @@ impl PointerController {
                                     strip_index,
                                     delta_steps: steps,
                                 });
-                            return PointerDispatchResult {
-                                outcome: out,
-                                handled: true,
-                                mutated: true,
-                                redraw: true,
-                                effect: "wheel_soundstage_width",
-                                target: top_hit,
-                                cursor_grab_change: None,
-                            };
+                            return PointerDispatchResult::handled(
+                                out,
+                                "wheel_soundstage_width",
+                                top_hit,
+                            );
                         }
                     }
                     LensBodyView::WaveformSlice(wv) => {
                         let out =
                             self.wheel_waveform_slice(pos, dx, dy, mods, app, view, wv, viewport);
-                        return PointerDispatchResult {
-                            outcome: out,
-                            handled: true,
-                            mutated: true,
-                            redraw: true,
-                            effect: "wheel_sampler_viewport",
-                            target: top_hit,
-                            cursor_grab_change: None,
-                        };
+                        return PointerDispatchResult::handled(
+                            out,
+                            "wheel_sampler_viewport",
+                            top_hit,
+                        );
                     }
                     _ => {}
                 }
@@ -1101,51 +953,15 @@ impl PointerController {
         if back {
             if app.radial().is_some() && app.pointer_pop_or_close_radial() {
                 self.sync_modal_state(app.radial().is_some());
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "pop_radial",
-                    target: None,
-                    cursor_grab_change: None,
-                };
+                return PointerDispatchResult::ui_only(app, true, true, "pop_radial", None);
             }
             if app.modals().is_open() {
                 app.close_modal();
                 self.radial_screen_override = None;
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "close_modal",
-                    target: None,
-                    cursor_grab_change: None,
-                };
+                return PointerDispatchResult::ui_only(app, true, true, "close_modal", None);
             }
             if app.pop_lens() {
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "pop_lens",
-                    target: None,
-                    cursor_grab_change: None,
-                };
+                return PointerDispatchResult::ui_only(app, true, true, "pop_lens", None);
             }
             PointerDispatchResult::empty(app, "noop", None)
         } else {
@@ -1153,19 +969,7 @@ impl PointerController {
                 app.commit_center(frame.node_id);
                 let proj = app.project_arc();
                 app.lens_mut().on_enter_node(&proj, frame.node_id);
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "forward_lens",
-                    target: None,
-                    cursor_grab_change: None,
-                };
+                return PointerDispatchResult::ui_only(app, true, true, "forward_lens", None);
             }
             PointerDispatchResult::empty(app, "noop", None)
         }
@@ -1201,19 +1005,7 @@ impl PointerController {
                             kind: ContinuousDragKind::MapPan,
                         },
                     ));
-                    return PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: false,
-                        redraw: false,
-                        effect: "down",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    };
+                    return PointerDispatchResult::ui_only(app, false, false, "down", top_hit);
                 }
                 if app.workspace_mode() == WorkspaceMode::Lens {
                     return PointerDispatchResult::empty(app, "lens_firewalled", top_hit);
@@ -1261,19 +1053,7 @@ impl PointerController {
         // If a Sheet or Confirm modal is open, right-click closes/pops cleanly.
         if app.confirm().is_some() || app.sheet().is_some() {
             app.close_modal();
-            return PointerDispatchResult {
-                outcome: AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                },
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "close_modal",
-                target: top_hit,
-                cursor_grab_change: None,
-            };
+            return PointerDispatchResult::ui_only(app, true, true, "close_modal", top_hit);
         }
 
         // If a Radial Halo is already open:
@@ -1285,19 +1065,7 @@ impl PointerController {
             if !rad.subring_stack.is_empty() && matches!(top_hit, Some(HitTarget::ModalBackdrop)) {
                 app.pointer_pop_or_close_radial();
                 self.sync_modal_state(app.radial().is_some());
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "pop_radial",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
+                return PointerDispatchResult::ui_only(app, true, true, "pop_radial", top_hit);
             }
             if matches!(top_hit, Some(HitTarget::RadialPetal(_))) {
                 // Start a Marking-Menu Flick session directly on the already-open radial!
@@ -1310,19 +1078,13 @@ impl PointerController {
                     subrings_entered: 0,
                     highlighted_petal: None,
                 }));
-                return PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: true,
-                    effect: "open_context_radial",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                };
+                return PointerDispatchResult::ui_only(
+                    app,
+                    false,
+                    true,
+                    "open_context_radial",
+                    top_hit,
+                );
             }
             let stack = hits.hit_test_all(pos[0], pos[1]);
             effective_hit = stack
@@ -1332,6 +1094,9 @@ impl PointerController {
             self.radial_screen_override = None;
         }
 
+        if !matches!(effective_hit, Some(HitTarget::CornerMoon { .. })) {
+            app.starfield_mut().clear_moon_focus();
+        }
         let canvas_rect = starfield_canvas_rect(hits, viewport);
         let xform = StarfieldTransform::compute(canvas_rect, &view.starfield);
 
@@ -1359,28 +1124,25 @@ impl PointerController {
                 let corner = moon_corner_from_quadrant(quadrant);
                 Some(ContextRadialTarget::CornerMoon(corner))
             }
-            Some(HitTarget::LensHandle { kind, index }) => match kind {
-                LENS_HANDLE_NOTE_GATE => Some(ContextRadialTarget::LensHandle {
-                    kind: LENS_HANDLE_NOTE_EVENT,
-                    index,
-                }),
-                LENS_HANDLE_CURVE_POINT_PILL => Some(ContextRadialTarget::LensHandle {
-                    kind: LENS_HANDLE_2D_POINT,
-                    index,
-                }),
-                LENS_HANDLE_SAMPLER_LOOP_MODE => Some(ContextRadialTarget::LensHandle {
-                    kind: LENS_HANDLE_LOOP_REGION,
-                    index,
-                }),
-                LENS_HANDLE_SCULPT
-                | LENS_HANDLE_PHRASE_GHOSTS
-                | LENS_HANDLE_PHRASE_COMPOSE
-                | LENS_HANDLE_TUPLET_OPTION
-                | LENS_HANDLE_TUPLET_BACKDROP => Some(ContextRadialTarget::Node {
+            Some(HitTarget::LensHandle(handle)) => match handle {
+                LensHandle::NoteGate(idx) => {
+                    Some(ContextRadialTarget::LensHandle(LensHandle::NoteEvent(idx)))
+                }
+                LensHandle::CurvePointPill(idx) => {
+                    Some(ContextRadialTarget::LensHandle(LensHandle::Point2d(idx)))
+                }
+                LensHandle::SamplerLoopMode => {
+                    Some(ContextRadialTarget::LensHandle(LensHandle::LoopRegion))
+                }
+                LensHandle::Sculpt
+                | LensHandle::PhraseGhosts
+                | LensHandle::PhraseCompose
+                | LensHandle::TupletOption(_)
+                | LensHandle::TupletBackdrop => Some(ContextRadialTarget::Node {
                     endpoint: ClusterEndpoint::Node(app.starfield().center_id),
                     anchor: pos,
                 }),
-                _ => Some(ContextRadialTarget::LensHandle { kind, index }),
+                other => Some(ContextRadialTarget::LensHandle(other)),
             },
             Some(HitTarget::LensStage) => Some(ContextRadialTarget::Node {
                 endpoint: ClusterEndpoint::Node(app.starfield().center_id),
@@ -1430,15 +1192,7 @@ impl PointerController {
                 subrings_entered: 0,
                 highlighted_petal: None,
             }));
-            PointerDispatchResult {
-                outcome: out,
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "open_context_radial",
-                target: effective_hit,
-                cursor_grab_change: None,
-            }
+            PointerDispatchResult::handled(out, "open_context_radial", effective_hit)
         } else {
             PointerDispatchResult::empty(app, "noop", effective_hit)
         }
@@ -1461,19 +1215,7 @@ impl PointerController {
         if app.radial().is_some() && !matches!(top_hit, Some(HitTarget::RadialPetal(_))) {
             app.pointer_pop_or_close_radial();
             self.sync_modal_state(app.radial().is_some());
-            return PointerDispatchResult {
-                outcome: AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                },
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "pop_radial",
-                target: top_hit,
-                cursor_grab_change: None,
-            };
+            return PointerDispatchResult::ui_only(app, true, true, "pop_radial", top_hit);
         }
 
         match top_hit {
@@ -1491,19 +1233,13 @@ impl PointerController {
                     RadialActivateResult::NoRadial => {
                         PointerDispatchResult::empty(app, "noop", top_hit)
                     }
-                    RadialActivateResult::OpenedSubRing => PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: "click_radial_subring",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    },
+                    RadialActivateResult::OpenedSubRing => PointerDispatchResult::ui_only(
+                        app,
+                        true,
+                        true,
+                        "click_radial_subring",
+                        top_hit,
+                    ),
                     RadialActivateResult::SelectedParam => {
                         self.active = Some(ActivePointerSession::ContinuousDrag(
                             ContinuousDragSession {
@@ -1515,85 +1251,41 @@ impl PointerController {
                                 kind: ContinuousDragKind::RadialSculpt { petal_idx: idx },
                             },
                         ));
-                        PointerDispatchResult {
-                            outcome: AppOutcome {
-                                revision: app.revision(),
-                                dirty: app.dirty(),
-                                ..AppOutcome::default()
-                            },
-                            handled: true,
-                            mutated: true,
-                            redraw: true,
-                            effect: "click_radial_petal",
-                            target: top_hit,
-                            cursor_grab_change: Some(true),
-                        }
+                        PointerDispatchResult::ui_only(
+                            app,
+                            true,
+                            true,
+                            "click_radial_petal",
+                            top_hit,
+                        )
+                        .with_grab(Some(true))
                     }
                     RadialActivateResult::ExecutedAndClosed(out) => {
                         self.sync_modal_state(app.radial().is_some());
-                        PointerDispatchResult {
-                            outcome: *out,
-                            handled: true,
-                            mutated: true,
-                            redraw: true,
-                            effect: "click_radial_petal",
-                            target: top_hit,
-                            cursor_grab_change: None,
-                        }
+                        PointerDispatchResult::handled(*out, "click_radial_petal", top_hit)
                     }
                 }
             }
             Some(HitTarget::ConfirmAction(button)) => {
                 let out = app.pointer_confirm_button(button);
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: match button {
-                        ConfirmButton::Accept => "confirm_accept",
-                        ConfirmButton::SaveAndContinue => "confirm_save_and_continue",
-                        ConfirmButton::Cancel => "confirm_cancel",
-                    },
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                let effect = match button {
+                    ConfirmButton::Accept => "confirm_accept",
+                    ConfirmButton::SaveAndContinue => "confirm_save_and_continue",
+                    ConfirmButton::Cancel => "confirm_cancel",
+                };
+                PointerDispatchResult::handled(out, effect, top_hit)
             }
-            Some(HitTarget::SheetControl { kind, index }) => {
-                self.handle_sheet_control_click(kind, index, is_dbl, app, top_hit)
+            Some(HitTarget::SheetControl(control)) => {
+                self.handle_sheet_control_click(control, is_dbl, app, top_hit)
             }
             Some(HitTarget::ModalBackdrop) => {
                 if app.radial().is_some() {
                     app.pointer_pop_or_close_radial();
                     self.sync_modal_state(app.radial().is_some());
-                    PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: "pop_radial",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    }
+                    PointerDispatchResult::ui_only(app, true, true, "pop_radial", top_hit)
                 } else {
                     app.close_modal();
-                    PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: "close_modal",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    }
+                    PointerDispatchResult::ui_only(app, true, true, "close_modal", top_hit)
                 }
             }
 
@@ -1603,43 +1295,20 @@ impl PointerController {
             Some(HitTarget::ChromeControl(slot)) => {
                 let out = app.pointer_click_chrome(slot);
                 self.sync_modal_state(app.radial().is_some());
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_chrome",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::handled(out, "click_chrome", top_hit)
             }
             Some(HitTarget::RibbonStage(stage_idx)) => {
                 let out = app.pointer_click_ribbon_stage(stage_idx);
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "click_ribbon_stage",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::handled(out, "click_ribbon_stage", top_hit)
             }
             Some(HitTarget::CornerMoon { quadrant, index }) => {
                 let out = app.pointer_click_corner_moon(quadrant, index, is_dbl);
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: if is_dbl {
-                        "dblclick_corner_moon"
-                    } else {
-                        "click_corner_moon"
-                    },
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                let effect = if is_dbl {
+                    "dblclick_corner_moon"
+                } else {
+                    "click_corner_moon"
+                };
+                PointerDispatchResult::handled(out, effect, top_hit)
             }
 
             // -----------------------------------------------------------------
@@ -1663,19 +1332,7 @@ impl PointerController {
                     cursor_pos: pos,
                     snap_target: snap,
                 }));
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: true,
-                    effect: "patch_cord_preview",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::ui_only(app, false, true, "patch_cord_preview", top_hit)
             }
             Some(HitTarget::Node(nid)) => {
                 let shift_focus = mods.shift && !is_dbl;
@@ -1687,15 +1344,7 @@ impl PointerController {
                 } else {
                     "click_node"
                 };
-                PointerDispatchResult {
-                    outcome: out,
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect,
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::handled(out, effect, top_hit)
             }
             Some(HitTarget::Wire(raw_id)) => {
                 if let Some(w) = view
@@ -1710,30 +1359,10 @@ impl PointerController {
                             midpoint: pos,
                         });
                         self.radial_screen_override = Some(pos);
-                        return PointerDispatchResult {
-                            outcome: out,
-                            handled: true,
-                            mutated: true,
-                            redraw: true,
-                            effect: "open_context_radial",
-                            target: top_hit,
-                            cursor_grab_change: None,
-                        };
+                        return PointerDispatchResult::handled(out, "open_context_radial", top_hit);
                     }
                     app.set_hovered_wire(Some(w.wire_id));
-                    return PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: "click_wire",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    };
+                    return PointerDispatchResult::ui_only(app, true, true, "click_wire", top_hit);
                 }
                 PointerDispatchResult::empty(app, "noop", top_hit)
             }
@@ -1743,21 +1372,14 @@ impl PointerController {
                 if let Some(folded_ep) = find_folded_group_at(&xform, pos) {
                     let shift_focus = mods.shift && !is_dbl;
                     let out = app.pointer_click_node(folded_ep, shift_focus, is_dbl);
-                    return PointerDispatchResult {
-                        outcome: out,
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: if is_dbl {
-                            "dblclick_node"
-                        } else if shift_focus {
-                            "shift_focus_node"
-                        } else {
-                            "click_node"
-                        },
-                        target: top_hit,
-                        cursor_grab_change: None,
+                    let effect = if is_dbl {
+                        "dblclick_node"
+                    } else if shift_focus {
+                        "shift_focus_node"
+                    } else {
+                        "click_node"
                     };
+                    return PointerDispatchResult::handled(out, effect, top_hit);
                 }
                 self.ensure_starfield_pan_initialized(app, view, hits, viewport);
                 self.active = Some(ActivePointerSession::ContinuousDrag(
@@ -1770,26 +1392,14 @@ impl PointerController {
                         kind: ContinuousDragKind::MapPan,
                     },
                 ));
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: false,
-                    effect: "empty_sky",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::ui_only(app, false, false, "empty_sky", top_hit)
             }
 
             // -----------------------------------------------------------------
             // 4. Graphic Lens Handles & Stage
             // -----------------------------------------------------------------
-            Some(HitTarget::LensHandle { kind, index }) => self.handle_lens_handle_down(
-                pos, kind, index, is_dbl, mods, app, view, top_region, viewport,
+            Some(HitTarget::LensHandle(handle)) => self.handle_lens_handle_down(
+                pos, handle, is_dbl, mods, app, view, top_region, viewport,
             ),
             Some(HitTarget::LensStage) => {
                 self.handle_lens_stage_down(pos, is_dbl, app, view, viewport, top_hit)
@@ -1816,86 +1426,54 @@ impl PointerController {
                     && flick.max_dist_from_initial < MARKING_FLICK_THRESHOLD_PX
                 {
                     // Quick right-click (< 38 px): keep contextual radial open!
-                    return PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: false,
-                        redraw: true,
-                        effect: "open_context_radial",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    };
+                    return PointerDispatchResult::ui_only(
+                        app,
+                        false,
+                        true,
+                        "open_context_radial",
+                        top_hit,
+                    );
                 }
                 if flick.crossed_in_ring {
                     if let Some(petal_idx) = flick.highlighted_petal {
+                        let petal_hit = Some(HitTarget::RadialPetal(petal_idx));
                         match app.pointer_activate_radial_petal(petal_idx) {
                             RadialActivateResult::ExecutedAndClosed(out) => {
                                 self.sync_modal_state(app.radial().is_some());
-                                return PointerDispatchResult {
-                                    outcome: *out,
-                                    handled: true,
-                                    mutated: true,
-                                    redraw: true,
-                                    effect: "marking_flick_execute",
-                                    target: Some(HitTarget::RadialPetal(petal_idx)),
-                                    cursor_grab_change: None,
-                                };
+                                return PointerDispatchResult::handled(
+                                    *out,
+                                    "marking_flick_execute",
+                                    petal_hit,
+                                );
                             }
                             RadialActivateResult::SelectedParam => {
-                                return PointerDispatchResult {
-                                    outcome: AppOutcome {
-                                        revision: app.revision(),
-                                        dirty: app.dirty(),
-                                        ..AppOutcome::default()
-                                    },
-                                    handled: true,
-                                    mutated: true,
-                                    redraw: true,
-                                    effect: "marking_flick_select",
-                                    target: Some(HitTarget::RadialPetal(petal_idx)),
-                                    cursor_grab_change: None,
-                                };
+                                return PointerDispatchResult::ui_only(
+                                    app,
+                                    true,
+                                    true,
+                                    "marking_flick_select",
+                                    petal_hit,
+                                );
                             }
                             RadialActivateResult::OpenedSubRing => {
-                                return PointerDispatchResult {
-                                    outcome: AppOutcome {
-                                        revision: app.revision(),
-                                        dirty: app.dirty(),
-                                        ..AppOutcome::default()
-                                    },
-                                    handled: true,
-                                    mutated: true,
-                                    redraw: true,
-                                    effect: "marking_flick_subring",
-                                    target: Some(HitTarget::RadialPetal(petal_idx)),
-                                    cursor_grab_change: None,
-                                };
+                                return PointerDispatchResult::ui_only(
+                                    app,
+                                    true,
+                                    true,
+                                    "marking_flick_subring",
+                                    petal_hit,
+                                );
                             }
                             RadialActivateResult::NoRadial => {}
                         }
                     }
                 }
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: true,
-                    effect: if flick.subrings_entered > 0 {
-                        "marking_flick_subring"
-                    } else {
-                        "up"
-                    },
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                let effect = if flick.subrings_entered > 0 {
+                    "marking_flick_subring"
+                } else {
+                    "up"
+                };
+                PointerDispatchResult::ui_only(app, false, true, effect, top_hit)
             }
             (PointerButtonKind::Left, ActivePointerSession::PatchCord(cord)) => {
                 let final_snap = hits
@@ -1914,29 +1492,13 @@ impl PointerController {
                         (other_node, cord.source_node)
                     };
                     let out = app.pointer_connect_ports(from_node, to_node);
-                    return PointerDispatchResult {
-                        outcome: out,
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: "connect_ports",
-                        target: Some(HitTarget::Node(other_node)),
-                        cursor_grab_change: None,
-                    };
+                    return PointerDispatchResult::handled(
+                        out,
+                        "connect_ports",
+                        Some(HitTarget::Node(other_node)),
+                    );
                 }
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: true,
-                    effect: "cancel_patch_cord",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::ui_only(app, false, true, "cancel_patch_cord", top_hit)
             }
             (_, ActivePointerSession::ContinuousDrag(drag)) => {
                 if drag.started_gesture {
@@ -1948,19 +1510,14 @@ impl PointerController {
                 } else {
                     None
                 };
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: drag.started_gesture,
-                    effect: "up",
-                    target: drag.initial_target.or(top_hit),
-                    cursor_grab_change: release_grab,
-                }
+                PointerDispatchResult::ui_only(
+                    app,
+                    false,
+                    drag.started_gesture,
+                    "up",
+                    drag.initial_target.or(top_hit),
+                )
+                .with_grab(release_grab)
             }
             (_, other) => {
                 self.active = Some(other);
@@ -2050,19 +1607,7 @@ impl PointerController {
 
                 let target = flick.highlighted_petal.map(HitTarget::RadialPetal);
                 self.active = Some(session);
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated,
-                    redraw: true,
-                    effect,
-                    target,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::ui_only(app, mutated, true, effect, target)
             }
             ActivePointerSession::PatchCord(cord) => {
                 cord.cursor_pos = pos;
@@ -2075,19 +1620,7 @@ impl PointerController {
                 );
                 let target = cord.snap_target.map(|(n, _)| HitTarget::Node(n));
                 self.active = Some(session);
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: false,
-                    redraw: true,
-                    effect: "patch_cord_preview",
-                    target,
-                    cursor_grab_change: None,
-                }
+                PointerDispatchResult::ui_only(app, false, true, "patch_cord_preview", target)
             }
             ActivePointerSession::ContinuousDrag(drag) => {
                 let [dx, dy] =
@@ -2163,8 +1696,7 @@ impl PointerController {
                         effect = "drag_soundstage_orb";
                     }
                     ContinuousDragKind::BusFader {
-                        kind,
-                        index,
+                        handle,
                         cur_norm,
                         horizontal_span,
                     } => {
@@ -2178,8 +1710,7 @@ impl PointerController {
                         };
                         *cur_norm = (*cur_norm + delta_norm).clamp(0.0, 1.0);
                         out = app.pointer_lens_action(LensPointerOp::BusFaderDrag {
-                            kind: *kind,
-                            index: *index,
+                            handle: *handle,
                             norm: *cur_norm,
                         });
                         effect = "drag_bus_fader";
@@ -2332,27 +1863,6 @@ impl PointerController {
                         }
                         effect = "drag_phrase_note";
                     }
-                    ContinuousDragKind::ParamRow { accum_px } => {
-                        if !drag.started_gesture {
-                            app.begin_continuous_gesture();
-                            drag.started_gesture = true;
-                        }
-                        let dominant = if dx.abs() > dy.abs() { dx } else { -dy };
-                        *accum_px += dominant * prec;
-                        let steps = (*accum_px / PARAM_ROW_PIXELS_PER_STEP).trunc() as i32;
-                        if steps != 0 {
-                            *accum_px -= (steps as f32) * PARAM_ROW_PIXELS_PER_STEP;
-                            let code = if steps > 0 {
-                                KeyCode::Up
-                            } else {
-                                KeyCode::Down
-                            };
-                            for _ in 0..steps.unsigned_abs().min(MAX_PARAM_ROW_STEPS_PER_EVENT) {
-                                out.merge(app.handle_key(KeyEvent::new(code, KeyModifiers::NONE)));
-                            }
-                        }
-                        effect = "drag_param_row";
-                    }
                 }
 
                 let _ = (view, viewport);
@@ -2375,8 +1885,7 @@ impl PointerController {
     fn handle_lens_handle_down(
         &mut self,
         pos: [f32; 2],
-        kind: u16,
-        index: u32,
+        handle: LensHandle,
         is_dbl: bool,
         mods: PointerMods,
         app: &mut App,
@@ -2384,33 +1893,32 @@ impl PointerController {
         top_region: Option<&crate::hit::HitRegion>,
         viewport: Rect,
     ) -> PointerDispatchResult {
-        let top_hit = Some(HitTarget::LensHandle { kind, index });
+        let top_hit = Some(HitTarget::LensHandle(handle));
 
         // 1. Immediate Lens toolbar/prompt capsule actions (dispatched directly via `cadence-app`
         //    without arming coordinate drags).
         if matches!(
-            kind,
-            LENS_HANDLE_SCULPT
-                | LENS_HANDLE_PHRASE_GHOSTS
-                | LENS_HANDLE_PHRASE_COMPOSE
-                | LENS_HANDLE_TUPLET_OPTION
-                | LENS_HANDLE_TUPLET_BACKDROP
-                | LENS_HANDLE_SAMPLER_LOOP_MODE
-                | LENS_HANDLE_CURVE_POINT_PILL
+            handle,
+            LensHandle::Sculpt
+                | LensHandle::PhraseGhosts
+                | LensHandle::PhraseCompose
+                | LensHandle::TupletOption(_)
+                | LensHandle::TupletBackdrop
+                | LensHandle::SamplerLoopMode
+                | LensHandle::CurvePointPill(_)
         ) {
             let out = app.pointer_lens_action(LensPointerOp::ClickHandle {
-                kind,
-                index,
+                handle,
                 double_click: is_dbl,
             });
-            let (mutated, redraw, effect) = match kind {
-                LENS_HANDLE_SCULPT => (true, true, "open_context_radial"),
-                LENS_HANDLE_PHRASE_GHOSTS => (true, true, "toggle_phrase_ghosts"),
-                LENS_HANDLE_PHRASE_COMPOSE => (true, true, "toggle_phrase_compose"),
-                LENS_HANDLE_TUPLET_OPTION => (true, true, "click_tuplet_option"),
-                LENS_HANDLE_TUPLET_BACKDROP => (false, false, "tuplet_prompt_backdrop"),
-                LENS_HANDLE_SAMPLER_LOOP_MODE => (true, true, "cycle_sampler_loop_mode"),
-                LENS_HANDLE_CURVE_POINT_PILL => (
+            let (mutated, redraw, effect) = match handle {
+                LensHandle::Sculpt => (true, true, "open_context_radial"),
+                LensHandle::PhraseGhosts => (true, true, "toggle_phrase_ghosts"),
+                LensHandle::PhraseCompose => (true, true, "toggle_phrase_compose"),
+                LensHandle::TupletOption(_) => (true, true, "click_tuplet_option"),
+                LensHandle::TupletBackdrop => (false, false, "tuplet_prompt_backdrop"),
+                LensHandle::SamplerLoopMode => (true, true, "cycle_sampler_loop_mode"),
+                LensHandle::CurvePointPill(_) => (
                     true,
                     true,
                     if is_dbl {
@@ -2433,8 +1941,7 @@ impl PointerController {
         }
 
         let out = app.pointer_lens_action(LensPointerOp::ClickHandle {
-            kind,
-            index,
+            handle,
             double_click: is_dbl,
         });
 
@@ -2446,27 +1953,11 @@ impl PointerController {
 
         // On double-click (which dives into child Lens, deletes a note, etc.), do not arm a drag.
         if is_dbl {
-            return PointerDispatchResult {
-                outcome: out,
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: base_effect,
-                target: top_hit,
-                cursor_grab_change: None,
-            };
+            return PointerDispatchResult::handled(out, base_effect, top_hit);
         }
 
         let Some(lens) = &view.lens else {
-            return PointerDispatchResult {
-                outcome: out,
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: base_effect,
-                target: top_hit,
-                cursor_grab_change: None,
-            };
+            return PointerDispatchResult::handled(out, base_effect, top_hit);
         };
 
         let ui = UiMetrics::for_family(viewport, view.ui_scale, view.font_family);
@@ -2478,7 +1969,7 @@ impl PointerController {
         });
         let hit_is_circle = top_region.is_some_and(|r| matches!(r.shape, HitShape::Circle { .. }));
 
-        let drag_setup: Option<(ContinuousDragKind, bool)> = match (&lens.body, kind) {
+        let drag_setup: Option<(ContinuousDragKind, bool)> = match (&lens.body, handle) {
             (
                 LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
                     role,
@@ -2488,14 +1979,11 @@ impl PointerController {
                     inserts,
                     ..
                 }),
-                LENS_HANDLE_2D_POINT | LENS_HANDLE_BUS_STRIP,
-            ) if kind == LENS_HANDLE_2D_POINT
-                || (*role == BusRole::Master
-                    && (index as usize) < bus_strips.len()
-                    && hit_is_circle) =>
+                LensHandle::Point2d(idx) | LensHandle::BusStrip(idx),
+            ) if matches!(handle, LensHandle::Point2d(_))
+                || (*role == BusRole::Master && idx < bus_strips.len() && hit_is_circle) =>
             {
                 if *role == BusRole::Master {
-                    let idx = index as usize;
                     let field = master_soundstage_field_rect(lens_body);
                     let (p_norm, g_norm) =
                         bus_strips.get(idx).map_or((*pan_norm, *gain_norm), |s| {
@@ -2538,30 +2026,25 @@ impl PointerController {
                     feeders,
                     ..
                 }),
-                LENS_HANDLE_FADER
-                | LENS_HANDLE_BUS_CORE
-                | LENS_HANDLE_SEND_BAR
-                | LENS_HANDLE_BUS_FEEDER,
+                LensHandle::Fader(_)
+                | LensHandle::BusCore
+                | LensHandle::SendBar(_)
+                | LensHandle::BusFeeder(_),
             ) => {
-                let init_norm = match kind {
-                    LENS_HANDLE_SEND_BAR => {
-                        sends.get(index as usize).map_or(0.5, |s| s.amount_norm)
+                let init_norm = match handle {
+                    LensHandle::SendBar(idx) => sends.get(idx).map_or(0.5, |s| s.amount_norm),
+                    LensHandle::BusFeeder(idx) => feeders.get(idx).map_or(1.0, |f| f.trim_norm),
+                    LensHandle::Fader(idx) if *role == BusRole::Master => {
+                        bus_strips.get(idx).map_or(*gain_norm, |s| s.gain_norm)
                     }
-                    LENS_HANDLE_BUS_FEEDER => {
-                        feeders.get(index as usize).map_or(1.0, |f| f.trim_norm)
-                    }
-                    _ if *role == BusRole::Master => bus_strips
-                        .get(index as usize)
-                        .map_or(*gain_norm, |s| s.gain_norm),
                     _ => *gain_norm,
                 };
-                let horiz = matches!(kind, LENS_HANDLE_SEND_BAR | LENS_HANDLE_BUS_FEEDER)
+                let horiz = matches!(handle, LensHandle::SendBar(_) | LensHandle::BusFeeder(_))
                     .then(|| region_rect.map_or(FADER_VERTICAL_SENSITIVITY_PX, |r| r.w));
-                let lock_1d = matches!(kind, LENS_HANDLE_FADER | LENS_HANDLE_BUS_CORE);
+                let lock_1d = matches!(handle, LensHandle::Fader(_) | LensHandle::BusCore);
                 Some((
                     ContinuousDragKind::BusFader {
-                        kind,
-                        index,
+                        handle,
                         cur_norm: init_norm.clamp(0.0, 1.0),
                         horizontal_span: horiz,
                     },
@@ -2570,11 +2053,10 @@ impl PointerController {
             }
             (
                 LensBodyView::SoundstageMacro(SoundstageMacroLensView::Macro { base_norm, .. }),
-                LENS_HANDLE_FADER,
+                LensHandle::Fader(_),
             ) => Some((
                 ContinuousDragKind::BusFader {
-                    kind,
-                    index,
+                    handle,
                     cur_norm: base_norm.clamp(0.0, 1.0),
                     horizontal_span: None,
                 },
@@ -2585,9 +2067,8 @@ impl PointerController {
                 | LensBodyView::TransferGr(dsp_view)
                 | LensBodyView::SpaceTapModal(dsp_view)
                 | LensBodyView::Oscilloscope(dsp_view),
-                LENS_HANDLE_2D_POINT,
+                LensHandle::Point2d(idx),
             ) => {
-                let idx = index as usize;
                 let (xn, yn) = initial_dsp_2d_base_norms(&dsp_view.plot, idx);
                 let has_gr =
                     matches!(lens.body, LensBodyView::TransferGr(_)) && dsp_view.plot.show_gr_meter;
@@ -2614,8 +2095,7 @@ impl PointerController {
                     false,
                 ))
             }
-            (LensBodyView::AdsrCurve(cv), LENS_HANDLE_2D_POINT) => {
-                let idx = index as usize;
+            (LensBodyView::AdsrCurve(cv), LensHandle::Point2d(idx)) => {
                 let has_lvl = cv.dsp.as_ref().is_some_and(|d| d.show_level_meter);
                 let plot = DspStageLayout::compute(lens_body, false, has_lvl).plot;
                 if let Some(dsp) = &cv.dsp {
@@ -2650,12 +2130,12 @@ impl PointerController {
                     ))
                 }
             }
-            (LensBodyView::WaveformSlice(wv), LENS_HANDLE_SLICE) => {
+            (LensBodyView::WaveformSlice(wv), LensHandle::Slice(idx)) => {
                 let wave_inner =
                     WaveformSliceLayout::compute(lens_body, wv.view_start, wv.view_end).inner;
                 Some((
                     ContinuousDragKind::SamplerMarker {
-                        slice_index: Some(index as usize),
+                        slice_index: Some(idx),
                         is_end: false,
                         is_loop: false,
                         wave_rect: wave_inner,
@@ -2665,51 +2145,76 @@ impl PointerController {
                     false,
                 ))
             }
-            (LensBodyView::PhraseBloom(pv), LENS_HANDLE_NOTE_EVENT | LENS_HANDLE_NOTE_GATE) => {
-                let idx = index as usize;
-                pv.spans.get(idx).map(|sp| {
-                    let layout = PhraseBloomLayout::compute(lens_body, pv);
-                    let span_geom = layout.span_geometry(sp);
-                    let mode = if mods.alt {
-                        PhraseDragKind::Velocity {
-                            cur_vel: sp.velocity,
-                            lane_h: layout.vel_inner.h.max(40.0),
-                        }
-                    } else if kind == LENS_HANDLE_NOTE_GATE {
-                        PhraseDragKind::GateRight {
-                            init_dur_tick: span_geom.eff_gate_ticks,
-                            grid_w: layout.pitch_grid.w,
-                            total_ticks: layout.total_ticks,
-                            grid_ticks: pv.grid_ticks.max(1),
-                        }
-                    } else {
-                        let base_midi = sp
-                            .midi_pitches
-                            .first()
-                            .or_else(|| sp.midi_notes.first())
-                            .copied()
-                            .unwrap_or(pv.cursor_midi);
-                        PhraseDragKind::Move2d {
-                            init_start_tick: sp.start_tick,
-                            init_midi: base_midi,
-                            row_h: layout.row_h.max(8.0),
-                            grid_w: layout.pitch_grid.w,
-                            total_ticks: layout.total_ticks,
-                            grid_ticks: pv.grid_ticks.max(1),
-                        }
-                    };
-                    (
-                        ContinuousDragKind::PhraseNote {
-                            span_index: idx,
-                            origin_pos: pos,
-                            mode,
-                        },
-                        false,
-                    )
-                })
+            (
+                LensBodyView::PhraseBloom(pv),
+                LensHandle::NoteEvent(idx) | LensHandle::NoteGate(idx),
+            ) => pv.spans.get(idx).map(|sp| {
+                let layout = PhraseBloomLayout::compute(lens_body, pv);
+                let span_geom = layout.span_geometry(sp);
+                let mode = if mods.alt {
+                    PhraseDragKind::Velocity {
+                        cur_vel: sp.velocity,
+                        lane_h: layout.vel_inner.h.max(40.0),
+                    }
+                } else if matches!(handle, LensHandle::NoteGate(_)) {
+                    PhraseDragKind::GateRight {
+                        init_dur_tick: span_geom.eff_gate_ticks,
+                        grid_w: layout.pitch_grid.w,
+                        total_ticks: layout.total_ticks,
+                        grid_ticks: pv.grid_ticks.max(1),
+                    }
+                } else {
+                    let base_midi = sp
+                        .midi_pitches
+                        .first()
+                        .or_else(|| sp.midi_notes.first())
+                        .copied()
+                        .unwrap_or(pv.cursor_midi);
+                    PhraseDragKind::Move2d {
+                        init_start_tick: sp.start_tick,
+                        init_midi: base_midi,
+                        row_h: layout.row_h.max(8.0),
+                        grid_w: layout.pitch_grid.w,
+                        total_ticks: layout.total_ticks,
+                        grid_ticks: pv.grid_ticks.max(1),
+                    }
+                };
+                (
+                    ContinuousDragKind::PhraseNote {
+                        span_index: idx,
+                        origin_pos: pos,
+                        mode,
+                    },
+                    false,
+                )
+            }),
+            (LensBodyView::PolyrhythmMatrix(pm), LensHandle::Point2d(_)) => {
+                let x_norm = pm.params.get(1).map_or(0.5, |p| p.base_norm);
+                let y_norm = pm.params.first().map_or(0.5, |p| p.base_norm);
+                Some((
+                    ContinuousDragKind::Dsp2d {
+                        handle_index: 0,
+                        cur_x_norm: x_norm,
+                        cur_y_norm: y_norm,
+                        plot_w: (lens_body.w * 0.45).max(120.0),
+                        plot_h: (lens_body.h * 0.60).max(120.0),
+                    },
+                    false,
+                ))
             }
-            (_, LENS_HANDLE_PARAM_ROW) => {
-                Some((ContinuousDragKind::ParamRow { accum_px: 0.0 }, true))
+            (LensBodyView::TransformDiff(td), LensHandle::Point2d(_)) => {
+                let x_norm = td.params.first().map_or(0.5, |p| p.base_norm);
+                let y_norm = td.params.get(1).map_or(0.5, |p| p.base_norm);
+                Some((
+                    ContinuousDragKind::Dsp2d {
+                        handle_index: 0,
+                        cur_x_norm: x_norm,
+                        cur_y_norm: y_norm,
+                        plot_w: (lens_body.w * 0.36).max(140.0),
+                        plot_h: (lens_body.h * 0.65).max(120.0),
+                    },
+                    false,
+                ))
             }
             _ => None,
         };
@@ -2731,15 +2236,7 @@ impl PointerController {
             ));
         }
 
-        PointerDispatchResult {
-            outcome: out,
-            handled: true,
-            mutated: true,
-            redraw: true,
-            effect: base_effect,
-            target: top_hit,
-            cursor_grab_change: grab_req,
-        }
+        PointerDispatchResult::handled(out, base_effect, top_hit).with_grab(grab_req)
     }
 
     fn handle_lens_stage_down(
@@ -2798,15 +2295,7 @@ impl PointerController {
                                 },
                             },
                         ));
-                        return PointerDispatchResult {
-                            outcome: out,
-                            handled: true,
-                            mutated: true,
-                            redraw: true,
-                            effect: "drag_phrase_note",
-                            target: top_hit,
-                            cursor_grab_change: None,
-                        };
+                        return PointerDispatchResult::handled(out, "drag_phrase_note", top_hit);
                     }
                 }
 
@@ -2826,33 +2315,19 @@ impl PointerController {
                             tick,
                             midi_pitch,
                         });
-                        return PointerDispatchResult {
-                            outcome: out,
-                            handled: true,
-                            mutated: true,
-                            redraw: true,
-                            effect: "toggle_phrase_note",
-                            target: top_hit,
-                            cursor_grab_change: None,
-                        };
+                        return PointerDispatchResult::handled(out, "toggle_phrase_note", top_hit);
                     }
 
                     let stride = pv.grid_ticks.max(1);
                     app.lens_mut().phrase_cursor_tick = (tick / stride) * stride;
                     app.lens_mut().phrase_cursor_midi = midi_pitch;
-                    return PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: true,
-                        redraw: true,
-                        effect: "move_phrase_cursor",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    };
+                    return PointerDispatchResult::ui_only(
+                        app,
+                        true,
+                        true,
+                        "move_phrase_cursor",
+                        top_hit,
+                    );
                 }
             }
             LensBodyView::WaveformSlice(wv) => {
@@ -2876,19 +2351,13 @@ impl PointerController {
                             },
                         },
                     ));
-                    return PointerDispatchResult {
-                        outcome: AppOutcome {
-                            revision: app.revision(),
-                            dirty: app.dirty(),
-                            ..AppOutcome::default()
-                        },
-                        handled: true,
-                        mutated: false,
-                        redraw: true,
-                        effect: "grab_sampler_marker",
-                        target: top_hit,
-                        cursor_grab_change: None,
-                    };
+                    return PointerDispatchResult::ui_only(
+                        app,
+                        false,
+                        true,
+                        "grab_sampler_marker",
+                        top_hit,
+                    );
                 }
             }
             _ => {}
@@ -2901,119 +2370,61 @@ impl PointerController {
         &self,
         idx: usize,
         app: &mut App,
-        view: &WorkspaceView,
+        _view: &WorkspaceView,
     ) -> Option<PointerDispatchResult> {
-        let lens = view.lens.as_ref()?;
-        let LensBodyView::PhraseBloom(pv) = &lens.body else {
-            return None;
-        };
-        let comp: &ComposeContinuationView = pv.compose_radial.as_ref()?;
-        let petal = comp.petals.get(idx)?;
-        let out = app.handle_key(KeyEvent::new(KeyCode::Char(petal.key), KeyModifiers::NONE));
-        Some(PointerDispatchResult {
-            outcome: out,
-            handled: true,
-            mutated: true,
-            redraw: true,
-            effect: "click_compose_petal",
-            target: Some(HitTarget::RadialPetal(idx)),
-            cursor_grab_change: None,
-        })
+        let out = app.pointer_click_compose_petal(idx)?;
+        Some(PointerDispatchResult::handled(
+            out,
+            "click_compose_petal",
+            Some(HitTarget::RadialPetal(idx)),
+        ))
     }
 
     fn handle_sheet_control_click(
         &mut self,
-        kind: u16,
-        index: u32,
+        control: SheetControl,
         is_dbl: bool,
         app: &mut App,
         top_hit: Option<HitTarget>,
     ) -> PointerDispatchResult {
-        match kind {
-            SHEET_HIT_CARD => PointerDispatchResult {
-                outcome: AppOutcome {
-                    revision: app.revision(),
-                    dirty: app.dirty(),
-                    ..AppOutcome::default()
-                },
-                handled: true,
-                mutated: false,
-                redraw: false,
-                effect: "click_sheet_card",
-                target: top_hit,
-                cursor_grab_change: None,
-            },
-            SHEET_HIT_CLOSE => {
-                app.close_modal();
-                PointerDispatchResult {
-                    outcome: AppOutcome {
-                        revision: app.revision(),
-                        dirty: app.dirty(),
-                        ..AppOutcome::default()
-                    },
-                    handled: true,
-                    mutated: true,
-                    redraw: true,
-                    effect: "close_modal",
-                    target: top_hit,
-                    cursor_grab_change: None,
-                }
+        match control {
+            SheetControl::Card => {
+                PointerDispatchResult::ui_only(app, false, false, "click_sheet_card", top_hit)
             }
-            SHEET_HIT_TAB => PointerDispatchResult {
-                outcome: app.pointer_sheet_select_tab(index as usize),
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "click_sheet_control",
-                target: top_hit,
-                cursor_grab_change: None,
-            },
-            SHEET_HIT_SEARCH => PointerDispatchResult {
-                outcome: app.pointer_sheet_focus_search(),
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "click_sheet_control",
-                target: top_hit,
-                cursor_grab_change: None,
-            },
-            SHEET_HIT_AUDITION_TOGGLE => PointerDispatchResult {
-                outcome: app.pointer_sheet_toggle_auto_audition(),
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "click_sheet_control",
-                target: top_hit,
-                cursor_grab_change: None,
-            },
-            SHEET_HIT_SCOPE_TAB => PointerDispatchResult {
-                outcome: app.pointer_sheet_select_scope(index as usize),
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "click_sheet_control",
-                target: top_hit,
-                cursor_grab_change: None,
-            },
-            SHEET_HIT_FILTER_ROW => PointerDispatchResult {
-                outcome: app.pointer_sheet_click_filter_row(index as usize, is_dbl),
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "click_sheet_control",
-                target: top_hit,
-                cursor_grab_change: None,
-            },
-            SHEET_HIT_FORM_ROW => PointerDispatchResult {
-                outcome: app.pointer_sheet_click_form_row(index as usize, None),
-                handled: true,
-                mutated: true,
-                redraw: true,
-                effect: "click_sheet_control",
-                target: top_hit,
-                cursor_grab_change: None,
-            },
-            _ => PointerDispatchResult::empty(app, "noop", top_hit),
+            SheetControl::Close => {
+                app.close_modal();
+                PointerDispatchResult::ui_only(app, true, true, "close_modal", top_hit)
+            }
+            SheetControl::Tab(idx) => PointerDispatchResult::handled(
+                app.pointer_sheet_select_tab(idx),
+                "click_sheet_control",
+                top_hit,
+            ),
+            SheetControl::Search => PointerDispatchResult::handled(
+                app.pointer_sheet_focus_search(),
+                "click_sheet_control",
+                top_hit,
+            ),
+            SheetControl::AuditionToggle => PointerDispatchResult::handled(
+                app.pointer_sheet_toggle_auto_audition(),
+                "click_sheet_control",
+                top_hit,
+            ),
+            SheetControl::ScopeTab(idx) => PointerDispatchResult::handled(
+                app.pointer_sheet_select_scope(idx),
+                "click_sheet_control",
+                top_hit,
+            ),
+            SheetControl::FilterRow(idx) => PointerDispatchResult::handled(
+                app.pointer_sheet_click_filter_row(idx, is_dbl),
+                "click_sheet_control",
+                top_hit,
+            ),
+            SheetControl::FormRow(idx) => PointerDispatchResult::handled(
+                app.pointer_sheet_click_form_row(idx, None),
+                "click_sheet_control",
+                top_hit,
+            ),
         }
     }
 

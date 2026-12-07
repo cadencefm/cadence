@@ -225,7 +225,7 @@ fn sync_last_sculpted_param(app: &mut App, rad: &crate::radial::RadialSession) {
     }
 }
 
-fn execute_radial_effect(
+pub(crate) fn execute_radial_effect(
     app: &mut App,
     effect: RadialEffect,
     anchor: crate::view::RadialAnchor,

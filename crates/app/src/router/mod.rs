@@ -1,6 +1,10 @@
-//! Strict 6-stage modal keyboard priority router:
-//! `Confirm / InlineText -> Radial -> Sheet -> Active Lens -> Corner Moons (Alt+1..4 / Tab) -> Global Leaders -> Map`
+//! Hierarchical Scoped Event Router / Responder Stack:
+//! `Confirm -> RadialValueEntry -> SheetTextCapture -> GlobalEmergency -> Radial -> Sheet -> AttachSector -> JamHud -> CornerMoon -> ActiveLens -> GlobalLeader -> StarfieldMap`
 //! backed by the single declarative [`crate::commands`] registry.
+//!
+//! Overlays (`Confirm`, `Radial`, `Sheet`, `AttachSector`, non-passthrough `ActiveLens`) act as
+//! hard input barriers so keystrokes never leak into background scopes and `Escape` always
+//! unwinds exactly one active layer cleanly.
 
 pub mod lens_jam_exec;
 pub mod radial_exec;
@@ -26,6 +30,82 @@ use crate::{App, DEFAULT_TOAST_TTL_SECS};
 use cadence_core::graph::{effective_cluster_node, ClusterEndpoint, GroupId, ParamTarget};
 use cadence_core::music::NeoRiemannianOp;
 
+/// Ordered responder layers evaluated strictly top-down during keyboard dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InputScope {
+    Confirm,
+    RadialValueEntry,
+    SheetTextCapture,
+    GlobalEmergency,
+    Radial,
+    Sheet,
+    AttachSector,
+    JamHud,
+    CornerMoon,
+    ActiveLens,
+    GlobalLeader,
+    StarfieldMap,
+}
+
+/// Authoritative top-down responder stack order.
+const RESPONDER_STACK: &[InputScope] = &[
+    InputScope::Confirm,
+    InputScope::RadialValueEntry,
+    InputScope::SheetTextCapture,
+    InputScope::GlobalEmergency,
+    InputScope::Radial,
+    InputScope::Sheet,
+    InputScope::AttachSector,
+    InputScope::JamHud,
+    InputScope::CornerMoon,
+    InputScope::ActiveLens,
+    InputScope::GlobalLeader,
+    InputScope::StarfieldMap,
+];
+
+enum ScopeDecision {
+    /// Handled or blocked by an overlay barrier; stop propagation immediately.
+    Handled(Box<AppOutcome>),
+    /// Scope inactive or explicitly passed event down to the next responder.
+    Pass,
+}
+
+impl ScopeDecision {
+    #[inline]
+    fn handled(out: AppOutcome) -> Self {
+        Self::Handled(Box::new(out))
+    }
+}
+
+/// Topmost active interactive scope currently owning keyboard focus.
+pub fn active_input_scope(app: &App) -> InputScope {
+    match app.modals.active() {
+        Some(ActiveOverlay::Confirm(_)) => return InputScope::Confirm,
+        Some(ActiveOverlay::Radial(r)) if r.is_value_entry_open() => {
+            return InputScope::RadialValueEntry;
+        }
+        Some(ActiveOverlay::Sheet(s)) if s.blocks_space_transport() => {
+            return InputScope::SheetTextCapture;
+        }
+        Some(ActiveOverlay::Radial(_)) => return InputScope::Radial,
+        Some(ActiveOverlay::Sheet(_)) => return InputScope::Sheet,
+        None => {}
+    }
+    if app.nav.pending_attach {
+        return InputScope::AttachSector;
+    }
+    if app.jam.is_open() {
+        return InputScope::JamHud;
+    }
+    if app.starfield.focused_moon.is_some() {
+        return InputScope::CornerMoon;
+    }
+    if app.starfield.mode == WorkspaceMode::Lens {
+        return InputScope::ActiveLens;
+    }
+    InputScope::StarfieldMap
+}
+
 pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
     let raw = decoded.event;
     if raw.kind == KeyEventKind::Release {
@@ -37,124 +117,147 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
     }
 
     let key = normalize_shifted_key(raw);
-
-    // Stage 1: Confirm & InlineText capture EVERY key (including Space and global chords).
-    match app.modals.active() {
-        Some(ActiveOverlay::Confirm(_)) => return route_confirm(app, key),
-        Some(ActiveOverlay::Radial(r)) if r.is_value_entry_open() => {
-            return radial_exec::route_radial(app, key);
+    for &scope in RESPONDER_STACK {
+        if let ScopeDecision::Handled(out) = dispatch_scope(app, scope, key, decoded.sustain) {
+            return *out;
         }
-        Some(ActiveOverlay::Sheet(s)) if s.blocks_space_transport() => {
-            return sheet_exec::route_sheet(app, key);
-        }
-        _ => {}
-    }
-
-    // Global emergency & transport chords outside Confirm/InlineText.
-    if key.is_ctrl_shift_j() {
-        let cmds = app.jam.toggle();
-        return app.outcome_with_commands(cmds);
-    }
-    if key.is_ctrl_shift_p() {
-        app.open_sheet_request(SheetRequest::CommandPalette);
-        return app.empty_outcome();
-    }
-    if key.is_space() && !app.modals.blocks_space_transport() {
-        if app.audition.is_active() {
-            return app.stop_audition();
-        }
-        let next = !app.transport.playing;
-        return app.run_or_banner(Action::SetPlay { playing: next });
-    }
-
-    // Stage 2 & 3: Active Radial -> Active Sheet.
-    match app.modals.active() {
-        Some(ActiveOverlay::Radial(_)) => return radial_exec::route_radial(app, key),
-        Some(ActiveOverlay::Sheet(_)) => return sheet_exec::route_sheet(app, key),
-        Some(ActiveOverlay::Confirm(_)) => return route_confirm(app, key),
-        None => {}
-    }
-
-    // Pending `a` Attach sector chord in Map mode.
-    if app.nav.pending_attach {
-        app.nav.pending_attach = false;
-        if let Some(dir) = key.compass_roam() {
-            let timeline = app.cached_timeline();
-            let layout = solve_starfield_with_timeline(
-                app.doc.project(),
-                app.nav.active_section,
-                &app.starfield,
-                &timeline,
-            );
-            let center_ep =
-                effective_cluster_node(&app.doc.project().graph, app.nav.center_id, None);
-            let anchor = layout
-                .node_for(center_ep)
-                .map_or(crate::view::RadialAnchor::Cluster([0.0, 0.0]), |n| {
-                    crate::view::RadialAnchor::Cluster(n.projected_rect().port_anchor(dir))
-                });
-            if let Some(rad) = topology_menus::build_attach_sector_radial(
-                app.doc.project(),
-                app.nav.center_id,
-                dir,
-                anchor,
-            ) {
-                app.modals.open_radial(rad);
-            }
-        }
-        return app.empty_outcome();
-    }
-
-    // Interactive Jam Keyboard HUD (`;`).
-    if app.jam.is_open() {
-        let out = lens_jam_exec::route_jam(app, key, decoded.sustain);
-        if !out.commands.is_empty() || !app.jam.is_open() {
-            return out;
-        }
-        if !matches!(key.plain_char(), Some('t' | 'u' | 'U' | ':' | '?')) {
-            return out;
-        }
-    }
-
-    // Explicit `Alt+1..4` focuses Corner Moons from either Lens or Map; while a Moon is explicitly
-    // focused it handles Moon navigation/Tonnetz/sculpt until `Esc` returns focus.
-    if let Some(corner) = commands::alt_moon_shortcut(key) {
-        app.starfield.focus_moon(corner);
-        return app.empty_outcome();
-    }
-    if let Some(corner) = app.starfield.focused_moon {
-        if let Some(out) = route_focused_corner_moon(app, corner, key) {
-            return out;
-        }
-    }
-
-    // Stage 4: Active Full-Stage Graphic Lens (strict input firewall against background Map).
-    if app.starfield.mode == WorkspaceMode::Lens {
-        if let Some(out) = lens_jam_exec::route_lens(app, key) {
-            return out;
-        }
-        // Only explicit passthrough keys reach Corner Moons (`Tab`/`BackTab`) or Global Leaders;
-        // background Map pan/zoom/roam keys are strictly firewalled.
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            app.starfield.cycle_moon(key.code == KeyCode::BackTab);
-            return app.empty_outcome();
-        }
-        if let Some(intent) = commands::lookup_global_leader(key) {
-            return commands::execute_command_intent(app, intent);
-        }
-        return app.empty_outcome();
-    }
-
-    // Stage 5: Global Leaders (take precedence cleanly over Map bindings).
-    if let Some(intent) = commands::lookup_global_leader(key) {
-        return commands::execute_command_intent(app, intent);
-    }
-
-    // Stage 6: Stationary Starfield Map mode.
-    if let Some(intent) = commands::lookup_cluster_command(key) {
-        return commands::execute_command_intent(app, intent);
     }
     app.empty_outcome()
+}
+
+fn dispatch_scope(app: &mut App, scope: InputScope, key: KeyEvent, sustain: bool) -> ScopeDecision {
+    match scope {
+        InputScope::Confirm => match app.modals.active() {
+            Some(ActiveOverlay::Confirm(_)) => ScopeDecision::handled(route_confirm(app, key)),
+            _ => ScopeDecision::Pass,
+        },
+        InputScope::RadialValueEntry => match app.modals.active() {
+            Some(ActiveOverlay::Radial(r)) if r.is_value_entry_open() => {
+                ScopeDecision::handled(radial_exec::route_radial(app, key))
+            }
+            _ => ScopeDecision::Pass,
+        },
+        InputScope::SheetTextCapture => match app.modals.active() {
+            Some(ActiveOverlay::Sheet(s)) if s.blocks_space_transport() => {
+                ScopeDecision::handled(sheet_exec::route_sheet(app, key))
+            }
+            _ => ScopeDecision::Pass,
+        },
+        InputScope::GlobalEmergency => {
+            if key.is_ctrl_shift_j() {
+                let cmds = app.jam.toggle();
+                return ScopeDecision::handled(app.outcome_with_commands(cmds));
+            }
+            if key.is_ctrl_shift_p() {
+                app.open_sheet_request(SheetRequest::CommandPalette);
+                return ScopeDecision::handled(app.empty_outcome());
+            }
+            if key.is_space() && !app.modals.blocks_space_transport() {
+                let out = if app.audition.is_active() {
+                    app.stop_audition()
+                } else {
+                    let next = !app.transport.playing;
+                    app.run_or_banner(Action::SetPlay { playing: next })
+                };
+                return ScopeDecision::handled(out);
+            }
+            ScopeDecision::Pass
+        }
+        InputScope::Radial => match app.modals.active() {
+            Some(ActiveOverlay::Radial(_)) => {
+                ScopeDecision::handled(radial_exec::route_radial(app, key))
+            }
+            _ => ScopeDecision::Pass,
+        },
+        InputScope::Sheet => match app.modals.active() {
+            Some(ActiveOverlay::Sheet(_)) => {
+                ScopeDecision::handled(sheet_exec::route_sheet(app, key))
+            }
+            _ => ScopeDecision::Pass,
+        },
+        InputScope::AttachSector => {
+            if !app.nav.pending_attach {
+                return ScopeDecision::Pass;
+            }
+            app.nav.pending_attach = false;
+            if let Some(dir) = key.compass_roam() {
+                let timeline = app.cached_timeline();
+                let layout = solve_starfield_with_timeline(
+                    app.doc.project(),
+                    app.nav.active_section,
+                    &app.starfield,
+                    &timeline,
+                );
+                let center_ep =
+                    effective_cluster_node(&app.doc.project().graph, app.nav.center_id, None);
+                let anchor = layout
+                    .node_for(center_ep)
+                    .map_or(crate::view::RadialAnchor::Cluster([0.0, 0.0]), |n| {
+                        crate::view::RadialAnchor::Cluster(n.projected_rect().port_anchor(dir))
+                    });
+                if let Some(rad) = topology_menus::build_attach_sector_radial(
+                    app.doc.project(),
+                    app.nav.center_id,
+                    dir,
+                    anchor,
+                ) {
+                    app.modals.open_radial(rad);
+                }
+            }
+            ScopeDecision::handled(app.empty_outcome())
+        }
+        InputScope::JamHud => {
+            if !app.jam.is_open() {
+                return ScopeDecision::Pass;
+            }
+            let out = lens_jam_exec::route_jam(app, key, sustain);
+            if !out.commands.is_empty()
+                || !app.jam.is_open()
+                || !matches!(key.plain_char(), Some('t' | 'u' | 'U' | ':' | '?'))
+            {
+                return ScopeDecision::handled(out);
+            }
+            ScopeDecision::Pass
+        }
+        InputScope::CornerMoon => {
+            if let Some(corner) = commands::alt_moon_shortcut(key) {
+                app.starfield.focus_moon(corner);
+                return ScopeDecision::handled(app.empty_outcome());
+            }
+            if let Some(corner) = app.starfield.focused_moon {
+                if let Some(out) = route_focused_corner_moon(app, corner, key) {
+                    return ScopeDecision::handled(out);
+                }
+            }
+            ScopeDecision::Pass
+        }
+        InputScope::ActiveLens => {
+            if app.starfield.mode != WorkspaceMode::Lens {
+                return ScopeDecision::Pass;
+            }
+            if let Some(out) = lens_jam_exec::route_lens(app, key) {
+                return ScopeDecision::handled(out);
+            }
+            // Only explicit passthrough keys reach Corner Moons (`Tab`/`BackTab`) or Global Leaders;
+            // background Map pan/zoom/roam keys are strictly firewalled.
+            if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+                app.starfield.cycle_moon(key.code == KeyCode::BackTab);
+                return ScopeDecision::handled(app.empty_outcome());
+            }
+            if let Some(intent) = commands::lookup_global_leader(key) {
+                return ScopeDecision::handled(commands::execute_command_intent(app, intent));
+            }
+            ScopeDecision::handled(app.empty_outcome())
+        }
+        InputScope::GlobalLeader => match commands::lookup_global_leader(key) {
+            Some(intent) => ScopeDecision::handled(commands::execute_command_intent(app, intent)),
+            None => ScopeDecision::Pass,
+        },
+        InputScope::StarfieldMap => match commands::lookup_cluster_command(key) {
+            Some(intent) => ScopeDecision::handled(commands::execute_command_intent(app, intent)),
+            None => ScopeDecision::Pass,
+        },
+    }
 }
 
 fn route_focused_corner_moon(
@@ -181,8 +284,7 @@ fn route_focused_corner_moon(
             corner,
             crate::view::RadialAnchor::Drawer,
         );
-        app.lens.active_radial_target =
-            Some((crate::lens::LENS_HANDLE_CORNER_MOON, corner.index() as u32));
+        app.lens.active_radial_target = Some(crate::lens::LensHandle::CornerMoon(corner));
         app.modals.open_radial(rad);
         return Some(app.empty_outcome());
     }
@@ -412,5 +514,56 @@ pub(crate) fn step_outside_folded_group(app: &mut App, gid: GroupId) {
     if let Some(outside) = ext {
         app.commit_center(outside);
         app.set_focus(ClusterEndpoint::FoldedGroup(gid));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modal::ConfirmAction;
+    use crate::MemoryHostIo;
+    use cadence_core::graph::demo::canonical_open_graph_project;
+    use std::sync::Arc;
+
+    #[test]
+    fn responder_stack_enforces_hard_barriers_and_single_layer_escape_unwind() {
+        let mut app = App::from_project(
+            canonical_open_graph_project(),
+            Arc::new(MemoryHostIo::default()),
+        );
+        assert_eq!(active_input_scope(&app), InputScope::StarfieldMap);
+
+        // Dive Lens -> focus Corner Moon -> open Moon Radial -> trigger Confirm dialog.
+        assert!(app.dive_active_lens());
+        assert_eq!(active_input_scope(&app), InputScope::ActiveLens);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT));
+        assert_eq!(active_input_scope(&app), InputScope::CornerMoon);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        assert_eq!(active_input_scope(&app), InputScope::Radial);
+
+        // Dirty document so Confirm dialog opens on top of open Sheet and captures Space.
+        app.apply(Action::SetTempo { bpm: 128.0 }).unwrap();
+        app.open_sheet_request(SheetRequest::Help);
+        assert_eq!(active_input_scope(&app), InputScope::Sheet);
+
+        let _ = app.request_destructive(ConfirmAction::Quit);
+        assert_eq!(active_input_scope(&app), InputScope::Confirm);
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(
+            !app.transport().playing,
+            "Confirm barrier must swallow Space"
+        );
+
+        // Escape unwinds strictly one scope at a time: Confirm -> Sheet -> CornerMoon -> ActiveLens.
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(active_input_scope(&app), InputScope::Sheet);
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(active_input_scope(&app), InputScope::CornerMoon);
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(active_input_scope(&app), InputScope::ActiveLens);
     }
 }

@@ -16,14 +16,16 @@ use crate::starfield::{
     STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W,
 };
 use crate::App;
-use cadence_core::eval::{ControlEvalCtx, PartRole};
+use cadence_core::eval::{
+    evaluate_events_window_with_provenance, ControlEvalCtx, EvalPitch, PartRole,
+};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::graph::{
     ClusterEndpoint, GroupId, GroupScope, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamId,
-    ParamTarget, Project, ResolvedSection, SignalKind, TransformOp, TransposeMode, WireId,
-    WirePayload,
+    ParamTarget, PitchSpec, Project, ResolvedSection, SignalKind, TransformOp, TransposeMode,
+    WireId, WirePayload,
 };
-use cadence_core::music::NeoRiemannianOp;
+use cadence_core::music::{euclidean_hit, NeoRiemannianOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum parameter chips projected directly onto a Starfield card faceplate.
@@ -32,6 +34,44 @@ const MAX_CARD_PARAM_CHIPS: usize = 3;
 const FACEPLATE_SPARKLINE_BINS: usize = 24;
 /// Minimum normalized delta between base and effective values to flag live modulation.
 const MODULATION_VISIBILITY_EPS: f32 = 1e-4;
+
+/// Authoritative mini-visual data rendered on a Starfield node card faceplate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum StarfieldFaceplate {
+    #[default]
+    None,
+    /// Normalized `[0.0, 1.0]` analytical curve (EQ, Filter, Env, LFO, Curve, Drive, VCO, Delay/Reverb taps).
+    Curve(Vec<f32>),
+    /// Live stereo meter bars (`[0.0, 1.0]` normalized peak & RMS; `[0.0, 0.0]` when stopped/silent).
+    StereoMeter {
+        peak: [f32; 2],
+        rms: [f32; 2],
+        hot: bool,
+        clipped: bool,
+    },
+    /// Macro dial value (`0.0..=1.0`) and outgoing modulation target amounts (`-1.0..=1.0`).
+    MacroDial {
+        value_norm: f32,
+        bipolar: bool,
+        target_amounts: Vec<f32>,
+    },
+    /// Downsampled sample waveform peaks (`[0.0, 1.0]`) and slice fractions (`empty: true` if no path loaded).
+    Waveform {
+        peaks: Vec<f32>,
+        slices: Vec<f32>,
+        empty: bool,
+    },
+    /// Authored note pills `(start_frac, width_frac, pitch_norm)` (`0.0 = low, 1.0 = high`).
+    Notes { spans: Vec<(f32, f32, f32)> },
+    /// Orbital ring diagram (`rings`: concentric rings, `hits`: normalized `0.0..1.0` angles, `playhead`: optional `0.0..1.0`).
+    Orbit {
+        rings: u8,
+        hits: Vec<f32>,
+        playhead: Option<f32>,
+    },
+    /// Multi-hop evaluated event preview `(step_frac, pitch_norm)` for `Transform` / `Variation` / `Split`.
+    TransformPreview { events: Vec<(f32, f32)> },
+}
 
 /// Single node or folded-group card projected into [`StarfieldView`].
 #[derive(Clone, Debug, PartialEq)]
@@ -60,8 +100,8 @@ pub struct StarfieldNodeView {
     /// Count of unmuted downstream `Events` / `Control` consumers on Material nodes (`Notes`, `Euclidean`, `Curve`, `Transform`).
     /// When `>= 2`, the Starfield renders a `×N` shared-Material badge.
     pub shared_consumer_count: usize,
-    /// Normalized `[0.0, 1.0]` analytical faceplate curve samples for DSP/synth/mod/curve nodes.
-    pub faceplate_curve: Vec<f32>,
+    /// Authoritative mini-visual data projected from real graph/DSP/telemetry state.
+    pub faceplate: StarfieldFaceplate,
 }
 
 /// Routed wire projected into [`StarfieldView`].
@@ -406,17 +446,317 @@ fn body_supports_faceplate_sparkline(body: &NodeBody) -> bool {
     )
 }
 
+fn pitch_spec_approx_midi(pitch: &PitchSpec) -> f32 {
+    match pitch {
+        PitchSpec::Midi(m) => f32::from(*m),
+        PitchSpec::Degree {
+            degree,
+            accidental,
+            octave,
+            ..
+        } => {
+            60.0 + f32::from(*octave) * 12.0 + f32::from(*degree - 1) * 2.0 + f32::from(*accidental)
+        }
+        PitchSpec::Trigger => 60.0,
+    }
+}
+
+fn eval_pitch_approx_midi(pitch: &EvalPitch) -> f32 {
+    match pitch {
+        EvalPitch::Midi(m) => f32::from(*m),
+        EvalPitch::Degree {
+            degree,
+            accidental,
+            semitone_offset,
+            ..
+        } => {
+            60.0 + f32::from(*degree - 1) * 2.0
+                + f32::from(*accidental)
+                + f32::from(*semitone_offset)
+        }
+        EvalPitch::Voices(vs) => vs.first().copied().map(f32::from).unwrap_or(60.0),
+        EvalPitch::Chord(ch) => ch.first().map(eval_pitch_approx_midi).unwrap_or(60.0),
+        EvalPitch::Trigger => 60.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_starfield_faceplate(
+    app: &App,
+    project: &Project,
+    nid: NodeId,
+    timeline: &ScoreTimeline,
+    transport_active: bool,
+    cur_step: u64,
+    step_frac: f32,
+    eval_ctx: &ControlEvalCtx<'_>,
+    telemetry: &AudioTelemetry,
+) -> StarfieldFaceplate {
+    let Some(node) = project.graph.node(nid) else {
+        return StarfieldFaceplate::None;
+    };
+    if body_supports_faceplate_sparkline(&node.body) {
+        return StarfieldFaceplate::Curve(eval_faceplate_sparkline(
+            project,
+            nid,
+            FACEPLATE_SPARKLINE_BINS,
+            eval_ctx,
+        ));
+    }
+    match &node.body {
+        NodeBody::Bus(_) => {
+            if let Some(m) = telemetry.bus_meters.get(&nid) {
+                StarfieldFaceplate::StereoMeter {
+                    peak: [
+                        meter_level_to_norm(m.output_peak[0]),
+                        meter_level_to_norm(m.output_peak[1]),
+                    ],
+                    rms: [
+                        meter_level_to_norm(m.output_rms[0]),
+                        meter_level_to_norm(m.output_rms[1]),
+                    ],
+                    hot: m.hot || m.output_peak[0] > 1.0 || m.output_peak[1] > 1.0,
+                    clipped: m.clipped,
+                }
+            } else {
+                StarfieldFaceplate::StereoMeter {
+                    peak: [0.0, 0.0],
+                    rms: [0.0, 0.0],
+                    hot: false,
+                    clipped: false,
+                }
+            }
+        }
+        NodeBody::Macro(mac) => {
+            let base = mac.value.clamp(0.0, 1.0);
+            let value_norm = resolve_live_param_norm(
+                &project.graph,
+                ParamTarget::node(nid, MacroSpec::PARAM_VALUE),
+                eval_ctx,
+            )
+            .unwrap_or(base)
+            .clamp(0.0, 1.0);
+            let target_amounts = project
+                .graph
+                .wires()
+                .values()
+                .filter(|w| !w.muted && w.from.0 == nid)
+                .take(6)
+                .map(|w| match w.payload {
+                    WirePayload::Signal { amount, .. } => amount.clamp(-1.0, 1.0),
+                    _ => 1.0,
+                })
+                .collect();
+            StarfieldFaceplate::MacroDial {
+                value_norm,
+                bipolar: mac.bipolar,
+                target_amounts,
+            }
+        }
+        NodeBody::Sampler(sm) => {
+            let empty = sm.path.is_none();
+            if let Some(buf) = app.sample_buffer(nid) {
+                let target_bins = 28usize;
+                let peaks = if buf.peaks.is_empty() {
+                    Vec::new()
+                } else {
+                    (0..target_bins)
+                        .map(|i| {
+                            let start = (i * buf.peaks.len()) / target_bins;
+                            let end = (((i + 1) * buf.peaks.len()) / target_bins)
+                                .max(start + 1)
+                                .min(buf.peaks.len());
+                            buf.peaks[start..end]
+                                .iter()
+                                .fold(0.0_f32, |acc, &(mn, mx)| acc.max(mn.abs()).max(mx.abs()))
+                                .clamp(0.0, 1.0)
+                        })
+                        .collect()
+                };
+                let denom = buf.frames.max(1) as f32;
+                let slices = sm
+                    .slices
+                    .iter()
+                    .take(12)
+                    .map(|sl| (sl.frame as f32 / denom).clamp(0.0, 1.0))
+                    .collect();
+                StarfieldFaceplate::Waveform {
+                    peaks,
+                    slices,
+                    empty,
+                }
+            } else {
+                StarfieldFaceplate::Waveform {
+                    peaks: Vec::new(),
+                    slices: Vec::new(),
+                    empty,
+                }
+            }
+        }
+        NodeBody::Notes(ns) => {
+            if ns.events.is_empty() {
+                return StarfieldFaceplate::Notes { spans: Vec::new() };
+            }
+            let period_ticks = (f32::from(ns.length_bars.max(1))
+                * project.meta.time_signature.ticks_per_bar() as f32)
+                .max(1.0);
+            let mut raw_spans: Vec<(f32, f32, f32)> = Vec::new();
+            for ev in &ns.events {
+                let u0 = (ev.start_tick as f32 / period_ticks).clamp(0.0, 0.96);
+                let uw = (ev.dur_tick as f32 / period_ticks).clamp(0.03, 1.0 - u0);
+                for p in &ev.notes {
+                    if raw_spans.len() >= 24 {
+                        break;
+                    }
+                    raw_spans.push((u0, uw, pitch_spec_approx_midi(p)));
+                }
+                if raw_spans.len() >= 24 {
+                    break;
+                }
+            }
+            if raw_spans.is_empty() {
+                return StarfieldFaceplate::Notes { spans: Vec::new() };
+            }
+            let lo = raw_spans
+                .iter()
+                .map(|&(_, _, p)| p)
+                .fold(f32::INFINITY, f32::min)
+                - 2.0;
+            let hi = raw_spans
+                .iter()
+                .map(|&(_, _, p)| p)
+                .fold(f32::NEG_INFINITY, f32::max)
+                + 2.0;
+            let span_p = (hi - lo).max(4.0);
+            let spans = raw_spans
+                .into_iter()
+                .map(|(u0, uw, p)| (u0, uw, ((p - lo) / span_p).clamp(0.0, 1.0)))
+                .collect();
+            StarfieldFaceplate::Notes { spans }
+        }
+        NodeBody::Euclidean(euc) => {
+            let steps = euc.steps.max(1);
+            let mut hits = Vec::new();
+            for step in 0..steps {
+                if euclidean_hit(
+                    u16::from(euc.pulses),
+                    u16::from(steps),
+                    i16::from(euc.rotate),
+                    i64::from(step),
+                ) {
+                    hits.push(f32::from(step) / f32::from(steps));
+                }
+            }
+            let playhead = transport_active.then(|| {
+                (((cur_step % u64::from(steps)) as f32 + step_frac) / f32::from(steps))
+                    .clamp(0.0, 1.0)
+            });
+            StarfieldFaceplate::Orbit {
+                rings: if euc.pulses > 0 { 1 } else { 0 },
+                hits,
+                playhead,
+            }
+        }
+        NodeBody::Section(_) => {
+            let resolved = project.resolve_section(nid).ok();
+            let active_count = resolved.as_ref().map_or(0, |r| r.active_nodes.len());
+            let sec_steps = resolved
+                .as_ref()
+                .map_or(16.0, |r| {
+                    f64::from(r.bars.max(1)) * (r.time_signature.steps_per_bar().max(1) as f64)
+                })
+                .max(1.0);
+            let mut hits = Vec::new();
+            if let Some(res) = &resolved {
+                for &part_id in res.active_nodes.iter().take(4) {
+                    if let Ok(prov) = evaluate_events_window_with_provenance(
+                        project,
+                        Some(nid),
+                        None,
+                        part_id,
+                        0.0,
+                        sec_steps,
+                    ) {
+                        for ev in prov.outputs.iter().take(8) {
+                            let frac = (ev.step_pos / sec_steps) as f32;
+                            if (0.0..1.0).contains(&frac) && hits.len() < 16 {
+                                hits.push(frac);
+                            }
+                        }
+                    }
+                }
+            }
+            let playhead = transport_active
+                .then(|| timeline.span_at_step(cur_step))
+                .flatten()
+                .filter(|sp| sp.section_id == nid)
+                .map(|sp| {
+                    let len = sp.end_step().saturating_sub(sp.start_step).max(1) as f32;
+                    let rel = cur_step.saturating_sub(sp.start_step) as f32 + step_frac;
+                    (rel / len).clamp(0.0, 1.0)
+                });
+            StarfieldFaceplate::Orbit {
+                rings: active_count.min(4) as u8,
+                hits,
+                playhead,
+            }
+        }
+        NodeBody::Transform(_) | NodeBody::Variation(_) | NodeBody::Split(_) => {
+            let events = evaluate_events_window_with_provenance(
+                project,
+                Some(app.nav.active_section),
+                None,
+                nid,
+                0.0,
+                16.0,
+            )
+            .map(|prov| {
+                if prov.outputs.is_empty() {
+                    return Vec::new();
+                }
+                let win = prov.window_steps.max(1.0) as f32;
+                let pitches: Vec<f32> = prov
+                    .outputs
+                    .iter()
+                    .take(24)
+                    .map(|e| eval_pitch_approx_midi(&e.pitch))
+                    .collect();
+                let lo = pitches.iter().copied().fold(f32::INFINITY, f32::min) - 2.0;
+                let hi = pitches.iter().copied().fold(f32::NEG_INFINITY, f32::max) + 2.0;
+                let span_p = (hi - lo).max(4.0);
+                prov.outputs
+                    .iter()
+                    .take(24)
+                    .zip(pitches)
+                    .map(|(ev, p)| {
+                        (
+                            (ev.step_pos as f32 / win).clamp(0.0, 0.98),
+                            ((p - lo) / span_p).clamp(0.0, 1.0),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+            StarfieldFaceplate::TransformPreview { events }
+        }
+        _ => StarfieldFaceplate::None,
+    }
+}
+
 /// Project [`StarfieldLayout`] into immutable [`StarfieldView`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_starfield_view(
     app: &App,
     project: &Project,
     layout: &StarfieldLayout,
+    timeline: &ScoreTimeline,
     illuminated_nodes: &BTreeSet<NodeId>,
     flash_tags: &BTreeMap<ClusterEndpoint, String>,
     flash_active: bool,
     flash_prefix: Option<char>,
     transport_active: bool,
+    cur_step: u64,
+    step_frac: f32,
     beat_phase: f32,
     eval_ctx: &ControlEvalCtx<'_>,
     telemetry: &AudioTelemetry,
@@ -441,12 +781,17 @@ pub(super) fn build_starfield_view(
                 let shared_consumer_count = node.map_or(0, |n| {
                     count_shared_material_consumers(project, nid, &n.body)
                 });
-                let faceplate_curve = match node {
-                    Some(n) if body_supports_faceplate_sparkline(&n.body) => {
-                        eval_faceplate_sparkline(project, nid, FACEPLATE_SPARKLINE_BINS, eval_ctx)
-                    }
-                    _ => Vec::new(),
-                };
+                let faceplate = build_starfield_faceplate(
+                    app,
+                    project,
+                    nid,
+                    timeline,
+                    transport_active,
+                    cur_step,
+                    step_frac,
+                    eval_ctx,
+                    telemetry,
+                );
                 StarfieldNodeView {
                     endpoint: sn.endpoint,
                     rank: sn.rank,
@@ -469,7 +814,7 @@ pub(super) fn build_starfield_view(
                     activity: telemetry.node_activity.get(&nid).copied().unwrap_or(0.0),
                     lens_kind: node.map(|n| lens_kind_for_body(&n.body)),
                     shared_consumer_count,
-                    faceplate_curve,
+                    faceplate,
                 }
             }
             ClusterEndpoint::FoldedGroup(gid) => {
@@ -483,16 +828,41 @@ pub(super) fn build_starfield_view(
                 let is_illuminated =
                     group.is_some_and(|g| g.members.iter().any(|m| illuminated_nodes.contains(m)));
                 let muted = group.is_some_and(|g| {
-                    !g.members.is_empty()
-                        && g.members
-                            .iter()
-                            .all(|&m| project.graph.node(m).is_some_and(|n| n.muted))
+                    g.output.muted
+                        || (!g.members.is_empty()
+                            && g.members
+                                .iter()
+                                .all(|&m| project.graph.node(m).is_some_and(|n| n.muted)))
                 });
                 let solo = group.is_some_and(|g| {
-                    g.members
-                        .iter()
-                        .any(|&m| project.graph.node(m).is_some_and(|n| n.solo))
+                    g.output.solo
+                        || g.members
+                            .iter()
+                            .any(|&m| project.graph.node(m).is_some_and(|n| n.solo))
                 });
+                let activity = group.map_or(0.0, |g| {
+                    g.members.iter().fold(0.0_f32, |acc, m| {
+                        acc.max(telemetry.node_activity.get(m).copied().unwrap_or(0.0))
+                    })
+                });
+                let faceplate = group
+                    .and_then(|g| {
+                        g.members.iter().find_map(|&m| {
+                            let fp = build_starfield_faceplate(
+                                app,
+                                project,
+                                m,
+                                timeline,
+                                transport_active,
+                                cur_step,
+                                step_frac,
+                                eval_ctx,
+                                telemetry,
+                            );
+                            (!matches!(fp, StarfieldFaceplate::None)).then_some(fp)
+                        })
+                    })
+                    .unwrap_or(StarfieldFaceplate::None);
                 StarfieldNodeView {
                     endpoint: sn.endpoint,
                     rank: sn.rank,
@@ -515,10 +885,10 @@ pub(super) fn build_starfield_view(
                     is_illuminated,
                     flash_tag: flash_tags.get(&sn.endpoint).cloned(),
                     params: Vec::new(),
-                    activity: 0.0,
+                    activity,
                     lens_kind: None,
                     shared_consumer_count: 0,
-                    faceplate_curve: Vec::new(),
+                    faceplate,
                 }
             }
         })

@@ -292,7 +292,8 @@ pub fn draw_safe_tag_ui(
     theme: &Theme,
 ) -> f32 {
     let font_size = (height * SAFE_TAG_FONT_RATIO).clamp(SAFE_TAG_MIN_FONT_PX, ui.font.body);
-    let w = (mono_text_width_ui(tag, font_size, ui) + SAFE_TAG_PAD_W_PX).max(height + 2.0);
+    let w = (mono_text_width_ui(tag, font_size, ui) + SAFE_TAG_PAD_W_PX * ui.ui_scale)
+        .max(height + 2.0);
     draw_safe_tag_body(
         dl,
         Rect::new(x, y, w, height),
@@ -300,35 +301,7 @@ pub fn draw_safe_tag_ui(
         font_size,
         active,
         accent,
-        Some(ui),
-        theme,
-    );
-    w
-}
-
-/// Render a `{h, j, k, l}`-free `SafeTag` mechanical keycap (`[a]`, `[,]`, `[1]`, etc.)
-/// and return the horizontal width consumed in logical pixels.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_safe_tag(
-    dl: &mut DisplayList,
-    x: f32,
-    y: f32,
-    height: f32,
-    tag: &str,
-    active: bool,
-    accent: Color,
-    theme: &Theme,
-) -> f32 {
-    let font_size = (height * SAFE_TAG_FONT_RATIO).clamp(SAFE_TAG_MIN_FONT_PX, theme.font.body);
-    let w = (mono_text_width(tag, font_size, theme) + SAFE_TAG_PAD_W_PX).max(height + 2.0);
-    draw_safe_tag_body(
-        dl,
-        Rect::new(x, y, w, height),
-        tag,
-        font_size,
-        active,
-        accent,
-        None,
+        ui,
         theme,
     );
     w
@@ -342,7 +315,7 @@ fn draw_safe_tag_body(
     font_size: f32,
     active: bool,
     accent: Color,
-    ui: Option<&UiMetrics>,
+    ui: &UiMetrics,
     theme: &Theme,
 ) {
     let (fill_top, fill_bot, border, bevel, text_col) = theme.keycap_colors(accent, active);
@@ -376,29 +349,16 @@ fn draw_safe_tag_body(
             1.0,
         );
     }
-    if let Some(ui) = ui {
-        draw_mono_text_ui(
-            dl,
-            rect,
-            tag,
-            font_size,
-            true,
-            text_col,
-            TextAlign::Center,
-            ui,
-        );
-    } else {
-        draw_mono_text(
-            dl,
-            rect,
-            tag,
-            font_size,
-            true,
-            text_col,
-            TextAlign::Center,
-            theme,
-        );
-    }
+    draw_mono_text_ui(
+        dl,
+        rect,
+        tag,
+        font_size,
+        true,
+        text_col,
+        TextAlign::Center,
+        ui,
+    );
 }
 
 /// Authoritative normalized level-meter zone boundaries (matching studio dB taper scale).
@@ -965,7 +925,8 @@ mod tests {
             CardFrameSpec::elevated(&theme),
             &theme,
         );
-        let w = draw_safe_tag(
+        let ui = UiMetrics::for_family(dl.viewport, 1.0, crate::metrics::FontFamily::default());
+        let w = draw_safe_tag_ui(
             &mut dl,
             18.0,
             18.0,
@@ -973,6 +934,7 @@ mod tests {
             "c",
             true,
             theme.accent.edit,
+            &ui,
             &theme,
         );
         assert!(w >= 22.0);

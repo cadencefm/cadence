@@ -16,6 +16,7 @@ pub mod headless;
 pub mod hit;
 pub mod icon;
 pub mod keys;
+pub mod layout;
 pub mod metrics;
 pub mod pointer;
 pub mod theme;
@@ -187,9 +188,15 @@ pub fn populate_display_list_with_pointer(
     //    Floating Top 3-Island Chrome, Top-Left Breadcrumb Pill & Bottom Hint/Toast Pill.
     dl.begin_base_float();
     if !lens_active {
+        let toast_lift = if view.status_toast.is_some() {
+            42.0 * ui.ui_scale
+        } else {
+            0.0
+        };
         draw_starfield_float_layer(
             dl,
             starfield_rect,
+            body_rect.bottom() - toast_lift,
             &view.starfield,
             &starfield_xform,
             &ui,
@@ -247,11 +254,7 @@ pub fn populate_display_list_with_pointer(
         if let Some(halo) = &view.radial {
             let moon_corner = if matches!(halo.anchor, cadence_app::view::RadialAnchor::Drawer) {
                 match view.lens.as_ref().and_then(|l| l.active_radial_target) {
-                    Some((canvas::lenses::LENS_HANDLE_CORNER_MOON, q)) => {
-                        cadence_app::view::prelude::MoonCorner::ALL
-                            .get(q as usize)
-                            .copied()
-                    }
+                    Some(cadence_app::view::prelude::LensHandle::CornerMoon(c)) => Some(c),
                     Some(_) => None,
                     None => view.moons.focused,
                 }
@@ -328,11 +331,47 @@ pub fn populate_display_list_with_pointer(
                         &frame_theme,
                     );
                 } else {
+                    let tl = canvas::corner_moons::corner_moon_rect(
+                        body_rect,
+                        cadence_app::view::prelude::MoonCorner::TopLeft,
+                        false,
+                        &ui,
+                    );
+                    let tr = canvas::corner_moons::corner_moon_rect(
+                        body_rect,
+                        cadence_app::view::prelude::MoonCorner::TopRight,
+                        false,
+                        &ui,
+                    );
+                    let bl = canvas::corner_moons::corner_moon_rect(
+                        body_rect,
+                        cadence_app::view::prelude::MoonCorner::BottomLeft,
+                        false,
+                        &ui,
+                    );
+                    let br = canvas::corner_moons::corner_moon_rect(
+                        body_rect,
+                        cadence_app::view::prelude::MoonCorner::BottomRight,
+                        false,
+                        &ui,
+                    );
+                    let safe_left = tl.right().max(bl.right()) + 10.0;
+                    let safe_right = tr.x.min(br.x) - 10.0;
+                    let map_safe = if safe_right - safe_left >= 280.0 {
+                        display::Rect::new(
+                            safe_left,
+                            body_rect.y + 8.0,
+                            safe_right - safe_left,
+                            (body_rect.h - 16.0).max(80.0),
+                        )
+                    } else {
+                        workspace_area
+                    };
                     draw_radial_halo_with_tether(
                         dl,
                         halo,
                         screen_anchor,
-                        workspace_area,
+                        map_safe,
                         false,
                         bloom,
                         &ui,

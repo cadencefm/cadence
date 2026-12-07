@@ -5,7 +5,7 @@
 //! guaranteeing zero geometric drift between what is rendered and what pointer events hit.
 
 use crate::display::Rect;
-use cadence_app::view::prelude::NodeId;
+use cadence_app::view::prelude::{ChromeSlot, LensHandle, NodeId};
 use cadence_app::ConfirmButton;
 use std::f32::consts::TAU;
 
@@ -24,6 +24,19 @@ pub enum HitLayer {
     Base = 0,
     BaseFloat = 1,
     Overlay = 2,
+}
+
+/// Typed interactive controls inside floating `Sheet` dialogs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SheetControl {
+    Card,
+    Close,
+    Tab(usize),
+    Search,
+    ScopeTab(usize),
+    AuditionToggle,
+    FilterRow(usize),
+    FormRow(usize),
 }
 
 /// Typed interactive target emitted alongside visual geometry.
@@ -45,16 +58,16 @@ pub enum HitTarget {
     CornerMoon { quadrant: u8, index: usize },
     /// Radial halo / sub-ring menu petal (`index` in active ring).
     RadialPetal(usize),
-    /// Interactive handle or control inside the active Lens (`kind`, `index`).
-    LensHandle { kind: u16, index: u32 },
+    /// Interactive handle or control inside the active Lens.
+    LensHandle(LensHandle),
     /// Active Lens stage backdrop (absorbs pointer/wheel events so input never leaks to Starfield).
     LensStage,
-    /// Sheet tab, list row, form control, or button (`kind`, `index`).
-    SheetControl { kind: u16, index: u32 },
+    /// Sheet tab, list row, form control, or button.
+    SheetControl(SheetControl),
     /// Confirm dialog button (`Accept`, `SaveAndContinue`, or `Cancel`).
     ConfirmAction(ConfirmButton),
-    /// Top or bottom chrome bar control (`slot_id`).
-    ChromeControl(u16),
+    /// Top or bottom chrome bar control.
+    ChromeControl(ChromeSlot),
     /// Modal overlay backdrop scrim.
     ModalBackdrop,
     /// Open workspace / Starfield background sky.
@@ -534,7 +547,7 @@ mod tests {
         );
         // Later Base rect does NOT beat BaseFloat or Overlay.
         map.push(
-            HitTarget::ChromeControl(9),
+            HitTarget::ChromeControl(ChromeSlot::ClearClips),
             HitShape::Rect(Rect::new(100.0, 50.0, 120.0, 40.0)),
             full,
             HitLayer::Base,
@@ -552,20 +565,26 @@ mod tests {
             })
         );
 
-        // Inside clipped-out half of RibbonStage(0) (x = 180 > 150): RibbonStage(0) is clipped, ChromeControl(9) hits.
-        assert_eq!(map.hit_test(180.0, 70.0), Some(HitTarget::ChromeControl(9)));
+        // Inside clipped-out half of RibbonStage(0) (x = 180 > 150): RibbonStage(0) is clipped, ChromeControl hits.
+        assert_eq!(
+            map.hit_test(180.0, 70.0),
+            Some(HitTarget::ChromeControl(ChromeSlot::ClearClips))
+        );
         let stack = map.hit_test_all(180.0, 70.0);
         assert_eq!(
             stack,
-            vec![HitTarget::ChromeControl(9), HitTarget::EmptySky]
+            vec![
+                HitTarget::ChromeControl(ChromeSlot::ClearClips),
+                HitTarget::EmptySky
+            ]
         );
 
-        // Inside unclipped half of RibbonStage(0) (x = 105, y = 70): ChromeControl(9) was emitted after RibbonStage(0).
+        // Inside unclipped half of RibbonStage(0) (x = 105, y = 70): ChromeControl was emitted after RibbonStage(0).
         let stack_left = map.hit_test_all(105.0, 70.0);
         assert_eq!(
             stack_left,
             vec![
-                HitTarget::ChromeControl(9),
+                HitTarget::ChromeControl(ChromeSlot::ClearClips),
                 HitTarget::RibbonStage(0),
                 HitTarget::EmptySky
             ]

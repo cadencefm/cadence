@@ -9,12 +9,8 @@ use crate::canvas::corner_moons::corner_moon_rect;
 use crate::display::Rect;
 use crate::metrics::UiMetrics;
 use crate::widgets::jam_hud::jam_hud_height;
+pub use cadence_app::view::prelude::MIN_DUR_TICKS;
 use cadence_app::view::prelude::{MoonCorner, SampleLoopMode, TimeSignature};
-pub use cadence_app::view::prelude::{
-    LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE,
-    LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE, LENS_HANDLE_SCULPT,
-    LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION, MIN_DUR_TICKS,
-};
 use cadence_app::view::{
     AdsrCurveLensView, PhraseBloomLensView, PhraseSpanView, WaveformSliceLensView, WorkspaceView,
 };
@@ -57,12 +53,8 @@ pub const LENS_HANDLE_HIT_R_PX: f32 = 12.0;
 
 /// Standard top parameter/metadata bar height inside full-stage Lenses.
 pub const LENS_STAGE_TOP_BAR_H_PX: f32 = 26.0;
-/// Standard centered whisper footer hint height inside full-stage Lenses.
-pub const LENS_STAGE_FOOTER_H_PX: f32 = 16.0;
 /// Vertical gap between the top parameter bar and the dark plot/stage card.
 pub const LENS_STAGE_TOP_GAP_PX: f32 = 6.0;
-/// Vertical gap between the dark plot/stage card and the footer hint.
-pub const LENS_STAGE_FOOTER_GAP_PX: f32 = 4.0;
 
 // =============================================================================
 // PhraseBloom Constants
@@ -209,8 +201,10 @@ pub fn lens_stage_rect(workspace: Rect, ribbon_visible: bool, ui: &UiMetrics) ->
     }
     let tl = corner_moon_rect(workspace, MoonCorner::TopLeft, true, ui);
     let tr = corner_moon_rect(workspace, MoonCorner::TopRight, true, ui);
-    let left_safe = tl.right() + LENS_MOON_CLEARANCE_PX;
-    let right_safe = tr.x - LENS_MOON_CLEARANCE_PX;
+    let bl = corner_moon_rect(workspace, MoonCorner::BottomLeft, true, ui);
+    let br = corner_moon_rect(workspace, MoonCorner::BottomRight, true, ui);
+    let left_safe = tl.right().max(bl.right()) + LENS_MOON_CLEARANCE_PX;
+    let right_safe = tr.x.min(br.x) - LENS_MOON_CLEARANCE_PX;
     let max_w = (right_safe - left_safe).max(workspace.w * LENS_MIN_SAFE_W_FRAC);
     let stage_w = (workspace.w * LENS_TARGET_W_FRAC)
         .min(max_w)
@@ -250,24 +244,17 @@ pub fn lens_header_and_body_rects(stage: Rect, ui: &UiMetrics) -> (Rect, Rect) {
     (header, rest.inset(LENS_BODY_PAD_PX, LENS_BODY_PAD_PX))
 }
 
-/// Split a Lens `body` into `(top_bar, stage_outer, footer_rect)` for full-stage Lenses.
+/// Split a Lens `body` into `(top_bar, stage_outer)` for full-stage Lenses.
 #[inline]
-pub fn stage_top_body_footer_rects(body: Rect, min_stage_h: f32) -> (Rect, Rect, Rect) {
+pub fn stage_top_and_body_rects(body: Rect, min_stage_h: f32) -> (Rect, Rect) {
     let (top_bar, rest) = body.split_top(LENS_STAGE_TOP_BAR_H_PX);
     let stage_outer = Rect::new(
         rest.x,
         rest.y + LENS_STAGE_TOP_GAP_PX,
         rest.w,
-        (rest.h - LENS_STAGE_FOOTER_H_PX - (LENS_STAGE_TOP_GAP_PX + LENS_STAGE_FOOTER_GAP_PX))
-            .max(min_stage_h),
+        (rest.h - LENS_STAGE_TOP_GAP_PX).max(min_stage_h),
     );
-    let footer_rect = Rect::new(
-        rest.x,
-        stage_outer.bottom() + LENS_STAGE_FOOTER_GAP_PX,
-        rest.w,
-        LENS_STAGE_FOOTER_H_PX,
-    );
-    (top_bar, stage_outer, footer_rect)
+    (top_bar, stage_outer)
 }
 
 // =============================================================================
@@ -619,12 +606,11 @@ pub struct DspStageLayout {
     pub stage_rect: Rect,
     pub gr_panel: Option<Rect>,
     pub plot: Rect,
-    pub footer_rect: Rect,
 }
 
 impl DspStageLayout {
     pub fn compute(body: Rect, has_gr_strip: bool, has_level_strip: bool) -> Self {
-        let (top_bar, stage_outer, footer_rect) = stage_top_body_footer_rects(body, 120.0);
+        let (top_bar, stage_outer) = stage_top_and_body_rects(body, 120.0);
         let (stage_w, gr_panel) = if has_gr_strip {
             let sw = (stage_outer.w - DSP_GR_STRIP_W_PX - DSP_GR_STRIP_GAP_PX).max(160.0);
             let gp = Rect::new(
@@ -655,7 +641,6 @@ impl DspStageLayout {
             stage_rect,
             gr_panel,
             plot,
-            footer_rect,
         }
     }
 
@@ -722,12 +707,11 @@ pub struct MasterSoundstageLayout {
     pub portal_x: f32,
     pub portal_cy: f32,
     pub master_panel: Rect,
-    pub footer_rect: Rect,
 }
 
 impl MasterSoundstageLayout {
     pub fn compute(body: Rect) -> Self {
-        let (top_strip, console, footer_rect) = stage_top_body_footer_rects(body, 180.0);
+        let (top_strip, console) = stage_top_and_body_rects(body, 180.0);
         let stage_w = (console.w * MASTER_STAGE_W_FRAC).round();
         let stage_rect = Rect::new(console.x, console.y, stage_w, console.h);
         let master_panel = Rect::new(
@@ -766,7 +750,6 @@ impl MasterSoundstageLayout {
             portal_x,
             portal_cy,
             master_panel,
-            footer_rect,
         }
     }
 
@@ -807,12 +790,11 @@ pub struct BusHubArcLayout {
     pub gain_bot_y: f32,
     pub ins_card_h: f32,
     pub chain_top_y: f32,
-    pub footer_rect: Rect,
 }
 
 impl BusHubArcLayout {
     pub fn compute(body: Rect, insert_count: usize) -> Self {
-        let (top_strip, console, footer_rect) = stage_top_body_footer_rects(body, 180.0);
+        let (top_strip, console) = stage_top_and_body_rects(body, 180.0);
         let inner = console.inset(14.0, 12.0);
         let gap = 20.0;
         let west_w = ((inner.w - gap * 2.0) * BUS_WEST_W_FRAC).round();
@@ -880,7 +862,6 @@ impl BusHubArcLayout {
             gain_bot_y,
             ins_card_h,
             chain_top_y,
-            footer_rect,
         }
     }
 

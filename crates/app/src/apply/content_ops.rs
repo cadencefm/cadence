@@ -35,6 +35,7 @@ pub fn apply_content_or_live(app: &mut App, action: Action) -> Result<AppOutcome
         | Action::SetNoteParamLock { .. }
         | Action::SetEuclidPitch { .. }
         | Action::SetCurvePoint { .. }
+        | Action::MoveCurvePoint { .. }
         | Action::DeleteCurvePoint { .. }
         | Action::SetSectionBase { .. }
         | Action::SetSectionKey { .. }
@@ -48,6 +49,7 @@ pub fn apply_content_or_live(app: &mut App, action: Action) -> Result<AppOutcome
         | Action::LoadSample { .. }
         | Action::SetSamplerRegion { .. }
         | Action::SetSamplerSlices { .. }
+        | Action::MoveSamplerSlice { .. }
         | Action::ProcessSample { .. }
         | Action::ForkFilterGroove { .. }
         | Action::FreezeNode { .. } => apply_param_and_content(app, action),
@@ -511,6 +513,37 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                 Ok(())
             })?;
         }
+        Action::MoveCurvePoint {
+            node,
+            index,
+            step_pos,
+            value,
+        } => {
+            let new_idx = app.doc.commit(
+                "Drag Curve Breakpoint",
+                Some(CoalesceKey::CurvePoint(node)),
+                |p, _| {
+                    let Some(NodeBody::Curve(cm)) = p.graph.node_mut(node).map(|n| &mut n.body)
+                    else {
+                        bail!("Node {node} is not a Curve");
+                    };
+                    let (vmin, vmax) = cm.domain.value_bounds();
+                    let max_step = f32::from(cm.length_steps.max(1));
+                    let Some(pt) = cm.points.get_mut(index) else {
+                        bail!("Curve point index out of range");
+                    };
+                    pt.step_pos = step_pos.clamp(0.0, max_step);
+                    pt.value = value.clamp(vmin, vmax);
+                    let sorted_idx =
+                        crate::param_ops::sort_curve_points_tracking_index(&mut cm.points, index);
+                    Ok(sorted_idx)
+                },
+            )?;
+            app.lens.selected_breakpoint = new_idx;
+            if let Some(rad) = app.modals.radial_mut() {
+                rad.update_curve_point_index(node, new_idx);
+            }
+        }
         Action::DeleteCurvePoint { node, index } => {
             app.doc.commit("Delete Curve Point", None, |p, _| {
                 let Some(NodeBody::Curve(c)) = p.graph.node_mut(node).map(|n| &mut n.body) else {
@@ -752,6 +785,33 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                 sm.slices = slices;
                 Ok(())
             })?;
+        }
+        Action::MoveSamplerSlice { node, index, frame } => {
+            let buf_frames = app.doc.sample_buffer(node).map(|b| b.frames);
+            let new_idx = app.doc.commit(
+                "Drag Sampler Slice",
+                Some(CoalesceKey::SamplerRegion(node)),
+                |p, _| {
+                    let Some(NodeBody::Sampler(sm)) = p.graph.node_mut(node).map(|n| &mut n.body)
+                    else {
+                        bail!("Node {node} is not a Sampler");
+                    };
+                    let max_frames = buf_frames.unwrap_or_else(|| sm.sample_end.max(frame + 1));
+                    let clamped_target = frame.min(max_frames.saturating_sub(1));
+                    let Some(sl) = sm.slices.get_mut(index) else {
+                        bail!("Sampler slice index out of range");
+                    };
+                    sl.frame = clamped_target;
+                    normalize_slices(&mut sm.slices, Some(max_frames));
+                    let sorted_idx = sm
+                        .slices
+                        .iter()
+                        .position(|s| s.frame == clamped_target)
+                        .unwrap_or(0);
+                    Ok(sorted_idx)
+                },
+            )?;
+            app.lens.selected_slice = new_idx;
         }
         Action::ProcessSample { node, operation } => {
             apply_sample_buffer_op(app, node, operation)?;

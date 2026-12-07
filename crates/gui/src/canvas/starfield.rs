@@ -21,7 +21,8 @@ use cadence_app::view::prelude::{
     CausalRank, ClusterEndpoint, LensKind, PortCoercion, SignalKind, WireRouteKind,
 };
 use cadence_app::view::{
-    param_value_carries_label, StarfieldNodeView, StarfieldView, StarfieldWireView,
+    param_value_carries_label, StarfieldFaceplate, StarfieldNodeView, StarfieldView,
+    StarfieldWireView,
 };
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
@@ -396,9 +397,11 @@ pub fn draw_starfield_canvas(
 
 /// Render floating Starfield badges in `BaseFloat` (floating `↵ Lens · e Sculpt` reticle tag above
 /// focused card, crisp foreground wire modifier pills, `f` Flash pills, and broadcast counter).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_starfield_float_layer(
     dl: &mut DisplayList,
     canvas_rect: Rect,
+    badge_bottom_y: f32,
     starfield: &StarfieldView,
     xform: &StarfieldTransform,
     ui: &UiMetrics,
@@ -516,7 +519,10 @@ pub fn draw_starfield_float_layer(
             let ph = (ui.font.micro + 8.0).clamp(18.0, 22.0);
             let pr = Rect::new(
                 canvas_rect.center()[0] - pw * 0.5,
-                canvas_rect.bottom() - ph - ui.pad_sm,
+                (badge_bottom_y - ph - ui.pad_sm).clamp(
+                    canvas_rect.y + ui.pad_sm,
+                    (canvas_rect.bottom() - ph - ui.pad_sm).max(canvas_rect.y + ui.pad_sm),
+                ),
                 pw,
                 ph,
             );
@@ -1336,9 +1342,11 @@ fn draw_living_hero_card(
         }
     }
 
-    // Optional unhydrated Sampler `[NO SAMPLE]` amber pill
-    let is_unhydrated_sampler =
-        node.lens_kind == Some(LensKind::WaveformSlice) && node.summary_line == "Sampler · Empty";
+    // Optional unhydrated Sampler `[NO SAMPLE]` amber pill (typed view flag, zero string scraping)
+    let is_unhydrated_sampler = matches!(
+        node.faceplate,
+        StarfieldFaceplate::Waveform { empty: true, .. }
+    );
     if is_unhydrated_sampler {
         let mut ns = PillStyle::solid_accent(theme.starfield.no_sample_pill, 0.0, theme);
         ns.font_size = k_st.font_size;
@@ -1506,19 +1514,62 @@ fn draw_hero_living_graphic(
         return;
     }
 
-    let p0 = node.params.first().map_or(0.55, |p| p.effective_norm);
     let kind = node.lens_kind.unwrap_or(LensKind::BodeEq);
-    let curve = &node.faceplate_curve;
-
-    match kind {
-        LensKind::BodeEq if curve.len() >= 2 => {
-            draw_analytical_faceplate_curve(
-                dl, inner, curve, accent, 0.14, 2.0, 0.40, true, scale, theme,
-            );
-        }
-        LensKind::SoundstageMacro => {
-            // Stereo L / R level bars (Bus) or macro fan-out bars (Macro)
-            let level = (0.34 + node.activity.clamp(0.0, 0.62).max(p0 * 0.48)).clamp(0.18, 0.94);
+    match &node.faceplate {
+        StarfieldFaceplate::Curve(curve) if curve.len() >= 2 => match kind {
+            LensKind::BodeEq => {
+                draw_analytical_faceplate_curve(
+                    dl, inner, curve, accent, 0.14, 2.0, 0.40, true, scale, theme,
+                );
+            }
+            LensKind::AdsrCurve => {
+                draw_analytical_faceplate_curve(
+                    dl, inner, curve, accent, 0.12, 2.0, 0.35, false, scale, theme,
+                );
+            }
+            LensKind::Oscilloscope => {
+                draw_analytical_faceplate_curve(
+                    dl, inner, curve, accent, 0.0, 1.9, 0.40, false, scale, theme,
+                );
+            }
+            LensKind::TransferGr => {
+                dl.stroke_pts(
+                    &[[inner.x, inner.bottom()], [inner.right(), inner.y]],
+                    0.9,
+                    theme.border.hairline.with_alpha(0.55),
+                    0.0,
+                );
+                draw_analytical_faceplate_curve(
+                    dl, inner, curve, accent, 0.0, 2.0, 0.35, false, scale, theme,
+                );
+            }
+            LensKind::SpaceTapModal => {
+                let taps = curve.len().min(12);
+                let gap = 2.5;
+                let bw = ((inner.w - gap * (taps - 1) as f32) / taps as f32).max(2.0);
+                for i in 0..taps {
+                    let src_idx = (i * (curve.len() - 1)) / (taps - 1).max(1);
+                    let amp = curve[src_idx].clamp(0.0, 1.0);
+                    let h = (amp * inner.h * 0.90).max(2.0);
+                    let x = inner.x + (i as f32) * (bw + gap);
+                    dl.quad(
+                        Rect::new(x, inner.bottom() - h, bw, h),
+                        QuadStyle::solid(accent.with_alpha(0.42 + amp * 0.50)).with_radius(1.5),
+                    );
+                }
+            }
+            _ => {
+                draw_analytical_faceplate_curve(
+                    dl, inner, curve, accent, 0.10, 1.9, 0.35, false, scale, theme,
+                );
+            }
+        },
+        StarfieldFaceplate::StereoMeter {
+            peak,
+            rms,
+            hot,
+            clipped,
+        } => {
             let bar_h = (inner.h * 0.24).clamp(6.0, 12.0);
             let gap = (bar_h * 0.45).max(4.0);
             let top_y = inner.center()[1] - bar_h - gap * 0.5;
@@ -1526,14 +1577,19 @@ fn draw_hero_living_graphic(
             let track_x = inner.x + lbl_w;
             let track_w = (inner.right() - track_x).max(20.0);
             let lbl_font = (ui.font.micro * 0.92).clamp(8.0, 10.0);
-            for (idx, (ch_lbl, frac, col)) in [
-                ("L", level, theme.meter.mid),
-                ("R", (level * 0.92).clamp(0.14, 0.90), theme.meter.low),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (idx, ch_lbl) in ["L", "R"].into_iter().enumerate() {
                 let by = top_y + (idx as f32) * (bar_h + gap);
+                let pk = peak[idx].clamp(0.0, 1.0);
+                let rm = rms[idx].clamp(0.0, 1.0);
+                let col = if *clipped {
+                    theme.meter.clip
+                } else if *hot || pk > 0.85 {
+                    theme.meter.high
+                } else if idx == 0 {
+                    theme.meter.mid
+                } else {
+                    theme.meter.low
+                };
                 draw_mono_text_ui(
                     dl,
                     Rect::new(inner.x, by, lbl_w - 2.0, bar_h),
@@ -1548,153 +1604,247 @@ fn draw_hero_living_graphic(
                     Rect::new(track_x, by, track_w, bar_h),
                     QuadStyle::solid(theme.meter.track_bg).with_radius(2.5),
                 );
-                dl.quad(
-                    Rect::new(track_x, by, (track_w * frac).max(3.0), bar_h),
-                    QuadStyle::solid(col).with_radius(2.5).with_emissive(0.22),
-                );
+                if pk > 1e-4 {
+                    dl.quad(
+                        Rect::new(track_x, by, (track_w * pk).max(2.0), bar_h),
+                        QuadStyle::solid(col.with_alpha(0.42)).with_radius(2.5),
+                    );
+                }
+                if rm > 1e-4 {
+                    dl.quad(
+                        Rect::new(track_x, by, (track_w * rm).max(2.0), bar_h),
+                        QuadStyle::solid(col).with_radius(2.5).with_emissive(0.22),
+                    );
+                }
             }
         }
-        LensKind::AdsrCurve if curve.len() >= 2 => {
-            draw_analytical_faceplate_curve(
-                dl, inner, curve, accent, 0.12, 2.0, 0.35, false, scale, theme,
+        StarfieldFaceplate::MacroDial {
+            value_norm,
+            bipolar,
+            target_amounts,
+        } => {
+            let val = value_norm.clamp(0.0, 1.0);
+            let dial_r = (inner.h * 0.40).clamp(8.0, 18.0);
+            let dial_cx = inner.x + dial_r + 4.0;
+            let dial_cy = inner.center()[1];
+            draw_circle_outline(
+                dl,
+                [dial_cx, dial_cy],
+                dial_r,
+                1.5,
+                theme.border.hairline.with_alpha(0.45),
+                24,
             );
-        }
-        LensKind::Oscilloscope if curve.len() >= 2 => {
-            draw_analytical_faceplate_curve(
-                dl, inner, curve, accent, 0.0, 1.9, 0.40, false, scale, theme,
-            );
-        }
-        LensKind::WaveformSlice => {
-            // Symmetric peak waveform bars with slice ticks
-            let bars = 28;
-            let mid_y = inner.center()[1];
-            let max_amp = inner.h * 0.44;
-            let step_x = inner.w / bars as f32;
-            for i in 0..bars {
-                let u = i as f32 / bars as f32;
-                let env =
-                    (1.0 - (u * 3.0).fract()).powf(1.6) * (0.45 + 0.55 * (u * 13.0).sin().abs());
-                let h = (env * max_amp).max(2.0);
-                let x = inner.x + (i as f32) * step_x;
-                dl.quad(
-                    Rect::new(x, mid_y - h, (step_x - 1.5).max(1.5), h * 2.0),
-                    QuadStyle::solid(accent.with_alpha(0.84)).with_radius(1.0),
+            let start_ang = -PI * 1.25;
+            let sweep = PI * 1.5;
+            let (a0, a1) = if *bipolar {
+                let mid = start_ang + sweep * 0.5;
+                let cur = start_ang + sweep * val;
+                if cur >= mid {
+                    (mid, cur)
+                } else {
+                    (cur, mid)
+                }
+            } else {
+                (start_ang, start_ang + sweep * val)
+            };
+            if (a1 - a0).abs() > 1e-3 {
+                draw_arc_polyline(
+                    dl,
+                    [dial_cx, dial_cy],
+                    dial_r,
+                    a0,
+                    a1,
+                    2.2,
+                    accent,
+                    0.28,
+                    20,
                 );
             }
-            for frac in [0.33_f32, 0.66] {
-                let sx = inner.x + inner.w * frac;
-                dl.stroke_pts(
-                    &[[sx, inner.y], [sx, inner.bottom()]],
-                    1.0,
-                    theme.accent.edit.with_alpha(0.65),
-                    0.0,
-                );
+            let bars_x = dial_cx + dial_r + 10.0;
+            let bars_w = (inner.right() - bars_x).max(12.0);
+            if !target_amounts.is_empty() && bars_w >= 16.0 {
+                let count = target_amounts.len().min(4);
+                let bh = ((inner.h - (count.saturating_sub(1) as f32) * 3.0) / count as f32)
+                    .clamp(3.0, 7.0);
+                let total_h = count as f32 * bh + (count.saturating_sub(1) as f32) * 3.0;
+                let by0 = inner.center()[1] - total_h * 0.5;
+                for (i, &amt) in target_amounts.iter().take(count).enumerate() {
+                    let y = by0 + i as f32 * (bh + 3.0);
+                    dl.quad(
+                        Rect::new(bars_x, y, bars_w, bh),
+                        QuadStyle::solid(theme.meter.track_bg).with_radius(2.0),
+                    );
+                    let frac = (val * amt.abs()).clamp(0.0, 1.0);
+                    if frac > 1e-4 {
+                        let col = if amt < 0.0 { theme.accent.edit } else { accent };
+                        dl.quad(
+                            Rect::new(bars_x, y, (bars_w * frac).max(2.0), bh),
+                            QuadStyle::solid(col.with_alpha(0.86)).with_radius(2.0),
+                        );
+                    }
+                }
             }
         }
-        LensKind::PhraseBloom => {
-            // Mini polyphonic rounded-pill piano roll preview
-            let notes: [(f32, f32, f32); 6] = [
-                (0.02, 0.24, 0.72),
-                (0.02, 0.24, 0.42),
-                (0.28, 0.16, 0.56),
-                (0.46, 0.20, 0.24),
-                (0.68, 0.28, 0.36),
-                (0.68, 0.28, 0.66),
-            ];
-            let nh = (inner.h * 0.16).clamp(4.0, 7.5);
-            for (u0, uw, py) in notes {
-                let nr = Rect::new(
-                    inner.x + u0 * inner.w,
-                    inner.y + py * (inner.h - nh),
-                    (uw * inner.w).max(6.0),
-                    nh,
+        StarfieldFaceplate::Waveform {
+            peaks,
+            slices,
+            empty,
+        } => {
+            if peaks.is_empty() {
+                let msg = if *empty {
+                    "Drop or load sample (Enter)"
+                } else {
+                    "Sample buffer pending"
+                };
+                draw_mono_text_ui(
+                    dl,
+                    inner,
+                    msg,
+                    (ui.font.micro * 0.94).clamp(8.0, 10.5),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                    ui,
                 );
-                dl.quad(
-                    nr,
-                    QuadStyle::solid(accent.with_alpha(0.86))
-                        .with_radius(nh * 0.5)
-                        .with_emissive(0.22),
-                );
+            } else {
+                let bars = peaks.len();
+                let mid_y = inner.center()[1];
+                let max_amp = inner.h * 0.44;
+                let step_x = inner.w / bars as f32;
+                for (i, &amp) in peaks.iter().enumerate() {
+                    let h = (amp.clamp(0.0, 1.0) * max_amp).max(1.5);
+                    let x = inner.x + (i as f32) * step_x;
+                    dl.quad(
+                        Rect::new(x, mid_y - h, (step_x - 1.5).max(1.5), h * 2.0),
+                        QuadStyle::solid(accent.with_alpha(0.84)).with_radius(1.0),
+                    );
+                }
+                for &frac in slices {
+                    let sx = inner.x + inner.w * frac.clamp(0.0, 1.0);
+                    dl.stroke_pts(
+                        &[[sx, inner.y], [sx, inner.bottom()]],
+                        1.0,
+                        theme.accent.edit.with_alpha(0.70),
+                        0.0,
+                    );
+                }
             }
         }
-        LensKind::PolyrhythmMatrix | LensKind::ConductorOrbit => {
-            // Concentric orbital rings with active step/beat dots
+        StarfieldFaceplate::Notes { spans } => {
+            if spans.is_empty() {
+                draw_mono_text_ui(
+                    dl,
+                    inner,
+                    "Empty phrase (Enter)",
+                    (ui.font.micro * 0.94).clamp(8.0, 10.5),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                    ui,
+                );
+            } else {
+                let nh = (inner.h * 0.16).clamp(3.5, 7.0);
+                for &(u0, uw, pn) in spans {
+                    let py = (1.0 - pn.clamp(0.0, 1.0)) * (inner.h - nh);
+                    let nr = Rect::new(
+                        inner.x + u0.clamp(0.0, 0.98) * inner.w,
+                        inner.y + py,
+                        (uw * inner.w).max(4.0).min(inner.w),
+                        nh,
+                    );
+                    dl.quad(
+                        nr,
+                        QuadStyle::solid(accent.with_alpha(0.86))
+                            .with_radius(nh * 0.5)
+                            .with_emissive(0.22),
+                    );
+                }
+            }
+        }
+        StarfieldFaceplate::Orbit {
+            rings,
+            hits,
+            playhead,
+        } => {
             let [cx, cy] = inner.center();
             let r_outer = (inner.w.min(inner.h) * 0.44).max(8.0);
-            draw_circle_outline(dl, [cx, cy], r_outer, 1.3, accent.with_alpha(0.58), 28);
             draw_circle_outline(
                 dl,
                 [cx, cy],
-                r_outer * 0.62,
+                r_outer,
                 1.2,
-                theme.accent.focus.with_alpha(0.45),
-                22,
+                if *rings > 0 {
+                    accent.with_alpha(0.55)
+                } else {
+                    theme.border.hairline.with_alpha(0.45)
+                },
+                28,
             );
-            let hits = 5;
-            for k in 0..hits {
-                let ang = -PI * 0.5 + (k as f32 / hits as f32) * TAU;
+            for ring_idx in 1..(*rings).min(3) {
+                let rr = r_outer * (1.0 - 0.26 * f32::from(ring_idx));
+                draw_circle_outline(
+                    dl,
+                    [cx, cy],
+                    rr,
+                    1.1,
+                    theme.accent.focus.with_alpha(0.42),
+                    22,
+                );
+            }
+            for &frac in hits {
+                let ang = -PI * 0.5 + frac.clamp(0.0, 1.0) * TAU;
                 let px = cx + ang.cos() * r_outer;
                 let py = cy + ang.sin() * r_outer;
-                let dr = 2.6;
+                let dr = 2.4;
                 dl.quad(
                     Rect::new(px - dr, py - dr, dr * 2.0, dr * 2.0),
-                    QuadStyle::solid(accent).with_radius(dr).with_emissive(0.4),
+                    QuadStyle::solid(accent).with_radius(dr).with_emissive(0.35),
                 );
             }
+            if let Some(ph) = playhead {
+                let ang = -PI * 0.5 + ph.clamp(0.0, 1.0) * TAU;
+                let tip = [cx + ang.cos() * r_outer, cy + ang.sin() * r_outer];
+                dl.stroke_pts(&[[cx, cy], tip], 1.4, theme.accent.playhead, 0.25);
+            }
         }
-        LensKind::TransferGr if curve.len() >= 2 => {
-            // Unity diagonal + real analytical waveshaper / dynamics transfer curve
-            dl.stroke_pts(
-                &[[inner.x, inner.bottom()], [inner.right(), inner.y]],
-                0.9,
-                theme.border.hairline.with_alpha(0.55),
-                0.0,
-            );
-            draw_analytical_faceplate_curve(
-                dl, inner, curve, accent, 0.0, 2.0, 0.35, false, scale, theme,
-            );
-        }
-        LensKind::SpaceTapModal if curve.len() >= 2 => {
-            // Real analytical decaying tap / RT60 impulse bars projected by `cadence_app::view`
-            let taps = curve.len().min(12);
-            let gap = 2.5;
-            let bw = ((inner.w - gap * (taps - 1) as f32) / taps as f32).max(2.0);
-            for i in 0..taps {
-                let src_idx = (i * (curve.len() - 1)) / (taps - 1).max(1);
-                let amp = curve[src_idx].clamp(0.0, 1.0);
-                let h = (amp * inner.h * 0.90).max(2.0);
-                let x = inner.x + (i as f32) * (bw + gap);
-                dl.quad(
-                    Rect::new(x, inner.bottom() - h, bw, h),
-                    QuadStyle::solid(accent.with_alpha(0.42 + amp * 0.50)).with_radius(1.5),
+        StarfieldFaceplate::TransformPreview { events } => {
+            if events.is_empty() {
+                draw_mono_text_ui(
+                    dl,
+                    inner,
+                    "No evaluated events",
+                    (ui.font.micro * 0.94).clamp(8.0, 10.5),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                    ui,
                 );
+            } else {
+                let nh = (inner.h * 0.16).clamp(3.0, 6.0);
+                let mut pts = Vec::with_capacity(events.len());
+                for &(sf, pn) in events {
+                    let x = inner.x + sf.clamp(0.0, 0.98) * inner.w;
+                    let y = inner.bottom() - pn.clamp(0.0, 1.0) * (inner.h - nh) - nh * 0.5;
+                    pts.push([x, y]);
+                    dl.quad(
+                        Rect::new(x - 2.0, y - nh * 0.5, 5.0, nh),
+                        QuadStyle::solid(accent.with_alpha(0.86))
+                            .with_radius(nh * 0.5)
+                            .with_emissive(0.24),
+                    );
+                }
+                if pts.len() >= 2 {
+                    dl.stroke_pts(&pts, 1.2, accent.with_alpha(0.45), 0.12);
+                }
             }
         }
-        LensKind::TransformDiff => {
-            // Stepped arpeggio/transform staircase
-            let steps = 6;
-            let sw = inner.w / steps as f32;
-            let mut pts = Vec::with_capacity(steps * 2);
-            for i in 0..steps {
-                let lvl = ((i % 4) as f32 + 0.5) / 4.0;
-                let y = inner.bottom() - lvl * inner.h * 0.85;
-                pts.push([inner.x + (i as f32) * sw, y]);
-                pts.push([inner.x + ((i + 1) as f32) * sw, y]);
-            }
-            dl.stroke_pts(&pts, 1.8, accent, 0.32);
-        }
-        _ if curve.len() >= 2 => {
-            draw_analytical_faceplate_curve(
-                dl, inner, curve, accent, 0.10, 1.9, 0.35, false, scale, theme,
-            );
-        }
-        _ => {
-            // Flat zero-state reference line when no analytical curve samples exist.
+        StarfieldFaceplate::None | StarfieldFaceplate::Curve(_) => {
             let mid_y = inner.center()[1];
             dl.stroke_pts(
                 &[[inner.x, mid_y], [inner.right(), mid_y]],
-                1.4,
-                accent.with_alpha(0.55),
+                1.2,
+                accent.with_alpha(0.32),
                 0.0,
             );
         }
@@ -2025,7 +2175,7 @@ fn draw_resting_glass_card(
     }
 }
 
-/// Miniature inline vector graphic glyph inside resting Starfield cards.
+/// Miniature inline vector graphic glyph inside resting Starfield cards (strictly real data).
 fn draw_inline_micro_spark(
     dl: &mut DisplayList,
     node: &StarfieldNodeView,
@@ -2036,51 +2186,42 @@ fn draw_inline_micro_spark(
     if r.w < 10.0 || r.h < 8.0 {
         return;
     }
-    if node.faceplate_curve.len() >= 2 {
-        let n = node.faceplate_curve.len();
-        let mut pts = Vec::with_capacity(n);
-        let top_y = r.y + 1.0;
-        let bot_y = r.bottom() - 1.0;
-        let span_y = (bot_y - top_y).max(2.0);
-        for (i, &raw) in node.faceplate_curve.iter().enumerate() {
-            let u = i as f32 / (n - 1) as f32;
-            let v = if raw.is_finite() {
-                raw.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            pts.push([r.x + u * r.w, bot_y - v * span_y]);
-        }
-        dl.stroke_pts(&pts, 1.35, col, 0.18);
-        return;
-    }
-    let kind = node.lens_kind.unwrap_or(LensKind::SoundstageMacro);
-    match kind {
-        LensKind::WaveformSlice => {
-            let steps = 12;
-            let mid_y = r.center()[1];
-            let amp = r.h * 0.42;
-            let mut pts = Vec::with_capacity(steps + 1);
-            for i in 0..=steps {
-                let u = i as f32 / steps as f32;
-                pts.push([r.x + u * r.w, mid_y - (u * TAU * 1.5).sin() * amp]);
+    match &node.faceplate {
+        StarfieldFaceplate::Curve(curve) if curve.len() >= 2 => {
+            let n = curve.len();
+            let mut pts = Vec::with_capacity(n);
+            let top_y = r.y + 1.0;
+            let bot_y = r.bottom() - 1.0;
+            let span_y = (bot_y - top_y).max(2.0);
+            for (i, &raw) in curve.iter().enumerate() {
+                let u = i as f32 / (n - 1) as f32;
+                let v = if raw.is_finite() {
+                    raw.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                pts.push([r.x + u * r.w, bot_y - v * span_y]);
             }
             dl.stroke_pts(&pts, 1.35, col, 0.18);
         }
-        LensKind::PhraseBloom | LensKind::TransformDiff => {
-            for (u0, uw, py) in [
-                (0.0, 0.35, 0.25_f32),
-                (0.38, 0.28, 0.58),
-                (0.68, 0.32, 0.36),
-            ] {
+        StarfieldFaceplate::StereoMeter { peak, .. } => {
+            let bh = ((r.h - 3.0) * 0.5).max(2.0);
+            for (idx, &p) in peak.iter().enumerate() {
+                let by = r.y + 1.0 + idx as f32 * (bh + 1.5);
                 dl.quad(
-                    Rect::new(r.x + u0 * r.w, r.y + py * r.h, (uw * r.w).max(3.0), 2.2),
-                    QuadStyle::solid(col).with_radius(1.1),
+                    Rect::new(r.x, by, r.w, bh),
+                    QuadStyle::solid(theme.meter.track_bg).with_radius(1.0),
                 );
+                let frac = p.clamp(0.0, 1.0);
+                if frac > 1e-4 {
+                    dl.quad(
+                        Rect::new(r.x, by, (r.w * frac).max(1.5), bh),
+                        QuadStyle::solid(col).with_radius(1.0),
+                    );
+                }
             }
         }
-        _ => {
-            // Clean circular radial arc gauge (Buses, Sections, Polyrhythm)
+        StarfieldFaceplate::MacroDial { value_norm, .. } => {
             let [cx, cy] = r.center();
             let rad = (r.w.min(r.h) * 0.42).clamp(4.5, 8.0);
             draw_circle_outline(
@@ -2091,21 +2232,105 @@ fn draw_inline_micro_spark(
                 theme.border.hairline.with_alpha(0.35),
                 16,
             );
-            let norm = node
-                .params
-                .first()
-                .map_or(0.55, |p| p.effective_norm)
-                .clamp(0.15, 0.95);
-            draw_arc_polyline(
+            let norm = value_norm.clamp(0.0, 1.0);
+            if norm > 1e-3 {
+                draw_arc_polyline(
+                    dl,
+                    [cx, cy],
+                    rad,
+                    -PI * 0.5,
+                    -PI * 0.5 + norm * TAU,
+                    1.6,
+                    col,
+                    0.16,
+                    14,
+                );
+            }
+        }
+        StarfieldFaceplate::Waveform { peaks, .. } => {
+            if peaks.is_empty() {
+                let my = r.center()[1];
+                dl.stroke_pts(
+                    &[[r.x, my], [r.right(), my]],
+                    1.0,
+                    theme.border.hairline.with_alpha(0.45),
+                    0.0,
+                );
+            } else {
+                let bins = 10usize.min(peaks.len());
+                let mid_y = r.center()[1];
+                let amp = r.h * 0.44;
+                let step_x = r.w / bins as f32;
+                for i in 0..bins {
+                    let src = (i * peaks.len()) / bins;
+                    let h = (peaks[src].clamp(0.0, 1.0) * amp).max(1.0);
+                    dl.quad(
+                        Rect::new(
+                            r.x + i as f32 * step_x,
+                            mid_y - h,
+                            (step_x - 1.0).max(1.0),
+                            h * 2.0,
+                        ),
+                        QuadStyle::solid(col).with_radius(0.6),
+                    );
+                }
+            }
+        }
+        StarfieldFaceplate::Notes { spans } => {
+            for &(u0, uw, pn) in spans.iter().take(8) {
+                let py = (1.0 - pn.clamp(0.0, 1.0)) * (r.h - 2.2).max(0.0);
+                dl.quad(
+                    Rect::new(
+                        r.x + u0.clamp(0.0, 0.95) * r.w,
+                        r.y + py,
+                        (uw * r.w).max(2.5),
+                        2.2,
+                    ),
+                    QuadStyle::solid(col).with_radius(1.1),
+                );
+            }
+        }
+        StarfieldFaceplate::TransformPreview { events } => {
+            for &(sf, pn) in events.iter().take(8) {
+                let py = (1.0 - pn.clamp(0.0, 1.0)) * (r.h - 2.2).max(0.0);
+                dl.quad(
+                    Rect::new(r.x + sf.clamp(0.0, 0.94) * r.w, r.y + py, 3.0, 2.2),
+                    QuadStyle::solid(col).with_radius(1.1),
+                );
+            }
+        }
+        StarfieldFaceplate::Orbit { rings, hits, .. } => {
+            let [cx, cy] = r.center();
+            let rad = (r.w.min(r.h) * 0.42).clamp(4.5, 8.0);
+            draw_circle_outline(
                 dl,
                 [cx, cy],
                 rad,
-                -PI * 0.5,
-                -PI * 0.5 + norm * TAU,
-                1.6,
-                col,
-                0.16,
-                14,
+                1.2,
+                if *rings > 0 {
+                    col.with_alpha(0.55)
+                } else {
+                    theme.border.hairline.with_alpha(0.35)
+                },
+                16,
+            );
+            for &frac in hits.iter().take(8) {
+                let ang = -PI * 0.5 + frac.clamp(0.0, 1.0) * TAU;
+                let px = cx + ang.cos() * rad;
+                let py = cy + ang.sin() * rad;
+                dl.quad(
+                    Rect::new(px - 1.3, py - 1.3, 2.6, 2.6),
+                    QuadStyle::solid(col).with_radius(1.3),
+                );
+            }
+        }
+        StarfieldFaceplate::None | StarfieldFaceplate::Curve(_) => {
+            let my = r.center()[1];
+            dl.stroke_pts(
+                &[[r.x, my], [r.right(), my]],
+                1.0,
+                theme.border.hairline.with_alpha(0.35),
+                0.0,
             );
         }
     }
@@ -2184,7 +2409,15 @@ mod tests {
         let ui = UiMetrics::for_family(dl.viewport, 1.0, view.font_family);
         let canvas = Rect::new(0.0, 36.0, 1440.0, 838.0);
         let xform = draw_starfield_canvas(&mut dl, canvas, &view.starfield, &ui, &theme);
-        draw_starfield_float_layer(&mut dl, canvas, &view.starfield, &xform, &ui, &theme);
+        draw_starfield_float_layer(
+            &mut dl,
+            canvas,
+            canvas.bottom(),
+            &view.starfield,
+            &xform,
+            &ui,
+            &theme,
+        );
 
         assert_eq!(dl.clip_depth(), 1);
         assert!(dl

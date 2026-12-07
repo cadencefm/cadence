@@ -6,32 +6,16 @@ use crate::canvas::waveform::draw_oscilloscope_box;
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::icon::IconId;
+use crate::layout::{CardShell, HStack, ShedRule, SheddingRow};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::jam_hud::jam_hud_height;
 use crate::widgets::primitives::{
-    draw_glass_top_sheen, draw_mono_text_ui, draw_pill_ui, fit_mono_text_ui,
-    measure_capsule_width_ui, PillStyle,
+    draw_mono_text_ui, draw_pill_ui, fit_mono_text_ui, measure_capsule_width_ui, PillStyle,
 };
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
-use cadence_app::view::prelude::{CausalRank, WorkspaceMode};
+use cadence_app::view::prelude::{CausalRank, ChromeSlot, WorkspaceMode};
 use cadence_app::view::{ChromeBarView, WorkspaceView};
-
-/// Co-emitted [`HitTarget::ChromeControl`] slot identifiers for top chrome & breadcrumb interactions.
-pub const CHROME_HIT_MODE: u16 = 1;
-pub const CHROME_HIT_PLAY_STOP: u16 = 2;
-pub const CHROME_HIT_TEMPO: u16 = 3;
-pub const CHROME_HIT_KEY_SCALE: u16 = 4;
-pub const CHROME_HIT_SECTION: u16 = 5;
-pub const CHROME_HIT_VAMP: u16 = 6;
-pub const CHROME_HIT_FOLLOW: u16 = 7;
-pub const CHROME_HIT_AUDIO_HEALTH: u16 = 8;
-pub const CHROME_HIT_CLEAR_CLIPS: u16 = 9;
-pub const CHROME_HIT_TITLE: u16 = 10;
-pub const CHROME_HIT_ZOOM_FIT: u16 = 11;
-pub const CHROME_HIT_ZOOM_1X: u16 = 12;
-pub const CHROME_HIT_RIBBON: u16 = 13;
-pub const CHROME_HIT_BREADCRUMB: u16 = 14;
 
 /// Named SPOT floating-capsule chrome geometry constants (logical pixels).
 const CHROME_EDGE_PAD_X: f32 = 10.0;
@@ -121,7 +105,8 @@ const TOAST_RAIL_INSET_Y: f32 = 6.0;
 const TOAST_DOT_SIZE: f32 = 8.0;
 const TOAST_JAM_MAX_H_FRAC: f32 = 0.42;
 
-/// Draw a floating obsidian-glass outer capsule shell with subtle shadow and specular top sheen.
+/// Draw a floating obsidian-glass outer capsule shell via [`CardShell::capsule`].
+#[inline]
 fn draw_floating_capsule(
     dl: &mut DisplayList,
     rect: Rect,
@@ -129,29 +114,11 @@ fn draw_floating_capsule(
     border_override: Option<Color>,
     theme: &Theme,
 ) {
-    if rect.is_empty() {
-        return;
+    let mut shell = CardShell::capsule(rect.h, opacity);
+    if let Some(border) = border_override {
+        shell = shell.with_border(border);
     }
-    let radius = rect.h * 0.5;
-    let shadow = Rect::new(rect.x - 0.5, rect.y + 2.0, rect.w + 1.0, rect.h + 0.5);
-    dl.rounded(shadow, theme.scrim(0.22), radius + 0.5);
-
-    let (glass_top, glass_bot, glass_border) = theme.glass_surface(opacity);
-    dl.quad_full(
-        rect,
-        QuadStyle {
-            color_top: glass_top,
-            color_bottom: glass_bot,
-            radius,
-            border_color: border_override.unwrap_or(glass_border),
-            border_width: 1.0,
-            emissive: 0.0,
-            hatch_period: 0.0,
-        },
-    );
-
-    let sheen_inset = (radius * 0.72).max(8.0);
-    draw_glass_top_sheen(dl, rect, sheen_inset, theme.starfield.glass_highlight);
+    shell.draw(dl, rect, theme);
 }
 
 #[inline]
@@ -314,7 +281,7 @@ fn draw_mode_segmented_pill(
     }
 
     dl.push_hit(
-        HitTarget::ChromeControl(CHROME_HIT_MODE),
+        HitTarget::ChromeControl(ChromeSlot::Mode),
         HitShape::Rect(outer),
     );
     outer
@@ -364,8 +331,8 @@ fn draw_zoom_cluster_pill(
     let val_rect = Rect::new(one_rect.right(), seg_y, val_w, seg_h);
 
     for (seg_rect, label, active, hit_id) in [
-        (fit_rect, "0 Fit", is_fit, CHROME_HIT_ZOOM_FIT),
-        (one_rect, "1 1×", is_one, CHROME_HIT_ZOOM_1X),
+        (fit_rect, "0 Fit", is_fit, ChromeSlot::ZoomFit),
+        (one_rect, "1 1×", is_one, ChromeSlot::Zoom1x),
     ] {
         if active {
             let (fill, border, _) = theme.pill_colors(theme.accent.focus, false);
@@ -548,196 +515,97 @@ pub fn draw_top_chrome_bar(
             0.0
         };
 
-        // Determine deterministic optional-slot visibility for tight viewports (template-based only).
-        let mut show_scope = has_scope;
-        let mut show_cpu = cpu_w > 0.0;
-        let mut show_zoom = true;
-        let mut show_ribbon = true;
-        let mut show_title = true;
-        let mut title_slot_w = raw_title_w;
-        let mut sec_slot_w = full_sec_w;
-        let mut show_key = key_w > 0.0;
+        // Declarative priority-ordered horizontal slot shedding via `SheddingRow`
+        // (zero jitter as live values tick inside fixed measurement templates).
+        const S_PLAY: usize = 0;
+        const S_REC: usize = 1;
+        const S_PH: usize = 2;
+        const S_TEMPO: usize = 3;
+        const S_KEY: usize = 4;
+        const S_TITLE: usize = 5;
+        const S_MODE: usize = 6;
+        const S_ZOOM: usize = 7;
+        const S_SEC: usize = 8;
+        const S_VAMP: usize = 9;
+        const S_RIBBON: usize = 10;
+        const S_FOLLOW: usize = 11;
+        const S_AUDIO: usize = 12;
+        const S_CPU: usize = 13;
+        const S_SCOPE: usize = 14;
+        const S_MASTER: usize = 15;
 
-        let calc_widths = |show_scope: bool,
-                           show_cpu: bool,
-                           show_zoom: bool,
-                           show_ribbon: bool,
-                           show_title: bool,
-                           title_slot_w: f32,
-                           sec_slot_w: f32,
-                           show_key: bool|
-         -> (f32, f32, f32) {
-            let mut lw = CHROME_ISLAND_PAD_X * 2.0
-                + play_w
-                + CHROME_ITEM_GAP
-                + ph_w
-                + CHROME_ITEM_GAP
-                + tempo_w;
-            if rec_w > 0.0 {
-                lw += CHROME_ITEM_GAP + rec_w;
-            }
-            if show_key {
-                lw += CHROME_ITEM_GAP + key_w;
-            }
-            if show_title {
-                lw += CHROME_ITEM_GAP + CHROME_DIVIDER_AFTER_PAD_X + title_slot_w;
-            }
-
-            let mut cw = CHROME_ISLAND_PAD_X * 2.0
-                + mode_w
-                + CHROME_ITEM_GAP
-                + sec_slot_w
-                + CHROME_ITEM_GAP
-                + vamp_w;
-            if show_zoom {
-                cw += CHROME_ITEM_GAP + zoom_w;
-            }
-            if show_ribbon {
-                cw += CHROME_ITEM_GAP + ribbon_w;
-            }
-            if follow_w > 0.0 {
-                cw += CHROME_ITEM_GAP + follow_w;
-            }
-
-            let mut rw = CHROME_ISLAND_PAD_X * 2.0 + audio_w;
-            if show_cpu {
-                rw += CHROME_ITEM_GAP + cpu_w;
-            }
-            if show_scope {
-                rw += CHROME_CLUSTER_GAP + CHROME_SCOPE_W;
-            }
-            if has_master {
-                rw += CHROME_CLUSTER_GAP
-                    + CHROME_METER_W
-                    + CHROME_ITEM_GAP
-                    + db_w
-                    + CHROME_ITEM_GAP
-                    + clip_w;
-            }
-            (lw, cw, rw)
+        let master_cluster_w = if has_master {
+            CHROME_METER_W + CHROME_ITEM_GAP + db_w + CHROME_ITEM_GAP + clip_w
+        } else {
+            0.0
         };
-
-        let mut widths = calc_widths(
-            show_scope,
-            show_cpu,
-            show_zoom,
-            show_ribbon,
-            show_title,
-            title_slot_w,
-            sec_slot_w,
-            show_key,
+        let fixed_overhead = CHROME_ISLAND_PAD_X * 6.0 + CHROME_ISLAND_GAP * 2.0;
+        let mut shed = SheddingRow::new(
+            &[
+                (play_w, true, 0.0),
+                (rec_w, rec_w > 0.0, CHROME_ITEM_GAP),
+                (ph_w, true, CHROME_ITEM_GAP),
+                (tempo_w, true, CHROME_ITEM_GAP),
+                (key_w, key_w > 0.0, CHROME_ITEM_GAP),
+                (
+                    raw_title_w,
+                    true,
+                    CHROME_ITEM_GAP + CHROME_DIVIDER_AFTER_PAD_X,
+                ),
+                (mode_w, true, 0.0),
+                (zoom_w, true, CHROME_ITEM_GAP),
+                (full_sec_w, true, CHROME_ITEM_GAP),
+                (vamp_w, true, CHROME_ITEM_GAP),
+                (ribbon_w, true, CHROME_ITEM_GAP),
+                (follow_w, follow_w > 0.0, CHROME_ITEM_GAP),
+                (audio_w, true, 0.0),
+                (cpu_w, cpu_w > 0.0, CHROME_ITEM_GAP),
+                (CHROME_SCOPE_W, has_scope, CHROME_CLUSTER_GAP),
+                (master_cluster_w, has_master, CHROME_CLUSTER_GAP),
+            ],
+            fixed_overhead,
         );
-        let needs_trim =
-            |(lw, cw, rw): (f32, f32, f32)| lw + cw + rw + CHROME_ISLAND_GAP * 2.0 > avail_total_w;
+        shed.solve(
+            avail_total_w,
+            &[
+                ShedRule::Hide { slot: S_SCOPE },
+                ShedRule::Shrink {
+                    slot: S_TITLE,
+                    min_w: CHROME_MIN_TITLE_W,
+                },
+                ShedRule::Shrink {
+                    slot: S_SEC,
+                    min_w: CHROME_MIN_SECTION_W,
+                },
+                ShedRule::Hide { slot: S_RIBBON },
+                ShedRule::Hide { slot: S_CPU },
+                ShedRule::Hide { slot: S_ZOOM },
+                ShedRule::Hide { slot: S_TITLE },
+                ShedRule::Hide { slot: S_KEY },
+            ],
+        );
 
-        if needs_trim(widths) && show_scope {
-            show_scope = false;
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
-        if needs_trim(widths) && show_title && title_slot_w > CHROME_MIN_TITLE_W {
-            let excess = widths.0 + widths.1 + widths.2 + CHROME_ISLAND_GAP * 2.0 - avail_total_w;
-            title_slot_w = (title_slot_w - excess).max(CHROME_MIN_TITLE_W);
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
-        if needs_trim(widths) && sec_slot_w > CHROME_MIN_SECTION_W {
-            let excess = widths.0 + widths.1 + widths.2 + CHROME_ISLAND_GAP * 2.0 - avail_total_w;
-            sec_slot_w = (sec_slot_w - excess).max(CHROME_MIN_SECTION_W);
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
-        if needs_trim(widths) && show_ribbon {
-            show_ribbon = false;
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
-        if needs_trim(widths) && show_cpu {
-            show_cpu = false;
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
-        if needs_trim(widths) && show_zoom {
-            show_zoom = false;
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
-        if needs_trim(widths) && show_title {
-            show_title = false;
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
-        if needs_trim(widths) && show_key {
-            show_key = false;
-            widths = calc_widths(
-                show_scope,
-                show_cpu,
-                show_zoom,
-                show_ribbon,
-                show_title,
-                title_slot_w,
-                sec_slot_w,
-                show_key,
-            );
-        }
+        let show_scope = shed.is_visible(S_SCOPE);
+        let show_cpu = shed.is_visible(S_CPU);
+        let show_zoom = shed.is_visible(S_ZOOM);
+        let show_ribbon = shed.is_visible(S_RIBBON);
+        let show_title = shed.is_visible(S_TITLE);
+        let show_key = shed.is_visible(S_KEY);
+        let sec_slot_w = shed.width(S_SEC);
 
-        let (left_w, center_w, right_w) = widths;
+        let left_w = shed.group_width(
+            &[S_PLAY, S_REC, S_PH, S_TEMPO, S_KEY, S_TITLE],
+            CHROME_ISLAND_PAD_X * 2.0,
+        );
+        let center_w = shed.group_width(
+            &[S_MODE, S_ZOOM, S_SEC, S_VAMP, S_RIBBON, S_FOLLOW],
+            CHROME_ISLAND_PAD_X * 2.0,
+        );
+        let right_w = shed.group_width(
+            &[S_AUDIO, S_CPU, S_SCOPE, S_MASTER],
+            CHROME_ISLAND_PAD_X * 2.0,
+        );
+
         let left_island = Rect::new(rect.x + CHROME_EDGE_PAD_X, island_y, left_w, island_h);
         let right_island = Rect::new(
             (rect.right() - CHROME_EDGE_PAD_X - right_w)
@@ -760,10 +628,10 @@ pub fn draw_top_chrome_bar(
         // ISLAND 1 (LEFT): Transport, Playhead, Tempo/Meter, Key/Scale, Title
         // ==================================================================
         draw_floating_capsule(dl, left_island, 0.94, None, theme);
-        let mut lx = left_island.x + CHROME_ISLAND_PAD_X;
+        let mut lrow = HStack::new(left_island.inset(CHROME_ISLAND_PAD_X, 0.0), CHROME_ITEM_GAP);
 
         // 1a. Play/Stop capsule with vector `IconId::{Play, Stop}`.
-        let play_rect = Rect::new(lx, pill_y, play_w, pill_h);
+        let play_rect = lrow.take(play_w, pill_h);
         let (play_icon, play_lbl, play_style) = if chrome.playing {
             let mut st =
                 PillStyle::solid_accent(theme.accent.playhead, theme.glow.playhead * 0.35, theme);
@@ -788,10 +656,9 @@ pub fn draw_top_chrome_bar(
             metrics,
         );
         dl.push_hit(
-            HitTarget::ChromeControl(CHROME_HIT_PLAY_STOP),
+            HitTarget::ChromeControl(ChromeSlot::PlayStop),
             HitShape::Rect(play_rect),
         );
-        lx = play_rect.right() + CHROME_ITEM_GAP;
 
         // 1b. Optional `REC` pill when record-armed.
         if chrome.record_armed && rec_w > 0.0 {
@@ -800,7 +667,7 @@ pub fn draw_top_chrome_bar(
             rec_st.font_size = font_caption;
             rec_st.radius = (pill_h * 0.5).min(10.0);
             rec_st.pad_x = CHROME_PILL_PAD_X;
-            let rec_rect = Rect::new(lx, pill_y, rec_w, pill_h);
+            let rec_rect = lrow.take(rec_w, pill_h);
             draw_icon_capsule(
                 dl,
                 rec_rect,
@@ -810,7 +677,6 @@ pub fn draw_top_chrome_bar(
                 rec_st.text_color,
                 metrics,
             );
-            lx = rec_rect.right() + CHROME_ITEM_GAP;
         }
 
         // 1c. Fixed-width `001.1.1` playhead readout.
@@ -826,17 +692,11 @@ pub fn draw_top_chrome_bar(
         } else {
             theme.text.primary
         };
-        draw_pill_ui(
-            dl,
-            Rect::new(lx, pill_y, ph_w, pill_h),
-            ph_text,
-            ph_st,
-            metrics,
-        );
-        lx += ph_w + CHROME_ITEM_GAP;
+        let ph_rect = lrow.take(ph_w, pill_h);
+        draw_pill_ui(dl, ph_rect, ph_text, ph_st, metrics);
 
         // 1d. Fixed-width `BPM · Meter` readout.
-        let tempo_rect = Rect::new(lx, pill_y, tempo_w, pill_h);
+        let tempo_rect = lrow.take(tempo_w, pill_h);
         draw_pill_ui(
             dl,
             tempo_rect,
@@ -845,14 +705,13 @@ pub fn draw_top_chrome_bar(
             metrics,
         );
         dl.push_hit(
-            HitTarget::ChromeControl(CHROME_HIT_TEMPO),
+            HitTarget::ChromeControl(ChromeSlot::Tempo),
             HitShape::Rect(tempo_rect),
         );
-        lx = tempo_rect.right() + CHROME_ITEM_GAP;
 
         // 1e. `Key/Scale` pill.
         if show_key {
-            let key_rect = Rect::new(lx, pill_y, key_w, pill_h);
+            let key_rect = lrow.take(key_w, pill_h);
             draw_pill_ui(
                 dl,
                 key_rect,
@@ -861,27 +720,26 @@ pub fn draw_top_chrome_bar(
                 metrics,
             );
             dl.push_hit(
-                HitTarget::ChromeControl(CHROME_HIT_KEY_SCALE),
+                HitTarget::ChromeControl(ChromeSlot::KeyScale),
                 HitShape::Rect(key_rect),
             );
-            lx = key_rect.right() + CHROME_ITEM_GAP;
         }
 
         // 1f. Divider + Project `Title` + reserved dirty-dot slot.
         if show_title {
-            draw_island_divider(dl, lx, left_island, theme);
-            lx += CHROME_DIVIDER_AFTER_PAD_X;
-            let title_right = left_island.right() - CHROME_ISLAND_PAD_X;
-            let max_title_text_w = (title_right - lx - dot_reserve).max(0.0);
+            draw_island_divider(dl, lrow.cursor_x(), left_island, theme);
+            lrow.spacer(CHROME_DIVIDER_AFTER_PAD_X);
+            let title_slot = lrow.take_remaining(pill_h);
+            let max_title_text_w = (title_slot.w - dot_reserve).max(0.0);
             let fitted_title =
                 fit_mono_text_ui(&chrome.title, max_title_text_w, font_small, metrics);
             let measured_title_w = metrics
                 .text_width(&fitted_title, font_small)
                 .min(max_title_text_w);
-            let title_hit_w = (measured_title_w + dot_reserve).min((title_right - lx).max(0.0));
+            let title_hit_w = (measured_title_w + dot_reserve).min(title_slot.w);
             if !fitted_title.is_empty() {
                 dl.text(
-                    Rect::new(lx, pill_y, max_title_text_w, pill_h),
+                    Rect::new(title_slot.x, title_slot.y, max_title_text_w, pill_h),
                     &fitted_title,
                     font_small,
                     true,
@@ -890,9 +748,9 @@ pub fn draw_top_chrome_bar(
                 );
             }
             if chrome.dirty {
-                let dot_x = lx + measured_title_w + CHROME_DIRTY_DOT_GAP;
+                let dot_x = title_slot.x + measured_title_w + CHROME_DIRTY_DOT_GAP;
                 let dot_y = left_island.y + (left_island.h - CHROME_DIRTY_DOT_SIZE) * 0.5;
-                if dot_x + CHROME_DIRTY_DOT_SIZE <= title_right {
+                if dot_x + CHROME_DIRTY_DOT_SIZE <= title_slot.right() {
                     dl.rounded(
                         Rect::new(dot_x, dot_y, CHROME_DIRTY_DOT_SIZE, CHROME_DIRTY_DOT_SIZE),
                         theme.accent.warning_key,
@@ -902,8 +760,8 @@ pub fn draw_top_chrome_bar(
             }
             if title_hit_w > 4.0 {
                 dl.push_hit(
-                    HitTarget::ChromeControl(CHROME_HIT_TITLE),
-                    HitShape::Rect(Rect::new(lx, pill_y, title_hit_w, pill_h)),
+                    HitTarget::ChromeControl(ChromeSlot::Title),
+                    HitShape::Rect(Rect::new(title_slot.x, title_slot.y, title_hit_w, pill_h)),
                 );
             }
         }
@@ -913,31 +771,40 @@ pub fn draw_top_chrome_bar(
         // ==================================================================
         if center_island.w >= mode_w + CHROME_ISLAND_PAD_X * 2.0 {
             draw_floating_capsule(dl, center_island, 0.94, None, theme);
-            let mut cx = center_island.x + CHROME_ISLAND_PAD_X;
-            let center_right = center_island.right() - CHROME_ISLAND_PAD_X;
+            let mut crow = HStack::new(
+                center_island.inset(CHROME_ISLAND_PAD_X, 0.0),
+                CHROME_ITEM_GAP,
+            );
 
             // 2a. `Map | Lens` segmented capsule.
-            let mode_rect =
-                draw_mode_segmented_pill(dl, cx, pill_y, pill_h, chrome.mode, metrics, theme);
-            cx = mode_rect.right() + CHROME_ITEM_GAP;
+            let mode_slot = crow.take(mode_w, pill_h);
+            draw_mode_segmented_pill(
+                dl,
+                mode_slot.x,
+                mode_slot.y,
+                pill_h,
+                chrome.mode,
+                metrics,
+                theme,
+            );
 
             // 2b. `0 Fit | 1 1× | zoom` cluster.
-            if show_zoom && cx + zoom_w <= center_right + 0.5 {
-                let zoom_rect = draw_zoom_cluster_pill(
+            if show_zoom && crow.fits(zoom_w) {
+                let zslot = crow.take(zoom_w, pill_h);
+                draw_zoom_cluster_pill(
                     dl,
-                    cx,
-                    pill_y,
+                    zslot.x,
+                    zslot.y,
                     pill_h,
                     view.starfield.cam_zoom,
                     metrics,
                     theme,
                 );
-                cx = zoom_rect.right() + CHROME_ITEM_GAP;
             }
 
             // 2c. `§ Section · Pass` pill.
-            if cx + sec_slot_w <= center_right + 0.5 {
-                let sec_rect = Rect::new(cx, pill_y, sec_slot_w, pill_h);
+            if crow.fits(sec_slot_w) {
+                let sec_rect = crow.take(sec_slot_w, pill_h);
                 let sec_st = accent_capsule_style(
                     theme.badges.target_section,
                     false,
@@ -947,15 +814,14 @@ pub fn draw_top_chrome_bar(
                 );
                 draw_pill_ui(dl, sec_rect, &sec_lbl, sec_st, metrics);
                 dl.push_hit(
-                    HitTarget::ChromeControl(CHROME_HIT_SECTION),
+                    HitTarget::ChromeControl(ChromeSlot::Section),
                     HitShape::Rect(sec_rect),
                 );
-                cx = sec_rect.right() + CHROME_ITEM_GAP;
             }
 
             // 2d. `Vamp` toggle chip.
-            if cx + vamp_w <= center_right + 0.5 {
-                let vamp_rect = Rect::new(cx, pill_y, vamp_w, pill_h);
+            if crow.fits(vamp_w) {
+                let vamp_rect = crow.take(vamp_w, pill_h);
                 let vamp_st = if chrome.vamp_enabled {
                     accent_capsule_style(
                         theme.accent.warning_key,
@@ -979,15 +845,14 @@ pub fn draw_top_chrome_bar(
                     metrics,
                 );
                 dl.push_hit(
-                    HitTarget::ChromeControl(CHROME_HIT_VAMP),
+                    HitTarget::ChromeControl(ChromeSlot::Vamp),
                     HitShape::Rect(vamp_rect),
                 );
-                cx = vamp_rect.right() + CHROME_ITEM_GAP;
             }
 
             // 2e. `Ribbon` visibility toggle chip.
-            if show_ribbon && cx + ribbon_w <= center_right + 0.5 {
-                let rib_rect = Rect::new(cx, pill_y, ribbon_w, pill_h);
+            if show_ribbon && crow.fits(ribbon_w) {
+                let rib_rect = crow.take(ribbon_w, pill_h);
                 let rib_st = if view.arrangement_ribbon.visible {
                     accent_capsule_style(theme.accent.focus, false, font_caption, pill_h, theme)
                 } else {
@@ -997,20 +862,19 @@ pub fn draw_top_chrome_bar(
                 };
                 draw_pill_ui(dl, rib_rect, "Ribbon", rib_st, metrics);
                 dl.push_hit(
-                    HitTarget::ChromeControl(CHROME_HIT_RIBBON),
+                    HitTarget::ChromeControl(ChromeSlot::Ribbon),
                     HitShape::Rect(rib_rect),
                 );
-                cx = rib_rect.right() + CHROME_ITEM_GAP;
             }
 
             // 2f. Optional `FOLLOW` pill.
-            if chrome.follow_enabled && follow_w > 0.0 && cx + follow_w <= center_right + 0.5 {
-                let follow_rect = Rect::new(cx, pill_y, follow_w, pill_h);
+            if chrome.follow_enabled && follow_w > 0.0 && crow.fits(follow_w) {
+                let follow_rect = crow.take(follow_w, pill_h);
                 let follow_st =
                     accent_capsule_style(theme.accent.focus, false, font_caption, pill_h, theme);
                 draw_pill_ui(dl, follow_rect, "FOLLOW", follow_st, metrics);
                 dl.push_hit(
-                    HitTarget::ChromeControl(CHROME_HIT_FOLLOW),
+                    HitTarget::ChromeControl(ChromeSlot::Follow),
                     HitShape::Rect(follow_rect),
                 );
             }
@@ -1020,10 +884,21 @@ pub fn draw_top_chrome_bar(
         // ISLAND 3 (RIGHT): Audio Health, CPU, Scope, StereoMeter, dB, !CLIP
         // ==================================================================
         draw_floating_capsule(dl, right_island, 0.94, None, theme);
-        let mut rx = right_island.x + CHROME_ISLAND_PAD_X;
+        let mut rrow = HStack::new(
+            right_island.inset(CHROME_ISLAND_PAD_X, 0.0),
+            CHROME_ITEM_GAP,
+        );
 
         // 3a. Audio health pill (`48k · 256` / `!XRUN`).
-        let audio_rect = Rect::new(rx, pill_y, audio_w, pill_h);
+        let audio_rect = rrow.take_with_gap(
+            audio_w,
+            pill_h,
+            if show_cpu {
+                CHROME_ITEM_GAP
+            } else {
+                CHROME_CLUSTER_GAP
+            },
+        );
         if chrome.xrun_warning {
             let mut st = PillStyle::solid_accent(theme.accent.alert, theme.glow.clip * 0.45, theme);
             st.font_size = font_caption;
@@ -1048,10 +923,9 @@ pub fn draw_top_chrome_bar(
             );
         }
         dl.push_hit(
-            HitTarget::ChromeControl(CHROME_HIT_AUDIO_HEALTH),
+            HitTarget::ChromeControl(ChromeSlot::AudioHealth),
             HitShape::Rect(audio_rect),
         );
-        rx = audio_rect.right() + CHROME_ITEM_GAP;
 
         // 3b. Optional fixed-width `CPU 100%` pill.
         if show_cpu {
@@ -1063,17 +937,9 @@ pub fn draw_top_chrome_bar(
                 } else {
                     subtle_capsule_style(font_caption, pill_h, theme)
                 };
-                draw_pill_ui(
-                    dl,
-                    Rect::new(rx, pill_y, cpu_w, pill_h),
-                    &cpu_lbl,
-                    cpu_st,
-                    metrics,
-                );
-                rx += cpu_w + CHROME_CLUSTER_GAP;
+                let cpu_rect = rrow.take_with_gap(cpu_w, pill_h, CHROME_CLUSTER_GAP);
+                draw_pill_ui(dl, cpu_rect, &cpu_lbl, cpu_st, metrics);
             }
-        } else {
-            rx += CHROME_CLUSTER_GAP - CHROME_ITEM_GAP;
         }
 
         // 3c. Optional Mini Scope + StereoMeter + fixed-width dB + reserved `!CLIP` latch.
@@ -1086,34 +952,28 @@ pub fn draw_top_chrome_bar(
                 } else {
                     theme.accent.playhead
                 };
+                let scope_rect = rrow.take_with_gap(CHROME_SCOPE_W, scope_h, CHROME_CLUSTER_GAP);
                 draw_oscilloscope_box(
                     dl,
-                    Rect::new(
-                        rx,
-                        island_y + (island_h - scope_h) * 0.5,
-                        CHROME_SCOPE_W,
-                        scope_h,
-                    ),
+                    scope_rect,
                     &chrome.master_waveform,
                     CHROME_SCOPE_STROKE_W,
                     scope_col,
                     theme,
                 );
-                rx += CHROME_SCOPE_W + CHROME_CLUSTER_GAP;
             }
 
             let meter_h = (CHROME_METER_H * scale)
                 .round()
                 .min(island_h - 6.0)
                 .max(CHROME_METER_H);
-            let meter_y = island_y + (island_h - meter_h) * 0.5;
+            let meter_rect = rrow.take(CHROME_METER_W, meter_h);
             StereoMeter::new([norm_l, norm_r], [norm_l, norm_r])
                 .hot(chrome.master_hot)
                 .clipped(chrome.master_clipped)
                 .orientation(MeterOrientation::Horizontal)
                 .channel_gap(CHROME_METER_CHANNEL_GAP)
-                .draw(dl, Rect::new(rx, meter_y, CHROME_METER_W, meter_h), theme);
-            rx += CHROME_METER_W + CHROME_ITEM_GAP;
+                .draw(dl, meter_rect, theme);
 
             let raw_db = chrome.master_peak_db_label.as_deref().unwrap_or("-inf dB");
             let db_str = if chrome.master_clipped && raw_db == "CLIP" {
@@ -1128,9 +988,10 @@ pub fn draw_top_chrome_bar(
             } else {
                 theme.text.secondary
             };
+            let db_rect = rrow.take(db_w, pill_h);
             draw_mono_text_ui(
                 dl,
-                Rect::new(rx, pill_y, db_w, pill_h),
+                db_rect,
                 db_str,
                 font_caption,
                 chrome.master_clipped || chrome.master_hot,
@@ -1138,9 +999,8 @@ pub fn draw_top_chrome_bar(
                 TextAlign::Right,
                 metrics,
             );
-            rx += db_w + CHROME_ITEM_GAP;
 
-            let clip_rect = Rect::new(rx, pill_y, clip_w, pill_h);
+            let clip_rect = rrow.take(clip_w, pill_h);
             let (clip_lbl, mut clip_st) = if chrome.master_clipped {
                 (
                     "!CLIP",
@@ -1161,7 +1021,7 @@ pub fn draw_top_chrome_bar(
             clip_st.radius = (pill_h * 0.5).min(10.0);
             draw_pill_ui(dl, clip_rect, clip_lbl, clip_st, metrics);
             dl.push_hit(
-                HitTarget::ChromeControl(CHROME_HIT_CLEAR_CLIPS),
+                HitTarget::ChromeControl(ChromeSlot::ClearClips),
                 HitShape::Rect(clip_rect),
             );
         }
@@ -1401,7 +1261,7 @@ pub fn draw_breadcrumb_pill(
     });
 
     dl.push_hit(
-        HitTarget::ChromeControl(CHROME_HIT_BREADCRUMB),
+        HitTarget::ChromeControl(ChromeSlot::Breadcrumb),
         HitShape::Rect(pill),
     );
 }
@@ -1787,16 +1647,16 @@ mod tests {
         draw_top_chrome_bar(&mut dl_active, bar, &active, &ui, &theme);
 
         for target in [
-            HitTarget::ChromeControl(CHROME_HIT_MODE),
-            HitTarget::ChromeControl(CHROME_HIT_PLAY_STOP),
-            HitTarget::ChromeControl(CHROME_HIT_TEMPO),
-            HitTarget::ChromeControl(CHROME_HIT_KEY_SCALE),
-            HitTarget::ChromeControl(CHROME_HIT_SECTION),
-            HitTarget::ChromeControl(CHROME_HIT_VAMP),
-            HitTarget::ChromeControl(CHROME_HIT_RIBBON),
-            HitTarget::ChromeControl(CHROME_HIT_AUDIO_HEALTH),
-            HitTarget::ChromeControl(CHROME_HIT_CLEAR_CLIPS),
-            HitTarget::ChromeControl(CHROME_HIT_TITLE),
+            HitTarget::ChromeControl(ChromeSlot::Mode),
+            HitTarget::ChromeControl(ChromeSlot::PlayStop),
+            HitTarget::ChromeControl(ChromeSlot::Tempo),
+            HitTarget::ChromeControl(ChromeSlot::KeyScale),
+            HitTarget::ChromeControl(ChromeSlot::Section),
+            HitTarget::ChromeControl(ChromeSlot::Vamp),
+            HitTarget::ChromeControl(ChromeSlot::Ribbon),
+            HitTarget::ChromeControl(ChromeSlot::AudioHealth),
+            HitTarget::ChromeControl(ChromeSlot::ClearClips),
+            HitTarget::ChromeControl(ChromeSlot::Title),
         ] {
             let r_calm = hit_rect_for(&dl_calm, target)
                 .unwrap_or_else(|| panic!("missing calm hit target {target:?}"));
@@ -1838,7 +1698,7 @@ mod tests {
             assert_eq!(dl.clip_depth(), 1);
             assert!(!dl.base.quads.is_empty());
             assert!(!dl.base.glyphs.is_empty());
-            assert!(hit_rect_for(&dl, HitTarget::ChromeControl(CHROME_HIT_BREADCRUMB)).is_some());
+            assert!(hit_rect_for(&dl, HitTarget::ChromeControl(ChromeSlot::Breadcrumb)).is_some());
         }
     }
 
@@ -1859,7 +1719,7 @@ mod tests {
             dl.first_missing_glyph().is_none(),
             "top chrome must emit zero missing glyphs"
         );
-        let title_hit = hit_rect_for(&dl, HitTarget::ChromeControl(CHROME_HIT_TITLE))
+        let title_hit = hit_rect_for(&dl, HitTarget::ChromeControl(ChromeSlot::Title))
             .expect("project title hit target present at 1440x900");
         let dot_reserve = CHROME_DIRTY_DOT_GAP + CHROME_DIRTY_DOT_SIZE + 2.0;
         let fitted = fit_mono_text_ui(

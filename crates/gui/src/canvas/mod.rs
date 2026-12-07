@@ -4,5 +4,6 @@
 pub mod arrangement_ribbon;
 pub mod corner_moons;
 pub mod lenses;
+pub mod overlays;
 pub mod starfield;
 pub mod waveform;

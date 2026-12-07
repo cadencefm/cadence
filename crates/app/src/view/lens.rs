@@ -14,7 +14,8 @@ use crate::lens::{
     collect_bus_mix_targets, collect_master_console_buses, collect_master_mix_targets,
     expand_note_span_midi_pitches, find_focused_span_index, ghost_reference_hits,
     lens_kind_for_body, ordered_split_zones, resolve_bus_destination_node,
-    resolve_section_orbit_parts, BusMixTarget, LensKind, MasterMixTarget, WIRE_PARAM_AMOUNT,
+    resolve_section_orbit_parts, BusMixTarget, LensHandle, LensKind, MasterMixTarget,
+    WIRE_PARAM_AMOUNT,
 };
 use crate::nav::body_domain;
 use crate::param_ops::wire_amount_spec;
@@ -63,8 +64,7 @@ pub fn meter_db_scale_ticks() -> [(&'static str, f32); 7] {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LensFlashBadgeView {
     pub tag: String,
-    pub target_kind: u16,
-    pub target_index: u32,
+    pub handle: LensHandle,
     pub label: String,
     pub prefix_matched: bool,
 }
@@ -77,7 +77,7 @@ pub struct LensView {
     pub kind: LensKind,
     pub kind_label: String,
     pub subtitle: String,
-    pub active_radial_target: Option<(u16, u32)>,
+    pub active_radial_target: Option<LensHandle>,
     pub flash_badges: Vec<LensFlashBadgeView>,
     pub body: LensBodyView,
 }
@@ -274,6 +274,17 @@ pub struct AdsrCurveLensView {
     pub dsp: Option<DspPlotView>,
 }
 
+/// Single evaluated note/trigger event projected onto a visual piano-roll lane in `TransformDiff`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformLaneEventView {
+    pub step_pos: f32,
+    pub gate: f32,
+    pub pitch_norm: f32,
+    pub velocity: f32,
+    pub label: String,
+    pub changed: bool,
+}
+
 /// Single incoming vs transformed event diff row inside `TransformDiffLensView`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransformDiffEntryView {
@@ -283,12 +294,22 @@ pub struct TransformDiffEntryView {
     pub changed: bool,
 }
 
-/// `TransformDiff` Lens (`NodeBody::Transform`).
+/// `TransformDiff` Lens (`NodeBody::Transform` & `NodeBody::Variation`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransformDiffLensView {
     pub node_id: NodeId,
     pub source_name: Option<String>,
+    pub chain_labels: Vec<String>,
     pub op_summary: String,
+    pub window_steps: f32,
+    pub input_lanes: Vec<TransformLaneEventView>,
+    pub output_lanes: Vec<TransformLaneEventView>,
+    pub pad_x_label: Option<String>,
+    pub pad_y_label: Option<String>,
+    pub pad_x_norm: f32,
+    pub pad_y_norm: f32,
+    pub pad_x_value: String,
+    pub pad_y_value: String,
     pub params: Vec<DspParamRowView>,
     pub diffs: Vec<TransformDiffEntryView>,
 }
@@ -374,12 +395,18 @@ pub struct BusFeederView {
     pub selected: bool,
 }
 
-/// Macro fan-out target row inside `SoundstageMacro`.
+/// Macro fan-out target card inside `SoundstageMacro::Macro`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MacroTargetView {
     pub wire_id: WireId,
     pub target_node: NodeId,
+    pub voice_context: Option<String>,
     pub target_label: String,
+    pub current_value_label: String,
+    pub base_norm: f32,
+    pub effective_norm: f32,
+    pub sweep_lo_norm: f32,
+    pub sweep_hi_norm: f32,
     pub amount: f32,
     pub muted: bool,
 }
@@ -421,6 +448,7 @@ pub enum SoundstageMacroLensView {
         effective_norm: f32,
         bipolar: bool,
         value_label: String,
+        upstream_sources: Vec<String>,
         targets: Vec<MacroTargetView>,
     },
     Split {
@@ -1210,6 +1238,9 @@ fn build_transform_diff_lens(
         .clamp(1.0, 64.0);
 
     let mut diffs = Vec::new();
+    let mut chain_labels = Vec::new();
+    let mut input_lanes = Vec::new();
+    let mut output_lanes = Vec::new();
     if let Ok(prov) = cadence_core::eval::evaluate_events_window_with_provenance(
         project,
         Some(app.nav.active_section),
@@ -1218,13 +1249,64 @@ fn build_transform_diff_lens(
         0.0,
         period,
     ) {
+        for &cid in &prov.chain_nodes {
+            if let Some(n) = project.graph.node(cid) {
+                chain_labels.push(n.name.clone());
+            }
+        }
         let primary_in: Vec<&cadence_core::eval::EvalEvent> =
             prov.inputs.iter().flat_map(|(_, evs)| evs.iter()).collect();
+        let resolve_midi = |ep: &cadence_core::eval::EvalPitch| -> f32 {
+            ep.resolve_tones(&scale, 0)
+                .and_then(|t| t.first().copied())
+                .map_or(60.0, f32::from)
+        };
         let format_eval_pitch = |ep: &cadence_core::eval::EvalPitch| -> String {
             ep.resolve_tones(&scale, 0)
                 .and_then(|t| t.first().copied())
                 .map_or_else(|| "Trig".into(), cadence_core::music::note_name)
         };
+        let mut lo_p = f32::INFINITY;
+        let mut hi_p = f32::NEG_INFINITY;
+        for ev in primary_in.iter().copied().chain(prov.outputs.iter()) {
+            let m = resolve_midi(&ev.pitch);
+            lo_p = lo_p.min(m);
+            hi_p = hi_p.max(m);
+        }
+        if !lo_p.is_finite() {
+            lo_p = 48.0;
+            hi_p = 72.0;
+        }
+        let p_min = lo_p - 2.0;
+        let p_span = (hi_p + 2.0 - p_min).max(6.0);
+        for ev in primary_in.iter().take(48) {
+            let m = resolve_midi(&ev.pitch);
+            input_lanes.push(TransformLaneEventView {
+                step_pos: ev.step_pos as f32,
+                gate: ev.gate.max(0.2),
+                pitch_norm: ((m - p_min) / p_span).clamp(0.0, 1.0),
+                velocity: ev.velocity.clamp(0.1, 1.0),
+                label: format_eval_pitch(&ev.pitch),
+                changed: false,
+            });
+        }
+        for ev in prov.outputs.iter().take(48) {
+            let m = resolve_midi(&ev.pitch);
+            let lbl = format_eval_pitch(&ev.pitch);
+            let matched = primary_in.iter().any(|inp| {
+                (inp.step_pos - ev.step_pos).abs() < 1e-3
+                    && (resolve_midi(&inp.pitch) - m).abs() < 0.5
+                    && (inp.velocity - ev.velocity).abs() < 1e-2
+            });
+            output_lanes.push(TransformLaneEventView {
+                step_pos: ev.step_pos as f32,
+                gate: ev.gate.max(0.2),
+                pitch_norm: ((m - p_min) / p_span).clamp(0.0, 1.0),
+                velocity: ev.velocity.clamp(0.1, 1.0),
+                label: lbl,
+                changed: !matched,
+            });
+        }
         let row_count = prov
             .outputs
             .len()
@@ -1256,10 +1338,22 @@ fn build_transform_diff_lens(
         }
     }
 
+    let pad_x = params.first();
+    let pad_y = params.get(1);
     Some(TransformDiffLensView {
         node_id,
         source_name,
+        chain_labels,
         op_summary,
+        window_steps: period as f32,
+        input_lanes,
+        output_lanes,
+        pad_x_label: pad_x.map(|p| p.label.clone()),
+        pad_y_label: pad_y.map(|p| p.label.clone()),
+        pad_x_norm: pad_x.map_or(0.5, |p| p.effective_norm),
+        pad_y_norm: pad_y.map_or(0.5, |p| p.effective_norm),
+        pad_x_value: pad_x.map_or_else(String::new, |p| p.value_label.clone()),
+        pad_y_value: pad_y.map_or_else(String::new, |p| p.value_label.clone()),
         params,
         diffs,
     })
@@ -1589,6 +1683,13 @@ fn build_soundstage_macro_lens(
                 bipolar: mac.bipolar,
             }
             .format(effective_norm);
+            let upstream_sources: Vec<String> = project
+                .graph
+                .wires()
+                .values()
+                .filter(|w| !w.muted && w.to.0 == node_id)
+                .filter_map(|w| project.graph.node(w.from.0).map(|n| n.name.clone()))
+                .collect();
             let targets = project
                 .graph
                 .wires()
@@ -1598,21 +1699,75 @@ fn build_soundstage_macro_lens(
                         return None;
                     }
                     let dst = project.graph.node(w.to.0)?;
-                    let p_lbl = match w.to.1 {
-                        InPort::Param(pid) => dst.body.param_spec(pid).map_or("Param", |s| s.name),
-                        InPort::Cv => "CV",
-                        InPort::PwCv => "PW CV",
-                        InPort::PitchCv => "Pitch",
-                        _ => "In",
-                    };
+                    let voice_context = dst
+                        .group
+                        .and_then(|gid| project.graph.group(gid))
+                        .map(|g| g.name.clone());
                     let amount = match w.payload {
                         WirePayload::Signal { amount, .. } => amount,
                         _ => 1.0,
                     };
+                    let (p_lbl, base_n, eff_n, cur_val) = match w.to.1 {
+                        InPort::Param(pid) => {
+                            let spec = dst.body.param_spec(pid);
+                            let name = spec.map_or("Param", |s| s.name);
+                            let pt = ParamTarget::node(w.to.0, pid);
+                            let b = dst
+                                .body
+                                .read_param_norm(pid)
+                                .unwrap_or_else(|| spec.map_or(0.5, |s| s.default_norm));
+                            let e = resolve_live_param_norm(&project.graph, pt, eval_ctx)
+                                .unwrap_or(b)
+                                .clamp(0.0, 1.0);
+                            let val =
+                                spec.map_or_else(|| format!("{:.0}%", e * 100.0), |s| s.format(e));
+                            (name, b, e, val)
+                        }
+                        InPort::Cv => (
+                            "CV",
+                            0.5,
+                            effective_norm,
+                            format!("{:+.0}%", amount * 100.0),
+                        ),
+                        InPort::PwCv => (
+                            "PW CV",
+                            0.5,
+                            effective_norm,
+                            format!("{:+.0}%", amount * 100.0),
+                        ),
+                        InPort::PitchCv => (
+                            "Pitch",
+                            0.5,
+                            effective_norm,
+                            format!("{:+.0}%", amount * 100.0),
+                        ),
+                        _ => (
+                            "In",
+                            0.5,
+                            effective_norm,
+                            format!("{:+.0}%", amount * 100.0),
+                        ),
+                    };
+                    let (lo_end, hi_end) = if mac.bipolar {
+                        (
+                            (base_n - amount * 0.5).clamp(0.0, 1.0),
+                            (base_n + amount * 0.5).clamp(0.0, 1.0),
+                        )
+                    } else {
+                        (base_n.clamp(0.0, 1.0), (base_n + amount).clamp(0.0, 1.0))
+                    };
+                    let sweep_lo_norm = lo_end.min(hi_end);
+                    let sweep_hi_norm = lo_end.max(hi_end);
                     Some(MacroTargetView {
                         wire_id: wid,
                         target_node: w.to.0,
+                        voice_context,
                         target_label: format!("{} · {p_lbl}", dst.name),
+                        current_value_label: cur_val,
+                        base_norm: base_n.clamp(0.0, 1.0),
+                        effective_norm: eff_n.clamp(0.0, 1.0),
+                        sweep_lo_norm,
+                        sweep_hi_norm,
                         amount,
                         muted: w.muted,
                     })
@@ -1624,6 +1779,7 @@ fn build_soundstage_macro_lens(
                 effective_norm,
                 bipolar: mac.bipolar,
                 value_label,
+                upstream_sources,
                 targets,
             })
         }

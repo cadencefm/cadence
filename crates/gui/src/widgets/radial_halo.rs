@@ -145,14 +145,13 @@ const RADIAL_EXACT_BADGE_GAP: f32 = 6.0;
 const RADIAL_MARKING_FLICK_INNER_R: f32 = 38.0;
 const RADIAL_MARKING_FLICK_OUTER_PAD: f32 = 42.0;
 const RADIAL_GAUGE_H: f32 = 5.5;
-const RADIAL_UI_SCALE_MIN: f32 = 0.85;
 const RADIAL_UI_SCALE_MAX: f32 = 1.35;
 const SUBRING_TITLE_SEP: &str = " › ";
 const TEXT_SLACK_PX: f32 = 2.0;
 
 #[inline]
 fn radial_scale(ui: &UiMetrics) -> f32 {
-    ui.ui_scale.clamp(RADIAL_UI_SCALE_MIN, RADIAL_UI_SCALE_MAX)
+    ui.bounded_scale(RADIAL_UI_SCALE_MAX)
 }
 
 /// Detect composable sub-ring petals suffixed with `>` (e.g. `"Transform >"`, `"Score Jump >"`),

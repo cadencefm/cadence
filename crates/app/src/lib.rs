@@ -40,18 +40,7 @@ pub use keys::{
     format_key_stroke, normalize_shifted_key, parse_key_stroke, CompassDir, DecodedKey, KeyCode,
     KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep,
 };
-pub use lens::{
-    lens_kind_for_body, LensController, LensKind, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
-    LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT,
-    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE, LENS_HANDLE_CORNER_MOON,
-    LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_EUCLID_STEP, LENS_HANDLE_FADER,
-    LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP, LENS_HANDLE_LOOP_REGION,
-    LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_NOTE_GATE,
-    LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW,
-    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
-    LENS_HANDLE_SCULPT, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_TUPLET_BACKDROP,
-    LENS_HANDLE_TUPLET_OPTION, LENS_HANDLE_ZERO_SNAP,
-};
+pub use lens::{lens_kind_for_body, LensController, LensHandle, LensKind};
 pub use midi::{
     FeedbackProtocol, MidiDispatchCtx, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
     MidiSource, MidiState, MidiTarget, MidiTransportAction, MidiValueMode, TransportLedKind,
@@ -60,11 +49,7 @@ pub use midi::{
 pub use modal::{ActiveOverlay, ConfirmAction, ConfirmButton, ConfirmDialog, ModalStack};
 pub use nav::{LayoutRect, NavState};
 pub use pointer_ops::{
-    ContextRadialTarget, LensPointerOp, PointerNodeTarget, RadialActivateResult,
-    CHROME_SLOT_AUDIO_HEALTH, CHROME_SLOT_BREADCRUMB, CHROME_SLOT_CLEAR_CLIPS, CHROME_SLOT_FOLLOW,
-    CHROME_SLOT_KEY_SCALE, CHROME_SLOT_MODE, CHROME_SLOT_PLAY_STOP, CHROME_SLOT_RIBBON,
-    CHROME_SLOT_SECTION, CHROME_SLOT_TEMPO, CHROME_SLOT_TITLE, CHROME_SLOT_VAMP,
-    CHROME_SLOT_ZOOM_1X, CHROME_SLOT_ZOOM_FIT,
+    ChromeSlot, ContextRadialTarget, LensPointerOp, PointerNodeTarget, RadialActivateResult,
 };
 pub use presets::{factory_subgraph_presets, insert_starter_rig_into_project, starter_rig_label};
 pub use radial::{
@@ -90,9 +75,9 @@ pub use view::{
     ConfirmView, CornerMoonCardView, CornerMoonsView, DspPlotKind, DspPlotView,
     DynamicsMeterTelemetry, KeyHint, LensBodyView, LensFlashBadgeView, LensView,
     MasterAuxSendArcView, MoonControlView, PhraseBloomLensView, PhraseGhostSpanView,
-    PhraseSpanView, PolyrhythmMatrixLensView, SoundstageMacroLensView, StarfieldNodeView,
-    StarfieldView, StarfieldWireView, TonnetzMoonView, TransformDiffLensView, TransportMoonView,
-    WaveformSliceLensView, WorkspaceView,
+    PhraseSpanView, PolyrhythmMatrixLensView, SoundstageMacroLensView, StarfieldFaceplate,
+    StarfieldNodeView, StarfieldView, StarfieldWireView, TonnetzMoonView, TransformDiffLensView,
+    TransformLaneEventView, TransportMoonView, WaveformSliceLensView, WorkspaceView,
 };
 
 use anyhow::{bail, ensure, Result};

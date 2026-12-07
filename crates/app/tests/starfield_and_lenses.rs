@@ -1472,9 +1472,8 @@ fn flash_case_insensitive_two_char_jam_split_chrome_toasts_and_7_stage_precedenc
 #[test]
 fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
     use cadence_app::{
-        ContextRadialTarget, LensBodyView, LensPointerOp, RadialActivateResult,
-        SoundstageMacroLensView, CHROME_SLOT_MODE, CHROME_SLOT_PLAY_STOP, LENS_HANDLE_BUS_INSERT,
-        LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CORNER_MOON,
+        ChromeSlot, ContextRadialTarget, LensBodyView, LensHandle, LensPointerOp,
+        RadialActivateResult, SoundstageMacroLensView,
     };
     use cadence_core::graph::demo::canonical_open_graph_project;
 
@@ -1562,10 +1561,10 @@ fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
     assert!(!badges.is_empty());
     assert!(badges
         .iter()
-        .any(|b| b.target_kind == LENS_HANDLE_CORNER_MOON && b.tag == "1"));
+        .any(|b| matches!(b.handle, LensHandle::CornerMoon(_)) && b.tag == "1"));
     let duck_badge = badges
         .iter()
-        .find(|b| b.target_kind == LENS_HANDLE_BUS_INSERT && b.label == "Synth Duck")
+        .find(|b| matches!(b.handle, LensHandle::BusInsert { .. }) && b.label == "Synth Duck")
         .expect("Synth Duck inline insert badge present in Master f-Flash")
         .tag
         .clone();
@@ -1602,7 +1601,7 @@ fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
     assert_eq!(rad_vw.radial.as_ref().unwrap().anchor, RadialAnchor::Drawer);
     assert_eq!(
         rad_vw.lens.as_ref().unwrap().active_radial_target,
-        Some((LENS_HANDLE_BUS_STRIP, 0))
+        Some(LensHandle::BusStrip(0))
     );
     // Press `z` inside Sculpt Radial to pin active Gain parameter to Corner Moon!
     let pins_before = app.starfield().pinned_params.len();
@@ -1684,10 +1683,10 @@ fn lens_local_flash_compose_radial_subrings_pointer_ops_and_boot_framing() {
     );
 
     // 6. Pointer Controller API (`pointer_ops.rs`) + Undo coalescing!
-    let _ = app.pointer_click_chrome(CHROME_SLOT_MODE); // pops 1 lens frame
-    let _ = app.pointer_click_chrome(CHROME_SLOT_PLAY_STOP);
+    let _ = app.pointer_click_chrome(ChromeSlot::Mode); // pops 1 lens frame
+    let _ = app.pointer_click_chrome(ChromeSlot::PlayStop);
     assert!(app.transport().playing);
-    let _ = app.pointer_click_chrome(CHROME_SLOT_PLAY_STOP);
+    let _ = app.pointer_click_chrome(ChromeSlot::PlayStop);
     assert!(!app.transport().playing);
 
     // Open node context radial via pointer, scrub continuously in 1 coalesced Undo step!

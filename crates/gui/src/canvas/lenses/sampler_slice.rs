@@ -2,7 +2,7 @@
 //! and `[Z] Zero-Snap` / Loop Mode toolbar controls).
 
 use super::chrome::draw_empty_state_card;
-use super::geometry::{WaveformSliceLayout, LENS_HANDLE_SAMPLER_LOOP_MODE};
+use super::geometry::WaveformSliceLayout;
 use super::LensAnchorRegistry;
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
@@ -11,9 +11,8 @@ use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_mono_text_ui, draw_pill_ui, measure_pill_width_ui, PillStyle,
 };
-use cadence_app::lens::{LENS_HANDLE_LOOP_REGION, LENS_HANDLE_SLICE, LENS_HANDLE_ZERO_SNAP};
 use cadence_app::sheet::pluralize;
-use cadence_app::view::prelude::SampleLoopMode;
+use cadence_app::view::prelude::{LensHandle, SampleLoopMode};
 use cadence_app::view::WaveformSliceLensView;
 
 #[allow(clippy::too_many_arguments)]
@@ -68,13 +67,10 @@ pub(super) fn draw_waveform_slice_lens(
     let z_rect = Rect::new(toolbar.right() - zw, py, zw, ph);
     draw_pill_ui(dl, z_rect, zsnap_lbl, z_st, ui);
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_ZERO_SNAP,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::ZeroSnap),
         HitShape::Rect(z_rect),
     );
-    anchors.record_rect(LENS_HANDLE_ZERO_SNAP, 0, z_rect);
+    anchors.record_rect(LensHandle::ZeroSnap, z_rect);
 
     let right_limit = (z_rect.x - 8.0).max(lx);
     let loop_str = match v.loop_mode {
@@ -114,14 +110,11 @@ pub(super) fn draw_waveform_slice_lens(
         draw_pill_ui(dl, pr, &txt, st, ui);
         if is_loop_pill {
             dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_SAMPLER_LOOP_MODE,
-                    index: 0,
-                },
+                HitTarget::LensHandle(LensHandle::SamplerLoopMode),
                 HitShape::Rect(pr),
             );
-            anchors.record_rect(LENS_HANDLE_SAMPLER_LOOP_MODE, 0, pr);
-            anchors.record_rect(LENS_HANDLE_LOOP_REGION, 0, pr);
+            anchors.record_rect(LensHandle::SamplerLoopMode, pr);
+            anchors.record_rect(LensHandle::LoopRegion, pr);
         }
         lx += w + 6.0;
     }
@@ -218,8 +211,7 @@ pub(super) fn draw_waveform_slice_lens(
                     .with_border(theme.accent.routing.with_alpha(0.32), 1.0),
             );
             anchors.record_anchor(
-                LENS_HANDLE_LOOP_REGION,
-                0,
+                LensHandle::LoopRegion,
                 Rect::new(lx0, inner.y + 4.0, (lx1 - lx0).min(80.0), 18.0),
                 [(lx0 + lx1) * 0.5, inner.y + 18.0],
             );
@@ -304,13 +296,10 @@ pub(super) fn draw_waveform_slice_lens(
         );
         draw_pill_ui(dl, tr, &tag, st, ui);
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_SLICE,
-                index: sl.index as u32,
-            },
+            HitTarget::LensHandle(LensHandle::Slice(sl.index)),
             HitShape::Rect(Rect::new(sx - 8.0, inner.y, 16.0, inner.h)),
         );
-        anchors.record_anchor(LENS_HANDLE_SLICE, sl.index as u32, tr, [sx, mid_y]);
+        anchors.record_anchor(LensHandle::Slice(sl.index), tr, [sx, mid_y]);
         if sl.selected {
             focal = [sx, mid_y];
         }

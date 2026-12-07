@@ -768,17 +768,40 @@ fn hit_target_json(target: Option<cadence_gui::hit::HitTarget>) -> serde_json::V
             serde_json::json!({ "kind": "chrome_control", "slot": slot })
         }
         Some(HitTarget::LensStage) => serde_json::json!({ "kind": "lens_stage" }),
-        Some(HitTarget::LensHandle { kind, index }) => serde_json::json!({
+        Some(HitTarget::LensHandle(handle)) => serde_json::json!({
             "kind": "lens_handle",
-            "handle_kind": kind,
-            "index": index,
+            "handle": handle,
         }),
         Some(HitTarget::ModalBackdrop) => serde_json::json!({ "kind": "modal_backdrop" }),
-        Some(HitTarget::SheetControl { kind, index }) => serde_json::json!({
-            "kind": "sheet_control",
-            "control_kind": kind,
-            "index": index,
-        }),
+        Some(HitTarget::SheetControl(control)) => {
+            use cadence_gui::hit::SheetControl;
+            match control {
+                SheetControl::Card => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "card" })
+                }
+                SheetControl::Close => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "close" })
+                }
+                SheetControl::Tab(index) => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "tab", "index": index })
+                }
+                SheetControl::Search => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "search" })
+                }
+                SheetControl::ScopeTab(index) => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "scope_tab", "index": index })
+                }
+                SheetControl::AuditionToggle => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "audition_toggle" })
+                }
+                SheetControl::FilterRow(index) => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "filter_row", "index": index })
+                }
+                SheetControl::FormRow(index) => {
+                    serde_json::json!({ "kind": "sheet_control", "control": "form_row", "index": index })
+                }
+            }
+        }
         Some(HitTarget::ConfirmAction(button)) => {
             let action = match button {
                 cadence_app::ConfirmButton::Accept => "accept",

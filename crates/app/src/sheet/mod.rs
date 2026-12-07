@@ -910,6 +910,43 @@ impl SheetSession {
             None => activate_form_row(row, text_edit),
         }
     }
+
+    /// Direct O(1) pointer wheel scrolling over `FilterList` or `TaggedForm` rows
+    /// (`delta < 0` moves up, `delta > 0` moves down).
+    pub fn scroll_rows_direct(&mut self, delta: isize) -> SheetStepOutcome {
+        if delta == 0 {
+            return SheetStepOutcome::Consumed;
+        }
+        match &mut self.body {
+            SheetBody::FilterList { .. } => {
+                let count = self.filtered_items().len();
+                if count == 0 {
+                    return SheetStepOutcome::Consumed;
+                }
+                if let SheetBody::FilterList { selected, .. } = &mut self.body {
+                    let cur = (*selected).min(count - 1) as isize;
+                    *selected = (cur + delta).clamp(0, (count - 1) as isize) as usize;
+                }
+                if self.auto_audition && matches!(self.kind, SheetKind::Browser { .. }) {
+                    return self.preview_selected_item();
+                }
+                SheetStepOutcome::Consumed
+            }
+            SheetBody::TaggedForm {
+                rows,
+                focused,
+                text_edit,
+            } => {
+                if rows.is_empty() {
+                    return SheetStepOutcome::Consumed;
+                }
+                *text_edit = None;
+                let cur = (*focused).min(rows.len() - 1) as isize;
+                *focused = (cur + delta).clamp(0, (rows.len() - 1) as isize) as usize;
+                SheetStepOutcome::Consumed
+            }
+        }
+    }
 }
 
 fn step_form_row(

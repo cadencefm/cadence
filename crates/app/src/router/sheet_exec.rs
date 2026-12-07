@@ -336,8 +336,10 @@ fn apply_browser_preview(app: &mut App, payload: FilterItemPayload) -> AppOutcom
             let attach_to = infer_sheet_preset_attach_target(app, &preset);
             let mut out = app.run_or_banner(Action::InsertPreset { preset, attach_to });
             let preview_node = out.created_node;
+            let rev = app.doc.revision();
             if let Some(session) = app.preview.as_mut() {
-                session.set_active(ActivePreviewKind::Preset { name, preview_node });
+                session
+                    .set_active_doc_preview(ActivePreviewKind::Preset { name, preview_node }, rev);
             }
             if let Some(nid) = preview_node {
                 out.merge(app.start_audition(AuditionCommand::Node(nid)));

@@ -3,28 +3,21 @@
 
 use super::geometry::{
     lens_header_height, DSP_PLOT_X_GUTTER_H_PX, DSP_PLOT_Y_GUTTER_W_PX, LENS_HANDLE_HIT_R_PX,
-    LENS_HANDLE_SCULPT,
 };
 use super::LensAnchorRegistry;
 use crate::canvas::corner_moons::corner_moon_rect;
-use crate::display::{
-    build_curve_pts, centered_window_start, DisplayList, QuadStyle, Rect, TextAlign,
-};
+use crate::display::{build_curve_pts, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_dashed_segment, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui, draw_safe_tag_ui,
-    measure_pill_width_ui, mono_text_width_ui, NormGaugeSpec, PillStyle,
+    draw_dashed_segment, draw_mono_text_ui, draw_pill_ui, measure_pill_width_ui,
+    mono_text_width_ui, PillStyle,
 };
 use crate::widgets::studio::{MeterOrientation, Oscilloscope, StereoMeter};
 use cadence_app::lens::dsp_eval::{BODE_MAX_HZ, BODE_MIN_HZ};
-use cadence_app::lens::{
-    LENS_HANDLE_2D_POINT, LENS_HANDLE_CLOSE, LENS_HANDLE_CORNER_MOON, LENS_HANDLE_FILTER_MODE,
-    LENS_HANDLE_PARAM_ROW,
-};
-use cadence_app::view::prelude::MoonCorner;
-use cadence_app::view::{DspParamRowView, DspPlotKind, DspPlotView, LensFlashBadgeView, LensView};
+use cadence_app::view::prelude::{LensHandle, MoonCorner};
+use cadence_app::view::{DspPlotKind, DspPlotView, LensFlashBadgeView, LensView};
 
 const FLASH_BADGE_MIN_H_PX: f32 = 18.0;
 const FLASH_BADGE_MIN_W_PX: f32 = 22.0;
@@ -68,27 +61,6 @@ pub fn draw_lens_stage_frame(dl: &mut DisplayList, stage_rect: Rect, theme: &The
         QuadStyle::solid(theme.starfield.hero_plot_bg)
             .with_radius(STAGE_PANEL_RADIUS_PX)
             .with_border(theme.starfield.glass_border.with_alpha(0.55), 1.0),
-    );
-}
-
-/// Draw the centered whisper footer hint below a full-stage Lens plot/canvas.
-#[inline]
-pub fn draw_stage_footer_hint(
-    dl: &mut DisplayList,
-    footer_rect: Rect,
-    hint: &str,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    draw_mono_text_ui(
-        dl,
-        footer_rect,
-        hint,
-        ui.font.micro,
-        false,
-        theme.text.muted,
-        TextAlign::Center,
-        ui,
     );
 }
 
@@ -153,13 +125,10 @@ pub fn draw_lens_header(
     let close_rect = Rect::new(lx, pill_y, close_w, pill_h);
     draw_pill_ui(dl, close_rect, close_lbl, close_st, ui);
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_CLOSE,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::Close),
         HitShape::Rect(close_rect),
     );
-    anchors.record_rect(LENS_HANDLE_CLOSE, 0, close_rect);
+    anchors.record_rect(LensHandle::Close, close_rect);
     lx += close_w + 10.0;
 
     let badge_lbl = lens.subtitle.to_ascii_uppercase();
@@ -196,13 +165,10 @@ pub fn draw_lens_header(
     let sculpt_rect = Rect::new(header.right() - sculpt_w - 14.0, pill_y, sculpt_w, pill_h);
     draw_pill_ui(dl, sculpt_rect, sculpt_lbl, sculpt_st, ui);
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_SCULPT,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::Sculpt),
         HitShape::Rect(sculpt_rect),
     );
-    anchors.record_rect(LENS_HANDLE_SCULPT, 0, sculpt_rect);
+    anchors.record_rect(LensHandle::Sculpt, sculpt_rect);
     let mut right_limit = sculpt_rect.x;
 
     if !lens.flash_badges.is_empty() {
@@ -453,12 +419,10 @@ pub fn draw_lens_flash_overlay(
     let mut placed: Vec<Rect> = Vec::with_capacity(badges.len());
 
     for badge in badges {
-        if badge.target_kind == LENS_HANDLE_CORNER_MOON {
+        if matches!(badge.handle, LensHandle::CornerMoon(_)) {
             continue;
         }
-        let Some((target_bounds, target_center)) =
-            anchors.get((badge.target_kind, badge.target_index))
-        else {
+        let Some((target_bounds, target_center)) = anchors.get(badge.handle) else {
             continue;
         };
 
@@ -513,10 +477,7 @@ pub fn draw_corner_moon_flash_badges(
 ) {
     let any_prefix_active = badges.iter().any(|b| b.prefix_matched);
     for badge in badges {
-        if badge.target_kind != LENS_HANDLE_CORNER_MOON {
-            continue;
-        }
-        let Some(&corner) = MoonCorner::ALL.get(badge.target_index as usize) else {
+        let LensHandle::CornerMoon(corner) = badge.handle else {
             continue;
         };
         let moon = corner_moon_rect(workspace, corner, true, ui);
@@ -556,53 +517,13 @@ pub fn draw_corner_moon_flash_badges(
 }
 
 // =============================================================================
-// Unified DSP Top Parameter Bar, Calibrated Axes, Curves & 2D Plot Handles
+// Unified DSP Top Status / Discrete Mode Bar, Calibrated Axes, Curves & 2D Handles
 // =============================================================================
 
-fn compact_dsp_param_label(label: &str) -> &str {
-    match label {
-        "Attack" => "Atk",
-        "Decay" => "Dec",
-        "Sustain" => "Sus",
-        "Release" => "Rel",
-        "Pre-Delay" | "Predelay" => "Pre",
-        "Threshold" => "Thr",
-        "Cutoff" => "Cut",
-        "Resonance" => "Res",
-        "Feedback" => "FB",
-        "Pulse Width" => "PW",
-        "Waveform" => "Wave",
-        "Unison" => "Uni",
-        "Detune" => "Det",
-        "Brightness" => "Bright",
-        "Structure" => "Struc",
-        "Position" => "Pos",
-        "Damping" => "Damp",
-        "Highpass" | "High-Pass" | "HPF" => "HPF",
-        "Lowpass" | "Low-Pass" => "LP",
-        "Low Gain" => "Low",
-        "Mid Gain" => "Mid",
-        "Mid Freq" => "Freq",
-        "Mid Q" => "Q",
-        "High Gain" => "High",
-        "Burst Space" => "Space",
-        "Bursts" => "Brst",
-        "Trigger" => "Trig",
-        "Division" => "Div",
-        "Retrigger" => "Retrig",
-        "Asymmetry" => "Asym",
-        "Ceiling" => "Ceil",
-        "Makeup" => "Make",
-        "Sample Rate" => "SR",
-        other => other,
-    }
-}
-
-/// Render the cohesive top horizontal parameter & discrete mode pill bar (`26 px`) shared across
-/// ALL 5 DSP Lenses (`BodeEq` [`Filter` & `Eq`], `Oscilloscope`, `TransferGr` [`Drive`..],
-/// `SpaceTapModal`, and `AdsrCurve` [`Env` & `Lfo`]).
-///
-/// Never overwrites clickable `LENS_HANDLE_PARAM_ROW` anchors with non-interactive readout pills!
+/// Render the cohesive top status & discrete mode pill bar (`26 px`) shared across
+/// ALL 5 DSP Lenses (`BodeEq`, `Oscilloscope`, `TransferGr`, `SpaceTapModal`, and `AdsrCurve`):
+/// quiet read-only telemetry readouts on the left, discrete mode selector pills + reference/audition
+/// badges on the right. Secondary parameter sculpting lives exclusively on the `e` Sculpt Radial.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_dsp_top_param_bar(
     dl: &mut DisplayList,
@@ -702,164 +623,36 @@ pub fn draw_dsp_top_param_bar(
                 st.text_color = theme.text.secondary;
             }
             let pw = measure_pill_width_ui(lbl, st, ui);
-            if right_limit - pw < top_bar.x + 180.0 {
+            if right_limit - pw < top_bar.x + 140.0 {
                 break;
             }
             right_limit -= pw;
             let pr = Rect::new(right_limit, pill_y, pw, pill_h);
             draw_pill_ui(dl, pr, lbl, st, ui);
-            dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_FILTER_MODE,
-                    index: mode_idx,
-                },
-                HitShape::Rect(pr),
-            );
-            anchors.record_rect(LENS_HANDLE_FILTER_MODE, mode_idx, pr);
+            let handle = LensHandle::FilterMode(mode_idx as usize);
+            dl.push_hit(HitTarget::LensHandle(handle), HitShape::Rect(pr));
+            anchors.record_rect(handle, pr);
             right_limit -= 5.0;
         }
     }
 
-    if dsp.params.is_empty() {
-        let mut lx = top_bar.x;
-        for (i, readout) in dsp.readouts.iter().enumerate() {
-            let mut st = if i == 0 {
-                PillStyle::badge(accent, theme)
-            } else {
-                PillStyle::subtle(theme)
-            };
-            st.font_size = ui.font.caption;
-            st.pad_x = 8.0;
-            st.radius = pill_h * 0.5;
-            let pw = measure_pill_width_ui(readout, st, ui);
-            if lx + pw > right_limit - 4.0 {
-                break;
-            }
-            draw_pill_ui(dl, Rect::new(lx, pill_y, pw, pill_h), readout, st, ui);
-            lx += pw + 5.0;
-        }
-        return;
-    }
-
-    let avail_w = (right_limit - top_bar.x - 4.0).max(80.0);
-    let dense = dsp.params.len() >= 7 || !mode_specs.is_empty();
-    let pill_fz = if dense {
-        ui.font.micro
-    } else {
-        ui.font.caption
-    };
-    let pad_x = if dense { 6.5 } else { 8.0 };
-    let gap = 5.0_f32;
-
-    let mut labels_and_widths: Vec<(String, PillStyle, f32)> = Vec::with_capacity(dsp.params.len());
-    for p in &dsp.params {
-        let short_lbl = compact_dsp_param_label(&p.label);
-        let val_compact = if dense {
-            p.value_label
-                .replace(" ms", "ms")
-                .replace(" Hz", "Hz")
-                .replace(" dB", "dB")
+    // Quiet read-only telemetry badges (never a clickable parameter-row strip).
+    let mut lx = top_bar.x;
+    for (i, readout) in dsp.readouts.iter().enumerate() {
+        let mut st = if i == 0 {
+            PillStyle::badge(accent, theme)
         } else {
-            p.value_label.clone()
+            PillStyle::subtle(theme)
         };
-        let txt = format!("{short_lbl} {val_compact}");
-        let mut st = PillStyle::subtle(theme);
-        st.font_size = pill_fz;
-        st.pad_x = pad_x;
+        st.font_size = ui.font.caption;
+        st.pad_x = 8.0;
         st.radius = pill_h * 0.5;
-        st.fill = if p.selected {
-            theme.tint_surface(accent, 0.36)
-        } else {
-            theme.starfield.card_fill
-        };
-        st.border = if p.selected {
-            theme.focus_ring(accent)
-        } else if p.modulated {
-            theme.accent.modulation.with_alpha(0.68)
-        } else {
-            theme.starfield.glass_border.with_alpha(0.52)
-        };
-        st.border_width = if p.selected { 1.4 } else { 1.0 };
-        st.text_color = if p.modulated && !p.selected {
-            theme.accent.modulation
-        } else if p.selected {
-            if theme.is_light() {
-                theme.text.primary
-            } else {
-                theme.accent.warning_key
-            }
-        } else {
-            theme.text.secondary
-        };
-        st.bold = p.selected || p.modulated;
-        let pw = measure_pill_width_ui(&txt, st, ui);
-        labels_and_widths.push((txt, st, pw));
-    }
-
-    let sel_idx = dsp
-        .params
-        .iter()
-        .position(|p| p.selected)
-        .unwrap_or(0)
-        .min(dsp.params.len() - 1);
-    let mut start = sel_idx;
-    let mut end = sel_idx + 1;
-    let mut used_w = labels_and_widths[sel_idx].2;
-    loop {
-        let mut grew = false;
-        if end < labels_and_widths.len() {
-            let need = gap + labels_and_widths[end].2;
-            if used_w + need <= avail_w {
-                used_w += need;
-                end += 1;
-                grew = true;
-            }
-        }
-        if start > 0 {
-            let need = gap + labels_and_widths[start - 1].2;
-            if used_w + need <= avail_w {
-                used_w += need;
-                start -= 1;
-                grew = true;
-            }
-        }
-        if !grew {
+        let pw = measure_pill_width_ui(readout, st, ui);
+        if lx + pw > right_limit - 4.0 {
             break;
         }
-    }
-
-    let mut lx = top_bar.x;
-    for (idx, (txt, st, pw)) in labels_and_widths
-        .into_iter()
-        .enumerate()
-        .skip(start)
-        .take(end - start)
-    {
-        let p = &dsp.params[idx];
-        let pr = Rect::new(lx, pill_y, pw, pill_h);
-        draw_pill_ui(dl, pr, &txt, st, ui);
-        if p.selected || p.modulated {
-            let bar_in = Rect::new(pr.x + 8.0, pr.bottom() - 3.0, (pr.w - 16.0).max(6.0), 1.6);
-            let fill_w = (bar_in.w * p.effective_norm.clamp(0.0, 1.0)).max(2.0);
-            dl.rounded(
-                Rect::new(bar_in.x, bar_in.y, fill_w, bar_in.h),
-                if p.modulated {
-                    theme.accent.modulation
-                } else {
-                    accent
-                },
-                0.8,
-            );
-        }
-        dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_PARAM_ROW,
-                index: idx as u32,
-            },
-            HitShape::Rect(pr),
-        );
-        anchors.record_rect(LENS_HANDLE_PARAM_ROW, idx as u32, pr);
-        lx += pw + gap;
+        draw_pill_ui(dl, Rect::new(lx, pill_y, pw, pill_h), readout, st, ui);
+        lx += pw + 5.0;
     }
 }
 
@@ -1121,17 +914,15 @@ pub fn draw_2d_plot_handles(
             draw_pill_ui(dl, Rect::new(bx, by, bw, pill_h), h.label, st, ui);
         }
 
+        let handle = LensHandle::Point2d(h.index as usize);
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_2D_POINT,
-                index: h.index,
-            },
+            HitTarget::LensHandle(handle),
             HitShape::Circle {
                 center: [hx, hy],
                 radius: LENS_HANDLE_HIT_R_PX + 3.0,
             },
         );
-        anchors.record_circle(LENS_HANDLE_2D_POINT, h.index, [hx, hy], r + 2.0);
+        anchors.record_circle(handle, [hx, hy], r + 2.0);
     }
 
     selected_focal
@@ -1236,174 +1027,6 @@ pub fn draw_mini_scope_inset_pill(
 // =============================================================================
 // `&UiMetrics`-Scaled Interactive Parameter Rows (`PolyrhythmMatrix` & `TransformDiff`)
 // =============================================================================
-
-/// Specification for one `&UiMetrics`-scaled interactive `LENS_HANDLE_PARAM_ROW` bar.
-pub struct LensParamRowSpec<'a> {
-    pub index: u32,
-    pub tag: Option<&'a str>,
-    pub label: &'a str,
-    pub value_label: &'a str,
-    pub base_norm: f32,
-    pub effective_norm: f32,
-    pub default_norm: Option<f32>,
-    pub bipolar: bool,
-    pub modulated: bool,
-    pub selected: bool,
-}
-
-/// Draw a single `&UiMetrics`-scaled parameter row, co-emitting `LENS_HANDLE_PARAM_ROW`
-/// in both `DisplayList.hits` and `LensAnchorRegistry`.
-pub fn draw_lens_param_row(
-    dl: &mut DisplayList,
-    rect: Rect,
-    spec: &LensParamRowSpec<'_>,
-    accent: Color,
-    anchors: &mut LensAnchorRegistry,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    if rect.is_empty() {
-        return;
-    }
-    let (bg, border, text_col) = theme.row_colors(spec.selected, spec.selected);
-    dl.panel(
-        rect,
-        bg,
-        if spec.selected {
-            theme.focus_ring(accent)
-        } else {
-            border
-        },
-        theme.radii.pill,
-        if spec.selected { 1.4 } else { 1.0 },
-        0.0,
-    );
-
-    let inner = rect.inset(8.0, 4.0);
-    let mut lx = inner.x;
-    if let Some(tag) = spec.tag {
-        if !tag.is_empty() {
-            let tag_h = (inner.h - 2.0).clamp(16.0, 22.0);
-            let tag_y = rect.y + (rect.h - tag_h) * 0.5;
-            let tw = draw_safe_tag_ui(dl, lx, tag_y, tag_h, tag, spec.selected, accent, ui, theme);
-            lx += tw + 7.0;
-        }
-    }
-
-    let lbl_w =
-        (mono_text_width_ui(spec.label, ui.font.small, ui) + 8.0).clamp(64.0, inner.w * 0.36);
-    draw_mono_text_ui(
-        dl,
-        Rect::new(lx, inner.y, lbl_w, inner.h),
-        spec.label,
-        ui.font.small,
-        spec.selected,
-        text_col,
-        TextAlign::Left,
-        ui,
-    );
-    lx += lbl_w + 6.0;
-
-    let val_w = (mono_text_width_ui(spec.value_label, ui.font.caption, ui) + 8.0)
-        .clamp(52.0, inner.w * 0.30);
-    let val_x = (inner.right() - val_w).max(lx);
-    draw_mono_text_ui(
-        dl,
-        Rect::new(val_x, inner.y, val_w, inner.h),
-        spec.value_label,
-        ui.font.caption,
-        spec.selected || spec.modulated,
-        if spec.modulated {
-            theme.accent.modulation
-        } else if spec.selected {
-            theme.text.primary
-        } else {
-            theme.text.secondary
-        },
-        TextAlign::Right,
-        ui,
-    );
-
-    let gauge_w = (val_x - lx - 6.0).max(0.0);
-    if gauge_w >= 24.0 {
-        let gh = 7.0_f32.min((inner.h * 0.36).max(5.0));
-        draw_norm_gauge(
-            dl,
-            Rect::new(lx, rect.center()[1] - gh * 0.5, gauge_w, gh),
-            NormGaugeSpec {
-                base_norm: spec.base_norm.clamp(0.0, 1.0),
-                effective_norm: spec.effective_norm.clamp(0.0, 1.0),
-                default_norm: spec.default_norm,
-                bipolar: spec.bipolar,
-                accent: if spec.modulated {
-                    theme.accent.modulation
-                } else {
-                    accent
-                },
-                emissive: if spec.selected { 0.18 } else { 0.0 },
-            },
-            theme,
-        );
-    }
-
-    dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_PARAM_ROW,
-            index: spec.index,
-        },
-        HitShape::Rect(rect),
-    );
-    anchors.record_rect(LENS_HANDLE_PARAM_ROW, spec.index, rect);
-}
-
-/// Draw a scrollable/windowed vertical stack of `&UiMetrics`-scaled [`DspParamRowView`] rows.
-pub fn draw_lens_param_rack(
-    dl: &mut DisplayList,
-    rect: Rect,
-    params: &[DspParamRowView],
-    accent: Color,
-    anchors: &mut LensAnchorRegistry,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
-    if params.is_empty() || rect.h < 24.0 {
-        return;
-    }
-    let row_h = ui.row_h.max(28.0);
-    let row_gap = ui.pad_xs.max(4.0);
-    let max_rows = (((rect.h + row_gap) / (row_h + row_gap)).floor() as usize).max(1);
-    let sel_idx = params.iter().position(|p| p.selected).unwrap_or(0);
-    let start = centered_window_start(sel_idx, params.len(), max_rows);
-
-    for (vi, p) in params.iter().skip(start).take(max_rows).enumerate() {
-        let idx = start + vi;
-        let ry = rect.y + vi as f32 * (row_h + row_gap);
-        if ry + row_h > rect.bottom() + 1.0 {
-            break;
-        }
-        let rr = Rect::new(rect.x, ry, rect.w, row_h);
-        draw_lens_param_row(
-            dl,
-            rr,
-            &LensParamRowSpec {
-                index: idx as u32,
-                tag: Some(p.tag.as_str()),
-                label: p.label.as_str(),
-                value_label: p.value_label.as_str(),
-                base_norm: p.base_norm,
-                effective_norm: p.effective_norm,
-                default_norm: Some(p.default_norm),
-                bipolar: p.bipolar,
-                modulated: p.modulated,
-                selected: p.selected,
-            },
-            accent,
-            anchors,
-            ui,
-            theme,
-        );
-    }
-}
 
 /// Gutter helper returning `(gutter_x, gutter_w)` for `DspStageLayout` Y-axis tick labels.
 #[inline]

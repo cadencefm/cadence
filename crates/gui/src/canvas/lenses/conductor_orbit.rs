@@ -1,6 +1,6 @@
 //! `ConductorOrbit` Lens (`Section` — concentric multi-ring beat-dot orbital stage).
 
-use super::chrome::{draw_lens_stage_frame, draw_stage_footer_hint};
+use super::chrome::draw_lens_stage_frame;
 use super::LensAnchorRegistry;
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget};
@@ -9,8 +9,8 @@ use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_mono_text_ui, draw_pill_ui, measure_pill_width_ui, mono_text_width_ui, PillStyle,
 };
-use cadence_app::lens::{LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY};
 use cadence_app::sheet::pluralize;
+use cadence_app::view::prelude::LensHandle;
 use cadence_app::view::ConductorOrbitLensView;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -42,8 +42,7 @@ pub(super) fn draw_conductor_orbit_lens(
     }
 
     // 1. Top metadata strip: Section duration, BPM, Meter, Scale, Capo, Base Delta & Roadmap icons.
-    let (meta_bar, rest) = inner.split_top(24.0);
-    let (orbit_area, footer_bar) = rest.split_bottom(18.0);
+    let (meta_bar, orbit_area) = inner.split_top(24.0);
 
     let mut px = meta_bar.x;
     let ph = 20.0;
@@ -257,10 +256,7 @@ pub(super) fn draw_conductor_orbit_lens(
 
         let band_half = (ring_span / n_parts.max(1) as f32 * 0.45).clamp(5.0, 14.0);
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_ORBIT_PART,
-                index: idx as u32,
-            },
+            HitTarget::LensHandle(LensHandle::OrbitPart(idx)),
             HitShape::AnnulusArc {
                 center: [cx, cy],
                 inner_r: (r - band_half).max(hub_r),
@@ -269,7 +265,7 @@ pub(super) fn draw_conductor_orbit_lens(
                 sweep_rad: TAU,
             },
         );
-        anchors.record_circle(LENS_HANDLE_ORBIT_PART, idx as u32, [cx, cy - r], 8.0);
+        anchors.record_circle(LensHandle::OrbitPart(idx), [cx, cy - r], 8.0);
     }
 
     // 4. Radial callout capsules fanning to left & right with non-crossing leader lines.
@@ -381,13 +377,10 @@ pub(super) fn draw_conductor_orbit_lens(
             draw_pill_ui(dl, cap_rect, &label, st, ui);
 
             dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_ORBIT_PART,
-                    index: idx as u32,
-                },
+                HitTarget::LensHandle(LensHandle::OrbitPart(idx)),
                 HitShape::Rect(cap_rect),
             );
-            anchors.record_rect(LENS_HANDLE_ORBIT_PART, idx as u32, cap_rect);
+            anchors.record_rect(LensHandle::OrbitPart(idx), cap_rect);
             if part.selected {
                 focal = cap_rect.center();
             }
@@ -458,13 +451,10 @@ pub(super) fn draw_conductor_orbit_lens(
                     ui,
                 );
                 dl.push_hit(
-                    HitTarget::LensHandle {
-                        kind: LENS_HANDLE_ORBIT_STANDBY,
-                        index: sb_idx as u32,
-                    },
+                    HitTarget::LensHandle(LensHandle::OrbitStandby(sb_idx)),
                     HitShape::Rect(sr),
                 );
-                anchors.record_rect(LENS_HANDLE_ORBIT_STANDBY, sb_idx as u32, sr);
+                anchors.record_rect(LensHandle::OrbitStandby(sb_idx), sr);
             }
         }
     }
@@ -540,14 +530,6 @@ pub(super) fn draw_conductor_orbit_lens(
             ui,
         );
     }
-
-    draw_stage_footer_hint(
-        dl,
-        footer_bar,
-        "k/j Select Ring · m Mute · s Suppress · [/] Phase Shift · +/- Transpose · a Add Part · f Flash · e Sculpt",
-        ui,
-        theme,
-    );
 
     focal
 }

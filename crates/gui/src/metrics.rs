@@ -195,6 +195,14 @@ impl UiMetrics {
         self.font_metrics.line_height_px(font_size)
     }
 
+    /// Bounded UI scale clamped into `[UI_SCALE_MIN, max_scale]` for dense geometric widgets
+    /// (Corner Moons, Radials, Lens micro-controls) so scaling stays crisp without crowding.
+    #[inline]
+    pub fn bounded_scale(&self, max_scale: f32) -> f32 {
+        self.ui_scale
+            .clamp(UI_SCALE_MIN, max_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX))
+    }
+
     /// Maximum monospace character count that fits strictly within `avail_width_px`.
     #[inline]
     pub fn max_chars(&self, avail_width_px: f32, font_size: f32) -> usize {

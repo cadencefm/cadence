@@ -25,6 +25,11 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
         node_id,
         sample_frames,
     );
+    apply_lens_key_outcome(app, outcome)
+}
+
+/// Authoritative SPOT executing any [`LensKeyOutcome`] returned by keyboard or pointer lens actions.
+pub(crate) fn apply_lens_key_outcome(app: &mut App, outcome: LensKeyOutcome) -> Option<AppOutcome> {
     match outcome {
         LensKeyOutcome::PassthroughGlobal => None,
         LensKeyOutcome::Consumed => Some(app.empty_outcome()),
@@ -217,7 +222,7 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             Some(app.empty_outcome())
         }
         LensKeyOutcome::OpenOrbitActivateRadial { section_id } => {
-            app.lens.active_radial_target = Some((crate::lens::LENS_HANDLE_ORBIT_STANDBY, 0));
+            app.lens.active_radial_target = Some(crate::lens::LensHandle::OrbitStandby(0));
             app.modals
                 .open_radial(crate::radial::lens_menus::build_orbit_activate_radial(
                     app.doc.project(),
@@ -227,10 +232,8 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             Some(app.empty_outcome())
         }
         LensKeyOutcome::OpenSplitAddZoneRadial { split_id } => {
-            app.lens.active_radial_target = Some((
-                crate::lens::LENS_HANDLE_PAD_ZONE,
-                app.lens.selected_zone as u32,
-            ));
+            app.lens.active_radial_target =
+                Some(crate::lens::LensHandle::PadZone(app.lens.selected_zone));
             app.modals
                 .open_radial(crate::radial::lens_menus::build_split_add_zone_radial(
                     app.doc.project(),

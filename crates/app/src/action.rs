@@ -331,6 +331,12 @@ pub enum Action {
         node: NodeId,
         point: CurvePoint,
     },
+    MoveCurvePoint {
+        node: NodeId,
+        index: usize,
+        step_pos: f32,
+        value: f32,
+    },
     DeleteCurvePoint {
         node: NodeId,
         index: usize,
@@ -407,6 +413,11 @@ pub enum Action {
     SetSamplerSlices {
         node: NodeId,
         slices: Vec<SampleSlice>,
+    },
+    MoveSamplerSlice {
+        node: NodeId,
+        index: usize,
+        frame: usize,
     },
     ProcessSample {
         node: NodeId,

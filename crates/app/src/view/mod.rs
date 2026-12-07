@@ -12,30 +12,20 @@ pub use lens::{
     DspLensView, LensBodyView, LensFlashBadgeView, LensView, MacroTargetView, MasterAuxSendArcView,
     OrbitPartView, PhraseBloomLensView, PhraseGhostSpanView, PhraseSpanView,
     PolyrhythmMatrixLensView, SoundstageMacroLensView, StandbyPartView, TransformDiffEntryView,
-    TransformDiffLensView, WaveformSliceLensView, GROUP_BUS_CONTROLS_HINT,
+    TransformDiffLensView, TransformLaneEventView, WaveformSliceLensView, GROUP_BUS_CONTROLS_HINT,
     MASTER_OUT_CONTROLS_HINT,
 };
 pub use starfield::{
     param_value_carries_label, ArrangementRibbonView, ArrangementSliverView, ArrangementSpanView,
-    CornerMoonCardView, CornerMoonsView, MoonControlView, StarfieldNodeView, StarfieldView,
-    StarfieldWireView, TonnetzMoonView, TransportMoonView,
+    CornerMoonCardView, CornerMoonsView, MoonControlView, StarfieldFaceplate, StarfieldNodeView,
+    StarfieldView, StarfieldWireView, TonnetzMoonView, TransportMoonView,
 };
 
 /// Pure display-only enums and UI constants re-exported for `cadence-gui` so
 /// the GPU presentation crate never depends on `cadence-core` directly.
 pub mod prelude {
-    pub use crate::lens::{
-        LensKind, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION,
-        LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE,
-        LENS_HANDLE_CORNER_MOON, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_EUCLID_STEP,
-        LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE, LENS_HANDLE_HARMONY_OP,
-        LENS_HANDLE_LOOP_REGION, LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_NOTE_EVENT,
-        LENS_HANDLE_NOTE_GATE, LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY,
-        LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_PHRASE_COMPOSE,
-        LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE, LENS_HANDLE_SCULPT,
-        LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE, LENS_HANDLE_TUPLET_BACKDROP,
-        LENS_HANDLE_TUPLET_OPTION, LENS_HANDLE_ZERO_SNAP,
-    };
+    pub use crate::lens::{LensHandle, LensKind};
+    pub use crate::pointer_ops::ChromeSlot;
     pub use crate::sheet::SheetLayout;
     pub use crate::starfield::{CausalRank, MoonCorner, WireRouteKind, WorkspaceMode};
     pub use cadence_core::config::{
@@ -466,6 +456,10 @@ pub enum FormControlView {
     Toggle(bool),
     SegmentedChoice {
         options: Vec<String>,
+        selected: usize,
+    },
+    ThemeSwatches {
+        themes: Vec<ThemeId>,
         selected: usize,
     },
     ContinuousBar {

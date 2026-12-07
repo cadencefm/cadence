@@ -2,11 +2,7 @@
 //! note-anchored `COMPOSE` continuation radial, and `/` tuplet subdivision prompt).
 
 use super::chrome::{draw_dashed_line, draw_dashed_rect_outline};
-use super::geometry::{
-    bar_beat_grid, PhraseBloomLayout, LENS_HANDLE_NOTE_GATE, LENS_HANDLE_PHRASE_COMPOSE,
-    LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION,
-    MIN_NOTE_VELOCITY, PHRASE_GUTTER_W_PX,
-};
+use super::geometry::{bar_beat_grid, PhraseBloomLayout, MIN_NOTE_VELOCITY, PHRASE_GUTTER_W_PX};
 use super::LensAnchorRegistry;
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{eval_quad_bezier, HitShape, HitTarget};
@@ -17,8 +13,8 @@ use crate::widgets::primitives::{
     draw_mono_text_ui, draw_pill_ui, draw_safe_tag_ui, measure_pill_width_ui, mono_text_width_ui,
     PillStyle,
 };
-use cadence_app::lens::{LENS_HANDLE_HARMONY_OP, LENS_HANDLE_NOTE_EVENT};
 use cadence_app::sheet::pluralize;
+use cadence_app::view::prelude::LensHandle;
 use cadence_app::view::{ComposeContinuationView, PhraseBloomLensView};
 use std::f32::consts::TAU;
 
@@ -75,14 +71,9 @@ pub(super) fn draw_phrase_bloom_lens(
         rx -= w;
         let pr = Rect::new(rx, py, w, ph);
         draw_pill_ui(dl, pr, lbl, st, ui);
-        dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_HARMONY_OP,
-                index: idx,
-            },
-            HitShape::Rect(pr),
-        );
-        anchors.record_rect(LENS_HANDLE_HARMONY_OP, idx, pr);
+        let handle = LensHandle::HarmonyOp(idx as usize);
+        dl.push_hit(HitTarget::LensHandle(handle), HitShape::Rect(pr));
+        anchors.record_rect(handle, pr);
         rx -= 4.0;
     }
 
@@ -111,13 +102,10 @@ pub(super) fn draw_phrase_bloom_lens(
     let ghosts_rect = Rect::new(rx, py, gw, ph);
     draw_pill_ui(dl, ghosts_rect, ghosts_lbl, g_st, ui);
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_PHRASE_GHOSTS,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::PhraseGhosts),
         HitShape::Rect(ghosts_rect),
     );
-    anchors.record_rect(LENS_HANDLE_PHRASE_GHOSTS, 0, ghosts_rect);
+    anchors.record_rect(LensHandle::PhraseGhosts, ghosts_rect);
     rx -= 6.0;
 
     let compose_lbl = if v.compose_mode {
@@ -151,13 +139,10 @@ pub(super) fn draw_phrase_bloom_lens(
     let compose_rect = Rect::new(rx, py, cw_pill, ph);
     draw_pill_ui(dl, compose_rect, compose_lbl, c_st, ui);
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_PHRASE_COMPOSE,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::PhraseCompose),
         HitShape::Rect(compose_rect),
     );
-    anchors.record_rect(LENS_HANDLE_PHRASE_COMPOSE, 0, compose_rect);
+    anchors.record_rect(LensHandle::PhraseCompose, compose_rect);
     let left_max_x = (rx - 8.0).max(toolbar.x + 120.0);
 
     // Left-aligned Scale, Grid, Bar count, and Cursor Pitch/Tick capsules.
@@ -519,14 +504,11 @@ pub(super) fn draw_phrase_bloom_lens(
                 );
 
                 dl.push_hit(
-                    HitTarget::LensHandle {
-                        kind: LENS_HANDLE_NOTE_EVENT,
-                        index: sp_idx as u32,
-                    },
+                    HitTarget::LensHandle(LensHandle::NoteEvent(sp_idx)),
                     HitShape::Rect(hit_rect),
                 );
 
-                // Right-edge gate handle dot (`r = 2.6 px`) + dedicated `LENS_HANDLE_NOTE_GATE` hit zone.
+                // Right-edge gate handle dot (`r = 2.6 px`) + dedicated `LensHandle::NoteGate` hit zone.
                 if gate_rect.w >= 9.0 {
                     let dr = PHRASE_GATE_DOT_R_PX;
                     let dx = (gate_rect.right() - dr - 2.2).max(gate_rect.x + dr + 1.0);
@@ -536,10 +518,7 @@ pub(super) fn draw_phrase_bloom_lens(
                         QuadStyle::solid(theme.text.primary.with_alpha(0.92)).with_radius(dr),
                     );
                     dl.push_hit(
-                        HitTarget::LensHandle {
-                            kind: LENS_HANDLE_NOTE_GATE,
-                            index: sp_idx as u32,
-                        },
+                        HitTarget::LensHandle(LensHandle::NoteGate(sp_idx)),
                         HitShape::Rect(gate_handle_rect),
                     );
                 }
@@ -571,7 +550,7 @@ pub(super) fn draw_phrase_bloom_lens(
                 }
 
                 if !recorded_span_anchor {
-                    anchors.record_rect(LENS_HANDLE_NOTE_EVENT, sp_idx as u32, gate_rect);
+                    anchors.record_rect(LensHandle::NoteEvent(sp_idx), gate_rect);
                     if is_focused {
                         focal = gate_rect.center();
                         cursor_head = gate_rect.center();
@@ -679,7 +658,7 @@ pub(super) fn draw_phrase_bloom_lens(
     if let Some(comp) = &v.compose_radial {
         let anchor_pt = comp
             .anchor_span_index
-            .and_then(|idx| anchors.get((LENS_HANDLE_NOTE_EVENT, idx as u32)))
+            .and_then(|idx| anchors.get(LensHandle::NoteEvent(idx)))
             .map(|(_, c)| c)
             .unwrap_or(cursor_head);
         draw_phrase_compose_radial(dl, pitch_grid, comp, anchor_pt, ui, theme);
@@ -1091,10 +1070,7 @@ fn draw_tuplet_split_prompt_bar(
         },
     );
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_TUPLET_BACKDROP,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::TupletBackdrop),
         HitShape::Rect(bar_rect),
     );
 
@@ -1122,6 +1098,7 @@ fn draw_tuplet_split_prompt_bar(
         } else {
             theme.accent.edit
         };
+        let tuplet_opt = (option_idx > 0).then_some(option_idx as u8);
         let kw = draw_safe_tag_ui(dl, cx, tag_y, tag_h, key, !is_cancel, kcol, ui, theme);
         cx += kw + 5.0;
         let dw = mono_text_width_ui(desc, fz, ui);
@@ -1133,10 +1110,7 @@ fn draw_tuplet_split_prompt_bar(
                 bar_rect.h - 4.0,
             );
             dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_TUPLET_OPTION,
-                    index: option_idx,
-                },
+                HitTarget::LensHandle(LensHandle::TupletOption(tuplet_opt)),
                 HitShape::Rect(opt_rect),
             );
             break;
@@ -1163,10 +1137,7 @@ fn draw_tuplet_split_prompt_bar(
             bar_rect.h - 4.0,
         );
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_TUPLET_OPTION,
-                index: option_idx,
-            },
+            HitTarget::LensHandle(LensHandle::TupletOption(tuplet_opt)),
             HitShape::Rect(opt_rect),
         );
         cx += dw + if idx + 1 < entries.len() { 12.0 } else { 0.0 };

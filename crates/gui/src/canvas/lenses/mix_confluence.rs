@@ -2,8 +2,8 @@
 //! Confluence Sub-Graph, `Macro` Fan-Out Topology, and `Split` Key-Range / Pad Matrix).
 
 use super::chrome::{
-    draw_dashed_line, draw_empty_state_card, draw_pill_tether, draw_stage_footer_hint,
-    draw_y_axis_ticks, place_non_overlapping_pill,
+    draw_dashed_line, draw_empty_state_card, draw_pill_tether, draw_y_axis_ticks,
+    place_non_overlapping_pill,
 };
 use super::geometry::{
     BusHubArcLayout, MasterSoundstageLayout, LENS_COLUMN_GAP_PX, MAX_MIDI_PITCH,
@@ -25,14 +25,8 @@ use crate::widgets::primitives::{
     mono_text_width_ui, MeterBarSpec, NormGaugeSpec, PillStyle,
 };
 use crate::widgets::studio::{GrMeter, MeterOrientation};
-use cadence_app::lens::{
-    LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_FADER,
-    LENS_HANDLE_MACRO_TARGET, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_SEND_BAR,
-    MASTER_INSERT_HANDLE_STRIDE,
-};
 use cadence_app::sheet::pluralize;
-use cadence_app::view::prelude::{BusRole, NodeId, CHANNEL_GAIN_UNITY_NORM};
+use cadence_app::view::prelude::{BusRole, LensHandle, NodeId, CHANNEL_GAIN_UNITY_NORM};
 use cadence_app::view::{
     meter_db_scale_ticks, BusFeederView, BusInsertBadgeView, BusSendView, BusStripMixView,
     MacroTargetView, MasterAuxSendArcView, SoundstageMacroLensView, SplitZoneView,
@@ -146,6 +140,7 @@ pub(super) fn draw_soundstage_macro_lens(
             effective_norm,
             bipolar,
             value_label,
+            upstream_sources,
             targets,
             ..
         } => draw_macro_topology(
@@ -155,6 +150,7 @@ pub(super) fn draw_soundstage_macro_lens(
             *effective_norm,
             *bipolar,
             value_label,
+            upstream_sources,
             targets,
             anchors,
             ui,
@@ -823,15 +819,12 @@ fn draw_master_soundstage_console(
             TextAlign::Center,
             ui,
         );
-        let packed = (pi.strip_idx * MASTER_INSERT_HANDLE_STRIDE + pi.ins_idx) as u32;
-        dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_BUS_INSERT,
-                index: packed,
-            },
-            HitShape::Rect(pi.rect),
-        );
-        anchors.record_rect(LENS_HANDLE_BUS_INSERT, packed, pi.rect);
+        let ins_handle = LensHandle::BusInsert {
+            strip: Some(pi.strip_idx),
+            insert: pi.ins_idx,
+        };
+        dl.push_hit(HitTarget::LensHandle(ins_handle), HitShape::Rect(pi.rect));
+        anchors.record_rect(ins_handle, pi.rect);
         if pi.selected {
             focal = pi.rect.center();
         }
@@ -912,27 +905,21 @@ fn draw_master_soundstage_console(
         );
 
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_BUS_STRIP,
-                index: idx as u32,
-            },
+            HitTarget::LensHandle(LensHandle::BusStrip(idx)),
             HitShape::Circle {
                 center: [ox, oy],
                 radius: core_r + 9.0,
             },
         );
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_2D_POINT,
-                index: idx as u32,
-            },
+            HitTarget::LensHandle(LensHandle::Point2d(idx)),
             HitShape::Circle {
                 center: [ox, oy],
                 radius: core_r + 1.0,
             },
         );
-        anchors.record_circle(LENS_HANDLE_BUS_STRIP, idx as u32, [ox, oy], core_r + 8.0);
-        anchors.record_circle(LENS_HANDLE_2D_POINT, idx as u32, [ox, oy], core_r + 8.0);
+        anchors.record_circle(LensHandle::BusStrip(idx), [ox, oy], core_r + 8.0);
+        anchors.record_circle(LensHandle::Point2d(idx), [ox, oy], core_r + 8.0);
         if strip.selected {
             focal = [ox, oy];
         }
@@ -1006,10 +993,7 @@ fn draw_master_soundstage_console(
         );
         draw_pill_ui(dl, best_lr, &pill_txt, lbl_st, ui);
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_BUS_STRIP,
-                index: idx as u32,
-            },
+            HitTarget::LensHandle(LensHandle::BusStrip(idx)),
             HitShape::Rect(best_lr),
         );
         placed_pills.push(best_lr);
@@ -1036,13 +1020,10 @@ fn draw_master_soundstage_console(
 
     let mhdr_rect = Rect::new(mi.x, mi.y, mi.w, 20.0);
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_BUS_STRIP,
-            index: n_buses as u32,
-        },
+        HitTarget::LensHandle(LensHandle::BusStrip(n_buses)),
         HitShape::Rect(mhdr_rect),
     );
-    anchors.record_rect(LENS_HANDLE_BUS_STRIP, n_buses as u32, mhdr_rect);
+    anchors.record_rect(LensHandle::BusStrip(n_buses), mhdr_rect);
 
     draw_mono_text_ui(
         dl,
@@ -1295,15 +1276,12 @@ fn draw_master_soundstage_console(
             }
             let ir = Rect::new(ix, iy, iw, pill_h);
             draw_pill_ui(dl, ir, &txt, st, ui);
-            let packed = (n_buses * MASTER_INSERT_HANDLE_STRIDE + ins_idx) as u32;
-            dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_BUS_INSERT,
-                    index: packed,
-                },
-                HitShape::Rect(ir),
-            );
-            anchors.record_rect(LENS_HANDLE_BUS_INSERT, packed, ir);
+            let ins_handle = LensHandle::BusInsert {
+                strip: Some(n_buses),
+                insert: ins_idx,
+            };
+            dl.push_hit(HitTarget::LensHandle(ins_handle), HitShape::Rect(ir));
+            anchors.record_rect(ins_handle, ir);
             if ins.selected {
                 focal = ir.center();
             }
@@ -1311,20 +1289,12 @@ fn draw_master_soundstage_console(
         }
     }
 
-    draw_stage_footer_hint(
-        dl,
-        layout.footer_rect,
-        "h/l Select Medallion / Insert · k/j Gain · Shift+h/l Pan · [/] Width · m Mute · s Solo · Enter Dive · f Flash · e Sculpt",
-        ui,
-        theme,
-    );
-
     focal
 }
 
 /// `Group` / `Return` Bus Lens — three-zone confluence sub-graph:
 /// - West (~34%): Incoming feeder node cards + Bezier streams.
-/// - Center Hub (~36%): Semicircular Bus Soundstage Hub (`LENS_HANDLE_BUS_CORE` / `LENS_HANDLE_2D_POINT`)
+/// - Center Hub (~36%): Semicircular Bus Soundstage Hub (`LensHandle::BusCore` / `LensHandle::Point2D`)
 ///   wired serially into inline insert cards (`LENS_HANDLE_BUS_INSERT`).
 /// - East (~30%): Calibrated Bus Output Stage (`LENS_HANDLE_FADER` & `LENS_HANDLE_BUS_DESTINATION`)
 ///   + Aux FX Send cards (`LENS_HANDLE_SEND_BAR`).
@@ -1716,13 +1686,10 @@ fn draw_bus_confluence_strip(
         );
 
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_BUS_FEEDER,
-                index: fc.idx as u32,
-            },
+            HitTarget::LensHandle(LensHandle::BusFeeder(fc.idx)),
             HitShape::Rect(fr),
         );
-        anchors.record_rect(LENS_HANDLE_BUS_FEEDER, fc.idx as u32, fr);
+        anchors.record_rect(LensHandle::BusFeeder(fc.idx), fr);
         if f.selected {
             focal = fr.center();
         }
@@ -1999,24 +1966,18 @@ fn draw_bus_confluence_strip(
     );
 
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_BUS_CORE,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::BusCore),
         HitShape::Rect(hub_rect),
     );
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_2D_POINT,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::Point2d(0)),
         HitShape::Circle {
             center: [puck_x, puck_y],
             radius: hub_med_r + 8.0,
         },
     );
-    anchors.record_anchor(LENS_HANDLE_BUS_CORE, 0, hub_rect, [puck_x, puck_y]);
-    anchors.record_circle(LENS_HANDLE_2D_POINT, 0, [puck_x, puck_y], hub_med_r + 8.0);
+    anchors.record_anchor(LensHandle::BusCore, hub_rect, [puck_x, puck_y]);
+    anchors.record_circle(LensHandle::Point2d(0), [puck_x, puck_y], hub_med_r + 8.0);
     if p.master_selected {
         focal = [puck_x, puck_y];
     }
@@ -2185,14 +2146,12 @@ fn draw_bus_confluence_strip(
                 );
             }
 
-            dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_BUS_INSERT,
-                    index: idx as u32,
-                },
-                HitShape::Rect(cr),
-            );
-            anchors.record_rect(LENS_HANDLE_BUS_INSERT, idx as u32, cr);
+            let ins_handle = LensHandle::BusInsert {
+                strip: None,
+                insert: idx,
+            };
+            dl.push_hit(HitTarget::LensHandle(ins_handle), HitShape::Rect(cr));
+            anchors.record_rect(ins_handle, cr);
             if ins.selected {
                 focal = cr.center();
             }
@@ -2290,13 +2249,10 @@ fn draw_bus_confluence_strip(
     dest_st.bold = true;
     draw_pill_ui(dl, dest_rect, &dest_lbl, dest_st, ui);
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_BUS_DESTINATION,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::BusDestination),
         HitShape::Rect(dest_rect),
     );
-    anchors.record_rect(LENS_HANDLE_BUS_DESTINATION, 0, dest_rect);
+    anchors.record_rect(LensHandle::BusDestination, dest_rect);
 
     draw_mono_text_ui(
         dl,
@@ -2404,26 +2360,15 @@ fn draw_bus_confluence_strip(
                 theme,
             );
             dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_SEND_BAR,
-                    index: idx as u32,
-                },
+                HitTarget::LensHandle(LensHandle::SendBar(idx)),
                 HitShape::Rect(sr),
             );
-            anchors.record_rect(LENS_HANDLE_SEND_BAR, idx as u32, sr);
+            anchors.record_rect(LensHandle::SendBar(idx), sr);
             if send.selected {
                 focal = sr.center();
             }
         }
     }
-
-    draw_stage_footer_hint(
-        dl,
-        layout.footer_rect,
-        "h/l Select Feeder / Hub / Insert / Send · k/j Level · Shift+h/l Pan · [/] Width · p Pre/Post · Enter Dive · f Flash",
-        ui,
-        theme,
-    );
 
     focal
 }
@@ -2436,6 +2381,7 @@ fn draw_macro_topology(
     effective_norm: f32,
     bipolar: bool,
     value_label: &str,
+    upstream_sources: &[String],
     targets: &[MacroTargetView],
     anchors: &mut LensAnchorRegistry,
     ui: &UiMetrics,
@@ -2459,8 +2405,28 @@ fn draw_macro_topology(
         1.0,
         0.0,
     );
+
+    // Optional upstream modulator source pills (`Curve / LFO -> Macro`).
+    if !upstream_sources.is_empty() {
+        let mut sx = left_rect.x + 12.0;
+        let sy = left_rect.y + 10.0;
+        let ph = 20.0_f32;
+        for src in upstream_sources.iter().take(3) {
+            let lbl = format!("▸ {src}");
+            let mut st = PillStyle::badge(theme.accent.modulation, theme);
+            st.font_size = ui.font.micro;
+            st.radius = ph * 0.5;
+            let pw = measure_pill_width_ui(&lbl, st, ui);
+            if sx + pw > left_rect.right() - 12.0 {
+                break;
+            }
+            draw_pill_ui(dl, Rect::new(sx, sy, pw, ph), &lbl, st, ui);
+            sx += pw + 5.0;
+        }
+    }
+
     let [cx, cy] = left_rect.center();
-    let rad = (left_rect.w.min(left_rect.h) * 0.34).clamp(44.0, 110.0);
+    let rad = (left_rect.w.min(left_rect.h) * 0.33).clamp(44.0, 108.0);
     let origin: f32 = if bipolar { 0.5 } else { 0.0 };
     let lo = origin.min(effective_norm.clamp(0.0, 1.0));
     let hi = origin.max(effective_norm.clamp(0.0, 1.0));
@@ -2501,16 +2467,13 @@ fn draw_macro_topology(
         ui,
     );
     dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_FADER,
-            index: 0,
-        },
+        HitTarget::LensHandle(LensHandle::Fader(0)),
         HitShape::Circle {
             center: [cx, cy],
             radius: rad + 10.0,
         },
     );
-    anchors.record_circle(LENS_HANDLE_FADER, 0, [cx, cy], rad + 8.0);
+    anchors.record_circle(LensHandle::Fader(0), [cx, cy], rad + 8.0);
 
     draw_norm_gauge(
         dl,
@@ -2543,7 +2506,7 @@ fn draw_macro_topology(
     draw_mono_text_ui(
         dl,
         Rect::new(ri.x, ri.y, ri.w, 18.0),
-        &format!("MODULATION FAN-OUT ({} TARGETS)", targets.len()),
+        &format!("QUALIFIED TARGET SWEEPS ({})", targets.len()),
         ui.font.caption,
         true,
         theme.text.muted,
@@ -2555,21 +2518,27 @@ fn draw_macro_topology(
         draw_empty_state_card(
             dl,
             Rect::new(ri.x, list_y, ri.w, (ri.bottom() - list_y).max(48.0)),
-            "No parameter targets bound yet — press [W] -> [m] on any parameter to bind.",
+            "No parameter targets bound yet — press [e] or [W] -> [m] on any parameter to bind.",
             false,
             ui,
             theme,
         );
     } else {
-        let row_h = (44.0 * ui.ui_scale.min(1.2)).max(42.0);
-        let gap = 6.0;
+        let row_h = (52.0 * ui.ui_scale.min(1.18)).max(48.0);
+        let gap = 7.0;
         for (idx, t) in targets.iter().enumerate() {
             let ry = list_y + idx as f32 * (row_h + gap);
             if ry + row_h > ri.bottom() {
                 break;
             }
             let rr = Rect::new(ri.x, ry, ri.w, row_h);
-            let col = if t.muted { theme.badges.bypass } else { accent };
+            let col = if t.muted {
+                theme.badges.bypass
+            } else if t.amount < 0.0 {
+                theme.accent.edit
+            } else {
+                accent
+            };
             dl.panel(
                 rr,
                 theme.surface.elevated,
@@ -2578,10 +2547,22 @@ fn draw_macro_topology(
                 1.0,
                 0.0,
             );
-            let ti = rr.inset(8.0, 5.0);
+            let ti = rr.inset(10.0, 6.0);
+            let mut lx = ti.x;
+            if let Some(vc) = &t.voice_context {
+                let mut vst = PillStyle::subtle(theme);
+                vst.font_size = ui.font.micro;
+                vst.pad_x = 5.5;
+                vst.radius = 8.0;
+                let vw = measure_pill_width_ui(vc, vst, ui).min(ti.w * 0.28);
+                draw_pill_ui(dl, Rect::new(lx, ti.y, vw, 17.0), vc, vst, ui);
+                lx += vw + 6.0;
+            }
+            let right_w = 132.0_f32.min(ti.w * 0.42);
+            let lbl_w = (ti.right() - right_w - lx - 6.0).max(40.0);
             draw_mono_text_ui(
                 dl,
-                Rect::new(ti.x, ti.y, ti.w * 0.72, 16.0),
+                Rect::new(lx, ti.y, lbl_w, 17.0),
                 &t.target_label,
                 ui.font.small,
                 true,
@@ -2595,36 +2576,56 @@ fn draw_macro_topology(
             );
             draw_mono_text_ui(
                 dl,
-                Rect::new(ti.x + ti.w * 0.72, ti.y, ti.w * 0.28, 16.0),
-                &format!("{:+.0}%", t.amount * 100.0),
+                Rect::new(ti.right() - right_w, ti.y, right_w * 0.62, 17.0),
+                &t.current_value_label,
                 ui.font.caption,
+                true,
+                if t.muted {
+                    theme.text.muted
+                } else {
+                    theme.text.primary
+                },
+                TextAlign::Right,
+                ui,
+            );
+            draw_mono_text_ui(
+                dl,
+                Rect::new(ti.right() - right_w * 0.36, ti.y, right_w * 0.36, 17.0),
+                &format!("{:+.0}%", t.amount * 100.0),
+                ui.font.micro,
                 true,
                 col,
                 TextAlign::Right,
                 ui,
             );
-            let norm = (0.5 + t.amount.clamp(-1.0, 1.0) * 0.5).clamp(0.0, 1.0);
-            draw_norm_gauge(
-                dl,
-                Rect::new(ti.x, ti.bottom() - 9.0, ti.w, 8.0),
-                NormGaugeSpec {
-                    base_norm: norm,
-                    effective_norm: norm,
-                    default_norm: Some(0.5),
-                    bipolar: true,
-                    accent: col,
-                    emissive: 0.0,
-                },
-                theme,
+
+            // Visual native-unit sweep range bar: track + shaded `[sweep_lo..sweep_hi]` + base tick + live marker.
+            let bar = Rect::new(ti.x, ti.bottom() - 10.0, ti.w, 8.0);
+            dl.quad(bar, QuadStyle::solid(theme.meter.track_bg).with_radius(4.0));
+            let s0 = bar.x + t.sweep_lo_norm.clamp(0.0, 1.0) * bar.w;
+            let s1 = bar.x + t.sweep_hi_norm.clamp(0.0, 1.0) * bar.w;
+            if s1 - s0 > 1.0 {
+                dl.quad(
+                    Rect::new(s0, bar.y, (s1 - s0).max(2.0), bar.h),
+                    QuadStyle::solid(col.with_alpha(0.36)).with_radius(4.0),
+                );
+            }
+            let base_x = bar.x + t.base_norm.clamp(0.0, 1.0) * bar.w;
+            dl.quad(
+                Rect::new(base_x - 1.0, bar.y - 1.0, 2.0, bar.h + 2.0),
+                QuadStyle::solid(theme.text.muted).with_radius(1.0),
             );
+            let eff_x = bar.x + t.effective_norm.clamp(0.0, 1.0) * bar.w;
+            dl.quad(
+                Rect::new(eff_x - 3.5, bar.y - 1.5, 7.0, bar.h + 3.0),
+                QuadStyle::solid(col).with_radius(3.5).with_emissive(0.35),
+            );
+
             dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_MACRO_TARGET,
-                    index: idx as u32,
-                },
+                HitTarget::LensHandle(LensHandle::MacroTarget(idx)),
                 HitShape::Rect(rr),
             );
-            anchors.record_rect(LENS_HANDLE_MACRO_TARGET, idx as u32, rr);
+            anchors.record_rect(LensHandle::MacroTarget(idx), rr);
         }
     }
 
@@ -2766,13 +2767,10 @@ fn draw_split_zone_matrix(
             );
         }
         dl.push_hit(
-            HitTarget::LensHandle {
-                kind: LENS_HANDLE_PAD_ZONE,
-                index: idx as u32,
-            },
+            HitTarget::LensHandle(LensHandle::PadZone(idx)),
             HitShape::Rect(pr),
         );
-        anchors.record_rect(LENS_HANDLE_PAD_ZONE, idx as u32, pr);
+        anchors.record_rect(LensHandle::PadZone(idx), pr);
         if z.selected {
             focal = pr.center();
         }

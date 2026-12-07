@@ -9,9 +9,8 @@ use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_dashed_polyline, draw_meter_bar, draw_mono_text_ui, eval_cubic_bezier, MeterBarSpec,
 };
-use cadence_app::lens::LENS_HANDLE_FADER;
 use cadence_app::view::meter_db_scale_ticks;
-use cadence_app::view::prelude::{BusRole, CHANNEL_GAIN_UNITY_NORM};
+use cadence_app::view::prelude::{BusRole, LensHandle, CHANNEL_GAIN_UNITY_NORM};
 use std::f32::consts::PI;
 
 pub(super) const MEDALLION_CORE_BASE_R_PX: f32 = 15.0;
@@ -702,13 +701,8 @@ pub(super) fn draw_vertical_fader(
     );
 
     let hit_r = Rect::new(rect.x, track_top, rect.w, track_h);
-    dl.push_hit(
-        HitTarget::LensHandle {
-            kind: LENS_HANDLE_FADER,
-            index: hit_index,
-        },
-        HitShape::Rect(hit_r),
-    );
-    anchors.record_rect(LENS_HANDLE_FADER, hit_index, cap_rect);
+    let handle = LensHandle::Fader(hit_index as usize);
+    dl.push_hit(HitTarget::LensHandle(handle), HitShape::Rect(hit_r));
+    anchors.record_rect(handle, cap_rect);
     cap_rect
 }

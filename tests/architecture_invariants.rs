@@ -280,10 +280,7 @@ fn keymap_hints_help_palette_execution_parity() {
         app.sheet().is_none(),
         "gm must open SoundstageMacro Lens, not a retired Macros sheet"
     );
-    assert_eq!(
-        commands::active_surface(&app),
-        ActiveSurface::Lens(LensKind::SoundstageMacro)
-    );
+    assert_eq!(commands::active_surface(&app), ActiveSurface::LensMacro);
     assert!(matches!(
         app.workspace_view(&tel).lens.map(|l| l.body),
         Some(LensBodyView::SoundstageMacro(
@@ -652,6 +649,7 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
 
     // 1. Verify ALL 11 Full-Stage Graphic Lenses project `ActiveSurface::Lens(LensKind)` and non-empty hints.
     let rig = build_full_lens_parity_app();
+    let master_id = rig.app.project().graph.master_bus_id().unwrap();
     let lens_targets = [
         (LensKind::ConductorOrbit, rig.sec),
         (LensKind::PhraseBloom, rig.notes),
@@ -663,7 +661,7 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
         (LensKind::TransferGr, rig.comp),
         (LensKind::SpaceTapModal, rig.reverb),
         (LensKind::TransformDiff, rig.xform),
-        (LensKind::SoundstageMacro, rig.macro_n),
+        (LensKind::SoundstageMacro, master_id),
     ];
     assert_eq!(lens_targets.len(), 11);
 
@@ -697,7 +695,7 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
                 LensKind::TransferGr => probe.comp,
                 LensKind::SpaceTapModal => probe.reverb,
                 LensKind::TransformDiff => probe.xform,
-                LensKind::SoundstageMacro => probe.macro_n,
+                LensKind::SoundstageMacro => probe.app.project().graph.master_bus_id().unwrap(),
             };
             probe.app.dive_lens_to(probe_nid);
             let strokes = chord_to_strokes(hint.keys);
@@ -705,6 +703,21 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
             let _ = send_keys(&mut probe.app, &refs);
         }
     }
+    // Verify `NodeBody::Macro` resolves to dedicated `ActiveSurface::LensMacro` with Macro hints (never Mixer hints).
+    lens_app.pop_all_lenses_to_map();
+    lens_app.commit_center(rig.macro_n);
+    send_keys(&mut lens_app, &["o"]);
+    assert_eq!(
+        commands::active_surface(&lens_app),
+        ActiveSurface::LensMacro
+    );
+    let macro_vw = lens_app.workspace_view(&tel);
+    assert!(
+        macro_vw.footer_hints.iter().any(|h| h.label == "Dial")
+            && !macro_vw.footer_hints.iter().any(|h| h.label == "Fader"),
+        "Macro Lens must emit Macro Dial hints, not Mixer Fader hints: {:?}",
+        macro_vw.footer_hints
+    );
 
     // 2. Verify Action Palette has >= 65 categorized typed actions across all 7 categories,
     //    ZERO Ex commands (`:w`, `:undo`, etc.), NO `AUDITION` badge, and every shortcut badge executes!
@@ -796,9 +809,13 @@ fn behavioral_ui_parity_across_all_surfaces_help_and_action_palette() {
                 probe.app.nav().pending_attach,
                 "Chord 'a' must arm Attach mode"
             ),
-            "gb" | "gm" => assert_eq!(
+            "gb" => assert_eq!(
                 commands::active_surface(&probe.app),
                 ActiveSurface::Lens(LensKind::SoundstageMacro)
+            ),
+            "gm" => assert_eq!(
+                commands::active_surface(&probe.app),
+                ActiveSurface::LensMacro
             ),
             "gs" => assert!(matches!(
                 probe.app.sheet().map(|s| s.kind),

@@ -160,9 +160,16 @@ pub(super) fn build_sheet(
                     let control = match &r.control {
                         FormControl::Toggle(v) => FormControlView::Toggle(*v),
                         FormControl::SegmentedChoice { options, selected } => {
-                            FormControlView::SegmentedChoice {
-                                options: options.clone(),
-                                selected: *selected,
+                            if r.field == crate::sheet::FormFieldId::Theme {
+                                FormControlView::ThemeSwatches {
+                                    themes: cadence_core::config::ThemeId::ALL.to_vec(),
+                                    selected: *selected,
+                                }
+                            } else {
+                                FormControlView::SegmentedChoice {
+                                    options: options.clone(),
+                                    selected: *selected,
+                                }
                             }
                         }
                         FormControl::ContinuousBar {

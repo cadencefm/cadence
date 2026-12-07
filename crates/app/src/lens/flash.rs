@@ -5,13 +5,7 @@ use super::{
     activate_orbit_part_action, collect_bus_mix_targets, collect_master_mix_targets,
     expand_note_span_midi_pitches, lens_kind_for_body, ordered_split_zones,
     resolve_bus_destination_node, resolve_section_orbit_parts, BusMixTarget, LensController,
-    LensKeyOutcome, LensKind, MasterMixTarget, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
-    LENS_HANDLE_BUS_DESTINATION, LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT,
-    LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CORNER_MOON, LENS_HANDLE_EUCLID_STEP,
-    LENS_HANDLE_FILTER_MODE, LENS_HANDLE_LOOP_REGION, LENS_HANDLE_MACRO_TARGET,
-    LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY,
-    LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE,
-    LENS_HANDLE_ZERO_SNAP, MASTER_INSERT_HANDLE_STRIDE,
+    LensHandle, LensKeyOutcome, LensKind, MasterMixTarget,
 };
 use crate::action::Action;
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
@@ -92,8 +86,7 @@ pub enum LensFlashAction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LensFlashTarget {
     pub tag: String,
-    pub target_kind: u16,
-    pub target_index: u32,
+    pub handle: LensHandle,
     pub label: String,
     pub action: LensFlashAction,
 }
@@ -155,7 +148,7 @@ pub fn collect_lens_flash_targets(
         return Vec::new();
     };
     let kind = lens_kind_for_body(&node.body);
-    let mut raw: Vec<(u16, u32, String, LensFlashAction)> = Vec::new();
+    let mut raw: Vec<(LensHandle, String, LensFlashAction)> = Vec::new();
 
     match kind {
         LensKind::SoundstageMacro => match &node.body {
@@ -172,8 +165,7 @@ pub fn collect_lens_flash_targets(
                                 .node(bus_id)
                                 .map_or_else(|| format!("Bus {bus_id}"), |n| n.name.clone());
                             raw.push((
-                                LENS_HANDLE_BUS_STRIP,
-                                strip_index as u32,
+                                LensHandle::BusStrip(strip_index),
                                 name,
                                 LensFlashAction::SelectMixSlot {
                                     slot_index,
@@ -191,11 +183,11 @@ pub fn collect_lens_flash_targets(
                                 .graph
                                 .node(insert_id)
                                 .map_or_else(|| format!("Insert {insert_id}"), |n| n.name.clone());
-                            let packed =
-                                (strip_index * MASTER_INSERT_HANDLE_STRIDE + insert_index) as u32;
                             raw.push((
-                                LENS_HANDLE_BUS_INSERT,
-                                packed,
+                                LensHandle::BusInsert {
+                                    strip: Some(strip_index),
+                                    insert: insert_index,
+                                },
                                 name,
                                 LensFlashAction::SelectMixSlot {
                                     slot_index,
@@ -212,8 +204,7 @@ pub fn collect_lens_flash_targets(
                                 .node(master_id)
                                 .map_or_else(|| "Master Out".into(), |n| n.name.clone());
                             raw.push((
-                                LENS_HANDLE_BUS_STRIP,
-                                strip_index as u32,
+                                LensHandle::BusStrip(strip_index),
                                 name,
                                 LensFlashAction::SelectMixSlot {
                                     slot_index,
@@ -226,8 +217,8 @@ pub fn collect_lens_flash_targets(
             }
             NodeBody::Bus(_) => {
                 let slots = collect_bus_mix_targets(project, node_id);
-                let mut feeder_ord = 0u32;
-                let mut send_ord = 0u32;
+                let mut feeder_ord = 0usize;
+                let mut send_ord = 0usize;
                 for (slot_index, slot) in slots.into_iter().enumerate() {
                     match slot {
                         BusMixTarget::Feeder { source_node, .. } => {
@@ -236,8 +227,7 @@ pub fn collect_lens_flash_targets(
                                 |n| n.name.clone(),
                             );
                             raw.push((
-                                LENS_HANDLE_BUS_FEEDER,
-                                feeder_ord,
+                                LensHandle::BusFeeder(feeder_ord),
                                 name,
                                 LensFlashAction::SelectMixSlot {
                                     slot_index,
@@ -248,8 +238,7 @@ pub fn collect_lens_flash_targets(
                         }
                         BusMixTarget::BusSelf(bid) => {
                             raw.push((
-                                LENS_HANDLE_BUS_CORE,
-                                0,
+                                LensHandle::BusCore,
                                 node.name.clone(),
                                 LensFlashAction::SelectMixSlot {
                                     slot_index,
@@ -263,8 +252,10 @@ pub fn collect_lens_flash_targets(
                                 .node(insert_id)
                                 .map_or_else(|| format!("Insert {insert_id}"), |n| n.name.clone());
                             raw.push((
-                                LENS_HANDLE_BUS_INSERT,
-                                index as u32,
+                                LensHandle::BusInsert {
+                                    strip: None,
+                                    insert: index,
+                                },
                                 name,
                                 LensFlashAction::SelectMixSlot {
                                     slot_index,
@@ -278,8 +269,7 @@ pub fn collect_lens_flash_targets(
                                 .node(target_node)
                                 .map_or_else(|| format!("Send {target_node}"), |n| n.name.clone());
                             raw.push((
-                                LENS_HANDLE_SEND_BAR,
-                                send_ord,
+                                LensHandle::SendBar(send_ord),
                                 name,
                                 LensFlashAction::SelectMixSlot {
                                     slot_index,
@@ -296,8 +286,7 @@ pub fn collect_lens_flash_targets(
                         .node(dest_id)
                         .map_or_else(|| "Master Out".into(), |n| n.name.clone());
                     raw.push((
-                        LENS_HANDLE_BUS_DESTINATION,
-                        0,
+                        LensHandle::BusDestination,
                         dname,
                         LensFlashAction::FocusDestinationBus(dest_id),
                     ));
@@ -319,8 +308,7 @@ pub fn collect_lens_flash_targets(
                         })
                         .unwrap_or_else(|| (format!("Zone {}", idx + 1), None));
                     raw.push((
-                        LENS_HANDLE_PAD_ZONE,
-                        idx as u32,
+                        LensHandle::PadZone(idx),
                         label,
                         LensFlashAction::SelectSplitZone {
                             zone_index: idx,
@@ -339,8 +327,7 @@ pub fn collect_lens_flash_targets(
                         continue;
                     };
                     raw.push((
-                        LENS_HANDLE_MACRO_TARGET,
-                        idx as u32,
+                        LensHandle::MacroTarget(idx),
                         dst.name.clone(),
                         LensFlashAction::SelectMacroTarget {
                             target_index: idx,
@@ -369,8 +356,7 @@ pub fn collect_lens_flash_targets(
                         note_name(primary_midi)
                     };
                     raw.push((
-                        LENS_HANDLE_NOTE_EVENT,
-                        idx as u32,
+                        LensHandle::NoteEvent(idx),
                         lbl,
                         LensFlashAction::FocusPhraseSpan {
                             span_index: idx,
@@ -390,8 +376,7 @@ pub fn collect_lens_flash_targets(
                         .node(pid)
                         .map_or_else(|| format!("Part {pid}"), |n| n.name.clone());
                     raw.push((
-                        LENS_HANDLE_ORBIT_PART,
-                        idx as u32,
+                        LensHandle::OrbitPart(idx),
                         name,
                         LensFlashAction::SelectOrbitPart {
                             part_index: idx,
@@ -405,8 +390,7 @@ pub fn collect_lens_flash_targets(
                         .node(nid)
                         .map_or_else(|| format!("Part {nid}"), |n| n.name.clone());
                     raw.push((
-                        LENS_HANDLE_ORBIT_STANDBY,
-                        sb_idx as u32,
+                        LensHandle::OrbitStandby(sb_idx),
                         format!("+ {name}"),
                         LensFlashAction::ActivateStandbyPart {
                             section_id: node_id,
@@ -421,8 +405,7 @@ pub fn collect_lens_flash_targets(
                 for (idx, sl) in sm.slices.iter().enumerate() {
                     let lbl = sl.label.clone().unwrap_or_else(|| format!("S{}", idx + 1));
                     raw.push((
-                        LENS_HANDLE_SLICE,
-                        idx as u32,
+                        LensHandle::Slice(idx),
                         lbl,
                         LensFlashAction::SelectWaveformSlice { slice_index: idx },
                     ));
@@ -432,8 +415,7 @@ pub fn collect_lens_flash_targets(
                     SampleLoopMode::Forward | SampleLoopMode::PingPong => SampleLoopMode::Off,
                 };
                 raw.push((
-                    LENS_HANDLE_LOOP_REGION,
-                    0,
+                    LensHandle::LoopRegion,
                     "Loop Region".into(),
                     LensFlashAction::ToggleSamplerLoop {
                         node: node_id,
@@ -446,8 +428,7 @@ pub fn collect_lens_flash_targets(
                     },
                 ));
                 raw.push((
-                    LENS_HANDLE_ZERO_SNAP,
-                    0,
+                    LensHandle::ZeroSnap,
                     "Zero-Snap".into(),
                     LensFlashAction::ToggleZeroSnap,
                 ));
@@ -458,8 +439,7 @@ pub fn collect_lens_flash_targets(
                 let steps = eu.steps.max(1);
                 for s in 0..steps {
                     raw.push((
-                        LENS_HANDLE_EUCLID_STEP,
-                        u32::from(s),
+                        LensHandle::EuclidStep(usize::from(s)),
                         format!("Step {}", s + 1),
                         LensFlashAction::SelectEuclidStep { step_index: s },
                     ));
@@ -470,14 +450,17 @@ pub fn collect_lens_flash_targets(
             if let NodeBody::Curve(c) = &node.body {
                 for (idx, _) in c.points.iter().enumerate() {
                     raw.push((
-                        LENS_HANDLE_2D_POINT,
-                        idx as u32,
+                        LensHandle::Point2d(idx),
                         format!("Point {}", idx + 1),
                         LensFlashAction::SelectCurveBreakpoint { point_index: idx },
                     ));
                 }
             } else {
-                append_param_flash_targets(&node.body, node_id, &mut raw);
+                raw.push((
+                    LensHandle::Point2d(0),
+                    "Envelope Stage".into(),
+                    LensFlashAction::SelectParam { param_index: 0 },
+                ));
             }
         }
         LensKind::BodeEq
@@ -494,8 +477,7 @@ pub fn collect_lens_flash_targets(
                     let count = choices.len();
                     for (m_idx, &lbl) in choices.iter().enumerate() {
                         raw.push((
-                            LENS_HANDLE_FILTER_MODE,
-                            m_idx as u32,
+                            LensHandle::FilterMode(m_idx),
                             lbl.to_string(),
                             LensFlashAction::SetDiscreteMode {
                                 node: node_id,
@@ -506,53 +488,48 @@ pub fn collect_lens_flash_targets(
                     }
                 }
             }
-            append_param_flash_targets(&node.body, node_id, &mut raw);
+            if matches!(node.body, NodeBody::Eq(_)) {
+                for (h_idx, band_lbl) in ["Low", "Mid1", "Mid2", "High"].into_iter().enumerate() {
+                    raw.push((
+                        LensHandle::Point2d(h_idx),
+                        band_lbl.into(),
+                        LensFlashAction::SelectParam { param_index: h_idx },
+                    ));
+                }
+            } else {
+                raw.push((
+                    LensHandle::Point2d(0),
+                    node.body.kind_label().to_string(),
+                    LensFlashAction::SelectParam { param_index: 0 },
+                ));
+            }
         }
     }
 
-    let label_refs: Vec<&str> = raw.iter().map(|(_, _, l, _)| l.as_str()).collect();
+    let label_refs: Vec<&str> = raw.iter().map(|(_, l, _)| l.as_str()).collect();
     let tags = allocate_flash_tags(&label_refs, true);
     let mut targets: Vec<LensFlashTarget> = raw
         .into_iter()
         .zip(tags)
-        .map(
-            |((target_kind, target_index, label, action), tag)| LensFlashTarget {
-                tag,
-                target_kind,
-                target_index,
-                label,
-                action,
-            },
-        )
+        .map(|((handle, label, action), tag)| LensFlashTarget {
+            tag,
+            handle,
+            label,
+            action,
+        })
         .collect();
 
     // Always append `1..4` Corner Moon quick-jump badges.
     for (idx, corner) in MoonCorner::ALL.into_iter().enumerate() {
         targets.push(LensFlashTarget {
             tag: (idx + 1).to_string(),
-            target_kind: LENS_HANDLE_CORNER_MOON,
-            target_index: idx as u32,
+            handle: LensHandle::CornerMoon(corner),
             label: format!("{} · {}", corner.short_label(), corner.title()),
             action: LensFlashAction::FocusCornerMoon(corner),
         });
     }
 
     targets
-}
-
-fn append_param_flash_targets(
-    body: &NodeBody,
-    _node_id: NodeId,
-    raw: &mut Vec<(u16, u32, String, LensFlashAction)>,
-) {
-    for (idx, spec) in body.param_specs().iter().enumerate() {
-        raw.push((
-            LENS_HANDLE_PARAM_ROW,
-            idx as u32,
-            spec.name.to_string(),
-            LensFlashAction::SelectParam { param_index: idx },
-        ));
-    }
 }
 
 /// Project `LensView.flash_badges` when `lens.flash_open` is active.
@@ -573,8 +550,7 @@ pub fn build_lens_flash_badges(
                 .is_some_and(|p| t.tag.len() > 1 && t.tag.starts_with(p));
             LensFlashBadgeView {
                 tag: t.tag,
-                target_kind: t.target_kind,
-                target_index: t.target_index,
+                handle: t.handle,
                 label: t.label,
                 prefix_matched,
             }

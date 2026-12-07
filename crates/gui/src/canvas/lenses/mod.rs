@@ -20,58 +20,47 @@ use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::hit::{HitShape, HitTarget};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-pub use cadence_app::lens::{
-    LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE, LENS_HANDLE_BUS_DESTINATION,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_CLOSE,
-    LENS_HANDLE_CORNER_MOON, LENS_HANDLE_EUCLID_STEP, LENS_HANDLE_FADER, LENS_HANDLE_FILTER_MODE,
-    LENS_HANDLE_HARMONY_OP, LENS_HANDLE_LOOP_REGION, LENS_HANDLE_MACRO_TARGET,
-    LENS_HANDLE_NOTE_EVENT, LENS_HANDLE_ORBIT_PART, LENS_HANDLE_ORBIT_STANDBY,
-    LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR, LENS_HANDLE_SLICE,
-    LENS_HANDLE_ZERO_SNAP, MASTER_INSERT_HANDLE_STRIDE,
-};
-use cadence_app::view::prelude::{LensKind, MoonCorner, SignalKind};
+pub use cadence_app::view::prelude::LensHandle;
+use cadence_app::view::prelude::{LensKind, SignalKind};
 use cadence_app::view::{LensBodyView, LensView};
 pub use geometry::{
     full_stage_dsp_plot_rect, lens_header_and_body_rects, lens_header_height, lens_stage_rect,
     master_soundstage_field_rect, workspace_footer_height, workspace_lens_stage_rect,
-    LENS_CORNER_RADIUS_PX, LENS_HANDLE_CURVE_POINT_PILL, LENS_HANDLE_NOTE_GATE,
-    LENS_HANDLE_PHRASE_COMPOSE, LENS_HANDLE_PHRASE_GHOSTS, LENS_HANDLE_SAMPLER_LOOP_MODE,
-    LENS_HANDLE_SCULPT, LENS_HANDLE_TUPLET_BACKDROP, LENS_HANDLE_TUPLET_OPTION,
+    LENS_CORNER_RADIUS_PX,
 };
 
-/// Frame-local lookup mapping `(target_kind, target_index)` handles emitted inside the active Lens
+/// Frame-local lookup mapping typed [`LensHandle`] controls emitted inside the active Lens
 /// to exact logical bounds and focal `[x, y]` centers for element-scoped Radials and `f`-Flash badges.
 #[derive(Default, Debug, Clone)]
 pub struct LensAnchorRegistry {
-    entries: Vec<((u16, u32), Rect, [f32; 2])>,
+    entries: Vec<(LensHandle, Rect, [f32; 2])>,
 }
 
 impl LensAnchorRegistry {
     #[inline]
-    pub fn record_anchor(&mut self, kind: u16, index: u32, bounds: Rect, center: [f32; 2]) {
-        let key = (kind, index);
-        if let Some(slot) = self.entries.iter_mut().find(|(k, _, _)| *k == key) {
+    pub fn record_anchor(&mut self, handle: LensHandle, bounds: Rect, center: [f32; 2]) {
+        if let Some(slot) = self.entries.iter_mut().find(|(k, _, _)| *k == handle) {
             slot.1 = bounds;
             slot.2 = center;
         } else {
-            self.entries.push((key, bounds, center));
+            self.entries.push((handle, bounds, center));
         }
     }
 
     #[inline]
-    pub fn record_rect(&mut self, kind: u16, index: u32, bounds: Rect) {
-        self.record_anchor(kind, index, bounds, bounds.center());
+    pub fn record_rect(&mut self, handle: LensHandle, bounds: Rect) {
+        self.record_anchor(handle, bounds, bounds.center());
     }
 
     #[inline]
-    pub fn record_circle(&mut self, kind: u16, index: u32, center: [f32; 2], radius: f32) {
+    pub fn record_circle(&mut self, handle: LensHandle, center: [f32; 2], radius: f32) {
         let r = radius.max(2.0);
         let bounds = Rect::new(center[0] - r, center[1] - r, r * 2.0, r * 2.0);
-        self.record_anchor(kind, index, bounds, center);
+        self.record_anchor(handle, bounds, center);
     }
 
     #[inline]
-    pub fn get(&self, target: (u16, u32)) -> Option<(Rect, [f32; 2])> {
+    pub fn get(&self, target: LensHandle) -> Option<(Rect, [f32; 2])> {
         self.entries
             .iter()
             .find(|(k, _, _)| *k == target)
@@ -231,24 +220,12 @@ pub fn draw_full_stage_lens(
     });
     draw_lens_float_layer(dl, workspace, stage, lens, &anchors, ui, theme);
 
-    if let Some((LENS_HANDLE_CORNER_MOON, q)) = lens.active_radial_target {
-        if let Some(&corner) = MoonCorner::ALL.get(q as usize) {
-            return corner_moon_rect(workspace, corner, true, ui).center();
-        }
+    if let Some(LensHandle::CornerMoon(corner)) = lens.active_radial_target {
+        return corner_moon_rect(workspace, corner, true, ui).center();
     }
-    let is_full_stage_dsp = matches!(
-        lens.kind,
-        LensKind::BodeEq
-            | LensKind::AdsrCurve
-            | LensKind::Oscilloscope
-            | LensKind::TransferGr
-            | LensKind::SpaceTapModal
-    );
     if let Some(target) = lens.active_radial_target {
-        if !(is_full_stage_dsp && target.0 == LENS_HANDLE_PARAM_ROW) {
-            if let Some((_, center)) = anchors.get(target) {
-                return center;
-            }
+        if let Some((_, center)) = anchors.get(target) {
+            return center;
         }
     }
     default_focal
@@ -258,7 +235,7 @@ pub fn draw_full_stage_lens(
 mod tests {
     use super::*;
     use crate::canvas::arrangement_ribbon::arrangement_ribbon_rect;
-    use cadence_app::view::prelude::FontFamily;
+    use cadence_app::view::prelude::{FontFamily, MoonCorner};
     use cadence_app::view::LensFlashBadgeView;
 
     #[test]
@@ -289,17 +266,15 @@ mod tests {
         let mut reg = LensAnchorRegistry::default();
         let med = [420.0, 310.0];
         let ins_rect = Rect::new(610.0, 280.0, 118.0, 20.0);
-        reg.record_circle(LENS_HANDLE_BUS_STRIP, 1, med, 23.0);
-        reg.record_rect(LENS_HANDLE_BUS_INSERT, 8, ins_rect);
+        let ins_handle = LensHandle::BusInsert {
+            strip: Some(1),
+            insert: 0,
+        };
+        reg.record_circle(LensHandle::BusStrip(1), med, 23.0);
+        reg.record_rect(ins_handle, ins_rect);
 
-        assert_eq!(
-            reg.get((LENS_HANDLE_BUS_STRIP, 1)).map(|(_, c)| c),
-            Some(med)
-        );
-        assert_eq!(
-            reg.get((LENS_HANDLE_BUS_INSERT, 8)).map(|(_, c)| c),
-            Some(ins_rect.center())
-        );
+        assert_eq!(reg.get(LensHandle::BusStrip(1)).map(|(_, c)| c), Some(med));
+        assert_eq!(reg.get(ins_handle).map(|(_, c)| c), Some(ins_rect.center()));
 
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
         let stage = Rect::new(140.0, 90.0, 1160.0, 700.0);
@@ -310,15 +285,13 @@ mod tests {
             LensFlashBadgeView {
                 tag: "sa".to_string(),
                 label: "Synth Bus".to_string(),
-                target_kind: LENS_HANDLE_BUS_STRIP,
-                target_index: 1,
+                handle: LensHandle::BusStrip(1),
                 prefix_matched: true,
             },
             LensFlashBadgeView {
                 tag: "d".to_string(),
                 label: "Synth Duck".to_string(),
-                target_kind: LENS_HANDLE_BUS_INSERT,
-                target_index: 8,
+                handle: ins_handle,
                 prefix_matched: false,
             },
         ];

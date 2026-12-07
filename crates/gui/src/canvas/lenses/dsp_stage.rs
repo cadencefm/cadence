@@ -6,12 +6,10 @@
 use super::chrome::{
     draw_2d_plot_handles, draw_dashed_line, draw_dsp_inline_level_strip, draw_dsp_top_param_bar,
     draw_lens_stage_frame, draw_linear_x_axis_ticks, draw_log_hz_x_axis,
-    draw_mini_scope_inset_pill, draw_phase_deg_x_axis, draw_plot_curves, draw_stage_footer_hint,
-    draw_y_axis_ticks, dsp_y_gutter_x_and_w, PlotHandleSpec,
+    draw_mini_scope_inset_pill, draw_phase_deg_x_axis, draw_plot_curves, draw_y_axis_ticks,
+    dsp_y_gutter_x_and_w, PlotHandleSpec,
 };
-use super::geometry::{
-    curve_value_to_norm, resolve_curve_max_steps, DspStageLayout, LENS_HANDLE_CURVE_POINT_PILL,
-};
+use super::geometry::{curve_value_to_norm, resolve_curve_max_steps, DspStageLayout};
 use super::LensAnchorRegistry;
 use crate::display::{
     build_curve_pts, centered_window_start, DisplayList, QuadStyle, Rect, TextAlign,
@@ -153,18 +151,6 @@ pub(super) fn draw_bode_eq_lens(
             focal = sel_pt;
         }
     });
-
-    draw_stage_footer_hint(
-        dl,
-        layout.footer_rect,
-        if is_filter {
-            "Drag 2D Handle (X = Cutoff 20Hz..20kHz log, Y = Resonance) · h/l Param · k/j Sculpt · f Flash · e Sculpt"
-        } else {
-            "Drag EQ Band Handles (X = Freq 20Hz..20kHz log, Y = ±18 dB) · h/l Band · k/j Gain · f Flash · e Sculpt"
-        },
-        ui,
-        theme,
-    );
 
     focal
 }
@@ -330,18 +316,6 @@ pub(super) fn draw_oscilloscope_lens(
             ui,
         );
     }
-
-    draw_stage_footer_hint(
-        dl,
-        layout.footer_rect,
-        if dsp.handles.is_empty() {
-            "Click / Drag Top Parameter Pills · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
-        } else {
-            "Drag Spectral Handles · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
-        },
-        ui,
-        theme,
-    );
 
     focal
 }
@@ -597,18 +571,6 @@ pub(super) fn draw_transfer_gr_lens(
         );
     }
 
-    draw_stage_footer_hint(
-        dl,
-        layout.footer_rect,
-        if dsp.handles.is_empty() {
-            "1:1 Waveshaper Transfer · Click/Drag Top Pills · h/l Param · k/j Sculpt · f Flash · e Sculpt"
-        } else {
-            "Drag Knee / Ceiling Handle · h/l Param · k/j Sculpt · f Flash · e Sculpt"
-        },
-        ui,
-        theme,
-    );
-
     focal
 }
 
@@ -770,23 +732,6 @@ pub(super) fn draw_space_tap_modal_lens(
         }
     });
 
-    let footer_hint = match dsp.kind {
-        DspPlotKind::Delay => {
-            "Drag Tap Handle (X = Steps, Y = Feedback) · h/l Param · k/j Sculpt · f Flash · e Sculpt"
-        }
-        DspPlotKind::Reverb => {
-            "Drag Pre-Delay / RT60 Handle · h/l Param · k/j Sculpt · f Flash · e Sculpt"
-        }
-        DspPlotKind::Chorus => {
-            "Quadrature L/R Chorus Phase · h/l Param · k/j Sculpt · f Flash · e Sculpt"
-        }
-        DspPlotKind::Resonator => {
-            "32-Mode Modal Resonator Spectrum · Drag Mode Handle · h/l Param · k/j Sculpt · f Flash · e Sculpt"
-        }
-        _ => "h/l Select Param · k/j Sculpt · f Flash · e Sculpt",
-    };
-    draw_stage_footer_hint(dl, layout.footer_rect, footer_hint, ui, theme);
-
     focal
 }
 
@@ -935,18 +880,6 @@ pub(super) fn draw_adsr_curve_lens(
             }
         });
 
-        draw_stage_footer_hint(
-            dl,
-            layout.footer_rect,
-            if dsp.kind == DspPlotKind::Env {
-                "Drag Attack / Sustain Stage Handles · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
-            } else {
-                "Click / Drag Top Parameter Pills · h/l Select Param · k/j Sculpt · f Flash · e Sculpt"
-            },
-            ui,
-            theme,
-        );
-
         return focal;
     }
 
@@ -1027,14 +960,9 @@ pub(super) fn draw_adsr_curve_lens(
             }
             let pr = Rect::new(lx, pill_y, pw, pill_h);
             draw_pill_ui(dl, pr, &ptxt, st, ui);
-            dl.push_hit(
-                HitTarget::LensHandle {
-                    kind: LENS_HANDLE_CURVE_POINT_PILL,
-                    index: pt.index as u32,
-                },
-                HitShape::Rect(pr),
-            );
-            anchors.record_rect(LENS_HANDLE_CURVE_POINT_PILL, pt.index as u32, pr);
+            let handle = cadence_app::view::prelude::LensHandle::CurvePointPill(pt.index);
+            dl.push_hit(HitTarget::LensHandle(handle), HitShape::Rect(pr));
+            anchors.record_rect(handle, pr);
             lx += pw + 5.0;
         }
     }
@@ -1131,14 +1059,6 @@ pub(super) fn draw_adsr_curve_lens(
             focal = sel_pt;
         }
     });
-
-    draw_stage_footer_hint(
-        dl,
-        layout.footer_rect,
-        "Drag Breakpoints (X = Step, Y = Value) · h/l Select · k/j Value · Space Shape · Enter Add · x Delete · f Flash · e Sculpt",
-        ui,
-        theme,
-    );
 
     focal
 }

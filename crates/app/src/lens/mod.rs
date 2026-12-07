@@ -16,6 +16,7 @@ pub use phrase_ops::{
 };
 
 use crate::action::Action;
+use crate::starfield::MoonCorner;
 use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::{
     ActivationSpec, BusRole, BusSpec, InPort, NodeBody, NodeId, OutPort, ParamId, Project,
@@ -27,46 +28,73 @@ use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 
-/// Typed interactive Lens hit/focus target kind identifiers shared across controller, Flash, Radials, and GUI.
-pub const LENS_HANDLE_CLOSE: u16 = 0;
-pub const LENS_HANDLE_2D_POINT: u16 = 1;
-pub const LENS_HANDLE_PARAM_ROW: u16 = 2;
-pub const LENS_HANDLE_FADER: u16 = 3;
-pub const LENS_HANDLE_SEND_BAR: u16 = 4;
-pub const LENS_HANDLE_ORBIT_PART: u16 = 5;
-pub const LENS_HANDLE_NOTE_EVENT: u16 = 6;
-pub const LENS_HANDLE_SLICE: u16 = 7;
-pub const LENS_HANDLE_ZERO_SNAP: u16 = 8;
-pub const LENS_HANDLE_EUCLID_STEP: u16 = 9;
-pub const LENS_HANDLE_PAD_ZONE: u16 = 10;
-pub const LENS_HANDLE_MACRO_TARGET: u16 = 11;
-pub const LENS_HANDLE_HARMONY_OP: u16 = 12;
-pub const LENS_HANDLE_ORBIT_STANDBY: u16 = 13;
-pub const LENS_HANDLE_BUS_STRIP: u16 = 14;
-pub const LENS_HANDLE_BUS_INSERT: u16 = 15;
-pub const LENS_HANDLE_BUS_FEEDER: u16 = 16;
-pub const LENS_HANDLE_FILTER_MODE: u16 = 17;
-pub const LENS_HANDLE_BUS_CORE: u16 = 18;
-pub const LENS_HANDLE_BUS_DESTINATION: u16 = 19;
-pub const LENS_HANDLE_LOOP_REGION: u16 = 20;
-pub const LENS_HANDLE_CORNER_MOON: u16 = 21;
-
-/// Lens header `[e] Sculpt` capsule button.
-pub const LENS_HANDLE_SCULPT: u16 = 100;
-/// `PhraseBloom` note right-edge gate resize zone (`gate_rect` right handle).
-pub const LENS_HANDLE_NOTE_GATE: u16 = 101;
-/// `WaveformSlice` toolbar `"Loop Off / Loop Fwd / Loop PingPong"` mode cycle pill.
-pub const LENS_HANDLE_SAMPLER_LOOP_MODE: u16 = 102;
-/// `PhraseBloom` toolbar `[B] Ghosts: ON/OFF` toggle pill.
-pub const LENS_HANDLE_PHRASE_GHOSTS: u16 = 103;
-/// `PhraseBloom` toolbar `[a] Compose` / `[Esc] Exit Compose` toggle pill.
-pub const LENS_HANDLE_PHRASE_COMPOSE: u16 = 104;
-/// `AdsrCurve` (`Curve`) top-bar breakpoint selector pill (selects without arming 2D drag).
-pub const LENS_HANDLE_CURVE_POINT_PILL: u16 = 105;
-/// `PhraseBloom` `/` Tuplet Subdivision Prompt option capsule (`index = 2..=5` or `0` for `Esc`).
-pub const LENS_HANDLE_TUPLET_OPTION: u16 = 106;
-/// `PhraseBloom` `/` Tuplet Subdivision Prompt bar backdrop (prevents click-through to piano roll).
-pub const LENS_HANDLE_TUPLET_BACKDROP: u16 = 107;
+/// Typed interactive handle inside Full-Stage Graphic Lenses shared across controller,
+/// Lens-local `f`-Flash targeting, element-anchored Radials, and immediate-mode GUI hit-testing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LensHandle {
+    Close,
+    /// Lens header `[e] Sculpt` capsule button.
+    Sculpt,
+    /// Interactive 2D curve / Bode / EQ / ADSR / Euclidean / Transform point handle (`index`).
+    Point2d(usize),
+    /// 1D calibrated fader / Macro dial handle (`index`).
+    Fader(usize),
+    /// Aux FX Send bar handle (`index`).
+    SendBar(usize),
+    /// Active `ConductorOrbit` part ring (`index`).
+    OrbitPart(usize),
+    /// Standby part activation card in `ConductorOrbit` (`index`).
+    OrbitStandby(usize),
+    /// `PhraseBloom` note/chord span (`index`).
+    NoteEvent(usize),
+    /// `PhraseBloom` note right-edge gate resize handle (`index`).
+    NoteGate(usize),
+    /// `WaveformSlice` transient/grid slice marker (`index`).
+    Slice(usize),
+    /// `WaveformSlice` Zero-Snap toggle pill.
+    ZeroSnap,
+    /// `WaveformSlice` loop region bar / overlay.
+    LoopRegion,
+    /// `WaveformSlice` `"Loop Off / Loop Fwd / Loop PingPong"` mode cycle pill.
+    SamplerLoopMode,
+    /// `PolyrhythmMatrix` step cell / vertex (`index`).
+    EuclidStep(usize),
+    /// `SoundstageMacro::Split` pad zone card (`index`).
+    PadZone(usize),
+    /// `SoundstageMacro::Macro` fan-out target card (`index`).
+    MacroTarget(usize),
+    /// Harmony / Neo-Riemannian operation pill (`index`).
+    HarmonyOp(usize),
+    /// `Master Out` console bus medallion / strip (`strip_index`).
+    BusStrip(usize),
+    /// Inline FX insert card: `strip: Some(strip_idx)` inside `Master Out` (with `strip_idx == n_buses`
+    /// for Master's own inserts), or `strip: None` inside a `Group`/`Return` Bus.
+    BusInsert {
+        strip: Option<usize>,
+        insert: usize,
+    },
+    /// `Group`/`Return` Bus feeder strip (`index`).
+    BusFeeder(usize),
+    /// Focused Bus core hub.
+    BusCore,
+    /// `Group`/`Return` Bus destination jump pill.
+    BusDestination,
+    /// Discrete Filter / Drive mode selector pill (`index`).
+    FilterMode(usize),
+    /// Corner Moon anchor badge (`1..4` Flash / moon radial).
+    CornerMoon(MoonCorner),
+    /// `PhraseBloom` toolbar `[B] Ghosts: ON/OFF` toggle pill.
+    PhraseGhosts,
+    /// `PhraseBloom` toolbar `[a] Compose` / `[Esc] Exit Compose` toggle pill.
+    PhraseCompose,
+    /// `AdsrCurve` (`Curve`) top-bar breakpoint selector pill (`index`).
+    CurvePointPill(usize),
+    /// `PhraseBloom` `/` Tuplet Subdivision Prompt option capsule (`Some(2..=5)` or `None` for `Esc`).
+    TupletOption(Option<u8>),
+    /// `PhraseBloom` `/` Tuplet Subdivision Prompt bar backdrop.
+    TupletBackdrop,
+}
 
 /// Canonical `BusSpec` Gain parameter slot (`BusSpec::PARAM_GAIN`).
 pub const BUS_PARAM_GAIN: ParamId = BusSpec::PARAM_GAIN;
@@ -82,8 +110,6 @@ const MAX_BUS_TRAVERSAL_HOPS: usize = 32;
 pub const MAX_BUS_INSERT_CHAIN_HOPS: usize = 4;
 /// Maximum downstream hops walked when locating a `Group`/`Return` Bus's destination Bus.
 const MAX_BUS_DESTINATION_HOPS: usize = 8;
-/// Stride multiplier packing `(strip_index * 8 + insert_index)` into `LENS_HANDLE_BUS_INSERT` on `Master`.
-pub const MASTER_INSERT_HANDLE_STRIDE: usize = 8;
 
 /// Default rational 960 PPQ grid division inside `PhraseBloom` (16th note = 240 ticks).
 pub const DEFAULT_PHRASE_GRID_TICKS: u32 = TICKS_PER_STEP;
@@ -251,8 +277,8 @@ pub struct LensController {
     pub flash_prefix: Option<char>,
     /// True when the leading character of a 2-char Lens-local `f`-Flash tag was typed with `Shift` (Dive).
     pub flash_dive: bool,
-    /// Element-anchored `(target_kind, target_index)` inside the active Lens while a Radial is open.
-    pub active_radial_target: Option<(u16, u32)>,
+    /// Element-anchored [`LensHandle`] inside the active Lens while a Radial is open.
+    pub active_radial_target: Option<LensHandle>,
     /// Sampler Zero-Snap toggle (`Z` / `Shift+Z` inside `WaveformSlice`, never lowercase `z`).
     pub zero_snap: bool,
     /// Selected slice index inside `WaveformSlice`.

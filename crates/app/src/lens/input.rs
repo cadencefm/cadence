@@ -10,11 +10,8 @@ use super::phrase_ops::{
 use super::{
     activate_orbit_part_action, collect_bus_mix_targets, collect_master_mix_targets,
     effective_section_activation, lens_kind_for_body, ordered_split_zones,
-    resolve_section_orbit_parts, BusMixTarget, LensController, LensKind, MasterMixTarget,
-    BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
-    LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_NOTE_EVENT,
-    LENS_HANDLE_ORBIT_PART, LENS_HANDLE_PAD_ZONE, LENS_HANDLE_PARAM_ROW, LENS_HANDLE_SEND_BAR,
-    LENS_HANDLE_SLICE, MASTER_INSERT_HANDLE_STRIDE, PHRASE_VELOCITY_COARSE_STEP,
+    resolve_section_orbit_parts, BusMixTarget, LensController, LensHandle, LensKind,
+    MasterMixTarget, BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH, PHRASE_VELOCITY_COARSE_STEP,
     PHRASE_VELOCITY_STEP, WAVEFORM_GRID_SLICE_DIVISIONS, WAVEFORM_MAX_ZOOM_POWER,
     WAVEFORM_PAN_STEP, WAVEFORM_TRANSIENT_MAX_SLICES, WAVEFORM_TRANSIENT_MIN_GAP_MS,
     WAVEFORM_TRANSIENT_SENSITIVITY, WIRE_PARAM_AMOUNT,
@@ -64,36 +61,36 @@ pub enum LensKeyOutcome {
     /// Open Node Sculpt radial (`e`) anchored on `radial_target` inside the Lens.
     OpenNodeSculpt {
         node: NodeId,
-        radial_target: Option<(u16, u32)>,
+        radial_target: Option<LensHandle>,
     },
     /// Open `Master Out` Mix radial (`e`).
     OpenMasterMixRadial {
         master_id: NodeId,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open `Group`/`Return` Bus Mix radial (`e`).
     OpenBusMixRadial {
         bus_id: NodeId,
         allow_dive: bool,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open Feeder radial (`e`) inside `Group`/`Return` Bus.
     OpenBusFeederRadial {
         wire_id: WireId,
         source_node: NodeId,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open Inline Insert radial (`e`).
     OpenInlineInsertRadial {
         insert_id: NodeId,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open Aux FX Send radial (`e`).
     OpenAuxSendRadial {
         bus_id: NodeId,
         wire_id: WireId,
         target_node: NodeId,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open Note / Phrase Event radial (`e`) inside `PhraseBloom`.
     OpenNoteSculpt {
@@ -101,31 +98,31 @@ pub enum LensKeyOutcome {
         tick: u32,
         step: u16,
         pitch: PitchSpec,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open Curve Breakpoint radial (`e`) inside `AdsrCurve`.
     OpenCurvePointSculpt {
         node: NodeId,
         index: usize,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open Sampler Slice/Region radial (`e`) inside `WaveformSlice`.
     OpenSliceSculpt {
         node: NodeId,
         slice_index: Option<usize>,
         total_frames: usize,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open Wire Sculpt radial (`w` / `e` on Split zone).
     OpenWireSculpt {
         wire: WireId,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open `ConductorOrbit` 6-petal Orbit Ring radial (`e` on active part).
     OpenOrbitPartRadial {
         section_id: NodeId,
         part_id: NodeId,
-        radial_target: (u16, u32),
+        radial_target: LensHandle,
     },
     /// Open `ConductorOrbit` `+ Activate / Spawn Part` radial (`a`).
     OpenOrbitActivateRadial { section_id: NodeId },
@@ -141,6 +138,220 @@ pub enum LensKeyOutcome {
     },
     /// Display a concise auto-expiring status toast.
     StatusToast(String),
+}
+
+/// Authoritative SPOT computing the contextual `[e]` Sculpt radial outcome for the active Lens
+/// (consumed identically by pressing `'e'` and clicking the header `[e] Sculpt` capsule).
+pub fn lens_sculpt_outcome(
+    lens: &mut LensController,
+    project: &Project,
+    active_section: NodeId,
+    node_id: NodeId,
+    sample_frames: Option<usize>,
+) -> LensKeyOutcome {
+    let Some(node) = project.graph.node(node_id) else {
+        return LensKeyOutcome::Consumed;
+    };
+    match lens_kind_for_body(&node.body) {
+        LensKind::ConductorOrbit => {
+            let parts = resolve_section_orbit_parts(project, node_id).orbit_part_ids;
+            if parts.is_empty() {
+                LensKeyOutcome::OpenNodeSculpt {
+                    node: node_id,
+                    radial_target: None,
+                }
+            } else {
+                let idx = lens.orbit_selected_part.min(parts.len() - 1);
+                LensKeyOutcome::OpenOrbitPartRadial {
+                    section_id: node_id,
+                    part_id: parts[idx],
+                    radial_target: LensHandle::OrbitPart(idx),
+                }
+            }
+        }
+        LensKind::PhraseBloom => {
+            let Some(NodeBody::Notes(ns)) = project.graph.node(node_id).map(|n| &n.body) else {
+                return LensKeyOutcome::Consumed;
+            };
+            let resolved_sec = project.resolve_section(active_section).ok();
+            let time_sig = resolved_sec
+                .as_ref()
+                .map(|r| r.time_signature)
+                .unwrap_or(project.meta.time_signature);
+            let total_ticks = ns.total_ticks(time_sig).max(TICKS_PER_STEP);
+            let cursor = lens.phrase_cursor_tick % total_ticks;
+            let (tick, step, pitch, handle_idx) =
+                if let Some(idx) = find_focused_span_index(ns, cursor) {
+                    let ev = &ns.events[idx];
+                    (ev.start_tick, ev.step_index(), ev.primary_pitch(), idx)
+                } else {
+                    (
+                        cursor,
+                        lens.phrase_step_index(),
+                        PitchSpec::Midi(lens.phrase_cursor_midi),
+                        0usize,
+                    )
+                };
+            LensKeyOutcome::OpenNoteSculpt {
+                node: node_id,
+                tick,
+                step,
+                pitch,
+                radial_target: LensHandle::NoteEvent(handle_idx),
+            }
+        }
+        LensKind::WaveformSlice => {
+            let Some(NodeBody::Sampler(sm)) = project.graph.node(node_id).map(|n| &n.body) else {
+                return LensKeyOutcome::Consumed;
+            };
+            let total_frames = sample_frames
+                .unwrap_or_else(|| sm.sample_end.max(DEFAULT_UNLOADED_SAMPLE_FRAMES))
+                .max(1);
+            let slice_len = sm.slices.len();
+            let slice_index = (slice_len > 0).then_some(lens.selected_slice.min(slice_len - 1));
+            LensKeyOutcome::OpenSliceSculpt {
+                node: node_id,
+                slice_index,
+                total_frames,
+                radial_target: LensHandle::Slice(slice_index.unwrap_or(0)),
+            }
+        }
+        LensKind::AdsrCurve => {
+            if let NodeBody::Curve(curve) = &node.body {
+                if !curve.points.is_empty() {
+                    let idx = lens.selected_breakpoint.min(curve.points.len() - 1);
+                    return LensKeyOutcome::OpenCurvePointSculpt {
+                        node: node_id,
+                        index: idx,
+                        radial_target: LensHandle::Point2d(idx),
+                    };
+                }
+                return LensKeyOutcome::OpenNodeSculpt {
+                    node: node_id,
+                    radial_target: None,
+                };
+            }
+            LensKeyOutcome::OpenNodeSculpt {
+                node: node_id,
+                radial_target: Some(LensHandle::Point2d(0)),
+            }
+        }
+        LensKind::SoundstageMacro => match &node.body {
+            NodeBody::Split(_) => {
+                let zones = ordered_split_zones(project, node_id);
+                if zones.is_empty() {
+                    LensKeyOutcome::OpenNodeSculpt {
+                        node: node_id,
+                        radial_target: None,
+                    }
+                } else {
+                    let idx = lens.selected_zone.min(zones.len() - 1);
+                    LensKeyOutcome::OpenWireSculpt {
+                        wire: zones[idx],
+                        radial_target: LensHandle::PadZone(idx),
+                    }
+                }
+            }
+            NodeBody::Bus(bus) if bus.role == BusRole::Master => {
+                let slots = collect_master_mix_targets(project, node_id);
+                if slots.is_empty() {
+                    return LensKeyOutcome::Consumed;
+                }
+                let sel = lens.selected_send.min(slots.len() - 1);
+                match slots[sel] {
+                    MasterMixTarget::UpstreamBus {
+                        bus_id,
+                        strip_index,
+                    } => LensKeyOutcome::OpenBusMixRadial {
+                        bus_id,
+                        allow_dive: true,
+                        radial_target: LensHandle::BusStrip(strip_index),
+                    },
+                    MasterMixTarget::InlineInsert {
+                        insert_id,
+                        strip_index,
+                        insert_index,
+                        ..
+                    } => LensKeyOutcome::OpenInlineInsertRadial {
+                        insert_id,
+                        radial_target: LensHandle::BusInsert {
+                            strip: Some(strip_index),
+                            insert: insert_index,
+                        },
+                    },
+                    MasterMixTarget::MasterSelf {
+                        master_id,
+                        strip_index,
+                    } => LensKeyOutcome::OpenMasterMixRadial {
+                        master_id,
+                        radial_target: LensHandle::BusStrip(strip_index),
+                    },
+                }
+            }
+            NodeBody::Bus(_) => {
+                let targets = collect_bus_mix_targets(project, node_id);
+                if targets.is_empty() {
+                    return LensKeyOutcome::Consumed;
+                }
+                let sel = lens.selected_send.min(targets.len() - 1);
+                match targets[sel] {
+                    BusMixTarget::Feeder {
+                        wire_id,
+                        source_node,
+                    } => {
+                        let f_idx = targets
+                            .iter()
+                            .take(sel)
+                            .filter(|t| matches!(t, BusMixTarget::Feeder { .. }))
+                            .count();
+                        LensKeyOutcome::OpenBusFeederRadial {
+                            wire_id,
+                            source_node,
+                            radial_target: LensHandle::BusFeeder(f_idx),
+                        }
+                    }
+                    BusMixTarget::BusSelf(nid) => LensKeyOutcome::OpenBusMixRadial {
+                        bus_id: nid,
+                        allow_dive: false,
+                        radial_target: LensHandle::BusCore,
+                    },
+                    BusMixTarget::InlineInsert { insert_id, index } => {
+                        LensKeyOutcome::OpenInlineInsertRadial {
+                            insert_id,
+                            radial_target: LensHandle::BusInsert {
+                                strip: None,
+                                insert: index,
+                            },
+                        }
+                    }
+                    BusMixTarget::AuxSend {
+                        wire_id,
+                        target_node,
+                    } => {
+                        let s_idx = targets
+                            .iter()
+                            .take(sel)
+                            .filter(|t| matches!(t, BusMixTarget::AuxSend { .. }))
+                            .count();
+                        LensKeyOutcome::OpenAuxSendRadial {
+                            bus_id: node_id,
+                            wire_id,
+                            target_node,
+                            radial_target: LensHandle::SendBar(s_idx),
+                        }
+                    }
+                }
+            }
+            _ => LensKeyOutcome::OpenNodeSculpt {
+                node: node_id,
+                radial_target: Some(LensHandle::Point2d(0)),
+            },
+        },
+        _ => LensKeyOutcome::OpenNodeSculpt {
+            node: node_id,
+            radial_target: Some(LensHandle::Point2d(0)),
+        },
+    }
 }
 
 /// True when `key` is a Global Leader (`Space`, `g`, lowercase `z`, `;`, `:`, `?`, `t`,
@@ -396,7 +607,7 @@ fn handle_conductor_orbit(
                 LensKeyOutcome::OpenOrbitPartRadial {
                     section_id,
                     part_id: parts[idx],
-                    radial_target: (LENS_HANDLE_ORBIT_PART, idx as u32),
+                    radial_target: LensHandle::OrbitPart(idx),
                 }
             } else {
                 LensKeyOutcome::OpenNodeSculpt {
@@ -659,18 +870,13 @@ fn handle_phrase_bloom(
             let focused_idx = find_focused_span_index(ns, lens.phrase_cursor_tick);
             let (tick, step, pitch, handle_idx) = if let Some(idx) = focused_idx {
                 let ev = &ns.events[idx];
-                (
-                    ev.start_tick,
-                    ev.step_index(),
-                    ev.primary_pitch(),
-                    idx as u32,
-                )
+                (ev.start_tick, ev.step_index(), ev.primary_pitch(), idx)
             } else {
                 (
                     lens.phrase_cursor_tick,
                     lens.phrase_step_index(),
                     PitchSpec::Midi(lens.phrase_cursor_midi),
-                    0,
+                    0usize,
                 )
             };
             LensKeyOutcome::OpenNoteSculpt {
@@ -678,7 +884,7 @@ fn handle_phrase_bloom(
                 tick,
                 step,
                 pitch,
-                radial_target: (LENS_HANDLE_NOTE_EVENT, handle_idx),
+                radial_target: LensHandle::NoteEvent(handle_idx),
             }
         }
         _ => LensKeyOutcome::Consumed,
@@ -820,7 +1026,7 @@ fn handle_waveform_slice(
         }),
         (KeyCode::Char('e'), _) => {
             let slice_index = (slice_len > 0).then_some(lens.selected_slice);
-            let radial_target = (LENS_HANDLE_SLICE, slice_index.unwrap_or(0) as u32);
+            let radial_target = LensHandle::Slice(slice_index.unwrap_or(0));
             LensKeyOutcome::OpenSliceSculpt {
                 node: node_id,
                 slice_index,
@@ -906,7 +1112,7 @@ fn handle_polyrhythm_matrix(
         },
         (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt {
             node: node_id,
-            radial_target: Some((LENS_HANDLE_PARAM_ROW, sel_idx as u32)),
+            radial_target: Some(LensHandle::Point2d(0)),
         },
         _ => LensKeyOutcome::Consumed,
     }
@@ -1022,7 +1228,7 @@ fn handle_adsr_or_curve(
             (KeyCode::Char('e'), _) if count > 0 => LensKeyOutcome::OpenCurvePointSculpt {
                 node: node_id,
                 index: lens.selected_breakpoint,
-                radial_target: (LENS_HANDLE_2D_POINT, lens.selected_breakpoint as u32),
+                radial_target: LensHandle::Point2d(lens.selected_breakpoint),
             },
             (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt {
                 node: node_id,
@@ -1095,7 +1301,7 @@ fn handle_split_soundstage(
         }
         KeyCode::Char('e' | 'w') => LensKeyOutcome::OpenWireSculpt {
             wire: wid,
-            radial_target: (LENS_HANDLE_PAD_ZONE, lens.selected_zone as u32),
+            radial_target: LensHandle::PadZone(lens.selected_zone),
         },
         KeyCode::Char('p') => project
             .graph
@@ -1235,7 +1441,7 @@ fn handle_master_bus_soundstage(
             } => LensKeyOutcome::OpenBusMixRadial {
                 bus_id,
                 allow_dive: true,
-                radial_target: (LENS_HANDLE_BUS_STRIP, strip_index as u32),
+                radial_target: LensHandle::BusStrip(strip_index),
             },
             MasterMixTarget::InlineInsert {
                 insert_id,
@@ -1244,17 +1450,17 @@ fn handle_master_bus_soundstage(
                 ..
             } => LensKeyOutcome::OpenInlineInsertRadial {
                 insert_id,
-                radial_target: (
-                    LENS_HANDLE_BUS_INSERT,
-                    (strip_index * MASTER_INSERT_HANDLE_STRIDE + insert_index) as u32,
-                ),
+                radial_target: LensHandle::BusInsert {
+                    strip: Some(strip_index),
+                    insert: insert_index,
+                },
             },
             MasterMixTarget::MasterSelf {
                 master_id,
                 strip_index,
             } => LensKeyOutcome::OpenMasterMixRadial {
                 master_id,
-                radial_target: (LENS_HANDLE_BUS_STRIP, strip_index as u32),
+                radial_target: LensHandle::BusStrip(strip_index),
             },
         },
         _ => LensKeyOutcome::Consumed,
@@ -1407,10 +1613,10 @@ fn handle_group_bus_soundstage(
                     .iter()
                     .take(lens.selected_send)
                     .filter(|t| matches!(t, BusMixTarget::Feeder { .. }))
-                    .count() as u32;
+                    .count();
                 LensKeyOutcome::OpenWireSculpt {
                     wire: wire_id,
-                    radial_target: (LENS_HANDLE_BUS_FEEDER, f_idx),
+                    radial_target: LensHandle::BusFeeder(f_idx),
                 }
             }
             BusMixTarget::AuxSend {
@@ -1421,24 +1627,27 @@ fn handle_group_bus_soundstage(
                     .iter()
                     .take(lens.selected_send)
                     .filter(|t| matches!(t, BusMixTarget::AuxSend { .. }))
-                    .count() as u32;
+                    .count();
                 LensKeyOutcome::OpenAuxSendRadial {
                     bus_id,
                     wire_id,
                     target_node,
-                    radial_target: (LENS_HANDLE_SEND_BAR, s_idx),
+                    radial_target: LensHandle::SendBar(s_idx),
                 }
             }
             BusMixTarget::InlineInsert { insert_id, index } => {
                 LensKeyOutcome::OpenInlineInsertRadial {
                     insert_id,
-                    radial_target: (LENS_HANDLE_BUS_INSERT, index as u32),
+                    radial_target: LensHandle::BusInsert {
+                        strip: None,
+                        insert: index,
+                    },
                 }
             }
             BusMixTarget::BusSelf(nid) => LensKeyOutcome::OpenBusMixRadial {
                 bus_id: nid,
                 allow_dive: false,
-                radial_target: (LENS_HANDLE_BUS_CORE, 0),
+                radial_target: LensHandle::BusCore,
             },
         },
         (KeyCode::Char('e'), false) => match selected {
@@ -1450,22 +1659,25 @@ fn handle_group_bus_soundstage(
                     .iter()
                     .take(lens.selected_send)
                     .filter(|t| matches!(t, BusMixTarget::Feeder { .. }))
-                    .count() as u32;
+                    .count();
                 LensKeyOutcome::OpenBusFeederRadial {
                     wire_id,
                     source_node,
-                    radial_target: (LENS_HANDLE_BUS_FEEDER, f_idx),
+                    radial_target: LensHandle::BusFeeder(f_idx),
                 }
             }
             BusMixTarget::BusSelf(nid) => LensKeyOutcome::OpenBusMixRadial {
                 bus_id: nid,
                 allow_dive: false,
-                radial_target: (LENS_HANDLE_BUS_CORE, 0),
+                radial_target: LensHandle::BusCore,
             },
             BusMixTarget::InlineInsert { insert_id, index } => {
                 LensKeyOutcome::OpenInlineInsertRadial {
                     insert_id,
-                    radial_target: (LENS_HANDLE_BUS_INSERT, index as u32),
+                    radial_target: LensHandle::BusInsert {
+                        strip: None,
+                        insert: index,
+                    },
                 }
             }
             BusMixTarget::AuxSend {
@@ -1476,12 +1688,12 @@ fn handle_group_bus_soundstage(
                     .iter()
                     .take(lens.selected_send)
                     .filter(|t| matches!(t, BusMixTarget::AuxSend { .. }))
-                    .count() as u32;
+                    .count();
                 LensKeyOutcome::OpenAuxSendRadial {
                     bus_id,
                     wire_id,
                     target_node,
-                    radial_target: (LENS_HANDLE_SEND_BAR, s_idx),
+                    radial_target: LensHandle::SendBar(s_idx),
                 }
             }
         },
@@ -1544,7 +1756,7 @@ fn handle_param_lens(
         },
         (KeyCode::Char('e'), _) => LensKeyOutcome::OpenNodeSculpt {
             node: node_id,
-            radial_target: Some((LENS_HANDLE_PARAM_ROW, lens.selected_param as u32)),
+            radial_target: Some(LensHandle::Point2d(0)),
         },
         _ => LensKeyOutcome::Consumed,
     }
