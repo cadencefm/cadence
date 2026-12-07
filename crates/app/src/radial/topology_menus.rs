@@ -431,6 +431,21 @@ fn transform_combine_items(project: &Project) -> Vec<(SafeTag, &'static str, Nod
             NodeBody::Transform(TransformOp::Concat),
         ),
         (SafeTag::N, "Stack", NodeBody::Transform(TransformOp::Stack)),
+        (
+            SafeTag::R,
+            "Extract Rhythm",
+            NodeBody::Transform(TransformOp::ExtractRhythm { pitch_midi: 60 }),
+        ),
+        (
+            SafeTag::T,
+            "Extract Contour",
+            NodeBody::Transform(TransformOp::ExtractContour { anchor_midi: 60 }),
+        ),
+        (
+            SafeTag::D,
+            "Variation",
+            NodeBody::Variation(cadence_core::graph::VariationSpec::default()),
+        ),
     ];
     if let Some(target) = default_lock_target_for_project(project, None) {
         items.push((
@@ -665,7 +680,7 @@ pub fn build_hub_splice_picker_radial(
             wire.from.0 == hub_id || wire.to.0 == hub_id || from_ep == hub_ep || to_ep == hub_ep;
         if !incident
             || (from_ep == hub_ep && to_ep == hub_ep && wire.from.0 != wire.to.0)
-            || matches!(wire.payload, WirePayload::Activate)
+            || matches!(wire.payload, WirePayload::Activate(_))
             || (matches!(wire.payload, WirePayload::Score(_)) && wire.from.1 != OutPort::Out)
         {
             continue;

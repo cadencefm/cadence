@@ -111,6 +111,7 @@ pub const fn classify_causal_rank(body: &NodeBody) -> CausalRank {
         NodeBody::Notes(_)
         | NodeBody::Euclidean(_)
         | NodeBody::Transform(_)
+        | NodeBody::Variation(_)
         | NodeBody::Curve(_)
         | NodeBody::Lfo(_)
         | NodeBody::Macro(_) => CausalRank::Material,
@@ -471,7 +472,10 @@ pub fn solve_starfield_with_timeline(
     let mut in_all: BTreeMap<ClusterEndpoint, Vec<ClusterEndpoint>> = BTreeMap::new();
 
     for wire in graph.wires().values() {
-        if matches!(wire.payload, WirePayload::Score(_) | WirePayload::Activate) {
+        if matches!(
+            wire.payload,
+            WirePayload::Score(_) | WirePayload::Activate(_)
+        ) {
             continue;
         }
         let from_ep = effective_starfield_endpoint(graph, wire.from.0, state);

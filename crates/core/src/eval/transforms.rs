@@ -619,5 +619,56 @@ pub(crate) fn apply_transform_op(
             }
             Ok(out)
         }
+
+        TransformOp::ExtractRhythm { pitch_midi } => {
+            let mut events = eval_main(win_start, win_end)?;
+            for ev in &mut events {
+                let target_midi = if direct_node_op {
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_EXTRACT_RHYTHM_PITCH,
+                        &env.control_ctx(ev.step_pos),
+                    )
+                    .map_or(*pitch_midi, |v| v.round().clamp(0.0, 127.0) as u8)
+                } else {
+                    *pitch_midi
+                };
+                ev.pitch = EvalPitch::Midi(i16::from(target_midi));
+            }
+            Ok(events)
+        }
+
+        TransformOp::ExtractContour { anchor_midi } => {
+            let mut events = eval_main(win_start, win_end)?;
+            let first_midi = events
+                .first()
+                .and_then(|e| e.pitch.resolve_tones(env.scale, 0))
+                .and_then(|t| t.first().copied())
+                .unwrap_or(*anchor_midi);
+            for ev in &mut events {
+                let anchor = if direct_node_op {
+                    resolve_node_param_denorm(
+                        graph,
+                        node_id,
+                        TransformOp::PARAM_EXTRACT_CONTOUR_ANCHOR,
+                        &env.control_ctx(ev.step_pos),
+                    )
+                    .map_or(*anchor_midi, |v| v.round().clamp(0.0, 127.0) as u8)
+                } else {
+                    *anchor_midi
+                };
+                let m = ev
+                    .pitch
+                    .resolve_tones(env.scale, 0)
+                    .and_then(|t| t.first().copied())
+                    .unwrap_or(first_midi);
+                let delta = i16::from(m) - i16::from(first_midi);
+                let contoured = (i16::from(anchor) + delta).clamp(0, 127);
+                ev.pitch = EvalPitch::Midi(contoured);
+                ev.velocity = 0.80;
+            }
+            Ok(events)
+        }
     }
 }

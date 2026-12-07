@@ -69,7 +69,7 @@ fn build_synth_rig_app() -> (App, RigIds) {
             .connect_wire(
                 (sid, OutPort::Activate),
                 (notes, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
     }

@@ -18,8 +18,8 @@ pub use phrase_ops::{
 use crate::action::Action;
 use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::graph::{
-    BusRole, BusSpec, InPort, NodeBody, NodeId, OutPort, ParamId, Project, ResolvedSection,
-    SectionDelta, WireId, WirePayload, TICKS_PER_BEAT, TICKS_PER_STEP,
+    ActivationSpec, BusRole, BusSpec, InPort, NodeBody, NodeId, OutPort, ParamId, Project,
+    ResolvedSection, WireId, WirePayload, TICKS_PER_BEAT, TICKS_PER_STEP,
     WIRE_PARAM_AMOUNT as CORE_WIRE_PARAM_AMOUNT,
 };
 use cadence_core::sampler::{SampleData, PEAK_BINS};
@@ -197,7 +197,7 @@ impl LensKind {
     }
 }
 
-/// Authoritative SPOT mapping every one of the 25 [`NodeBody`] variants to its [`LensKind`].
+/// Authoritative SPOT mapping every one of the 26 [`NodeBody`] variants to its [`LensKind`].
 #[inline]
 pub const fn lens_kind_for_body(body: &NodeBody) -> LensKind {
     match body {
@@ -216,7 +216,7 @@ pub const fn lens_kind_for_body(body: &NodeBody) -> LensKind {
         NodeBody::Delay(_) | NodeBody::Reverb(_) | NodeBody::Chorus(_) | NodeBody::Resonator(_) => {
             LensKind::SpaceTapModal
         }
-        NodeBody::Transform(_) => LensKind::TransformDiff,
+        NodeBody::Transform(_) | NodeBody::Variation(_) => LensKind::TransformDiff,
         NodeBody::Bus(_) | NodeBody::Macro(_) | NodeBody::Split(_) => LensKind::SoundstageMacro,
     }
 }
@@ -271,8 +271,6 @@ pub struct LensController {
     pub selected_zone: usize,
     /// Selected mixing slot index inside `SoundstageMacro` (`Bus` / `Macro`).
     pub selected_send: usize,
-    /// Explicit pre-fader flags toggled on Aux FX Send wires when no single upstream feeder is rewired.
-    pub pre_fader_sends: BTreeSet<WireId>,
     peaks_cache: RefCell<Option<WaveformPeaksCache>>,
     overview_cache: RefCell<Option<OverviewPeaksCache>>,
     waveform_cache_recomputes: Cell<u64>,
@@ -310,7 +308,6 @@ impl LensController {
             selected_param: 0,
             selected_zone: 0,
             selected_send: 0,
-            pre_fader_sends: BTreeSet::new(),
             peaks_cache: RefCell::new(None),
             overview_cache: RefCell::new(None),
             waveform_cache_recomputes: Cell::new(0),
@@ -598,7 +595,7 @@ pub fn ghost_reference_hits(
 pub struct SectionOrbitParts {
     /// Ordered ring part IDs (`active_nodes ∪ suppressed_ids`).
     pub orbit_part_ids: Vec<NodeId>,
-    /// Nodes locally suppressed via `SectionDelta::Suppress` on this section.
+    /// Nodes locally suppressed via an `ActivationSpec { suppress: true }` wire on this section.
     pub suppressed_ids: BTreeSet<NodeId>,
     /// Unactivated project Material parts (`Notes`, `Euclidean`, `Transform`, `Curve`) not in `orbit_part_ids`.
     pub standby_ids: Vec<NodeId>,
@@ -608,18 +605,24 @@ pub struct SectionOrbitParts {
 
 /// Discover ordered Orbit Ring parts (`active ∪ suppressed`) and Standby parts for `section_id`.
 pub fn resolve_section_orbit_parts(project: &Project, section_id: NodeId) -> SectionOrbitParts {
-    let resolved = project.resolve_section_orchestration(section_id).ok();
-    let suppressed_ids: BTreeSet<NodeId> = match project.graph.node(section_id).map(|n| &n.body) {
-        Some(NodeBody::Section(sec)) => sec
-            .deltas
-            .iter()
-            .filter_map(|d| match *d {
-                SectionDelta::Suppress { node } => Some(node),
-                _ => None,
-            })
-            .collect(),
-        _ => BTreeSet::new(),
-    };
+    let resolved = project.resolve_section(section_id).ok();
+    let suppressed_ids: BTreeSet<NodeId> = project
+        .graph
+        .wires()
+        .values()
+        .filter_map(|w| match w.payload {
+            WirePayload::Activate(spec)
+                if !w.muted
+                    && w.from == (section_id, OutPort::Activate)
+                    && w.to.1 == InPort::ScoreActivate
+                    && spec.pass.is_none()
+                    && spec.suppress =>
+            {
+                Some(w.to.0)
+            }
+            _ => None,
+        })
+        .collect();
 
     let mut orbit_set: BTreeSet<NodeId> = resolved
         .as_ref()
@@ -638,6 +641,7 @@ pub fn resolve_section_orbit_parts(project: &Project, section_id: NodeId) -> Sec
             NodeBody::Notes(_)
                 | NodeBody::Euclidean(_)
                 | NodeBody::Transform(_)
+                | NodeBody::Variation(_)
                 | NodeBody::Curve(_)
         ) {
             standby_ids.push(nid);
@@ -652,26 +656,66 @@ pub fn resolve_section_orbit_parts(project: &Project, section_id: NodeId) -> Sec
     }
 }
 
-/// Build the canonical [`Action`] activating `part` inside `section` (clearing any local
-/// `SectionDelta::Suppress` override when present, otherwise connecting `Section.Activate -> Part.ScoreActivate`).
-pub fn activate_orbit_part_action(project: &Project, section: NodeId, part: NodeId) -> Action {
-    if let Some(NodeBody::Section(sec)) = project.graph.node(section).map(|n| &n.body) {
-        if sec
-            .deltas
-            .iter()
-            .any(|d| *d == SectionDelta::suppress(part))
-        {
-            return Action::SetSectionDelta {
-                section,
-                delta: SectionDelta::suppress(part),
-                remove: true,
-            };
+/// Read the effective [`ActivationSpec`] for `(section, part, pass)` (local wire if present,
+/// otherwise inherited orchestration fields from `resolve_section_for_pass`).
+pub fn effective_section_activation(
+    project: &Project,
+    section: NodeId,
+    part: NodeId,
+    pass: Option<u8>,
+) -> ActivationSpec {
+    if let Some(wid) = project.graph.find_activation_wire(section, part, pass) {
+        if let Some(WirePayload::Activate(spec)) = project.graph.wire(wid).map(|w| w.payload) {
+            return spec;
         }
     }
-    Action::ConnectWire {
-        from: (section, OutPort::Activate),
-        to: (part, InPort::ScoreActivate),
-        payload: WirePayload::Activate,
+    if let Ok(res) = project.resolve_section_for_pass(section, pass) {
+        return ActivationSpec {
+            window: res.active_windows.get(&part).copied(),
+            phase_offset_steps: res.phase_offsets.get(&part).copied().unwrap_or(0),
+            transpose_semitones: res.transposes.get(&part).copied().unwrap_or(0),
+            pass,
+            suppress: false,
+        };
+    }
+    ActivationSpec {
+        pass,
+        ..ActivationSpec::full()
+    }
+}
+
+/// Return `true` when `section` inherits an active `part` from its `base_section` chain.
+pub fn section_inherits_active_part(project: &Project, section: NodeId, part: NodeId) -> bool {
+    let Some(NodeBody::Section(sec)) = project.graph.node(section).map(|n| &n.body) else {
+        return false;
+    };
+    sec.base_section.is_some_and(|base| {
+        project
+            .resolve_section(base)
+            .is_ok_and(|r| r.active_nodes.contains(&part))
+    })
+}
+
+/// Build the canonical [`Action`] activating `part` inside `section` (clearing a local suppress
+/// wire when `part` is inherited from `base_section`, otherwise upserting an active `Activate` wire).
+pub fn activate_orbit_part_action(project: &Project, section: NodeId, part: NodeId) -> Action {
+    if let Some(wid) = project.graph.find_activation_wire(section, part, None) {
+        if let Some(WirePayload::Activate(spec)) = project.graph.wire(wid).map(|w| w.payload) {
+            if spec.suppress && section_inherits_active_part(project, section, part) {
+                return Action::SetSectionActivation {
+                    section,
+                    target: part,
+                    pass: None,
+                    activation: None,
+                };
+            }
+        }
+    }
+    Action::SetSectionActivation {
+        section,
+        target: part,
+        pass: None,
+        activation: Some(ActivationSpec::full()),
     }
 }
 
@@ -805,7 +849,9 @@ pub fn is_inline_insert_body(body: &NodeBody, role: BusRole) -> bool {
     }
 }
 
-/// Authoritative SPOT collecting inline FX insert node IDs for `bus_id` in signal-chain order.
+/// Authoritative SPOT collecting owned `BusSpec::inserts` plus single-feeder inline FX insert
+/// node IDs for `bus_id` in signal-chain order (never allowing upstream buses to claim shared or
+/// other-bus-owned Master inserts).
 pub fn collect_bus_inline_insert_ids(
     project: &Project,
     bus_id: NodeId,
@@ -815,49 +861,91 @@ pub fn collect_bus_inline_insert_ids(
     let mut visited = BTreeSet::new();
     visited.insert(bus_id);
 
+    // 1. Owned `BusSpec::inserts` chain in exact authored order.
+    if let Some(NodeBody::Bus(bus)) = project.graph.node(bus_id).map(|n| &n.body) {
+        for &ins_id in &bus.inserts {
+            if visited.insert(ins_id) && project.graph.node(ins_id).is_some() {
+                inserts.push(ins_id);
+            }
+        }
+    }
+
     if role == BusRole::Master {
-        for w in project.graph.wires().values() {
-            if w.muted || w.to.0 != bus_id || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
-                continue;
-            }
-            let src_id = w.from.0;
-            if !visited.insert(src_id) {
-                continue;
-            }
-            let Some(src) = project.graph.node(src_id) else {
-                continue;
-            };
-            if !is_inline_insert_body(&src.body, BusRole::Master) {
-                continue;
-            }
-            let bus_feeders = project
+        // Walk full multi-hop upstream Master chain (stopping at fan-in buses or inserts owned by another bus).
+        let mut chain = Vec::new();
+        let mut cur = bus_id;
+        let mut chain_seen = BTreeSet::from([bus_id]);
+        for _ in 0..MAX_BUS_INSERT_CHAIN_HOPS {
+            let incoming: Vec<NodeId> = project
                 .graph
                 .wires()
                 .values()
-                .filter(|iw| {
-                    !iw.muted
-                        && iw.to.0 == src_id
-                        && matches!(iw.to.1, InPort::AudioIn | InPort::MainIn)
-                        && matches!(
-                            project.graph.node(iw.from.0).map(|n| &n.body),
-                            Some(NodeBody::Bus(b)) if b.role != BusRole::Master
-                        )
+                .filter(|w| {
+                    !w.muted && w.to.0 == cur && matches!(w.to.1, InPort::AudioIn | InPort::MainIn)
                 })
-                .count();
-            if bus_feeders == 1 {
-                continue;
+                .map(|w| w.from.0)
+                .collect();
+            if incoming.len() != 1 {
+                break;
             }
-            inserts.push(src_id);
+            let src_id = incoming[0];
+            if !chain_seen.insert(src_id) || visited.contains(&src_id) {
+                break;
+            }
+            let Some(src) = project.graph.node(src_id) else {
+                break;
+            };
+            if !is_inline_insert_body(&src.body, BusRole::Master) {
+                break;
+            }
+            if project
+                .graph
+                .bus_owner_of_insert(src_id)
+                .is_some_and(|owner| owner != bus_id)
+            {
+                break;
+            }
+            let single_non_master_bus_feeder = {
+                let feeders: Vec<NodeId> = project
+                    .graph
+                    .wires()
+                    .values()
+                    .filter(|iw| {
+                        !iw.muted
+                            && iw.to.0 == src_id
+                            && matches!(iw.to.1, InPort::AudioIn | InPort::MainIn)
+                    })
+                    .map(|iw| iw.from.0)
+                    .collect();
+                feeders.len() == 1
+                    && matches!(
+                        project.graph.node(feeders[0]).map(|n| &n.body),
+                        Some(NodeBody::Bus(b)) if b.role != BusRole::Master
+                    )
+            };
+            if single_non_master_bus_feeder {
+                break;
+            }
+            chain.push(src_id);
+            cur = src_id;
+        }
+        chain.reverse();
+        for src_id in chain {
+            if visited.insert(src_id) {
+                inserts.push(src_id);
+            }
         }
         return inserts;
     }
 
+    // Group / Return bus: walk forward strictly across single-feeder inline FX not owned by another bus.
     let mut frontier = vec![bus_id];
     for _ in 0..MAX_BUS_INSERT_CHAIN_HOPS {
         let mut next_frontier = Vec::new();
         for cur in frontier {
             for w in project.graph.wires().values() {
-                if w.from.0 != cur || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn) {
+                if w.muted || w.from.0 != cur || !matches!(w.to.1, InPort::AudioIn | InPort::MainIn)
+                {
                     continue;
                 }
                 let dst_id = w.to.0;
@@ -868,6 +956,26 @@ pub fn collect_bus_inline_insert_ids(
                     continue;
                 };
                 if !is_inline_insert_body(&dst.body, role) {
+                    continue;
+                }
+                if project
+                    .graph
+                    .bus_owner_of_insert(dst_id)
+                    .is_some_and(|owner| owner != bus_id)
+                {
+                    continue;
+                }
+                let in_count = project
+                    .graph
+                    .wires()
+                    .values()
+                    .filter(|iw| {
+                        !iw.muted
+                            && iw.to.0 == dst_id
+                            && matches!(iw.to.1, InPort::AudioIn | InPort::MainIn)
+                    })
+                    .count();
+                if in_count > 1 {
                     continue;
                 }
                 inserts.push(dst_id);
@@ -1074,30 +1182,6 @@ pub fn collect_bus_mix_targets(project: &Project, bus_id: NodeId) -> Vec<BusMixT
                 wire_id: wid,
                 target_node: w.to.0,
             });
-        }
-    }
-    // Include upstream feeder -> Return Bus pre-fader taps so toggling Pre/Post keeps the send focusable.
-    for &(feeder_node, _) in &feeders {
-        for (&wid, w) in graph.wires() {
-            if w.from.0 != feeder_node {
-                continue;
-            }
-            let Some(target) = graph.node(w.to.0) else {
-                continue;
-            };
-            let is_return_bus = matches!(
-                &target.body,
-                NodeBody::Bus(BusSpec {
-                    role: BusRole::Return,
-                    ..
-                })
-            );
-            if is_return_bus && seen_send_wires.insert(wid) {
-                out.push(BusMixTarget::AuxSend {
-                    wire_id: wid,
-                    target_node: w.to.0,
-                });
-            }
         }
     }
 

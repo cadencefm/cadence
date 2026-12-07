@@ -100,67 +100,20 @@ impl ScaleSpec {
     }
 }
 
-/// Local diff applied on top of an inherited `base_section` in [`SectionSpec`].
+/// Local non-wire diff applied on top of an inherited `base_section` in [`SectionSpec`]
+/// (parameter snapshot pins and arbitrary-node mute overrides).
+///
+/// Material/Transform activations, sub-section windows, phase shifts, transpositions, pass-scoped
+/// overrides, and inherited-part suppressions live directly on first-class
+/// [`crate::graph::WirePayload::Activate`] smart wires (`Section.Activate -> Node.ScoreActivate`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SectionDelta {
-    Activate {
-        node: NodeId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        window: Option<(u16, u16)>,
-    },
-    Suppress {
-        node: NodeId,
-    },
-    Swap {
-        inherited: NodeId,
-        replacement: NodeId,
-    },
-    Pin {
-        target: ParamTarget,
-        norm: f32,
-    },
-    MuteOverride {
-        node: NodeId,
-        muted: bool,
-    },
-    PhaseOffset {
-        node: NodeId,
-        steps: i16,
-    },
-    Transpose {
-        node: NodeId,
-        semitones: i8,
-    },
+    Pin { target: ParamTarget, norm: f32 },
+    MuteOverride { node: NodeId, muted: bool },
 }
 
 impl SectionDelta {
-    #[inline]
-    pub const fn activate(node: NodeId) -> Self {
-        Self::Activate { node, window: None }
-    }
-
-    #[inline]
-    pub const fn activate_window(node: NodeId, start_step: u16, end_step: u16) -> Self {
-        Self::Activate {
-            node,
-            window: Some((start_step, end_step)),
-        }
-    }
-
-    #[inline]
-    pub const fn suppress(node: NodeId) -> Self {
-        Self::Suppress { node }
-    }
-
-    #[inline]
-    pub const fn swap(inherited: NodeId, replacement: NodeId) -> Self {
-        Self::Swap {
-            inherited,
-            replacement,
-        }
-    }
-
     #[inline]
     pub const fn pin(target: ParamTarget, norm: f32) -> Self {
         Self::Pin { target, norm }
@@ -169,16 +122,6 @@ impl SectionDelta {
     #[inline]
     pub const fn mute_override(node: NodeId, muted: bool) -> Self {
         Self::MuteOverride { node, muted }
-    }
-
-    #[inline]
-    pub const fn phase_offset(node: NodeId, steps: i16) -> Self {
-        Self::PhaseOffset { node, steps }
-    }
-
-    #[inline]
-    pub const fn transpose(node: NodeId, semitones: i8) -> Self {
-        Self::Transpose { node, semitones }
     }
 }
 
@@ -230,7 +173,7 @@ impl Default for SectionSpec {
 
 /// Effective conductor state, roadmap markers, active root generators, harmony source,
 /// pinned parameter overrides, per-node mute overrides, phase offsets, and transposes
-/// resolved across a section's `base_section` `Δ` chain by [`crate::graph::resolve_section_orchestration`].
+/// resolved across a section's `base_section` `Δ` chain by [`crate::graph::Project::resolve_section`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedSection {
     pub section_id: NodeId,
@@ -404,37 +347,13 @@ impl NodeSpec for SectionSpec {
         }
         for delta in &self.deltas {
             match *delta {
-                SectionDelta::Activate {
-                    window: Some((start, end)),
-                    ..
-                } => {
-                    ensure!(
-                        start < end,
-                        "Section Activate window ({start}..{end}) requires start_step < end_step"
-                    );
-                }
                 SectionDelta::Pin { norm, .. } => {
                     ensure!(
                         norm.is_finite() && (0.0..=1.0).contains(&norm),
                         "Section Pin norm must be within 0.0..=1.0"
                     );
                 }
-                SectionDelta::PhaseOffset { steps, .. } => {
-                    ensure!(
-                        (SECTION_PHASE_MIN..=SECTION_PHASE_MAX).contains(&steps),
-                        "Section PhaseOffset steps must be within {SECTION_PHASE_MIN}..={SECTION_PHASE_MAX}, got {steps}"
-                    );
-                }
-                SectionDelta::Transpose { semitones, .. } => {
-                    ensure!(
-                        (SECTION_TRANSPOSE_MIN..=SECTION_TRANSPOSE_MAX).contains(&semitones),
-                        "Section Transpose semitones must be within {SECTION_TRANSPOSE_MIN}..={SECTION_TRANSPOSE_MAX}, got {semitones}"
-                    );
-                }
-                SectionDelta::Activate { window: None, .. }
-                | SectionDelta::Suppress { .. }
-                | SectionDelta::Swap { .. }
-                | SectionDelta::MuteOverride { .. } => {}
+                SectionDelta::MuteOverride { .. } => {}
             }
         }
         Ok(())

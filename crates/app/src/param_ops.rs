@@ -3,6 +3,7 @@
 
 use crate::action::{Action, AppOutcome, ParamValueInput};
 use crate::document::CoalesceKey;
+use crate::lens::{effective_section_activation, section_inherits_active_part};
 use crate::radial::{
     element_menus, menus, CurvePointSculptField, NoteSculptField, SculptTarget, SliceSculptField,
 };
@@ -10,11 +11,11 @@ use crate::App;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::filter_patterns::{strip_groove_id_prefix, FilterGrooveCatalog};
 use cadence_core::graph::{
-    wire_param_specs, BusRole, BusSpec, ChordVoicing, CurvePoint, GroupScope, InPort, NodeBody,
-    NodeId, OutPort, ParamId, ParamSpec, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge,
-    ScoreTransition, SectionDelta, SegmentShape, ValueScale, WireId, WirePayload,
-    MAX_POLY_VOICES_PER_GROUP, SECTION_PHASE_MAX, SECTION_PHASE_MIN, SECTION_TRANSPOSE_MAX,
-    SECTION_TRANSPOSE_MIN, WIRE_PARAM_AMOUNT,
+    wire_param_specs, ActivationSpec, BusRole, BusSpec, ChordVoicing, CurvePoint, GroupScope,
+    InPort, NodeBody, NodeId, OutPort, ParamId, ParamSpec, ParamTarget, PitchSpec, Project,
+    ScaleSpec, ScoreEdge, ScoreTransition, SectionDelta, SegmentShape, ValueScale, WireId,
+    WirePayload, MAX_POLY_VOICES_PER_GROUP, SECTION_PHASE_MAX, SECTION_PHASE_MIN,
+    SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN, WIRE_PARAM_AMOUNT,
 };
 use cadence_core::mixer::LimiterPatch;
 use cadence_core::music::{DEFAULT_BPM, MAX_BPM, MIN_BPM, NAMED_SCALES};
@@ -385,7 +386,7 @@ pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueSca
         }
         SculptTarget::SectionPartTranspose { section, part } => {
             let semi = project
-                .resolve_section_orchestration(section)
+                .resolve_section(section)
                 .ok()
                 .and_then(|r| r.transposes.get(&part).copied())
                 .unwrap_or(0);
@@ -393,7 +394,7 @@ pub fn read_sculpt_norm(project: &Project, target: SculptTarget, scale: ValueSca
         }
         SculptTarget::SectionPartPhase { section, part } => {
             let ph = project
-                .resolve_section_orchestration(section)
+                .resolve_section(section)
                 .ok()
                 .and_then(|r| r.phase_offsets.get(&part).copied())
                 .unwrap_or(0);
@@ -909,12 +910,16 @@ pub fn write_sculpt_norm(
                 f32::from(SECTION_TRANSPOSE_MIN),
                 f32::from(SECTION_TRANSPOSE_MAX),
             ) as i8;
+            let mut spec = effective_section_activation(app.doc.project(), section, part, None);
+            spec.suppress = false;
+            spec.transpose_semitones = semi;
             crate::apply::execute_action(
                 app,
-                Action::SetSectionDelta {
+                Action::SetSectionActivation {
                     section,
-                    delta: SectionDelta::transpose(part, semi),
-                    remove: false,
+                    target: part,
+                    pass: None,
+                    activation: Some(spec),
                 },
             )
         }
@@ -924,12 +929,16 @@ pub fn write_sculpt_norm(
                 .round()
                 .clamp(f32::from(SECTION_PHASE_MIN), f32::from(SECTION_PHASE_MAX))
                 as i16;
+            let mut spec = effective_section_activation(app.doc.project(), section, part, None);
+            spec.suppress = false;
+            spec.phase_offset_steps = ph;
             crate::apply::execute_action(
                 app,
-                Action::SetSectionDelta {
+                Action::SetSectionActivation {
                     section,
-                    delta: SectionDelta::phase_offset(part, ph),
-                    remove: false,
+                    target: part,
+                    pass: None,
+                    activation: Some(spec),
                 },
             )
         }
@@ -1001,22 +1010,36 @@ pub fn reset_sculpt_target(
                 remove: true,
             },
         ),
-        SculptTarget::SectionPartTranspose { section, part } => crate::apply::execute_action(
-            app,
-            Action::SetSectionDelta {
-                section,
-                delta: SectionDelta::transpose(part, 0),
-                remove: true,
-            },
-        ),
-        SculptTarget::SectionPartPhase { section, part } => crate::apply::execute_action(
-            app,
-            Action::SetSectionDelta {
-                section,
-                delta: SectionDelta::phase_offset(part, 0),
-                remove: true,
-            },
-        ),
+        SculptTarget::SectionPartTranspose { section, part } => {
+            let mut spec = effective_section_activation(app.doc.project(), section, part, None);
+            spec.transpose_semitones = 0;
+            let drop_override = spec == ActivationSpec::full()
+                && section_inherits_active_part(app.doc.project(), section, part);
+            crate::apply::execute_action(
+                app,
+                Action::SetSectionActivation {
+                    section,
+                    target: part,
+                    pass: None,
+                    activation: (!drop_override).then_some(spec),
+                },
+            )
+        }
+        SculptTarget::SectionPartPhase { section, part } => {
+            let mut spec = effective_section_activation(app.doc.project(), section, part, None);
+            spec.phase_offset_steps = 0;
+            let drop_override = spec == ActivationSpec::full()
+                && section_inherits_active_part(app.doc.project(), section, part);
+            crate::apply::execute_action(
+                app,
+                Action::SetSectionActivation {
+                    section,
+                    target: part,
+                    pass: None,
+                    activation: (!drop_override).then_some(spec),
+                },
+            )
+        }
         SculptTarget::NoteLock {
             node,
             step,

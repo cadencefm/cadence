@@ -3,10 +3,12 @@
 
 use super::{db, hz, impl_dsp_node_spec, lin, param_table, BIP_PCT, PCT};
 use crate::dsp::gain::{CHANNEL_GAIN_UNITY_NORM, MAX_CHANNEL_GAIN};
-use crate::graph::ids::ParamId;
+use crate::graph::ids::{NodeId, ParamId};
+use crate::graph::nodes::NodeBody;
 use crate::graph::params::{ChoiceEnum, ValueScale};
 use crate::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, EqPatch, LimiterPatch, ReverbPatch,
+    MAX_INSERTS,
 };
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
@@ -35,8 +37,26 @@ pub enum BusRole {
     Master,
 }
 
-/// Console mixing bus specification (`Gain` `-inf..+6 dB` console taper, `Pan`, `Width`, `Role`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// True if `body` is a valid studio effect processor attachable to a [`BusSpec::inserts`] chain.
+#[inline]
+pub const fn is_bus_insert_body(body: &NodeBody) -> bool {
+    matches!(
+        body,
+        NodeBody::Eq(_)
+            | NodeBody::Compressor(_)
+            | NodeBody::Limiter(_)
+            | NodeBody::Chorus(_)
+            | NodeBody::Delay(_)
+            | NodeBody::Reverb(_)
+            | NodeBody::Filter(_)
+            | NodeBody::Drive(_)
+            | NodeBody::LoFi(_)
+    )
+}
+
+/// Console mixing bus specification (`Gain` `-inf..+6 dB` console taper, `Pan`, `Width`, `Role`,
+/// and an optional ordered owned insert chain).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BusSpec {
     pub role: BusRole,
@@ -50,6 +70,9 @@ pub struct BusSpec {
     pub duck_release_ms: f32,
     #[serde(default = "default_bus_duck_depth")]
     pub duck_depth: f32,
+    /// Ordered studio-effect nodes owned directly as this bus's pre-fader insert chain (`<= MAX_INSERTS`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inserts: Vec<NodeId>,
 }
 
 impl Default for BusSpec {
@@ -73,20 +96,31 @@ impl BusSpec {
             width: 1.0,
             duck_release_ms: 180.0,
             duck_depth: 0.75,
+            inserts: Vec::new(),
         }
     }
 
     pub const fn aux_return() -> Self {
         Self {
             role: BusRole::Return,
-            ..Self::group()
+            gain: 1.0,
+            pan: 0.0,
+            width: 1.0,
+            duck_release_ms: 180.0,
+            duck_depth: 0.75,
+            inserts: Vec::new(),
         }
     }
 
     pub const fn master() -> Self {
         Self {
             role: BusRole::Master,
-            ..Self::group()
+            gain: 1.0,
+            pan: 0.0,
+            width: 1.0,
+            duck_release_ms: 180.0,
+            duck_depth: 0.75,
+            inserts: Vec::new(),
         }
     }
 }
@@ -350,6 +384,11 @@ impl_dsp_node_spec!(BusSpec, |b: &Self| match b.role {
         b.width,
         b.duck_release_ms,
         b.duck_depth
+    );
+    ensure!(
+        b.inserts.len() <= MAX_INSERTS,
+        "Bus insert chain exceeds MAX_INSERTS ({MAX_INSERTS}), got {}",
+        b.inserts.len()
     );
     Ok(())
 }, {

@@ -143,7 +143,7 @@ fn host_recorder_captures_24bit_wav_attaches_sampler_slices_and_exports_audio() 
     app.apply(Action::ConnectWire {
         from: (sec, OutPort::Activate),
         to: (pat, InPort::ScoreActivate),
-        payload: WirePayload::Activate,
+        payload: WirePayload::activate_default(),
     })
     .unwrap();
     app.apply(Action::ConnectWire {

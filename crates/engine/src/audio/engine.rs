@@ -285,6 +285,8 @@ impl Engine {
                     .into(),
                 input_peak_hold: meter.input_peak_hold,
                 output_peak_hold: meter.output_peak_hold,
+                output_rms: meter.output_rms,
+                stereo_correlation: meter.stereo_correlation,
                 hot: meter.hot,
                 clipped: meter.clipped,
             })

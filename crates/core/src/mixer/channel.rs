@@ -88,6 +88,8 @@ crate::define_choice_enum! {
 pub struct ChannelSend {
     pub target: u64,
     pub amount: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pre_fader: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

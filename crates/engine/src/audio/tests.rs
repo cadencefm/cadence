@@ -507,6 +507,7 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
     p.mixer.channels[0].sends.push(ChannelSend {
         target: 2,
         amount: 0.0,
+        pre_fader: false,
     });
     p.mixer.automations.push(MixerAutomation {
         target: MixerParamTarget::Send {
@@ -2178,6 +2179,7 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     ch_synth.sends.push(ChannelSend {
         target: 4,
         amount: 0.35,
+        pre_fader: false,
     });
     let mut ch_smp = Channel::new(2, ChannelKind::Audio, "Sampler");
     ch_smp.output = ChannelRef::Channel(3);
@@ -5455,7 +5457,7 @@ fn transport_stop_decays_reverb_tails_honestly_to_silence_and_latches_clips_unti
         .connect_wire(
             (sec, OutPort::Activate),
             (pat, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     project

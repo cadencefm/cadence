@@ -2,10 +2,11 @@
 //! architectural capability of Cadence without external or private sample assets.
 
 use crate::graph::{
-    ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
-    EuclidSpec, EventRoute, GroupScope, InPort, MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort,
-    ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge, SectionDelta, SectionSpec, SegmentShape,
-    SplitSpec, TransformOp, TupletGroup, WireCurve, WirePayload, TICKS_PER_BEAT, TICKS_PER_STEP,
+    ActivationSpec, ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain,
+    CurvePoint, CurveSpec, EuclidSpec, EventRoute, GroupScope, InPort, MacroSpec, NodeBody,
+    NoteSpan, NotesSpec, OutPort, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge,
+    SectionDelta, SectionSpec, SegmentShape, SplitSpec, TransformOp, TupletGroup, WireCurve,
+    WirePayload, TICKS_PER_BEAT, TICKS_PER_STEP,
 };
 use crate::mixer::{CompressorPatch, ReverbPatch};
 use crate::music::{EndRule, TimeSignature};
@@ -1136,7 +1137,7 @@ pub fn canonical_open_graph_project() -> Project {
         g.connect_wire(
             (intro, OutPort::Activate),
             (target, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("intro activates material");
     }
@@ -1148,16 +1149,18 @@ pub fn canonical_open_graph_project() -> Project {
                 bars: 1,
                 is_segno: true,
                 base_section: Some(intro),
-                deltas: vec![
-                    SectionDelta::activate(kit_groove),
-                    SectionDelta::activate(pocket_swing),
-                    SectionDelta::activate(sub_rolling),
-                    SectionDelta::activate(euclid_hats),
-                ],
                 ..SectionSpec::default()
             }),
         )
         .expect("insert verse section");
+    for target in [kit_groove, pocket_swing, sub_rolling, euclid_hats] {
+        g.connect_wire(
+            (verse, OutPort::Activate),
+            (target, InPort::ScoreActivate),
+            WirePayload::activate_default(),
+        )
+        .expect("verse activates rhythm and bass");
+    }
 
     let turnaround = g
         .insert_node(
@@ -1165,14 +1168,20 @@ pub fn canonical_open_graph_project() -> Project {
             NodeBody::Section(SectionSpec {
                 bars: 1,
                 base_section: Some(verse),
-                deltas: vec![
-                    SectionDelta::phase_offset(euclid_hats, 2),
-                    SectionDelta::pin(ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE), 0.72),
-                ],
+                deltas: vec![SectionDelta::pin(
+                    ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE),
+                    0.72,
+                )],
                 ..SectionSpec::default()
             }),
         )
         .expect("insert turnaround section");
+    g.connect_wire(
+        (turnaround, OutPort::Activate),
+        (euclid_hats, InPort::ScoreActivate),
+        WirePayload::activate(ActivationSpec::full().with_phase(2)),
+    )
+    .expect("turnaround offsets euclid hats phase");
 
     let chorus = g
         .insert_node(
@@ -1180,14 +1189,26 @@ pub fn canonical_open_graph_project() -> Project {
             NodeBody::Section(SectionSpec {
                 bars: 1,
                 base_section: Some(verse),
-                deltas: vec![
-                    SectionDelta::swap(seed_motif, chorus_hook),
-                    SectionDelta::pin(ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE), 0.80),
-                ],
+                deltas: vec![SectionDelta::pin(
+                    ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE),
+                    0.80,
+                )],
                 ..SectionSpec::default()
             }),
         )
         .expect("insert chorus section");
+    g.connect_wire(
+        (chorus, OutPort::Activate),
+        (seed_motif, InPort::ScoreActivate),
+        WirePayload::activate(ActivationSpec::suppressed()),
+    )
+    .expect("chorus suppresses seed motif");
+    g.connect_wire(
+        (chorus, OutPort::Activate),
+        (chorus_hook, InPort::ScoreActivate),
+        WirePayload::activate_default(),
+    )
+    .expect("chorus activates chorus hook");
 
     let bridge_delta = g
         .insert_node(
@@ -1208,13 +1229,23 @@ pub fn canonical_open_graph_project() -> Project {
                 deltas: vec![
                     SectionDelta::pin(ParamTarget::node(tone_macro, MacroSpec::PARAM_VALUE), 0.88),
                     SectionDelta::mute_override(euclid_hats, true),
-                    SectionDelta::phase_offset(sub_rolling, 2),
-                    SectionDelta::transpose(chorus_hook, 5),
                 ],
                 ..SectionSpec::default()
             }),
         )
         .expect("insert bridge delta section");
+    g.connect_wire(
+        (bridge_delta, OutPort::Activate),
+        (sub_rolling, InPort::ScoreActivate),
+        WirePayload::activate(ActivationSpec::full().with_phase(2)),
+    )
+    .expect("bridge offsets sub rolling phase");
+    g.connect_wire(
+        (bridge_delta, OutPort::Activate),
+        (chorus_hook, InPort::ScoreActivate),
+        WirePayload::activate(ActivationSpec::full().with_transpose(5)),
+    )
+    .expect("bridge transposes chorus hook");
 
     let coda = g
         .insert_node(
@@ -1224,14 +1255,22 @@ pub fn canonical_open_graph_project() -> Project {
                 is_coda: true,
                 is_fine: true,
                 base_section: Some(intro),
-                deltas: vec![
-                    SectionDelta::activate(sub_rolling),
-                    SectionDelta::suppress(euclid_hats),
-                ],
                 ..SectionSpec::default()
             }),
         )
         .expect("insert coda section");
+    g.connect_wire(
+        (coda, OutPort::Activate),
+        (sub_rolling, InPort::ScoreActivate),
+        WirePayload::activate_default(),
+    )
+    .expect("coda activates sub rolling");
+    g.connect_wire(
+        (coda, OutPort::Activate),
+        (euclid_hats, InPort::ScoreActivate),
+        WirePayload::activate(ActivationSpec::suppressed()),
+    )
+    .expect("coda suppresses euclid hats");
 
     g.connect_wire(
         (intro, OutPort::Out),
@@ -1295,7 +1334,7 @@ mod tests {
                 .nodes()
                 .values()
                 .find_map(|n| match &n.body {
-                    NodeBody::Bus(b) if n.name == name => Some(*b),
+                    NodeBody::Bus(b) if n.name == name => Some(b.clone()),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("missing bus '{name}'"))
@@ -1305,7 +1344,7 @@ mod tests {
             .graph
             .master_bus_id()
             .and_then(|id| match &project.graph.node(id)?.body {
-                NodeBody::Bus(b) => Some(*b),
+                NodeBody::Bus(b) => Some(b.clone()),
                 _ => None,
             })
             .expect("master bus");

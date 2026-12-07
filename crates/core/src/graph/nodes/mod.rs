@@ -9,13 +9,14 @@ pub mod generators;
 pub mod section;
 pub mod split;
 pub mod transforms;
+pub mod variation;
 
 pub use curves::{
     CurveClock, CurveDomain, CurvePoint, CurveSeed, CurveSpec, MacroSpec, SegmentShape,
     MAX_CURVE_LENGTH_STEPS,
 };
 pub use dsp::AudioInSpec;
-pub use effects::{BusRole, BusSpec};
+pub use effects::{is_bus_insert_body, BusRole, BusSpec};
 pub use generators::{
     ChordVoicing, EuclidSpec, NoteSpan, NotesSpec, PhraseClock, PitchSpec, TupletGroup,
     DEFAULT_DUR_TICKS, MAX_BARS_PER_PATTERN, MAX_CHORD_TONES, MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE,
@@ -30,6 +31,11 @@ pub use split::SplitSpec;
 pub use transforms::{
     ArpMode, TransformOp, TransposeMode, MAX_DEGRADE_SEED, SAMPLE_PITCH_OFFSET_MAX,
     SAMPLE_PITCH_OFFSET_MIN,
+};
+pub use variation::{
+    VariationOverride, VariationSpec, MAX_VARIATION_ADDITIONS, MAX_VARIATION_MUTED_TICKS,
+    MAX_VARIATION_OVERRIDES, VARIATION_TRANSPOSE_MAX, VARIATION_TRANSPOSE_MIN,
+    VARIATION_VEL_SCALE_MAX, VARIATION_VEL_SCALE_MIN,
 };
 
 use crate::graph::ids::{GroupId, NodeId, ParamId};
@@ -184,6 +190,7 @@ pub enum NodeBody {
     Curve(CurveSpec),
     Macro(MacroSpec),
     Transform(TransformOp),
+    Variation(VariationSpec),
     Split(SplitSpec),
     Vco(VcoModule),
     Sampler(SamplerModule),
@@ -215,6 +222,7 @@ macro_rules! dispatch_node_body {
             NodeBody::Curve($inner) => $expr,
             NodeBody::Macro($inner) => $expr,
             NodeBody::Transform($inner) => $expr,
+            NodeBody::Variation($inner) => $expr,
             NodeBody::Split($inner) => $expr,
             NodeBody::Vco($inner) => $expr,
             NodeBody::Sampler($inner) => $expr,

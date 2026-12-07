@@ -118,7 +118,7 @@ pub(super) fn build_stream_dag_and_pdc(
 
     let mut remaining_groups: Vec<(NodeId, u64)> = bus_nodes
         .iter()
-        .filter_map(|&(nid, _, b)| {
+        .filter_map(|&(nid, _, ref b)| {
             (b.role == BusRole::Group)
                 .then(|| bus_channels.get(&nid))
                 .flatten()
@@ -228,10 +228,7 @@ pub(super) fn build_stream_dag_and_pdc(
             });
         }
     }
-    if let Some(&(m_nid, _, _)) = bus_nodes
-        .iter()
-        .find(|&&(_, _, b)| b.role == BusRole::Master)
-    {
+    if let Some(&(m_nid, _, _)) = bus_nodes.iter().find(|(_, _, b)| b.role == BusRole::Master) {
         ops.push(StreamOp::BusMix {
             node_id: m_nid,
             channel: ChannelRef::Master,

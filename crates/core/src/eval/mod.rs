@@ -40,8 +40,9 @@ pub use control::{
 };
 pub use events::{
     bake_events_node_to_notes_spec, evaluate_event_wire_window, evaluate_events_window,
-    event_node_period_steps, event_node_period_steps_in, filter_events_by_route, EvalEvent,
-    EvalPitch, EventEvalEnv,
+    evaluate_events_window_with_provenance, event_node_period_steps, event_node_period_steps_in,
+    filter_events_by_route, resolve_kit_pad_labels, EvalEvent, EvalPitch, EventEvalEnv,
+    ProvenanceEval,
 };
 pub use patch::{patch_execution_plan_param, PlanPatchOutcome};
 pub use walk::{

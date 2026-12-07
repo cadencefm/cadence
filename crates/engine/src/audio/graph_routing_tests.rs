@@ -114,7 +114,7 @@ fn pure_sidechain_trig_ducks_continuous_drone_and_parallel_limiter_pdc_renders_c
         .connect_wire(
             (sec, OutPort::Activate),
             (ghost_kick, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act");
     project
@@ -278,7 +278,7 @@ fn split_choke_silences_open_hat_when_closed_hat_fires() {
         .connect_wire(
             (sec, OutPort::Activate),
             (pat, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act");
     project
@@ -442,7 +442,7 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
         .connect_wire(
             (sec, OutPort::Activate),
             (lfo, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act lfo");
     project
@@ -483,7 +483,7 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
         .connect_wire(
             (sec, OutPort::Activate),
             (prog, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act prog");
     project
@@ -491,7 +491,7 @@ fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modu
         .connect_wire(
             (sec, OutPort::Activate),
             (trig, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act trig");
     project

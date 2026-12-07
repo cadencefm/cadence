@@ -184,7 +184,7 @@ fn build_parity_app() -> (
         .connect_wire(
             (sec, OutPort::Activate),
             (notes, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -521,7 +521,7 @@ fn build_full_lens_parity_app() -> FullLensParityRig {
         .connect_wire(
             (sec, OutPort::Activate),
             (notes, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -929,8 +929,10 @@ fn sibling_variant_exhaustive_coverage() {
         TransformOp::Shape,
         TransformOp::Concat,
         TransformOp::Stack,
+        TransformOp::ExtractRhythm { pitch_midi: 60 },
+        TransformOp::ExtractContour { anchor_midi: 60 },
     ];
-    assert_eq!(all_transforms.len(), 18);
+    assert_eq!(all_transforms.len(), 20);
     for op in &all_transforms {
         match op {
             TransformOp::Transpose { .. }
@@ -950,17 +952,23 @@ fn sibling_variant_exhaustive_coverage() {
             | TransformOp::Mask
             | TransformOp::Shape
             | TransformOp::Concat
-            | TransformOp::Stack => {}
+            | TransformOp::Stack
+            | TransformOp::ExtractRhythm { .. }
+            | TransformOp::ExtractContour { .. } => {}
         }
     }
 
-    // 2. All `NodeBody` variants (including `Split`, `AudioIn`, and both `BusRole::Group` & `BusRole::Return`).
+    // 2. All `NodeBody` variants (including `Variation`, `Split`, `AudioIn`, and both `BusRole::Group` & `BusRole::Return`).
     let mut bodies: Vec<(&'static str, NodeBody)> = vec![
         ("Sec B", NodeBody::Section(SectionSpec::default())),
         ("Notes", NodeBody::Notes(NotesSpec::default())),
         ("Euclid", NodeBody::Euclidean(EuclidSpec::default())),
         ("Curve", NodeBody::Curve(CurveSpec::default())),
         ("Macro", NodeBody::Macro(MacroSpec::default())),
+        (
+            "Variation",
+            NodeBody::Variation(cadence_core::graph::VariationSpec::default()),
+        ),
         ("Split", NodeBody::Split(SplitSpec::default())),
         ("VCO", NodeBody::Vco(VcoModule::default())),
         ("Sampler", NodeBody::Sampler(SamplerModule::default())),
@@ -1013,6 +1021,7 @@ fn sibling_variant_exhaustive_coverage() {
             | NodeBody::Curve(_)
             | NodeBody::Macro(_)
             | NodeBody::Transform(_)
+            | NodeBody::Variation(_)
             | NodeBody::Split(_)
             | NodeBody::Vco(_)
             | NodeBody::Sampler(_)
@@ -1114,7 +1123,7 @@ fn sibling_variant_exhaustive_coverage() {
         (
             (start_sec, OutPort::Activate),
             (notes_id, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         ),
         (
             (start_sec, OutPort::Out),
@@ -1148,7 +1157,7 @@ fn sibling_variant_exhaustive_coverage() {
             WirePayload::Signal { .. }
             | WirePayload::Events(_)
             | WirePayload::Score(_)
-            | WirePayload::Activate => {}
+            | WirePayload::Activate(_) => {}
         }
         let wid = app
             .apply(Action::ConnectWire { from, to, payload })

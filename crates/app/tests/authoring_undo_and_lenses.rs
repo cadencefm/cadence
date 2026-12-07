@@ -315,7 +315,7 @@ fn phrase_bloom_note_sculpt_ghost_hits_and_conductor_orbit_lens() {
             .connect_wire(
                 (sec, OutPort::Activate),
                 (nid, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
     }
@@ -518,10 +518,36 @@ fn soundstage_bus_fader_mute_solo_and_meter_telemetry() {
         master_peak: [0.72, 0.68],
         ..AudioTelemetry::default()
     };
+    let upstream_bus = app
+        .apply(Action::CreateNode {
+            name: "Synth Bus".into(),
+            body: NodeBody::Bus(cadence_core::graph::BusSpec::group()),
+            group: None,
+        })
+        .unwrap()
+        .created_node
+        .unwrap();
+    app.apply(Action::ConnectWire {
+        from: (upstream_bus, OutPort::Out),
+        to: (master, InPort::AudioIn),
+        payload: WirePayload::signal_default(),
+    })
+    .unwrap();
     telemetry.bus_meters.insert(
         master,
         BusMeterTelemetry {
             output_peak: [0.72, 0.68],
+            output_rms: [0.50, 0.44],
+            stereo_correlation: 0.65,
+            ..BusMeterTelemetry::default()
+        },
+    );
+    telemetry.bus_meters.insert(
+        upstream_bus,
+        BusMeterTelemetry {
+            output_peak: [0.75, 0.40],
+            output_rms: [0.55, 0.25],
+            stereo_correlation: 0.42,
             ..BusMeterTelemetry::default()
         },
     );
@@ -537,13 +563,24 @@ fn soundstage_bus_fader_mute_solo_and_meter_telemetry() {
     let Some(LensBodyView::SoundstageMacro(SoundstageMacroLensView::Bus {
         gr_db,
         stereo_correlation,
+        bus_strips,
         ..
     })) = vw.lens.map(|l| l.body)
     else {
         panic!("expected SoundstageMacro::Bus view");
     };
     assert!((gr_db - 3.5).abs() < 1e-5);
-    assert!((stereo_correlation - 1.0).abs() < 1e-5);
+    assert!((stereo_correlation - 0.65).abs() < 1e-5);
+    let strip = bus_strips
+        .iter()
+        .find(|s| s.node_id == upstream_bus)
+        .expect("upstream bus appears in Master bus_strips");
+    assert!(
+        strip.rms_l > strip.rms_r && strip.rms_r > 0.0,
+        "independent L/R RMS must project distinctly: rms_l={}, rms_r={}",
+        strip.rms_l,
+        strip.rms_r
+    );
 
     // Live modulation SPOT on `SoundstageMacro::Bus`: `Action::LiveValue` on Master gain projects into `gain_norm`!
     app.apply(Action::LiveValue {

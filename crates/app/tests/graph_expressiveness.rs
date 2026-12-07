@@ -216,7 +216,7 @@ fn section_five_dimension_delta_inheritance_and_backspace_clear_to_inherit() {
     app.apply(Action::ConnectWire {
         from: (sec_a, OutPort::Activate),
         to: (notes, InPort::ScoreActivate),
-        payload: WirePayload::Activate,
+        payload: WirePayload::activate_default(),
     })
     .unwrap();
     app.apply(Action::ConnectWire {
@@ -592,7 +592,7 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
     app.apply(Action::ConnectWire {
         from: (sec, OutPort::Activate),
         to: (euclid, InPort::ScoreActivate),
-        payload: WirePayload::Activate,
+        payload: WirePayload::activate_default(),
     })
     .unwrap();
     app.apply(Action::ConnectWire {
@@ -693,7 +693,7 @@ fn open_graph_radials_euclid_pitch_note_locks_poly_controls_and_rename() {
     app.apply(Action::ConnectWire {
         from: (sec, OutPort::Activate),
         to: (notes, InPort::ScoreActivate),
-        payload: WirePayload::Activate,
+        payload: WirePayload::activate_default(),
     })
     .unwrap();
     let plan_locks =
@@ -864,8 +864,20 @@ fn sibling_exhaustiveness_all_node_bodies_transforms_wires_midi_and_delete_pruni
         ("Tx Shape", NodeBody::Transform(TransformOp::Shape)),
         ("Tx Concat", NodeBody::Transform(TransformOp::Concat)),
         ("Tx Stack", NodeBody::Transform(TransformOp::Stack)),
+        (
+            "Tx Extract Rhythm",
+            NodeBody::Transform(TransformOp::ExtractRhythm { pitch_midi: 60 }),
+        ),
+        (
+            "Tx Extract Contour",
+            NodeBody::Transform(TransformOp::ExtractContour { anchor_midi: 60 }),
+        ),
+        (
+            "Variation",
+            NodeBody::Variation(cadence_core::graph::VariationSpec::default()),
+        ),
     ];
-    assert_eq!(all_bodies.len(), 41);
+    assert_eq!(all_bodies.len(), 44);
 
     let mut created_ids = Vec::new();
     for (idx, (name, body)) in all_bodies.into_iter().enumerate() {
@@ -950,7 +962,7 @@ fn sibling_exhaustiveness_all_node_bodies_transforms_wires_midi_and_delete_pruni
         .apply(Action::ConnectWire {
             from: (sec, OutPort::Activate),
             to: (notes, InPort::ScoreActivate),
-            payload: WirePayload::Activate,
+            payload: WirePayload::activate_default(),
         })
         .unwrap()
         .created_wire
@@ -981,7 +993,7 @@ fn sibling_exhaustiveness_all_node_bodies_transforms_wires_midi_and_delete_pruni
         })
         .unwrap();
 
-    for wid in [w_score, w_ev, w_sig] {
+    for wid in [w_score, w_act, w_ev, w_sig] {
         let specs = app.project().graph.wire(wid).unwrap().param_specs();
         assert!(!specs.is_empty(), "wire {wid} must expose param_specs");
         let wt = ParamTarget::wire(wid, specs[0].id);
@@ -992,13 +1004,6 @@ fn sibling_exhaustiveness_all_node_bodies_transforms_wires_midi_and_delete_pruni
         .unwrap();
         assert!(app.read_param_norm(wt).is_some());
     }
-    assert!(app
-        .project()
-        .graph
-        .wire(w_act)
-        .unwrap()
-        .param_specs()
-        .is_empty());
 
     // Attach group, Section pin, Section mute_override, and MIDI binding to `flt`, then verify
     // non-healing `DeleteNode` atomically prunes ALL references!
@@ -1146,17 +1151,17 @@ fn canonical_open_graph_demo_validates_and_compiles_with_all_features() {
         .graph
         .nodes()
         .values()
-        .any(|n| matches!(n.body, NodeBody::Bus(b) if b.role == BusRole::Group)));
+        .any(|n| matches!(&n.body, NodeBody::Bus(b) if b.role == BusRole::Group)));
     assert!(project
         .graph
         .nodes()
         .values()
-        .any(|n| matches!(n.body, NodeBody::Bus(b) if b.role == BusRole::Return)));
+        .any(|n| matches!(&n.body, NodeBody::Bus(b) if b.role == BusRole::Return)));
     assert!(project
         .graph
         .nodes()
         .values()
-        .any(|n| matches!(n.body, NodeBody::Bus(b) if b.role == BusRole::Master)));
+        .any(|n| matches!(&n.body, NodeBody::Bus(b) if b.role == BusRole::Master)));
     assert!(project
         .graph
         .groups()

@@ -123,6 +123,11 @@ struct MeterState {
     output: [f32; 2],
     output_hold: [PeakHold; 2],
     output_max: [f32; 2],
+    out_sq: [f32; 2],
+    out_lr: f32,
+    render_sum_sq: [f64; 2],
+    render_sum_lr: f64,
+    render_frames: u64,
     hot: bool,
     clipped: bool,
 }
@@ -184,6 +189,75 @@ impl MeterState {
             self.hot |= before > FLOAT_CLIP_THRESHOLD || after > FLOAT_CLIP_THRESHOLD;
             self.clipped |= !finite || (is_master && after > FLOAT_CLIP_THRESHOLD);
         }
+        let l = if output[0].is_finite() {
+            output[0]
+        } else {
+            0.0
+        };
+        let r = if output[1].is_finite() {
+            output[1]
+        } else {
+            0.0
+        };
+        let sq_decay = decay * decay;
+        let alpha = (1.0 - sq_decay).clamp(0.0, 1.0);
+        let sq_floor = TAIL_SILENCE_FLOOR_F32 * TAIL_SILENCE_FLOOR_F32;
+        let next_sq_l = self.out_sq[0] * sq_decay + l * l * alpha;
+        let next_sq_r = self.out_sq[1] * sq_decay + r * r * alpha;
+        let next_lr = self.out_lr * sq_decay + l * r * alpha;
+        self.out_sq[0] = if next_sq_l < sq_floor { 0.0 } else { next_sq_l };
+        self.out_sq[1] = if next_sq_r < sq_floor { 0.0 } else { next_sq_r };
+        self.out_lr = if next_lr.abs() < sq_floor {
+            0.0
+        } else {
+            next_lr
+        };
+        let l64 = f64::from(l);
+        let r64 = f64::from(r);
+        self.render_sum_sq[0] += l64 * l64;
+        self.render_sum_sq[1] += r64 * r64;
+        self.render_sum_lr += l64 * r64;
+        self.render_frames = self.render_frames.saturating_add(1);
+    }
+
+    #[inline]
+    fn output_rms(&self) -> [f32; 2] {
+        [
+            self.out_sq[0].max(0.0).sqrt(),
+            self.out_sq[1].max(0.0).sqrt(),
+        ]
+    }
+
+    #[inline]
+    fn stereo_correlation(&self) -> f32 {
+        let denom = (self.out_sq[0].max(0.0) * self.out_sq[1].max(0.0)).sqrt();
+        if denom <= 1e-12 {
+            0.0
+        } else {
+            (self.out_lr / denom).clamp(-1.0, 1.0)
+        }
+    }
+
+    #[inline]
+    fn render_output_rms(&self) -> [f32; 2] {
+        if self.render_frames == 0 {
+            return [0.0, 0.0];
+        }
+        let inv = 1.0 / self.render_frames as f64;
+        [
+            (self.render_sum_sq[0].max(0.0) * inv).sqrt() as f32,
+            (self.render_sum_sq[1].max(0.0) * inv).sqrt() as f32,
+        ]
+    }
+
+    #[inline]
+    fn render_stereo_correlation(&self) -> f32 {
+        let denom = (self.render_sum_sq[0].max(0.0) * self.render_sum_sq[1].max(0.0)).sqrt();
+        if denom <= 1e-18 {
+            0.0
+        } else {
+            (self.render_sum_lr / denom).clamp(-1.0, 1.0) as f32
+        }
     }
 
     #[inline]
@@ -192,6 +266,9 @@ impl MeterState {
         self.output_hold = [PeakHold::default(); 2];
         self.input_max = [0.0; 2];
         self.output_max = [0.0; 2];
+        self.render_sum_sq = [0.0; 2];
+        self.render_sum_lr = 0.0;
+        self.render_frames = 0;
         self.hot = false;
         self.clipped = false;
     }
@@ -202,6 +279,9 @@ impl MeterState {
             && self.input[1] == 0.0
             && self.output[0] == 0.0
             && self.output[1] == 0.0
+            && self.out_sq[0] == 0.0
+            && self.out_sq[1] == 0.0
+            && self.out_lr == 0.0
             && self.input_hold[0].value() == 0.0
             && self.input_hold[1].value() == 0.0
             && self.output_hold[0].value() == 0.0
@@ -216,9 +296,12 @@ impl MeterState {
         hold_frames: u32,
         hold_decay: f32,
     ) {
+        self.render_frames = self.render_frames.saturating_add(frames as u64);
         if self.is_settled_zero() {
             return;
         }
+        let sq_decay = decay * decay;
+        let sq_floor = TAIL_SILENCE_FLOOR_F32 * TAIL_SILENCE_FLOOR_F32;
         for _ in 0..frames {
             for channel in 0..2 {
                 let next_in = self.input[channel] * decay;
@@ -233,6 +316,8 @@ impl MeterState {
                 } else {
                     next_out
                 };
+                let next_sq = self.out_sq[channel] * sq_decay;
+                self.out_sq[channel] = if next_sq < sq_floor { 0.0 } else { next_sq };
                 self.input_hold[channel].observe(
                     0.0,
                     self.input[channel],
@@ -248,6 +333,12 @@ impl MeterState {
                     PeakHold::DEFAULT_ZERO_FLOOR,
                 );
             }
+            let next_lr = self.out_lr * sq_decay;
+            self.out_lr = if next_lr.abs() < sq_floor {
+                0.0
+            } else {
+                next_lr
+            };
             if self.is_settled_zero() {
                 break;
             }
@@ -281,6 +372,7 @@ struct SendPlan {
     amount: f32,
     target_amount: f32,
     pdc_delay: usize,
+    pre_fader: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1508,6 +1600,7 @@ impl MixerEngine {
                     amount: prev_amount,
                     target_amount: send.amount,
                     pdc_delay: 0,
+                    pre_fader: send.pre_fader,
                 };
                 send_count += 1;
             }
@@ -1765,6 +1858,8 @@ impl MixerEngine {
                     plan.meter.output_hold[0].value(),
                     plan.meter.output_hold[1].value(),
                 ],
+                output_rms: plan.meter.output_rms(),
+                stereo_correlation: plan.meter.stereo_correlation(),
                 hot: plan.meter.hot,
                 clipped: plan.meter.clipped,
             })
@@ -1780,6 +1875,8 @@ impl MixerEngine {
                 input_peak_hold: plan.meter.input_max,
                 output_peak: plan.meter.output,
                 output_peak_hold: plan.meter.output_max,
+                output_rms: plan.meter.render_output_rms(),
+                stereo_correlation: plan.meter.render_stereo_correlation(),
                 hot: plan.meter.hot,
                 clipped: plan.meter.clipped,
             })
@@ -2264,6 +2361,9 @@ impl MixerEngine {
                         let Some(target) = send.target.map(usize::from) else {
                             break;
                         };
+                        if send.pre_fader {
+                            continue;
+                        }
                         let amt = scratch.send_amt_buf[s_idx][i];
                         if target < MAX_RETURNS && amt > 0.0 && send.pdc_delay > 0 {
                             let tapped = line.read_integer(send.pdc_delay);
@@ -2348,6 +2448,42 @@ impl MixerEngine {
             inserts_non_finite,
         );
 
+        // Tap pre-fader sends directly from post-insert `scratch.work` before channel fader
+        // `gain` or PDC post-fader buffering (respecting channel mute/solo `scale`).
+        for (s_idx, send) in plan.sends.iter().enumerate() {
+            let Some(target) = send.target.map(usize::from) else {
+                break;
+            };
+            if !send.pre_fader || target >= MAX_RETURNS {
+                continue;
+            }
+            let any_amt = scratch.send_amt_buf[s_idx][..frames]
+                .iter()
+                .any(|&a| a > 0.0);
+            if any_amt {
+                for i in 0..frames {
+                    let amt = scratch.send_amt_buf[s_idx][i];
+                    if amt > 0.0 {
+                        let scale = if strip_settled {
+                            plan.scale
+                        } else {
+                            scratch.scale_buf[i]
+                        };
+                        let l = sanitize_sample(scratch.work[i][0]) * scale * amt;
+                        let r = sanitize_sample(scratch.work[i][1]) * scale * amt;
+                        if l != 0.0 || r != 0.0 {
+                            if !return_active[target] {
+                                scratch.returns[target][..frames].fill([0.0; 2]);
+                                return_active[target] = true;
+                            }
+                            scratch.returns[target][i][0] += l;
+                            scratch.returns[target][i][1] += r;
+                        }
+                    }
+                }
+            }
+        }
+
         // Reuse the channel's single PDC delay line (holding sanitized post-fader, pre-pan audio)
         // to tap both Return-aligned sends and main output before writing once per frame.
         let needs_pdc_write = plan.max_pdc_delay > 0;
@@ -2368,6 +2504,9 @@ impl MixerEngine {
                         let Some(target) = send.target.map(usize::from) else {
                             break;
                         };
+                        if send.pre_fader {
+                            continue;
+                        }
                         let amt = scratch.send_amt_buf[s_idx][i];
                         if target < MAX_RETURNS && amt > 0.0 {
                             let tapped = if send.pdc_delay == 0 {
@@ -2423,6 +2562,9 @@ impl MixerEngine {
             let Some(target) = send.target.map(usize::from) else {
                 break;
             };
+            if send.pre_fader {
+                continue;
+            }
             if target < MAX_RETURNS {
                 let any_amt = scratch.send_amt_buf[s_idx][..frames]
                     .iter()

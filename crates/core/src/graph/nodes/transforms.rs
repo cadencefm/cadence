@@ -13,6 +13,10 @@ pub const MAX_DEGRADE_SEED: u32 = 65_535;
 pub const SAMPLE_PITCH_OFFSET_MIN: i8 = -48;
 pub const SAMPLE_PITCH_OFFSET_MAX: i8 = 48;
 
+fn default_extract_midi() -> u8 {
+    60
+}
+
 crate::define_choice_enum! {
     #[derive(Default)]
     pub enum TransposeMode [array] {
@@ -97,6 +101,14 @@ pub enum TransformOp {
     Shape,
     Concat,
     Stack,
+    ExtractRhythm {
+        #[serde(default = "default_extract_midi")]
+        pitch_midi: u8,
+    },
+    ExtractContour {
+        #[serde(default = "default_extract_midi")]
+        anchor_midi: u8,
+    },
 }
 
 impl TransformOp {
@@ -121,6 +133,8 @@ impl TransformOp {
     pub const PARAM_EVERY_PERIOD: ParamId = ParamId(0);
     pub const PARAM_EVERY_HIT: ParamId = ParamId(1);
     pub const PARAM_SAMPLE_PITCH_OFFSET: ParamId = ParamId(0);
+    pub const PARAM_EXTRACT_RHYTHM_PITCH: ParamId = ParamId(0);
+    pub const PARAM_EXTRACT_CONTOUR_ANCHOR: ParamId = ParamId(0);
 }
 
 param_table!(
@@ -265,6 +279,26 @@ param_table!(
         Continuous
     )]
 );
+param_table!(
+    TX_EXTRACT_RHYTHM_SPECS = [(
+        0,
+        P,
+        "Pitch MIDI",
+        lin(0.0, 127.0, 1.0, ""),
+        60.0 / 127.0,
+        Continuous
+    )]
+);
+param_table!(
+    TX_EXTRACT_CONTOUR_SPECS = [(
+        0,
+        A,
+        "Anchor MIDI",
+        lin(0.0, 127.0, 1.0, ""),
+        60.0 / 127.0,
+        Continuous
+    )]
+);
 
 impl TransformOp {
     pub fn validate(&self) -> Result<()> {
@@ -361,6 +395,18 @@ impl TransformOp {
                     "SamplePitch offset_degrees must be within {SAMPLE_PITCH_OFFSET_MIN}..={SAMPLE_PITCH_OFFSET_MAX}"
                 );
             }
+            Self::ExtractRhythm { pitch_midi } => {
+                ensure!(
+                    *pitch_midi <= 127,
+                    "ExtractRhythm pitch_midi must be within 0..=127, got {pitch_midi}"
+                );
+            }
+            Self::ExtractContour { anchor_midi } => {
+                ensure!(
+                    *anchor_midi <= 127,
+                    "ExtractContour anchor_midi must be within 0..=127, got {anchor_midi}"
+                );
+            }
             Self::Follow { .. }
             | Self::Lock { .. }
             | Self::Reverse
@@ -394,6 +440,8 @@ impl NodeSpec for TransformOp {
             Self::Shape => "Shape",
             Self::Concat => "Concat",
             Self::Stack => "Stack",
+            Self::ExtractRhythm { .. } => "ExtractRhythm",
+            Self::ExtractContour { .. } => "ExtractContour",
         }
     }
 
@@ -411,6 +459,8 @@ impl NodeSpec for TransformOp {
             Self::Degrade { .. } => TX_DEGRADE_SPECS,
             Self::Every { .. } => TX_EVERY_SPECS,
             Self::SamplePitch { .. } => TX_SAMPLE_PITCH_SPECS,
+            Self::ExtractRhythm { .. } => TX_EXTRACT_RHYTHM_SPECS,
+            Self::ExtractContour { .. } => TX_EXTRACT_CONTOUR_SPECS,
             Self::Lock { .. }
             | Self::Reverse
             | Self::Mask
@@ -443,6 +493,8 @@ impl NodeSpec for TransformOp {
             (Self::Every { period, .. }, 0) => Some(f32::from(*period)),
             (Self::Every { cycle_hit, .. }, 1) => Some(f32::from(*cycle_hit)),
             (Self::SamplePitch { offset_degrees }, 0) => Some(f32::from(*offset_degrees)),
+            (Self::ExtractRhythm { pitch_midi }, 0) => Some(f32::from(*pitch_midi)),
+            (Self::ExtractContour { anchor_midi }, 0) => Some(f32::from(*anchor_midi)),
             _ => None,
         }
     }
@@ -513,6 +565,12 @@ impl NodeSpec for TransformOp {
                     SAMPLE_PITCH_OFFSET_MIN as f32,
                     SAMPLE_PITCH_OFFSET_MAX as f32,
                 ) as i8
+            }
+            (Self::ExtractRhythm { pitch_midi }, 0) => {
+                *pitch_midi = v.round().clamp(0.0, 127.0) as u8
+            }
+            (Self::ExtractContour { anchor_midi }, 0) => {
+                *anchor_midi = v.round().clamp(0.0, 127.0) as u8
             }
             _ => return false,
         }

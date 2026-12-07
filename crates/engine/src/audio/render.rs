@@ -159,6 +159,8 @@ pub struct RenderChannelReport {
     pub name: String,
     pub input_peak_hold: [f32; 2],
     pub output_peak_hold: [f32; 2],
+    pub output_rms: [f32; 2],
+    pub stereo_correlation: f32,
     pub hot: bool,
     pub clipped: bool,
 }

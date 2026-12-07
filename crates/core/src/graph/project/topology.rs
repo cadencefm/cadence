@@ -11,7 +11,8 @@ use crate::graph::nodes::{
 };
 use crate::graph::ports::{can_connect, out_port_signal, InPort, OutPort, SignalKind};
 use crate::graph::wires::{
-    CombineMode, ScoreEdge, SmartWire, WireCurve, WirePayload, WIRE_AMOUNT_MAX, WIRE_AMOUNT_MIN,
+    ActivationSpec, CombineMode, ScoreEdge, SmartWire, WireCurve, WirePayload, WIRE_AMOUNT_MAX,
+    WIRE_AMOUNT_MIN,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 fn primary_through_in_port(body: &NodeBody) -> Option<InPort> {
     match body {
         NodeBody::Section(_) => Some(InPort::ScoreIn),
-        NodeBody::Transform(_) => Some(InPort::MainIn),
+        NodeBody::Transform(_) | NodeBody::Variation(_) => Some(InPort::MainIn),
         NodeBody::Split(_) => Some(InPort::Events),
         NodeBody::Macro(_) => Some(InPort::Param(MacroSpec::PARAM_VALUE)),
         NodeBody::Filter(_)
@@ -87,7 +88,7 @@ impl ProjectGraph {
                 WirePayload::Score(ScoreEdge::next()),
                 orig.payload,
             ),
-            (SignalKind::Events, NodeBody::Transform(_)) => {
+            (SignalKind::Events, NodeBody::Transform(_) | NodeBody::Variation(_)) => {
                 if matches!(from_body, NodeBody::Split(_)) {
                     (
                         InPort::MainIn,
@@ -258,12 +259,17 @@ impl ProjectGraph {
     }
 
     /// Authoritative SPOT resolving a [`NodeBody::Section`] across its acyclic `base_section`
-    /// `Δ` inheritance chain (`Activate`, `Suppress`, `Swap`, `MuteOverride`, `Pin`, `PhaseOffset`,
-    /// `Transpose`, and inherit-aware `capo`).
-    pub fn resolve_section_orchestration(
+    /// inheritance chain for a specific 1-based pass (`pass: Some(p)`) or baseline (`pass: None`).
+    ///
+    /// For each section from root ancestor to leaf:
+    /// 1. Pass-agnostic (`pass: None`) unmuted `WirePayload::Activate` wires apply first.
+    /// 2. Matching pass-scoped (`pass: Some(p)`) unmuted `WirePayload::Activate` wires apply on top.
+    /// 3. Section `HarmonyIn` wires and `SectionDelta::{Pin, MuteOverride}` apply next.
+    pub fn resolve_section_for_pass(
         &self,
         meta: &ProjectMeta,
         section_id: NodeId,
+        pass: Option<u8>,
     ) -> Result<ResolvedSection> {
         let mut chain: Vec<(NodeId, &SectionSpec)> = Vec::with_capacity(9);
         let mut visited = BTreeSet::new();
@@ -302,11 +308,39 @@ impl ProjectGraph {
             is_fine: local.is_fine,
             active_nodes: BTreeSet::new(),
             active_windows: BTreeMap::new(),
-            harmony_source: None,
+            harmony_source: meta.default_harmony,
             pins: BTreeMap::new(),
             mute_overrides: BTreeMap::new(),
             phase_offsets: BTreeMap::new(),
             transposes: BTreeMap::new(),
+        };
+        let apply_activation = |res: &mut ResolvedSection, node: NodeId, act: ActivationSpec| {
+            if act.suppress {
+                res.active_nodes.remove(&node);
+                res.active_windows.remove(&node);
+                res.phase_offsets.remove(&node);
+                res.transposes.remove(&node);
+            } else {
+                res.active_nodes.insert(node);
+                match act.window {
+                    Some(win) => {
+                        res.active_windows.insert(node, win);
+                    }
+                    None => {
+                        res.active_windows.remove(&node);
+                    }
+                }
+                if act.phase_offset_steps == 0 {
+                    res.phase_offsets.remove(&node);
+                } else {
+                    res.phase_offsets.insert(node, act.phase_offset_steps);
+                }
+                if act.transpose_semitones == 0 {
+                    res.transposes.remove(&node);
+                } else {
+                    res.transposes.insert(node, act.transpose_semitones);
+                }
+            }
         };
         for &(sid, spec) in chain.iter().rev() {
             if let Some(b) = spec.bpm {
@@ -326,76 +360,38 @@ impl ProjectGraph {
             }
             for wire in self.wires.values().filter(|w| !w.muted) {
                 if wire.from == (sid, OutPort::Activate) && wire.to.1 == InPort::ScoreActivate {
-                    res.active_nodes.insert(wire.to.0);
+                    if let WirePayload::Activate(act) = wire.payload {
+                        if act.pass.is_none() {
+                            apply_activation(&mut res, wire.to.0, act);
+                        }
+                    }
                 } else if wire.to == (sid, InPort::HarmonyIn) {
                     res.harmony_source = Some(wire.from.0);
                 }
             }
+            if let Some(target_pass) = pass {
+                for wire in self.wires.values().filter(|w| !w.muted) {
+                    if wire.from == (sid, OutPort::Activate) && wire.to.1 == InPort::ScoreActivate {
+                        if let WirePayload::Activate(act) = wire.payload {
+                            if act.pass == Some(target_pass) {
+                                apply_activation(&mut res, wire.to.0, act);
+                            }
+                        }
+                    }
+                }
+            }
             for delta in &spec.deltas {
                 match *delta {
-                    SectionDelta::Activate { node, window } => {
-                        res.active_nodes.insert(node);
-                        match window {
-                            Some(win) => {
-                                res.active_windows.insert(node, win);
-                            }
-                            None => {
-                                res.active_windows.remove(&node);
-                            }
-                        }
-                    }
-                    SectionDelta::Suppress { node } => {
-                        res.active_nodes.remove(&node);
-                        res.active_windows.remove(&node);
-                    }
-                    SectionDelta::Swap {
-                        inherited,
-                        replacement,
-                    } => {
-                        if res.active_nodes.remove(&inherited) {
-                            res.active_nodes.insert(replacement);
-                            if let Some(win) = res.active_windows.remove(&inherited) {
-                                res.active_windows.insert(replacement, win);
-                            }
-                        }
-                        if res.harmony_source == Some(inherited) {
-                            res.harmony_source = Some(replacement);
-                        }
-                    }
                     SectionDelta::Pin { target, norm } => {
                         res.pins.insert(target, norm.clamp(0.0, 1.0));
                     }
                     SectionDelta::MuteOverride { node, muted } => {
                         res.mute_overrides.insert(node, muted);
                     }
-                    SectionDelta::PhaseOffset { node, steps } => {
-                        if steps == 0 {
-                            res.phase_offsets.remove(&node);
-                        } else {
-                            res.phase_offsets.insert(node, steps);
-                        }
-                    }
-                    SectionDelta::Transpose { node, semitones } => {
-                        if semitones == 0 {
-                            res.transposes.remove(&node);
-                        } else {
-                            res.transposes.insert(node, semitones);
-                        }
-                    }
                 }
             }
         }
         Ok(res)
-    }
-
-    /// Delegate to [`Self::resolve_section_orchestration`].
-    #[inline]
-    pub fn resolve_section(
-        &self,
-        meta: &ProjectMeta,
-        section_id: NodeId,
-    ) -> Result<ResolvedSection> {
-        self.resolve_section_orchestration(meta, section_id)
     }
 
     /// Evaluate the effective normalized `[0.0, 1.0]` value of `target`, delegating directly to

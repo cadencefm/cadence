@@ -267,6 +267,7 @@ impl ProjectGraph {
                     to: (node_map[&w.to.0], remap_in_port(w.to.1)),
                     payload: w.payload,
                     muted: w.muted,
+                    pre_fader: w.pre_fader,
                 },
             );
         }

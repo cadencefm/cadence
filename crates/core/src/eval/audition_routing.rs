@@ -354,16 +354,6 @@ pub(super) fn install_isolated_section(
                         .iter()
                         .map(|(&node, &muted)| SectionDelta::MuteOverride { node, muted }),
                 )
-                .chain(
-                    r.phase_offsets
-                        .iter()
-                        .map(|(&node, &steps)| SectionDelta::PhaseOffset { node, steps }),
-                )
-                .chain(
-                    r.transposes
-                        .iter()
-                        .map(|(&node, &semitones)| SectionDelta::Transpose { node, semitones }),
-                )
                 .collect()
         })
         .unwrap_or_default();
@@ -416,7 +406,7 @@ pub(super) fn activate_all_control_modulators(
             let _ = graph.connect_wire(
                 (sec_id, OutPort::Activate),
                 (nid, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             );
         }
     }
@@ -529,6 +519,7 @@ pub(super) fn collect_event_audition_chain(
                     NodeBody::Notes(_)
                         | NodeBody::Euclidean(_)
                         | NodeBody::Transform(_)
+                        | NodeBody::Variation(_)
                         | NodeBody::Split(_)
                 )
             });
@@ -553,9 +544,12 @@ pub(super) fn collect_event_audition_chain(
             .collect();
         for (dst, port) in edges {
             if matches!(port, InPort::MainIn | InPort::SideIn | InPort::Events)
-                && graph
-                    .node(dst)
-                    .is_some_and(|n| matches!(n.body, NodeBody::Transform(_) | NodeBody::Split(_)))
+                && graph.node(dst).is_some_and(|n| {
+                    matches!(
+                        n.body,
+                        NodeBody::Transform(_) | NodeBody::Variation(_) | NodeBody::Split(_)
+                    )
+                })
                 && downstream_emitters.insert(dst)
             {
                 if let Some(n) = graph.nodes.get_mut(&dst) {

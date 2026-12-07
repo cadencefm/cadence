@@ -371,7 +371,7 @@ fn parallel_limiter_pdc_alignment_and_section_delta_inheritance() {
         );
     }
 
-    // Section 2 inherits `s1`, swaps `pat_low -> pat_high`, and pins `Brightness` Macro to `1.0`;
+    // Section 2 inherits `s1`, replaces `pat_low` with `pat_high`, and pins `Brightness` Macro to `1.0`;
     // Section 3 inherits `s2` and suppresses `pat_high` (silent break)!
     let s2 = add_node(
         &mut delta_proj,
@@ -379,23 +379,39 @@ fn parallel_limiter_pdc_alignment_and_section_delta_inheritance() {
         NodeBody::Section(SectionSpec {
             bars: 1,
             base_section: Some(s1),
-            deltas: vec![
-                SectionDelta::swap(pat_low, pat_high),
-                SectionDelta::pin(ParamTarget::node(mac, ParamId(0)), 1.0),
-            ],
+            deltas: vec![SectionDelta::pin(ParamTarget::node(mac, ParamId(0)), 1.0)],
             ..SectionSpec::default()
         }),
     );
+    delta_proj
+        .graph
+        .upsert_activation_wire(
+            s2,
+            pat_low,
+            cadence_core::graph::ActivationSpec::suppressed(),
+        )
+        .unwrap();
+    delta_proj
+        .graph
+        .upsert_activation_wire(s2, pat_high, cadence_core::graph::ActivationSpec::full())
+        .unwrap();
     let s3 = add_node(
         &mut delta_proj,
         "Silence",
         NodeBody::Section(SectionSpec {
             bars: 1,
             base_section: Some(s2),
-            deltas: vec![SectionDelta::suppress(pat_high)],
             ..SectionSpec::default()
         }),
     );
+    delta_proj
+        .graph
+        .upsert_activation_wire(
+            s3,
+            pat_high,
+            cadence_core::graph::ActivationSpec::suppressed(),
+        )
+        .unwrap();
 
     let next_edge = WirePayload::Score(ScoreEdge {
         transition: ScoreTransition::Next,

@@ -182,7 +182,7 @@ fn section_delta_inheritance_resolves_overrides_swaps_pins_and_rejects_cycles() 
         .connect_wire(
             (sec_a, OutPort::Activate),
             (kick, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     project
@@ -190,7 +190,7 @@ fn section_delta_inheritance_resolves_overrides_swaps_pins_and_rejects_cycles() 
         .connect_wire(
             (sec_a, OutPort::Activate),
             (bass_a, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     project
@@ -202,7 +202,7 @@ fn section_delta_inheritance_resolves_overrides_swaps_pins_and_rejects_cycles() 
         )
         .unwrap();
 
-    // Section B inherits from Section A, suppresses Kick, swaps Bass A -> Bass B, activates Lead, overrides pin.
+    // Section B inherits from Section A, suppresses Kick and Bass A, activates Bass B and Lead, overrides pin.
     let sec_b = project
         .graph
         .insert_node(
@@ -214,19 +214,30 @@ fn section_delta_inheritance_resolves_overrides_swaps_pins_and_rejects_cycles() 
                 scale: None,
                 swing: Some(0.12),
                 base_section: Some(sec_a),
-                deltas: vec![
-                    SectionDelta::suppress(kick),
-                    SectionDelta::swap(bass_a, bass_b),
-                    SectionDelta::activate(lead),
-                    SectionDelta::pin(macro_val, 0.85),
-                ],
+                deltas: vec![SectionDelta::pin(macro_val, 0.85)],
                 ..SectionSpec::default()
             }),
         )
         .unwrap();
+    project
+        .graph
+        .upsert_activation_wire(sec_b, kick, ActivationSpec::suppressed())
+        .unwrap();
+    project
+        .graph
+        .upsert_activation_wire(sec_b, bass_a, ActivationSpec::suppressed())
+        .unwrap();
+    project
+        .graph
+        .upsert_activation_wire(sec_b, bass_b, ActivationSpec::full())
+        .unwrap();
+    project
+        .graph
+        .upsert_activation_wire(sec_b, lead, ActivationSpec::full())
+        .unwrap();
 
     assert!(project.validate().is_ok());
-    let resolved = resolve_section(&project, sec_b).unwrap();
+    let resolved = project.resolve_section(sec_b).unwrap();
     assert_eq!(resolved.bars, 8);
     assert_eq!(resolved.bpm, 128.0); // Inherited from sec_a!
     assert_eq!(resolved.time_signature, TimeSignature::new(6, 8).unwrap());
@@ -240,7 +251,7 @@ fn section_delta_inheritance_resolves_overrides_swaps_pins_and_rejects_cycles() 
         s.base_section = Some(sec_b);
     }
     assert!(project.validate().is_err());
-    assert!(resolve_section(&project, sec_b).is_err());
+    assert!(project.resolve_section(sec_b).is_err());
 
     // Chain exceeding depth 8 must be rejected.
     if let NodeBody::Section(s) = &mut project.graph.node_mut(sec_a).unwrap().body {
@@ -390,7 +401,7 @@ fn remove_node_protects_master_and_atomically_prunes_all_references() {
         .unwrap();
     if let NodeBody::Section(sec) = &mut project.graph.node_mut(project.start_section).unwrap().body
     {
-        sec.deltas.push(SectionDelta::activate(flt));
+        sec.deltas.push(SectionDelta::mute_override(flt, true));
         sec.deltas.push(SectionDelta::pin(cutoff_target, 0.5));
     }
     let gid = project

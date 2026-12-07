@@ -168,6 +168,7 @@ fn channel_mute_solo_and_return_wet_only_isolation() {
     score.mixer.channel_mut(1).unwrap().sends.push(ChannelSend {
         target: 4,
         amount: 0.5,
+        pre_fader: false,
     });
     // Solo channel 1 -> silences channel 2
     score
@@ -1156,6 +1157,7 @@ fn aux_sends_are_post_fader_pre_strip_pan_so_opposite_panned_returns_never_cance
         ch1.sends = vec![ChannelSend {
             target: 4,
             amount: 1.0,
+            pre_fader: false,
         }];
     }
     {
@@ -1256,6 +1258,7 @@ fn mixer_smoothers_settle_exactly_without_subnormal_stalls_and_cache_pan_weights
         score.mixer.channel_mut(1).unwrap().sends = vec![ChannelSend {
             target: 4,
             amount: 0.75,
+            pre_fader: false,
         }];
         score.validate().unwrap();
 
@@ -1330,10 +1333,12 @@ fn return_send_pdc_aligns_mismatched_senders_inside_return_and_at_master_across_
         score.mixer.channel_mut(1).unwrap().sends = vec![ChannelSend {
             target: 4,
             amount: 1.0,
+            pre_fader: false,
         }];
         score.mixer.channel_mut(2).unwrap().sends = vec![ChannelSend {
             target: 4,
             amount: 1.0,
+            pre_fader: false,
         }];
         // Solo Return 4 to inspect Return bus output in isolation.
         score
@@ -1395,11 +1400,13 @@ fn return_send_pdc_aligns_mismatched_senders_inside_return_and_at_master_across_
         full_score.mixer.channel_mut(1).unwrap().sends = vec![ChannelSend {
             target: 4,
             amount: 0.5,
+            pre_fader: false,
         }];
         full_score.mixer.channel_mut(2).unwrap().output = ChannelRef::Channel(3);
         full_score.mixer.channel_mut(2).unwrap().sends = vec![ChannelSend {
             target: 4,
             amount: 0.5,
+            pre_fader: false,
         }];
         full_score
             .mixer
@@ -2108,5 +2115,152 @@ fn muted_insert_chain_latches_clipped_on_non_finite_sample() {
     assert!(
         m.clipped,
         "muted channel receiving non-finite sample must latch clipped"
+    );
+}
+
+#[test]
+fn channel_meters_measure_stereo_correlation_independent_lr_rms_and_pre_fader_sends() {
+    // 1. Verify stereo correlation & independent L/R RMS across mono, asymmetric, quadrature,
+    //    antiphase, and silent blocks with zero heap allocations on the audio path.
+    let mut score = stereo_score();
+    let mut mix = MixerEngine::new(&score, RATE);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
+    mix.snap_smoothers();
+
+    let mut mask0 = InstMask::EMPTY;
+    mask0.set(0);
+    let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    let mut blk = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let silent = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let blocks_400ms = ((RATE as usize * 2) / 5) / AUDIO_SUB_BLOCK_FRAMES;
+    let freq = 200.0_f32 * std::f32::consts::TAU / RATE as f32;
+
+    // 1a. In-phase center mono -> correlation ≈ +1.0, L RMS ≈ R RMS.
+    assert_no_heap_operations(|| {
+        for b in 0..blocks_400ms {
+            let base = b * AUDIO_SUB_BLOCK_FRAMES;
+            for (i, dst) in blk[0].iter_mut().enumerate() {
+                let s = ((base + i) as f32 * freq).sin() * 0.5;
+                *dst = [s, s];
+            }
+            mix.process_block(&blk, mask0, &[], &[], &mut out);
+        }
+    });
+    let m_mono = meter(&mix, ChannelRef::Channel(1));
+    assert!(
+        m_mono.stereo_correlation > 0.99,
+        "in-phase mono must yield correlation ≈ +1.0, got {}",
+        m_mono.stereo_correlation
+    );
+    assert!(
+        (m_mono.output_rms[0] - m_mono.output_rms[1]).abs() < 1e-3 && m_mono.output_rms[0] > 0.25,
+        "in-phase mono must yield balanced L/R RMS, got {:?}",
+        m_mono.output_rms
+    );
+
+    // 1b. Asymmetric L/R amplitudes -> independent L/R RMS preserves 4:1 ratio.
+    for b in 0..(blocks_400ms * 4) {
+        let base = b * AUDIO_SUB_BLOCK_FRAMES;
+        for (i, dst) in blk[0].iter_mut().enumerate() {
+            let s = ((base + i) as f32 * freq).sin();
+            *dst = [s * 0.8, s * 0.2];
+        }
+        mix.process_block(&blk, mask0, &[], &[], &mut out);
+    }
+    let m_asym = meter(&mix, ChannelRef::Channel(1));
+    let lr_ratio = m_asym.output_rms[0] / m_asym.output_rms[1].max(1e-6);
+    assert!(
+        (lr_ratio - 4.0).abs() < 0.2,
+        "asymmetric L/R RMS must track independent channel energy (ratio={lr_ratio:.3}, rms={:?})",
+        m_asym.output_rms
+    );
+
+    // 1c. Quadrature (sin / cos) -> correlation ≈ 0.0.
+    for b in 0..(blocks_400ms * 5) {
+        let base = b * AUDIO_SUB_BLOCK_FRAMES;
+        for (i, dst) in blk[0].iter_mut().enumerate() {
+            let phase = (base + i) as f32 * freq;
+            *dst = [phase.sin() * 0.5, phase.cos() * 0.5];
+        }
+        mix.process_block(&blk, mask0, &[], &[], &mut out);
+    }
+    let m_quad = meter(&mix, ChannelRef::Channel(1));
+    assert!(
+        m_quad.stereo_correlation.abs() < 0.05,
+        "quadrature stereo must yield correlation ≈ 0.0, got {}",
+        m_quad.stereo_correlation
+    );
+
+    // 1d. Antiphase (L = -R) -> correlation ≈ -1.0.
+    for b in 0..(blocks_400ms * 5) {
+        let base = b * AUDIO_SUB_BLOCK_FRAMES;
+        for (i, dst) in blk[0].iter_mut().enumerate() {
+            let s = ((base + i) as f32 * freq).sin() * 0.5;
+            *dst = [s, -s];
+        }
+        mix.process_block(&blk, mask0, &[], &[], &mut out);
+    }
+    let m_anti = meter(&mix, ChannelRef::Channel(1));
+    assert!(
+        m_anti.stereo_correlation < -0.99,
+        "antiphase stereo must yield correlation ≈ -1.0, got {}",
+        m_anti.stereo_correlation
+    );
+
+    // 1e. Prolonged silence settles RMS and correlation cleanly to exact 0.0.
+    for _ in 0..((RATE as usize * 8) / AUDIO_SUB_BLOCK_FRAMES) {
+        mix.process_block(&silent, InstMask::EMPTY, &[], &[], &mut out);
+    }
+    let m_silent = meter(&mix, ChannelRef::Channel(1));
+    assert_eq!(m_silent.output_rms, [0.0, 0.0]);
+    assert_eq!(m_silent.stereo_correlation, 0.0);
+
+    // 2. Verify true pre-fader vs post-fader send behavior when channel fader gain == 0.0.
+    //    Channel 1 (`Lead`) -> Channel 4 (`Echo` Return).
+    score.mixer.channel_mut(1).unwrap().strip.gain = 0.0;
+    score.mixer.channel_mut(1).unwrap().sends = vec![ChannelSend {
+        target: 4,
+        amount: 1.0,
+        pre_fader: true,
+    }];
+    let mut mix_pre = MixerEngine::new(&score, RATE);
+    mix_pre.update_controls(&score, 0.0, 0.0, score.bpm);
+    mix_pre.snap_smoothers();
+
+    for (i, dst) in blk[0].iter_mut().enumerate() {
+        let s = (i as f32 * freq).sin() * 0.6;
+        *dst = [s, s];
+    }
+    let mut pre_peak = 0.0_f32;
+    assert_no_heap_operations(|| {
+        for _ in 0..8 {
+            mix_pre.process_block(&blk, mask0, &[], &[], &mut out);
+            for &[l, r] in &out {
+                pre_peak = pre_peak.max(l.abs()).max(r.abs());
+            }
+        }
+    });
+    let pre_ret = meter(&mix_pre, ChannelRef::Channel(4));
+    assert!(
+        pre_peak > 0.3 && pre_ret.output_peak[0] > 0.3,
+        "pre-fader send must drive Return even with channel fader at 0.0 (peak={pre_peak}, ret={:?})",
+        pre_ret.output_peak
+    );
+
+    // Now flip to post-fader with channel fader still at 0.0 -> Return and Master must stay silent.
+    score.mixer.channel_mut(1).unwrap().sends[0].pre_fader = false;
+    let mut mix_post = MixerEngine::new(&score, RATE);
+    mix_post.update_controls(&score, 0.0, 0.0, score.bpm);
+    mix_post.snap_smoothers();
+    let mut post_peak = 0.0_f32;
+    for _ in 0..8 {
+        mix_post.process_block(&blk, mask0, &[], &[], &mut out);
+        for &[l, r] in &out {
+            post_peak = post_peak.max(l.abs()).max(r.abs());
+        }
+    }
+    assert!(
+        post_peak < 1e-6,
+        "post-fader send with channel fader at 0.0 must remain silent, got {post_peak}"
     );
 }

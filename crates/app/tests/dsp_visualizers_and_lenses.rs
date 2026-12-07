@@ -22,8 +22,8 @@ use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 use cadence_core::graph::{
     BusSpec, ClusterEndpoint, CombineMode, CurvePoint, CurveSpec, EuclidSpec, EventRoute, InPort,
     MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort, ParamId, ParamTarget, PhraseClock,
-    PitchSpec, Project, ScaleSpec, SectionDelta, SectionSpec, SegmentShape, SplitSpec, TransformOp,
-    WireCurve, WirePayload,
+    PitchSpec, Project, ScaleSpec, SectionSpec, SegmentShape, SplitSpec, TransformOp, WireCurve,
+    WirePayload,
 };
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayPatch, EqPatch, LimiterPatch, ReverbPatch,
@@ -569,7 +569,7 @@ fn phrase_scale_meter_waveform_peaks_cache_and_curve_step_shape_ops() {
         .connect_wire(
             (proj.start_section, OutPort::Activate),
             (notes_id, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
 
@@ -972,7 +972,7 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         .connect_wire(
             (sec_a, OutPort::Activate),
             (euclid, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -1166,38 +1166,30 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         "ResetParam on Section Capo must clear override to inherit from base_section"
     );
     // Child section can override base non-zero Transpose back to `0`!
-    app.apply(Action::SetSectionDelta {
+    app.apply(Action::SetSectionActivation {
         section: sec_a,
-        delta: SectionDelta::Transpose {
-            node: euclid,
-            semitones: 7,
-        },
-        remove: false,
+        target: euclid,
+        pass: None,
+        activation: Some(cadence_core::graph::ActivationSpec::full().with_transpose(7)),
     })
     .unwrap();
-    app.apply(Action::SetSectionDelta {
+    app.apply(Action::SetSectionActivation {
         section: sec_child,
-        delta: SectionDelta::Transpose {
-            node: euclid,
-            semitones: 0,
-        },
-        remove: false,
+        target: euclid,
+        pass: None,
+        activation: Some(cadence_core::graph::ActivationSpec::full()),
     })
     .unwrap();
     assert!(
-        matches!(
-            &app.project().graph.node(sec_child).unwrap().body,
-            NodeBody::Section(s)
-                if s.deltas.contains(&SectionDelta::Transpose {
-                    node: euclid,
-                    semitones: 0,
-                })
-        ),
-        "Child section must persist 0-valued Transpose delta"
+        app.project()
+            .graph
+            .find_activation_wire(sec_child, euclid, None)
+            .is_some(),
+        "Child section must persist 0-valued Transpose activation override wire"
     );
     assert_eq!(
         app.project()
-            .resolve_section_orchestration(sec_child)
+            .resolve_section(sec_child)
             .unwrap()
             .transposes
             .get(&euclid)
@@ -1207,10 +1199,11 @@ fn groove_bank_session_fork_freeze_shared_material_badges_and_spot_invariants() 
         "Child section 0-valued Transpose override must cancel parent +7st"
     );
     // Suppressed part on `sec_child` does not duplicate in `standby_parts`, and `LENS_HANDLE_ORBIT_STANDBY` removes Suppress if re-activated!
-    app.apply(Action::SetSectionDelta {
+    app.apply(Action::SetSectionActivation {
         section: sec_child,
-        delta: SectionDelta::Suppress { node: euclid },
-        remove: false,
+        target: euclid,
+        pass: None,
+        activation: Some(cadence_core::graph::ActivationSpec::suppressed()),
     })
     .unwrap();
     app.dive_lens_to(sec_child);

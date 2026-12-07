@@ -1123,7 +1123,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
                 .connect_wire(
                     (sec, OutPort::Activate),
                     (t, InPort::ScoreActivate),
-                    WirePayload::Activate,
+                    WirePayload::activate_default(),
                 )
                 .unwrap();
         }

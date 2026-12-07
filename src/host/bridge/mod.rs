@@ -1046,7 +1046,7 @@ mod tests {
                 .connect_wire(
                     (start_sec, OutPort::Activate),
                     (notes, InPort::ScoreActivate),
-                    WirePayload::Activate,
+                    WirePayload::activate_default(),
                 )
                 .unwrap();
             proj.graph

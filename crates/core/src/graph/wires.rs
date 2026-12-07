@@ -3,6 +3,9 @@
 
 use crate::graph::groups::MAX_CHOKE_GROUPS;
 use crate::graph::ids::{NodeId, ParamId, SafeTag, WireId};
+use crate::graph::nodes::{
+    SECTION_PHASE_MAX, SECTION_PHASE_MIN, SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN,
+};
 use crate::graph::params::{ChoiceEnum, ParamSpec, UpdatePolicy, ValueScale};
 use crate::graph::ports::{InPort, OutPort};
 use anyhow::{ensure, Result};
@@ -24,6 +27,16 @@ pub const EVENT_PARAM_TRANSPOSE: ParamId = ParamId(5);
 pub const SCORE_PARAM_TRANSITION: ParamId = ParamId(0);
 pub const SCORE_PARAM_COUNT: ParamId = ParamId(1);
 pub const SCORE_PARAM_PICKUP: ParamId = ParamId(2);
+
+pub const ACTIVATE_PARAM_WIN_START: ParamId = ParamId(0);
+pub const ACTIVATE_PARAM_WIN_END: ParamId = ParamId(1);
+pub const ACTIVATE_PARAM_PHASE: ParamId = ParamId(2);
+pub const ACTIVATE_PARAM_TRANSPOSE: ParamId = ParamId(3);
+pub const ACTIVATE_PARAM_PASS: ParamId = ParamId(4);
+pub const ACTIVATE_PARAM_SUPPRESS: ParamId = ParamId(5);
+
+pub const ACTIVATE_MAX_WINDOW_STEPS: u16 = 256;
+pub const ACTIVATE_MAX_PASS: u8 = 32;
 
 pub const EVENT_ROUTE_TRANSPOSE_MIN: i8 = -48;
 pub const EVENT_ROUTE_TRANSPOSE_MAX: i8 = 48;
@@ -391,6 +404,111 @@ impl EventRoute {
     }
 }
 
+/// Section-to-Material activation payload carried on `Section.Activate -> Node.ScoreActivate` wires.
+///
+/// Unifies full-section activations, sub-section bar/step windows (`window`), local step phase shifts,
+/// semitone transpositions, pass-scoped overrides (`pass`), and inherited-activation suppressions
+/// (`suppress`) onto a single first-class [`SmartWire`] representation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationSpec {
+    /// Optional section-local half-open active window `[start_step, end_step)`. `None` = full section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<(u16, u16)>,
+    /// Section-local step phase shift (`-64..=+64`).
+    #[serde(default)]
+    pub phase_offset_steps: i16,
+    /// Section-local chromatic transposition in semitones (`-24..=+24`).
+    #[serde(default)]
+    pub transpose_semitones: i8,
+    /// Optional 1-based pass filter (`Some(2)` applies strictly on the 2nd visit of this section).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass: Option<u8>,
+    /// When `true`, suppresses an activation inherited from `base_section` (or baseline pass).
+    #[serde(default)]
+    pub suppress: bool,
+}
+
+impl ActivationSpec {
+    #[inline]
+    pub const fn full() -> Self {
+        Self {
+            window: None,
+            phase_offset_steps: 0,
+            transpose_semitones: 0,
+            pass: None,
+            suppress: false,
+        }
+    }
+
+    #[inline]
+    pub const fn suppressed() -> Self {
+        Self {
+            window: None,
+            phase_offset_steps: 0,
+            transpose_semitones: 0,
+            pass: None,
+            suppress: true,
+        }
+    }
+
+    #[inline]
+    pub const fn with_window(mut self, start_step: u16, end_step: u16) -> Self {
+        self.window = Some((start_step, end_step));
+        self
+    }
+
+    #[inline]
+    pub const fn with_phase(mut self, steps: i16) -> Self {
+        self.phase_offset_steps = steps;
+        self
+    }
+
+    #[inline]
+    pub const fn with_transpose(mut self, semitones: i8) -> Self {
+        self.transpose_semitones = semitones;
+        self
+    }
+
+    #[inline]
+    pub const fn with_pass(mut self, pass: u8) -> Self {
+        self.pass = Some(pass);
+        self
+    }
+
+    #[inline]
+    pub const fn with_suppress(mut self, suppress: bool) -> Self {
+        self.suppress = suppress;
+        self
+    }
+
+    pub fn validate(self) -> Result<()> {
+        if let Some((start, end)) = self.window {
+            ensure!(
+                start < end,
+                "Activation window ({start}..{end}) requires start_step < end_step"
+            );
+        }
+        ensure!(
+            (SECTION_PHASE_MIN..=SECTION_PHASE_MAX).contains(&self.phase_offset_steps),
+            "Activation phase_offset_steps must be within {SECTION_PHASE_MIN}..={SECTION_PHASE_MAX}, got {}",
+            self.phase_offset_steps
+        );
+        ensure!(
+            (SECTION_TRANSPOSE_MIN..=SECTION_TRANSPOSE_MAX).contains(&self.transpose_semitones),
+            "Activation transpose_semitones must be within {SECTION_TRANSPOSE_MIN}..={SECTION_TRANSPOSE_MAX}, got {}",
+            self.transpose_semitones
+        );
+        if let Some(pass) = self.pass {
+            ensure!(
+                (1..=ACTIVATE_MAX_PASS).contains(&pass),
+                "Activation pass must be 1..={ACTIVATE_MAX_PASS}, got {pass}"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Domain payload carried by a [`SmartWire`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -406,7 +524,7 @@ pub enum WirePayload {
     },
     Events(EventRoute),
     Score(ScoreEdge),
-    Activate,
+    Activate(#[serde(default)] ActivationSpec),
 }
 
 impl WirePayload {
@@ -423,6 +541,16 @@ impl WirePayload {
     #[inline]
     pub const fn events_default() -> Self {
         Self::Events(EventRoute::pass_through())
+    }
+
+    #[inline]
+    pub const fn activate_default() -> Self {
+        Self::Activate(ActivationSpec::full())
+    }
+
+    #[inline]
+    pub const fn activate(spec: ActivationSpec) -> Self {
+        Self::Activate(spec)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -446,7 +574,7 @@ impl WirePayload {
             }
             Self::Events(route) => route.validate(),
             Self::Score(edge) => edge.validate(),
-            Self::Activate => Ok(()),
+            Self::Activate(spec) => spec.validate(),
         }
     }
 }
@@ -461,6 +589,9 @@ pub struct SmartWire {
     pub payload: WirePayload,
     #[serde(default)]
     pub muted: bool,
+    /// When `true` on an audio send wire targeting a `Return` bus, tap pre-fader (post-inserts, pre-gain).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pre_fader: bool,
 }
 
 const WIRE_SIGNAL_SPECS: &[ParamSpec] = &[
@@ -620,6 +751,75 @@ const WIRE_SCORE_SPECS: &[ParamSpec] = &[
     ),
 ];
 
+const WIRE_ACTIVATE_SPECS: &[ParamSpec] = &[
+    ParamSpec::new(
+        0,
+        SafeTag::S,
+        "Win Start",
+        ValueScale::Linear {
+            min: 0.0,
+            max: ACTIVATE_MAX_WINDOW_STEPS as f32,
+            step: 1.0,
+            unit: "steps",
+        },
+        0.0,
+        UpdatePolicy::Structural,
+    ),
+    ParamSpec::new(
+        1,
+        SafeTag::E,
+        "Win End",
+        ValueScale::Linear {
+            min: 0.0,
+            max: ACTIVATE_MAX_WINDOW_STEPS as f32,
+            step: 1.0,
+            unit: "steps",
+        },
+        0.0,
+        UpdatePolicy::Structural,
+    ),
+    ParamSpec::new(
+        2,
+        SafeTag::P,
+        "Phase",
+        ValueScale::Linear {
+            min: SECTION_PHASE_MIN as f32,
+            max: SECTION_PHASE_MAX as f32,
+            step: 1.0,
+            unit: "steps",
+        },
+        0.5,
+        UpdatePolicy::Structural,
+    ),
+    ParamSpec::new(
+        3,
+        SafeTag::T,
+        "Transpose",
+        ValueScale::Semitones {
+            min: SECTION_TRANSPOSE_MIN as i16,
+            max: SECTION_TRANSPOSE_MAX as i16,
+        },
+        0.5,
+        UpdatePolicy::Structural,
+    ),
+    ParamSpec::new(
+        4,
+        SafeTag::N,
+        "Pass",
+        ValueScale::Choice(&["All", "1", "2", "3", "4", "5", "6", "7", "8"]),
+        0.0,
+        UpdatePolicy::Structural,
+    ),
+    ParamSpec::new(
+        5,
+        SafeTag::U,
+        "State",
+        ValueScale::Choice(&["Active", "Suppress"]),
+        0.0,
+        UpdatePolicy::Structural,
+    ),
+];
+
 /// Authoritative [`ParamSpec`] table for [`WirePayload::Signal`] smart wires.
 #[inline]
 pub const fn wire_param_specs() -> &'static [ParamSpec] {
@@ -638,13 +838,19 @@ pub const fn score_wire_param_specs() -> &'static [ParamSpec] {
     WIRE_SCORE_SPECS
 }
 
+/// Authoritative [`ParamSpec`] table for [`WirePayload::Activate`] section orchestration wires.
+#[inline]
+pub const fn activate_wire_param_specs() -> &'static [ParamSpec] {
+    WIRE_ACTIVATE_SPECS
+}
+
 impl SmartWire {
     pub fn param_specs(&self) -> &'static [ParamSpec] {
         match self.payload {
             WirePayload::Signal { .. } => WIRE_SIGNAL_SPECS,
             WirePayload::Events(_) => WIRE_EVENTS_SPECS,
             WirePayload::Score(_) => WIRE_SCORE_SPECS,
-            WirePayload::Activate => &[],
+            WirePayload::Activate(_) => WIRE_ACTIVATE_SPECS,
         }
     }
 
@@ -704,7 +910,21 @@ impl SmartWire {
                 2 => f32::from(edge.pickup_steps),
                 _ => return None,
             },
-            WirePayload::Activate => return None,
+            WirePayload::Activate(act) => match id.0 {
+                0 => f32::from(act.window.map_or(0, |(s, _)| s)),
+                1 => f32::from(act.window.map_or(0, |(_, e)| e)),
+                2 => f32::from(act.phase_offset_steps),
+                3 => f32::from(act.transpose_semitones),
+                4 => f32::from(act.pass.unwrap_or(0).min(8)),
+                5 => {
+                    if act.suppress {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                _ => return None,
+            },
         };
         Some(spec.normalize(native))
     }
@@ -831,7 +1051,62 @@ impl SmartWire {
                 }
                 _ => return false,
             },
-            WirePayload::Activate => return false,
+            WirePayload::Activate(act) => match id.0 {
+                0 => {
+                    let start = v
+                        .round()
+                        .clamp(0.0, f32::from(ACTIVATE_MAX_WINDOW_STEPS - 1))
+                        as u16;
+                    match act.window {
+                        Some((_, end)) => {
+                            if start == 0 && end == 0 {
+                                act.window = None;
+                            } else {
+                                let clamped_end = end.max(start.saturating_add(1));
+                                act.window = Some((start, clamped_end));
+                            }
+                        }
+                        None => {
+                            if start > 0 {
+                                let end = start
+                                    .saturating_add(16)
+                                    .min(ACTIVATE_MAX_WINDOW_STEPS)
+                                    .max(start.saturating_add(1));
+                                act.window = Some((start, end));
+                            }
+                        }
+                    }
+                }
+                1 => {
+                    let end = v.round().clamp(0.0, f32::from(ACTIVATE_MAX_WINDOW_STEPS)) as u16;
+                    if end == 0 {
+                        act.window = None;
+                    } else {
+                        let start = act.window.map_or(0, |(s, _)| s).min(end.saturating_sub(1));
+                        act.window = Some((start, end));
+                    }
+                }
+                2 => {
+                    act.phase_offset_steps = v
+                        .round()
+                        .clamp(f32::from(SECTION_PHASE_MIN), f32::from(SECTION_PHASE_MAX))
+                        as i16;
+                }
+                3 => {
+                    act.transpose_semitones = v.round().clamp(
+                        f32::from(SECTION_TRANSPOSE_MIN),
+                        f32::from(SECTION_TRANSPOSE_MAX),
+                    ) as i8;
+                }
+                4 => {
+                    let p = v.round().clamp(0.0, 8.0) as u8;
+                    act.pass = (p > 0).then_some(p);
+                }
+                5 => {
+                    act.suppress = v.round() >= 0.5;
+                }
+                _ => return false,
+            },
         }
         true
     }

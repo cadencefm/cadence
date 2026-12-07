@@ -2188,7 +2188,7 @@ fn phrase_bloom_thirty_row_pitch_window_staccato_gate_dot_and_toolbar_prompts() 
             .connect_wire(
                 (verse_id, OutPort::Activate),
                 (nid, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .expect("wire section -> notes");
     }

@@ -529,7 +529,7 @@ pub fn build_orbit_ring_radial(
         .node(part_id)
         .map_or_else(|| format!("Part {part_id}"), |n| n.name.clone());
     let muted_in_sec = project
-        .resolve_section_orchestration(section_id)
+        .resolve_section(section_id)
         .ok()
         .and_then(|r| r.mute_overrides.get(&part_id).copied())
         .unwrap_or(false);

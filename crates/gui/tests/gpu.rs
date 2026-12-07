@@ -266,7 +266,7 @@ fn build_rich_rig() -> RichRig {
             .connect_wire(
                 (intro_sec, OutPort::Activate),
                 (gen, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
     }
@@ -330,7 +330,7 @@ fn build_rich_rig() -> RichRig {
         .connect_wire(
             (intro_sec, OutPort::Activate),
             (mod_curve, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
 
@@ -625,6 +625,8 @@ fn build_rich_rig() -> RichRig {
             input_peak_hold: [0.96, 0.92],
             output_peak: [0.82, 0.79],
             output_peak_hold: [0.93, 0.89],
+            output_rms: [0.54, 0.51],
+            stereo_correlation: 0.76,
             hot: false,
             clipped: false,
         },
@@ -636,6 +638,8 @@ fn build_rich_rig() -> RichRig {
             input_peak_hold: [1.14, 1.11],
             output_peak: [1.06, 1.03],
             output_peak_hold: [1.12, 1.09],
+            output_rms: [0.68, 0.65],
+            stereo_correlation: 0.91,
             hot: true,
             clipped: false,
         },
@@ -647,6 +651,8 @@ fn build_rich_rig() -> RichRig {
             input_peak_hold: [0.58, 0.60],
             output_peak: [0.42, 0.45],
             output_peak_hold: [0.55, 0.57],
+            output_rms: [0.27, 0.30],
+            stereo_correlation: 0.42,
             hot: false,
             clipped: false,
         },
@@ -658,6 +664,8 @@ fn build_rich_rig() -> RichRig {
             input_peak_hold: [0.97, 0.94],
             output_peak: [0.86, 0.82],
             output_peak_hold: [0.95, 0.91],
+            output_rms: [0.57, 0.54],
+            stereo_correlation: 0.82,
             hot: false,
             clipped: false,
         },

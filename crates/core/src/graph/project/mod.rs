@@ -9,12 +9,13 @@ mod validate;
 pub use preset::{PresetInsertion, SubgraphPreset, SUBGRAPH_PRESET_VERSION};
 
 use crate::graph::groups::Group;
-use crate::graph::ids::{GroupId, NodeId, WireId};
+use crate::graph::ids::{GroupId, NodeId, ParamTarget, WireId};
 use crate::graph::nodes::{
     validate_printable_name, BusRole, BusSpec, Node, NodeBody, ResolvedSection, ScaleSpec,
     SectionSpec,
 };
-use crate::graph::ports::{InPort, OutPort};
+use crate::graph::params::{normalize_choice_token, ParamKey};
+use crate::graph::ports::{out_port_signal, InPort, OutPort, SignalKind};
 use crate::graph::wires::SmartWire;
 use crate::music::{EndRule, TimeSignature};
 use anyhow::{anyhow, ensure, Result};
@@ -38,6 +39,10 @@ pub struct ProjectMeta {
     pub swing: f32,
     #[serde(default)]
     pub end_rule: EndRule,
+    /// Optional song-level default harmonic degree progression `Control` node inherited by any
+    /// `Section` that does not connect its own `InPort::HarmonyIn` wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_harmony: Option<NodeId>,
 }
 
 impl Default for ProjectMeta {
@@ -49,6 +54,7 @@ impl Default for ProjectMeta {
             scale: ScaleSpec::minor(60),
             swing: 0.0,
             end_rule: EndRule::Loop,
+            default_harmony: None,
         }
     }
 }
@@ -126,18 +132,32 @@ impl Project {
             "start_section {} must be an existing Section node",
             self.start_section
         );
+        if let Some(hid) = self.meta.default_harmony {
+            let sig = self
+                .graph
+                .node(hid)
+                .and_then(|n| out_port_signal(&n.body, OutPort::Out));
+            ensure!(
+                sig == Some(SignalKind::Control),
+                "default_harmony {hid} must be an existing Control node"
+            );
+        }
         self.graph.validate()
     }
 
     #[inline]
-    pub fn resolve_section_orchestration(&self, section_id: NodeId) -> Result<ResolvedSection> {
+    pub fn resolve_section_for_pass(
+        &self,
+        section_id: NodeId,
+        pass: Option<u8>,
+    ) -> Result<ResolvedSection> {
         self.graph
-            .resolve_section_orchestration(&self.meta, section_id)
+            .resolve_section_for_pass(&self.meta, section_id, pass)
     }
 
     #[inline]
     pub fn resolve_section(&self, section_id: NodeId) -> Result<ResolvedSection> {
-        self.resolve_section_orchestration(section_id)
+        self.resolve_section_for_pass(section_id, None)
     }
 
     pub fn remove_node(&mut self, node_id: NodeId) -> Result<Node> {
@@ -147,6 +167,9 @@ impl Project {
         let removed = self.graph.remove_node(node_id)?;
         if let Some(replacement) = next_start {
             self.start_section = replacement;
+        }
+        if self.meta.default_harmony == Some(node_id) {
+            self.meta.default_harmony = None;
         }
         Ok(removed)
     }
@@ -158,6 +181,9 @@ impl Project {
         let healed = self.graph.dissolve_node(node_id)?;
         if let Some(replacement) = next_start {
             self.start_section = replacement;
+        }
+        if self.meta.default_harmony == Some(node_id) {
+            self.meta.default_harmony = None;
         }
         Ok(healed)
     }
@@ -194,23 +220,6 @@ impl Project {
             })
             .ok_or_else(|| anyhow!("Cannot remove the only Section in the project"))
     }
-}
-
-/// Authoritative SPOT resolving a section's conductor overrides, roadmap markers, capo,
-/// active generator set, harmony source, pinned parameters, mute overrides, phase offsets,
-/// and per-node transposes across its acyclic `base_section` `Δ` inheritance chain.
-#[inline]
-pub fn resolve_section_orchestration(
-    project: &Project,
-    section_id: NodeId,
-) -> Result<ResolvedSection> {
-    project.resolve_section_orchestration(section_id)
-}
-
-/// Alias for [`resolve_section_orchestration`].
-#[inline]
-pub fn resolve_section(project: &Project, section_id: NodeId) -> Result<ResolvedSection> {
-    resolve_section_orchestration(project, section_id)
 }
 
 /// Directed musical graph storing all nodes, smart wires, and transparent groups.
@@ -305,6 +314,58 @@ impl ProjectGraph {
             NodeBody::Bus(b) if b.role == BusRole::Master => Some(id),
             _ => None,
         })
+    }
+
+    /// Resolve a semantic [`ParamKey`] (`slug`, case/separator-insensitive) into its authoritative [`ParamTarget`].
+    pub fn resolve_param_key(&self, key: &ParamKey) -> Option<ParamTarget> {
+        match key {
+            ParamKey::Node { node, slug } => {
+                let needle = normalize_choice_token(slug);
+                let n = self.nodes.get(node)?;
+                n.body
+                    .param_specs()
+                    .iter()
+                    .find(|spec| spec.slug() == needle)
+                    .map(|spec| ParamTarget::node(*node, spec.id))
+            }
+            ParamKey::Wire { wire, slug } => {
+                let needle = normalize_choice_token(slug);
+                let w = self.wires.get(wire)?;
+                w.param_specs()
+                    .iter()
+                    .find(|spec| spec.slug() == needle)
+                    .map(|spec| ParamTarget::wire(*wire, spec.id))
+            }
+        }
+    }
+
+    /// Derive the semantic [`ParamKey`] for an existing [`ParamTarget`].
+    pub fn param_key_for_target(&self, target: ParamTarget) -> Option<ParamKey> {
+        match target {
+            ParamTarget::Node { node, param } => {
+                let spec = self.nodes.get(&node)?.body.param_spec(param)?;
+                Some(ParamKey::Node {
+                    node,
+                    slug: spec.slug(),
+                })
+            }
+            ParamTarget::Wire { wire, param } => {
+                let spec = self.wires.get(&wire)?.param_spec(param)?;
+                Some(ParamKey::Wire {
+                    wire,
+                    slug: spec.slug(),
+                })
+            }
+        }
+    }
+
+    /// Format a normalized `[0.0, 1.0]` parameter value for `target` in its native physical unit.
+    pub fn format_param_native(&self, target: ParamTarget, norm: f32) -> Option<String> {
+        let spec = match target {
+            ParamTarget::Node { node, param } => self.nodes.get(&node)?.body.param_spec(param)?,
+            ParamTarget::Wire { wire, param } => self.wires.get(&wire)?.param_spec(param)?,
+        };
+        Some(spec.format(norm))
     }
 
     /// Monotonically advance internal ID watermarks from another snapshot (e.g. across undo/redo)

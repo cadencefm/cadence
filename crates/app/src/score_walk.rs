@@ -10,7 +10,7 @@ use cadence_core::eval::{
 };
 use cadence_core::graph::{
     ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, Project,
-    ProjectGraph, ResolvedSection, ScoreEdge, ScoreTransition, WirePayload,
+    ProjectGraph, ResolvedSection, ScoreEdge, ScoreTransition, WireId, WirePayload,
 };
 use cadence_core::music::{EndRule, TimeSignature};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +33,7 @@ pub struct ScoreSectionSpan {
     pub pickup_steps: i8,
     pub has_loop_back: bool,
     pub volta_pass: Option<u8>,
+    pub exit_wire_id: Option<WireId>,
     pub active_parts: Vec<SectionPartSummary>,
     pub resolved: ResolvedSection,
 }
@@ -218,6 +219,7 @@ fn project_span(
         pickup_steps: sp.pickup_steps,
         has_loop_back,
         volta_pass,
+        exit_wire_id: sp.exit_wire_id,
         active_parts: sp.active_parts,
         resolved,
     }

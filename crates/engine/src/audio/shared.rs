@@ -545,6 +545,8 @@ pub(super) struct SharedChannelMeter {
     pub(super) input_hold: [AtomicU32; 2],
     pub(super) output: [AtomicU32; 2],
     pub(super) output_hold: [AtomicU32; 2],
+    pub(super) output_rms: [AtomicU32; 2],
+    pub(super) stereo_correlation: AtomicU32,
     pub(super) hot: AtomicBool,
     pub(super) clipped: AtomicBool,
 }
@@ -557,6 +559,8 @@ impl SharedChannelMeter {
             input_hold: std::array::from_fn(|_| AtomicU32::new(0)),
             output: std::array::from_fn(|_| AtomicU32::new(0)),
             output_hold: std::array::from_fn(|_| AtomicU32::new(0)),
+            output_rms: std::array::from_fn(|_| AtomicU32::new(0)),
+            stereo_correlation: AtomicU32::new(0.0_f32.to_bits()),
             hot: AtomicBool::new(false),
             clipped: AtomicBool::new(false),
         }
@@ -575,7 +579,10 @@ impl SharedChannelMeter {
             self.output[channel].store(meter.output_peak[channel].to_bits(), Ordering::Relaxed);
             self.output_hold[channel]
                 .store(meter.output_peak_hold[channel].to_bits(), Ordering::Relaxed);
+            self.output_rms[channel].store(meter.output_rms[channel].to_bits(), Ordering::Relaxed);
         }
+        self.stereo_correlation
+            .store(meter.stereo_correlation.to_bits(), Ordering::Relaxed);
         self.hot.store(meter.hot, Ordering::Relaxed);
         self.clipped.store(meter.clipped, Ordering::Relaxed);
         self.kind.store(kind, Ordering::Relaxed);
@@ -597,6 +604,10 @@ impl SharedChannelMeter {
             output_peak_hold: std::array::from_fn(|i| {
                 f32::from_bits(self.output_hold[i].load(Ordering::Relaxed))
             }),
+            output_rms: std::array::from_fn(|i| {
+                f32::from_bits(self.output_rms[i].load(Ordering::Relaxed))
+            }),
+            stereo_correlation: f32::from_bits(self.stereo_correlation.load(Ordering::Relaxed)),
             hot: self.hot.load(Ordering::Relaxed),
             clipped: self.clipped.load(Ordering::Relaxed),
         })

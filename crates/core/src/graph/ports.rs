@@ -101,6 +101,7 @@ pub fn out_port_signal(body: &NodeBody, port: OutPort) -> Option<SignalKind> {
             NodeBody::Notes(_)
             | NodeBody::Euclidean(_)
             | NodeBody::Transform(_)
+            | NodeBody::Variation(_)
             | NodeBody::Split(_),
             OutPort::Out,
         ) => Some(SignalKind::Events),
@@ -167,6 +168,7 @@ pub fn coerce_port(
                 NodeBody::Notes(_)
                 | NodeBody::Euclidean(_)
                 | NodeBody::Transform(_)
+                | NodeBody::Variation(_)
                 | NodeBody::Split(_)
                 | NodeBody::Curve(_)
                 | NodeBody::Lfo(_)
@@ -201,8 +203,8 @@ pub fn coerce_port(
             Some(PortCoercion::Identity(SignalKind::Control))
         }
 
-        // Events / Control -> Transform.{MainIn, SideIn}.
-        (SignalKind::Events, NodeBody::Transform(_), InPort::MainIn) => {
+        // Events / Control -> Transform.{MainIn, SideIn} and Variation.MainIn.
+        (SignalKind::Events, NodeBody::Transform(_) | NodeBody::Variation(_), InPort::MainIn) => {
             Some(PortCoercion::Identity(SignalKind::Events))
         }
         (sig, NodeBody::Transform(op), InPort::SideIn)

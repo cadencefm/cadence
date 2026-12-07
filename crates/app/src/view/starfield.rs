@@ -360,7 +360,11 @@ fn part_role_domain(role: PartRole) -> SignalKind {
 fn count_shared_material_consumers(project: &Project, nid: NodeId, body: &NodeBody) -> usize {
     if !matches!(
         body,
-        NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Curve(_) | NodeBody::Transform(_)
+        NodeBody::Notes(_)
+            | NodeBody::Euclidean(_)
+            | NodeBody::Curve(_)
+            | NodeBody::Transform(_)
+            | NodeBody::Variation(_)
     ) {
         return 0;
     }
@@ -368,7 +372,7 @@ fn count_shared_material_consumers(project: &Project, nid: NodeId, body: &NodeBo
     for w in project.graph.wires().values() {
         if w.muted
             || w.from.0 != nid
-            || matches!(w.payload, WirePayload::Score(_) | WirePayload::Activate)
+            || matches!(w.payload, WirePayload::Score(_) | WirePayload::Activate(_))
         {
             continue;
         }
@@ -993,6 +997,8 @@ fn format_transform_expr(op: &TransformOp) -> String {
         TransformOp::Shape => "shape".into(),
         TransformOp::Concat => "concat".into(),
         TransformOp::Stack => "stack".into(),
+        TransformOp::ExtractRhythm { .. } => "rhythm".into(),
+        TransformOp::ExtractContour { .. } => "contour".into(),
     }
 }
 
@@ -1025,6 +1031,36 @@ fn format_starfield_node_summary(
                     crate::sheet::pluralize(usize::from(bars), "bar", "bars"),
                     format_section_bpm(bpm),
                 )
+            }
+        }
+        Some(NodeBody::Variation(var)) => {
+            let src_name = project
+                .graph
+                .wires()
+                .values()
+                .find(|w| {
+                    !w.muted && w.to.0 == nid && matches!(w.to.1, InPort::MainIn | InPort::Events)
+                })
+                .and_then(|w| project.graph.node(w.from.0))
+                .map(|n| n.name.as_str());
+            let mut tags = Vec::new();
+            if var.transpose != 0 {
+                tags.push(format!("{:+}st", var.transpose));
+            }
+            if !var.muted_ticks.is_empty() {
+                tags.push(format!("-{}", var.muted_ticks.len()));
+            }
+            if !var.additions.is_empty() {
+                tags.push(format!("+{}", var.additions.len()));
+            }
+            let detail = if tags.is_empty() {
+                "var".to_string()
+            } else {
+                tags.join(" ")
+            };
+            match src_name {
+                Some(src) => format!("Δ {src} ({detail})"),
+                None => format!("Δ Variation ({detail})"),
             }
         }
         Some(NodeBody::Transform(op)) => {

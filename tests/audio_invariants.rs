@@ -13,17 +13,20 @@ use cadence_core::{
     config::UserConfig,
     dsp::{db_to_lin, lin_to_db_f64},
     eval::{
-        compile_audition_plan, compile_audition_score, compile_execution_plan, walk_score,
+        compile_audition_plan, compile_audition_score, compile_execution_plan,
+        evaluate_events_window_with_provenance, resolve_kit_pad_labels, walk_score, EvalPitch,
         AUDITION_GATE_STEPS,
     },
     graph::{
-        load_project, save_project, BusSpec, CombineMode, CurveClock, CurveDomain, CurvePoint,
-        CurveSpec, EuclidSpec, EventRoute, GroupScope, InPort, NodeBody, NoteSpan, NotesSpec,
-        OutPort, ParamId, PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec,
-        SegmentShape, SplitSpec, WireCurve, WirePayload,
+        load_project, save_project, ActivationSpec, BusRole, BusSpec, CombineMode, CurveClock,
+        CurveDomain, CurvePoint, CurveSpec, EuclidSpec, EventRoute, GroupKind, GroupOutputStage,
+        GroupScope, InPort, NodeBody, NoteSpan, NotesSpec, OutPort, ParamId, ParamKey, ParamTarget,
+        PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec, SegmentShape, SplitSpec,
+        TransformOp, TransposeMode, VariationOverride, VariationSpec, WireCurve, WirePayload,
     },
     mixer::{
-        ChannelKind, ChorusPatch, DelayMode, DelayPatch, EffectKind, LimiterPatch, ReverbPatch,
+        ChannelKind, ChorusPatch, CompressorPatch, DelayMode, DelayPatch, EffectKind, LimiterPatch,
+        ReverbPatch,
     },
     music::{EndRule, TimeSignature, TICKS_PER_STEP},
     rack::{
@@ -649,7 +652,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
             .connect_wire(
                 (sec, OutPort::Activate),
                 (ev, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
     }
@@ -961,7 +964,7 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
             .connect_wire(
                 (sec, OutPort::Activate),
                 (pat, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
         project
@@ -1150,7 +1153,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
             .connect_wire(
                 (sec, OutPort::Activate),
                 (notes, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
         p.graph
@@ -1268,7 +1271,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             .connect_wire(
                 (sec, OutPort::Activate),
                 (notes, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
 
@@ -1647,7 +1650,7 @@ fn split_velocity_gain_and_choke_invariants() {
         .connect_wire(
             (sec, OutPort::Activate),
             (pat, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     project
@@ -1758,7 +1761,7 @@ fn cross_port_pitch_and_trig_and_audition_release_tail_invariants() {
             .connect_wire(
                 (sec, OutPort::Activate),
                 (ev, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
     }
@@ -2593,5 +2596,818 @@ fn events_one_wire_default_and_independent_pitch_trig_override_invariants() {
     assert!(
         (trig_pitch_ratio - 1.0).abs() < 0.08,
         "explicit TrigIn must preserve 440 Hz pitch supplied by Events wire (ratio={trig_pitch_ratio:.3})"
+    );
+}
+
+#[test]
+fn multi_section_open_graph_song_reuses_materials_routes_fx_sends_and_measures_stereo_telemetry() {
+    let sr = 24_000u32;
+    let mut project = Project::new("Open Graph Multi-Section Song");
+    project.meta.bpm = 120.0; // 125 ms per 16th step -> 3000 frames per step
+    project.meta.end_rule = EndRule::Stop;
+    let spf = (sr as usize) / 8; // 3000 frames per 16th step
+
+    let intro = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+    if let Some(n) = project.graph.node_mut(intro) {
+        n.name = "Intro".into();
+        if let NodeBody::Section(s) = &mut n.body {
+            s.bars = 1; // 16 steps
+        }
+    }
+
+    let verse = add_node(
+        &mut project,
+        "Verse",
+        NodeBody::Section(SectionSpec {
+            bars: 1, // 16 steps x 2 passes = 32 steps
+            ..SectionSpec::default()
+        }),
+    );
+    let drop_sec = add_node(
+        &mut project,
+        "Drop",
+        NodeBody::Section(SectionSpec {
+            bars: 1, // 16 steps
+            ..SectionSpec::default()
+        }),
+    );
+
+    // Song-level default harmony (+2 scale degrees) inherited by Intro & Verse,
+    // overridden explicitly on Drop with a 0-degree curve.
+    let song_harmony = add_node(
+        &mut project,
+        "Song Harmony",
+        NodeBody::Curve(CurveSpec {
+            domain: CurveDomain::Degrees,
+            clock: CurveClock::Section,
+            length_steps: 16,
+            points: vec![
+                CurvePoint {
+                    step_pos: 0.0,
+                    value: 2.0,
+                    shape: SegmentShape::Hold,
+                },
+                CurvePoint {
+                    step_pos: 16.0,
+                    value: 2.0,
+                    shape: SegmentShape::Hold,
+                },
+            ],
+            ..CurveSpec::default()
+        }),
+    );
+    project.meta.default_harmony = Some(song_harmony);
+
+    let drop_harmony = add_node(
+        &mut project,
+        "Drop Harmony",
+        NodeBody::Curve(CurveSpec {
+            domain: CurveDomain::Degrees,
+            clock: CurveClock::Section,
+            length_steps: 16,
+            points: vec![
+                CurvePoint {
+                    step_pos: 0.0,
+                    value: 0.0,
+                    shape: SegmentShape::Hold,
+                },
+                CurvePoint {
+                    step_pos: 16.0,
+                    value: 0.0,
+                    shape: SegmentShape::Hold,
+                },
+            ],
+            ..CurveSpec::default()
+        }),
+    );
+    project
+        .graph
+        .connect_wire(
+            (drop_harmony, OutPort::Out),
+            (drop_sec, InPort::HarmonyIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // Score edges: Intro -> Verse (loops x2 via self-edge) -> Drop -> Stop.
+    let w_intro_verse = project
+        .graph
+        .connect_wire(
+            (intro, OutPort::Out),
+            (verse, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::Next,
+                pickup_steps: 0,
+            }),
+        )
+        .unwrap();
+    let w_verse_loop = project
+        .graph
+        .connect_wire(
+            (verse, OutPort::Out),
+            (verse, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::LoopBack { repeats: 1 },
+                pickup_steps: 0,
+            }),
+        )
+        .unwrap();
+    let w_verse_drop = project
+        .graph
+        .connect_wire(
+            (verse, OutPort::Out),
+            (drop_sec, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::Next,
+                pickup_steps: 0,
+            }),
+        )
+        .unwrap();
+
+    // Shared harmonic material `Pad Chords` reused directly in Intro, untouched by direct activation
+    // in Drop, and pulled upstream by Drop's active `Drop Arp`, `Drop Variation`, `ExtractRhythm`,
+    // and `ExtractContour` transforms.
+    let pad_chords = add_node(
+        &mut project,
+        "Pad Chords",
+        NodeBody::Notes(NotesSpec {
+            length_bars: 1,
+            events: vec![
+                NoteSpan::at_step(0, PitchSpec::degree(1))
+                    .with_gate_steps(4.0)
+                    .with_velocity(0.85),
+                NoteSpan::at_step(4, PitchSpec::degree(3))
+                    .with_gate_steps(4.0)
+                    .with_velocity(0.80),
+                NoteSpan::at_step(8, PitchSpec::degree(5))
+                    .with_gate_steps(4.0)
+                    .with_velocity(0.90),
+                NoteSpan::at_step(12, PitchSpec::degree(1))
+                    .with_gate_steps(4.0)
+                    .with_velocity(0.80),
+            ],
+            ..NotesSpec::default()
+        }),
+    );
+
+    // Pass-2-only counter-melody for Verse (verifies `ActivationSpec.pass = Some(2)`).
+    let verse_pass2_lead = add_node(
+        &mut project,
+        "Verse Pass2 Hook",
+        NodeBody::Notes(NotesSpec {
+            length_bars: 1,
+            events: vec![
+                NoteSpan::at_step(0, PitchSpec::Midi(76))
+                    .with_gate_steps(3.0)
+                    .with_velocity(0.9),
+                NoteSpan::at_step(8, PitchSpec::Midi(79))
+                    .with_gate_steps(3.0)
+                    .with_velocity(0.9),
+            ],
+            ..NotesSpec::default()
+        }),
+    );
+
+    // Multi-hop chain downstream of `Pad Chords`:
+    //   Pad Chords -> Drop Transpose (+12 st) -> Drop Variation (mute step 4, boost step 0, add step 14)
+    let drop_xpose = add_node(
+        &mut project,
+        "Drop Octave",
+        NodeBody::Transform(TransformOp::Transpose {
+            amount: 12,
+            mode: TransposeMode::Semitones,
+        }),
+    );
+    project
+        .graph
+        .connect_wire(
+            (pad_chords, OutPort::Out),
+            (drop_xpose, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    let drop_var = add_node(
+        &mut project,
+        "Drop Variation",
+        NodeBody::Variation(VariationSpec {
+            muted_ticks: vec![4 * TICKS_PER_STEP],
+            overrides: vec![VariationOverride {
+                target_tick: 0,
+                tick_delta: 0,
+                transpose_semitones: 7,
+                velocity: Some(0.98),
+                gate_scale: None,
+            }],
+            additions: vec![NoteSpan::at_step(14, PitchSpec::Midi(72))
+                .with_gate_steps(1.0)
+                .with_velocity(0.85)],
+            transpose: 0,
+            velocity_scale: 1.0,
+        }),
+    );
+    project
+        .graph
+        .connect_wire(
+            (drop_xpose, OutPort::Out),
+            (drop_var, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    // `ExtractRhythm` & `ExtractContour` pulling the unactivated `Pad Chords` upstream!
+    let rhythm_xf = add_node(
+        &mut project,
+        "Chord Rhythm",
+        NodeBody::Transform(TransformOp::ExtractRhythm {
+            pitch_midi: drum_midi::BD,
+        }),
+    );
+    project
+        .graph
+        .connect_wire(
+            (pad_chords, OutPort::Out),
+            (rhythm_xf, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    let contour_xf = add_node(
+        &mut project,
+        "Chord Contour",
+        NodeBody::Transform(TransformOp::ExtractContour { anchor_midi: 48 }),
+    );
+    project
+        .graph
+        .connect_wire(
+            (pad_chords, OutPort::Out),
+            (contour_xf, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    // Section Activations:
+    // - Intro activates `Pad Chords` with a `[0, 12)` breath window (last beat steps 12..16 silent!)
+    project
+        .graph
+        .connect_wire(
+            (intro, OutPort::Activate),
+            (pad_chords, InPort::ScoreActivate),
+            WirePayload::activate(ActivationSpec {
+                window: Some((0, 12)),
+                ..ActivationSpec::default()
+            }),
+        )
+        .unwrap();
+    // - Verse activates `Pad Chords` baseline (`pass: None`), plus `Verse Pass2 Hook` ONLY on `pass: Some(2)`.
+    project
+        .graph
+        .connect_wire(
+            (verse, OutPort::Activate),
+            (pad_chords, InPort::ScoreActivate),
+            WirePayload::activate_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (verse, OutPort::Activate),
+            (verse_pass2_lead, InPort::ScoreActivate),
+            WirePayload::activate(ActivationSpec {
+                pass: Some(2),
+                ..ActivationSpec::default()
+            }),
+        )
+        .unwrap();
+    // - Drop does NOT activate `Pad Chords` directly — it activates `Drop Variation`, `Chord Rhythm`,
+    //   and `Chord Contour`, which must pull `Pad Chords` cleanly despite `Pad Chords` being inactive in Drop!
+    wire_activate(&mut project, drop_sec, drop_var);
+    wire_activate(&mut project, drop_sec, rhythm_xf);
+    wire_activate(&mut project, drop_sec, contour_xf);
+
+    // Encapsulated Voice Group (`Pad Texture`): VCO + Env + VCA + post-sum Chorus + Reverb INSIDE the group!
+    let pad_vco = add_node(
+        &mut project,
+        "Pad VCO",
+        NodeBody::Vco(VcoModule {
+            waveform: Waveform::Saw,
+            level: 0.7,
+            ..VcoModule::default()
+        }),
+    );
+    let pad_env = add_node(
+        &mut project,
+        "Pad Env",
+        NodeBody::Env(EnvModule {
+            attack_ms: 4.0,
+            decay_ms: 80.0,
+            sustain: 0.8,
+            release_ms: 15.0,
+            ..EnvModule::default()
+        }),
+    );
+    let pad_vca = add_node(&mut project, "Pad VCA", NodeBody::Vca(VcaModule::default()));
+    let pad_chorus = add_node(
+        &mut project,
+        "Pad Chorus",
+        NodeBody::Chorus(ChorusPatch {
+            rate_hz: 1.4,
+            depth: 0.75,
+            mix: 0.65,
+            ..ChorusPatch::default()
+        }),
+    );
+    let pad_reverb = add_node(
+        &mut project,
+        "Pad Reverb",
+        NodeBody::Reverb(ReverbPatch {
+            decay_seconds: 0.7,
+            mix: 0.45,
+            ..ReverbPatch::default()
+        }),
+    );
+    wire_signal(
+        &mut project,
+        (pad_vco, OutPort::Out),
+        (pad_vca, InPort::AudioIn),
+    );
+    wire_signal(&mut project, (pad_env, OutPort::Out), (pad_vca, InPort::Cv));
+    wire_signal(
+        &mut project,
+        (pad_vca, OutPort::Out),
+        (pad_chorus, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut project,
+        (pad_chorus, OutPort::Out),
+        (pad_reverb, InPort::AudioIn),
+    );
+
+    let pad_members: BTreeSet<_> = [pad_vco, pad_env, pad_vca, pad_chorus, pad_reverb]
+        .into_iter()
+        .collect();
+    let pad_group = project
+        .graph
+        .create_group("Pad Texture", GroupScope::poly_default(), pad_members)
+        .expect("create encapsulated Pad Texture voice group");
+    {
+        let grp = project.graph.group_mut(pad_group).unwrap();
+        grp.kind = GroupKind::Voice;
+        grp.output = GroupOutputStage {
+            gain: 0.9,
+            pan: -0.35, // asymmetric L/R panning for telemetry verification
+            muted: false,
+            solo: false,
+        };
+    }
+    let boundary = project
+        .graph
+        .group(pad_group)
+        .unwrap()
+        .boundary_ports(&project.graph);
+    assert!(
+        boundary.outputs.is_empty(),
+        "before wiring to buses, Pad Texture has zero external boundary outputs"
+    );
+
+    // Feed Pad VCO from `Pad Chords`, `Verse Pass2 Hook`, and `Drop Variation`.
+    for src in [pad_chords, verse_pass2_lead, drop_var] {
+        project
+            .graph
+            .connect_wire(
+                (src, OutPort::Out),
+                (pad_vco, InPort::Events),
+                WirePayload::events_default(),
+            )
+            .unwrap();
+    }
+
+    // Split Drum Kit (verifies `resolve_kit_pad_labels` + `Drums Bus` insert isolation).
+    let drum_split = add_node(
+        &mut project,
+        "Kit Split",
+        NodeBody::Split(SplitSpec::default()),
+    );
+    let kick_vco = add_node(
+        &mut project,
+        "BD Kick",
+        NodeBody::Vco(VcoModule {
+            waveform: Waveform::Sine,
+            level: 0.8,
+            ..VcoModule::default()
+        }),
+    );
+    let kick_env = add_node(
+        &mut project,
+        "BD Env",
+        NodeBody::Env(EnvModule {
+            attack_ms: 1.0,
+            decay_ms: 70.0,
+            sustain: 0.0,
+            release_ms: 15.0,
+            ..EnvModule::default()
+        }),
+    );
+    let kick_vca = add_node(&mut project, "BD VCA", NodeBody::Vca(VcaModule::default()));
+    wire_signal(
+        &mut project,
+        (kick_vco, OutPort::Out),
+        (kick_vca, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut project,
+        (kick_env, OutPort::Out),
+        (kick_vca, InPort::Cv),
+    );
+    project
+        .graph
+        .connect_wire(
+            (rhythm_xf, OutPort::Out),
+            (drum_split, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (drum_split, OutPort::Out),
+            (kick_vco, InPort::Events),
+            WirePayload::Events(EventRoute {
+                low_midi: drum_midi::BD,
+                high_midi: drum_midi::BD,
+                ..EventRoute::default()
+            }),
+        )
+        .unwrap();
+
+    // Buses + FX Aux Send from non-VCA FX node (`Pad Reverb -> Hall Return` while `Pad Reverb -> Synth Bus`)
+    // + Owned `BusSpec.inserts` on Master (`Master Comp`, `Master Limiter`).
+    let synth_bus = add_node(&mut project, "Synth Bus", NodeBody::Bus(BusSpec::group()));
+    let drums_bus = add_node(&mut project, "Drums Bus", NodeBody::Bus(BusSpec::group()));
+    let hall_return = add_node(
+        &mut project,
+        "Hall Return",
+        NodeBody::Bus(BusSpec::aux_return()),
+    );
+    let hall_verb = add_node(
+        &mut project,
+        "Hall Verb",
+        NodeBody::Reverb(ReverbPatch {
+            decay_seconds: 1.1,
+            mix: 1.0,
+            ..ReverbPatch::default()
+        }),
+    );
+    let master_comp = add_node(
+        &mut project,
+        "Master Comp",
+        NodeBody::Compressor(CompressorPatch {
+            threshold_db: -10.0,
+            ratio: 3.0,
+            ..CompressorPatch::default()
+        }),
+    );
+    let master_lim = add_node(
+        &mut project,
+        "Master Limiter",
+        NodeBody::Limiter(LimiterPatch {
+            ceiling_db: -1.0,
+            ..LimiterPatch::default()
+        }),
+    );
+
+    wire_signal(
+        &mut project,
+        (pad_reverb, OutPort::Out),
+        (synth_bus, InPort::AudioIn),
+    );
+    // Aux send straight off non-VCA serial FX node `Pad Reverb` -> `Hall Return` (pre-fader)!
+    let aux_send_wire = project
+        .graph
+        .connect_wire(
+            (pad_reverb, OutPort::Out),
+            (hall_return, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .set_wire_pre_fader(aux_send_wire, true)
+        .expect("mark aux send pre-fader");
+
+    wire_signal(
+        &mut project,
+        (kick_vca, OutPort::Out),
+        (drums_bus, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut project,
+        (synth_bus, OutPort::Out),
+        (master, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut project,
+        (drums_bus, OutPort::Out),
+        (master, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut project,
+        (hall_return, OutPort::Out),
+        (hall_verb, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut project,
+        (hall_verb, OutPort::Out),
+        (master, InPort::AudioIn),
+    );
+
+    // Attach `Master Comp` and `Master Limiter` as OWNED `BusSpec.inserts` on Master!
+    project
+        .graph
+        .attach_bus_insert(master, master_comp, None)
+        .expect("attach Master Comp to Master");
+    project
+        .graph
+        .attach_bus_insert(master, master_lim, None)
+        .expect("attach Master Limiter to Master");
+
+    // 1. Validate complete graph + boundary ports + semantic ParamKey / native formatting.
+    project
+        .validate()
+        .expect("multi-section open graph validates cleanly");
+    let pad_boundary = project
+        .graph
+        .group(pad_group)
+        .unwrap()
+        .boundary_ports(&project.graph);
+    assert!(
+        pad_boundary
+            .outputs
+            .iter()
+            .any(|&(nid, port, _)| nid == pad_reverb && port == OutPort::Out),
+        "Pad Texture boundary exposes Pad Reverb OutPort::Out"
+    );
+    let key = project
+        .graph
+        .param_key_for_target(ParamTarget::node(pad_chorus, ParamId(0)))
+        .expect("semantic ParamKey resolves");
+    assert_eq!(
+        project.graph.resolve_param_key(&key),
+        Some(ParamTarget::node(pad_chorus, ParamId(0)))
+    );
+    let formatted_rate = project
+        .graph
+        .format_param_native(ParamTarget::node(pad_chorus, ParamId(0)), 0.5)
+        .expect("native unit formatting");
+    assert!(
+        formatted_rate.contains("Hz"),
+        "Chorus rate native formatting must include Hz, got {formatted_rate}"
+    );
+    assert!(
+        matches!(key, ParamKey::Node { node, .. } if node == pad_chorus),
+        "ParamKey carries owning node and slug"
+    );
+
+    // 2. Verify owned Master inserts are NOT claimed by `Drums Bus` and appear cleanly on Master!
+    let master_ins =
+        cadence_app::lens::collect_bus_inline_insert_ids(&project, master, BusRole::Master);
+    let drums_ins =
+        cadence_app::lens::collect_bus_inline_insert_ids(&project, drums_bus, BusRole::Group);
+    assert_eq!(master_ins, vec![master_comp, master_lim]);
+    assert!(
+        drums_ins.is_empty(),
+        "Drums Bus must not claim Master inserts, got {drums_ins:?}"
+    );
+
+    // 3. Verify Kit Pad labels propagate through `resolve_kit_pad_labels`.
+    let pad_labels = resolve_kit_pad_labels(&project.graph, rhythm_xf);
+    assert_eq!(
+        pad_labels.get(&drum_midi::BD).map(String::as_str),
+        Some("BD")
+    );
+
+    // 4. Verify `walk_score` spans, pass-2 override, default/overridden harmony, and `exit_wire_id`!
+    let walk = walk_score(&project).expect("walk score");
+    assert_eq!(
+        walk.spans.len(),
+        4,
+        "Intro -> Verse(p1) -> Verse(p2) -> Drop"
+    );
+    assert_eq!(walk.spans[0].exit_wire_id, Some(w_intro_verse));
+    assert_eq!(walk.spans[1].exit_wire_id, Some(w_verse_loop));
+    assert_eq!(walk.spans[2].exit_wire_id, Some(w_verse_drop));
+    assert_eq!(walk.spans[3].exit_wire_id, None);
+    assert_eq!(walk.spans[0].harmony_source, Some(song_harmony));
+    assert_eq!(walk.spans[1].harmony_source, Some(song_harmony));
+    assert_eq!(walk.spans[3].harmony_source, Some(drop_harmony));
+    assert!(!walk.spans[1].active_nodes.contains(&verse_pass2_lead));
+    assert!(walk.spans[2].active_nodes.contains(&verse_pass2_lead));
+
+    // 5. Verify multi-hop `evaluate_events_window_with_provenance` across
+    //    `Pad Chords -> Drop Octave (+12) -> Drop Variation (mute step 4, +7 st on step 0, add step 14)`.
+    let prov = evaluate_events_window_with_provenance(
+        &project,
+        Some(drop_sec),
+        Some(1),
+        drop_var,
+        0.0,
+        16.0,
+    )
+    .expect("multi-hop provenance");
+    assert_eq!(
+        prov.chain_nodes,
+        vec![pad_chords, drop_xpose, drop_var],
+        "provenance chain must trace Pad Chords -> Drop Octave -> Drop Variation"
+    );
+    assert_eq!(
+        prov.inputs.len(),
+        1,
+        "root contributing material is Pad Chords"
+    );
+    assert_eq!(
+        prov.inputs[0].1.len(),
+        4,
+        "root Pad Chords supplies 4 events"
+    );
+    assert_eq!(
+        prov.outputs.len(),
+        4,
+        "Variation mutes step 4 (-1) and adds step 14 (+1) -> 4 output events"
+    );
+    assert!(
+        !prov.outputs.iter().any(|e| (e.step_pos - 4.0).abs() < 1e-4),
+        "Variation must mute upstream event at step 4"
+    );
+    assert!(
+        prov.outputs
+            .iter()
+            .any(|e| (e.step_pos - 14.0).abs() < 1e-4 && e.pitch == EvalPitch::Midi(72)),
+        "Variation must include added note at step 14"
+    );
+    let step0_out = prov
+        .outputs
+        .iter()
+        .find(|e| e.step_pos.abs() < 1e-4)
+        .expect("step 0 output");
+    let step8_out = prov
+        .outputs
+        .iter()
+        .find(|e| (e.step_pos - 8.0).abs() < 1e-4)
+        .expect("step 8 output");
+    let drop_scale = &walk.spans[3].scale;
+    let midi_of = |p: &EvalPitch| match p {
+        EvalPitch::Midi(m) => *m,
+        EvalPitch::Degree {
+            degree,
+            accidental,
+            semitone_offset,
+            ..
+        } => i16::from(drop_scale.degree_to_midi(*degree, *accidental, 0)) + *semitone_offset,
+        EvalPitch::Voices(vs) => vs.first().copied().map(i16::from).unwrap_or(60),
+        EvalPitch::Chord(_) | EvalPitch::Trigger => 60,
+    };
+    let root_midi = i16::from(drop_scale.degree_to_midi(1, 0, 0));
+    assert_eq!(
+        midi_of(&step0_out.pitch),
+        root_midi + 12 + 7,
+        "step 0 must carry +12 st from Drop Octave plus +7 st from Variation override"
+    );
+    assert_eq!(
+        midi_of(&step8_out.pitch),
+        i16::from(drop_scale.degree_to_midi(5, 0, 0)) + 12,
+        "step 8 must carry +12 st from Drop Octave"
+    );
+
+    // Verify ExtractRhythm & ExtractContour pull unactivated `Pad Chords` cleanly in Drop.
+    let rhythm_prov = evaluate_events_window_with_provenance(
+        &project,
+        Some(drop_sec),
+        Some(1),
+        rhythm_xf,
+        0.0,
+        16.0,
+    )
+    .unwrap();
+    assert_eq!(rhythm_prov.outputs.len(), 4);
+    assert!(rhythm_prov
+        .outputs
+        .iter()
+        .all(|e| e.pitch == EvalPitch::Midi(i16::from(drum_midi::BD))));
+    let contour_prov = evaluate_events_window_with_provenance(
+        &project,
+        Some(drop_sec),
+        Some(1),
+        contour_xf,
+        0.0,
+        16.0,
+    )
+    .unwrap();
+    assert_eq!(contour_prov.outputs.len(), 4);
+    assert_eq!(contour_prov.outputs[0].pitch, EvalPitch::Midi(48));
+    assert!(midi_of(&contour_prov.outputs[2].pitch) > midi_of(&contour_prov.outputs[0].pitch));
+
+    // 6. Compile & render the full 4-bar song and verify audio, FX aux sends, Master inserts,
+    //    breath window, and honest stereo telemetry (`output_rms`, `stereo_correlation`)!
+    let plan = compile_execution_plan(&project, sr).expect("compile full song plan");
+    assert!(
+        plan.score
+            .mixer
+            .master
+            .inserts
+            .iter()
+            .any(|fx| matches!(fx.kind, EffectKind::Compressor(_)))
+            && plan
+                .score
+                .mixer
+                .master
+                .inserts
+                .iter()
+                .any(|fx| matches!(fx.kind, EffectKind::Limiter(_))),
+        "Master must carry both owned BusSpec inserts (Comp + Limiter)"
+    );
+    let pad_ch = plan
+        .score
+        .mixer
+        .channels
+        .iter()
+        .find(|ch| ch.name.contains("Pad"))
+        .expect("compiled Pad channel");
+    assert!(
+        pad_ch.sends.iter().any(|s| s.pre_fader && s.amount > 0.5),
+        "FX aux send off Pad Reverb must lower onto Pad channel as a pre-fader send"
+    );
+    assert!(
+        pad_ch
+            .inserts
+            .iter()
+            .any(|fx| matches!(fx.kind, EffectKind::Chorus(_)))
+            && pad_ch
+                .inserts
+                .iter()
+                .any(|fx| matches!(fx.kind, EffectKind::Reverb(_))),
+        "Encapsulated Pad Chorus & Pad Reverb must lower as post-sum channel inserts"
+    );
+
+    let (report, frames) = render_graph_project_f32(&project, Vec::new(), sr).expect("render song");
+    // Intro bar 0 steps 0..12 sound; steps 13..16 decay due to `[0, 12)` breath window!
+    let intro_body = stereo_rms(&frames, spf, 8 * spf);
+    let drop_body = stereo_rms(&frames, 48 * spf + 200, 62 * spf);
+    assert!(
+        intro_body > 0.05 && drop_body > 0.05,
+        "Intro and Drop must both render audible audio (intro={intro_body:.4}, drop={drop_body:.4})"
+    );
+
+    // Verify honest `RenderChannelReport` telemetry:
+    // - Hall Return receives wet audio via pre-fader FX aux send from Pad Reverb!
+    // - Pad channel has asymmetric L > R RMS from GroupOutputStage pan = -0.35 AND < 0.99 stereo correlation from Chorus/Reverb!
+    let hall_report = report
+        .channels
+        .iter()
+        .find(|c| c.name == "Hall Return")
+        .expect("Hall Return channel report");
+    assert!(
+        hall_report.output_peak_hold[0].max(hall_report.output_peak_hold[1]) > 0.02
+            && hall_report.output_rms[0] > 0.005,
+        "Hall Return must receive wet audio from Pad Reverb aux send: {hall_report:?}"
+    );
+    let pad_report = report
+        .channels
+        .iter()
+        .find(|c| c.name.contains("Pad"))
+        .expect("Pad channel report");
+    assert!(
+        pad_report.output_rms[0] > pad_report.output_rms[1] * 1.15,
+        "Pad GroupOutputStage pan=-0.35 must yield L > R RMS, got {:?}",
+        pad_report.output_rms
+    );
+    assert!(
+        pad_report.stereo_correlation > -1.0 && pad_report.stereo_correlation < 0.99,
+        "Chorus + Reverb stereo width must yield honest correlation < 0.99, got {}",
+        pad_report.stereo_correlation
+    );
+
+    // Finally, drop Pad GroupOutputStage gain to 0.0 and confirm pre-fader aux send STILL feeds Hall Return!
+    project.graph.group_mut(pad_group).unwrap().output.gain = 0.0;
+    let (pre_only_report, _) =
+        render_graph_project_f32(&project, Vec::new(), sr).expect("render pre-fader only");
+    let hall_pre = pre_only_report
+        .channels
+        .iter()
+        .find(|c| c.name == "Hall Return")
+        .expect("Hall Return report");
+    let pad_muted_fader = pre_only_report
+        .channels
+        .iter()
+        .find(|c| c.name.contains("Pad"))
+        .expect("Pad channel report");
+    assert!(
+        pad_muted_fader.output_peak_hold[0] < 1e-6 && pad_muted_fader.output_peak_hold[1] < 1e-6,
+        "Pad post-fader output must be silent at gain=0.0, got {:?}",
+        pad_muted_fader.output_peak_hold
+    );
+    assert!(
+        hall_pre.output_peak_hold[0].max(hall_pre.output_peak_hold[1]) > 0.02,
+        "Pre-fader aux send off Pad Reverb must STILL drive Hall Return at Pad gain=0.0: {hall_pre:?}"
     );
 }

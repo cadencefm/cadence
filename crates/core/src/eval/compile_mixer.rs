@@ -71,7 +71,7 @@ pub(crate) fn lower_audio_graph(
                 if bus.role == BusRole::Master {
                     master_node_id = Some(nid);
                 }
-                bus_nodes.push((nid, node, *bus));
+                bus_nodes.push((nid, node, bus.clone()));
             }
             NodeBody::AudioIn(_) => audio_in_nodes.push((nid, node)),
             NodeBody::Eq(_)
@@ -107,10 +107,11 @@ pub(crate) fn lower_audio_graph(
     let mut return_bus_count = 0usize;
     let mut master_strip = ChannelStrip::default();
 
-    for &(nid, node, bus) in &bus_nodes {
+    for (nid, node, bus) in &bus_nodes {
+        let nid = *nid;
         let eff_bus = match resolve_cloned_body(graph, node, init_ctx) {
             NodeBody::Bus(b) => b,
-            _ => bus,
+            _ => bus.clone(),
         };
         match eff_bus.role {
             BusRole::Master => {
@@ -184,9 +185,36 @@ pub(crate) fn lower_audio_graph(
         audio_in_channels.insert(nid, ChannelRef::Channel(cid));
     }
 
+    let mut owned_insert_owner: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for (bid, _node, bus) in &bus_nodes {
+        for &fx_nid in &bus.inserts {
+            owned_insert_owner.insert(fx_nid, *bid);
+        }
+    }
+
     let mut master_inserts: Vec<EffectDevice> = Vec::new();
     let mut effect_devices: BTreeMap<NodeId, (ChannelRef, u64, EffectKindTag)> = BTreeMap::new();
     let mut send_wires: BTreeMap<WireId, (ChannelRef, u64)> = BTreeMap::new();
+
+    // Attach owned `BusSpec::inserts` chains onto their owning Bus / Master channels first
+    // so no upstream voice or group bus can ever steal or duplicate another bus's inserts.
+    for (bid, _node, bus) in &bus_nodes {
+        let Some(&host_ch) = bus_channels.get(bid) else {
+            continue;
+        };
+        for &fx_nid in &bus.inserts {
+            attach_single_effect_to_channel(
+                graph,
+                host_ch,
+                fx_nid,
+                init_ctx,
+                &mut channels,
+                &mut master_inserts,
+                &mut next_device_id,
+                &mut effect_devices,
+            );
+        }
+    }
 
     for vg in &voice_groups {
         let members: BTreeSet<NodeId> = vg
@@ -200,6 +228,7 @@ pub(crate) fn lower_audio_graph(
             vg.channel_id,
             &out_edges,
             &studio_effect_nodes,
+            &owned_insert_owner,
             &bus_channels,
             init_ctx,
             &mut channels,
@@ -220,6 +249,7 @@ pub(crate) fn lower_audio_graph(
                 cid,
                 &out_edges,
                 &studio_effect_nodes,
+                &owned_insert_owner,
                 &bus_channels,
                 init_ctx,
                 &mut channels,
@@ -233,24 +263,29 @@ pub(crate) fn lower_audio_graph(
         }
     }
 
-    for &(nid, _node, bus) in &bus_nodes {
+    for (nid, _node, bus) in &bus_nodes {
+        let nid = *nid;
         let Some(&ChannelRef::Channel(cid)) = bus_channels.get(&nid) else {
             continue;
         };
         let out_edges = outgoing_stream_wires(graph, &BTreeSet::from([nid]));
         if bus.role == BusRole::Return {
-            if let Some(&(_, first_dst, _)) = out_edges.first() {
+            if let Some(&(_, first_dst, _, _)) = out_edges.first() {
                 attach_linear_effects_to_channel(
                     graph,
                     ChannelRef::Channel(cid),
                     first_dst,
                     &studio_effect_nodes,
+                    &owned_insert_owner,
                     &bus_channels,
                     init_ctx,
                     &mut channels,
                     &mut master_inserts,
+                    &mut next_channel_id,
                     &mut next_device_id,
+                    &mut return_bus_count,
                     &mut effect_devices,
+                    &mut send_wires,
                 );
             }
         } else {
@@ -259,6 +294,7 @@ pub(crate) fn lower_audio_graph(
                 cid,
                 &out_edges,
                 &studio_effect_nodes,
+                &owned_insert_owner,
                 &bus_channels,
                 init_ctx,
                 &mut channels,
@@ -277,6 +313,7 @@ pub(crate) fn lower_audio_graph(
             graph,
             m_id,
             &studio_effect_nodes,
+            &owned_insert_owner,
             init_ctx,
             &mut master_inserts,
             &mut next_device_id,
@@ -374,7 +411,7 @@ fn body_to_effect_kind(body: &NodeBody) -> Option<EffectKind> {
 fn outgoing_stream_wires(
     graph: &ProjectGraph,
     members: &BTreeSet<NodeId>,
-) -> Vec<(WireId, NodeId, f32)> {
+) -> Vec<(WireId, NodeId, f32, bool)> {
     let mut out = Vec::new();
     for (&wid, w) in graph.wires() {
         if !w.muted
@@ -387,7 +424,7 @@ fn outgoing_stream_wires(
                 crate::graph::WirePayload::Signal { amount, .. } => amount,
                 _ => 1.0,
             };
-            out.push((wid, w.to.0, amt));
+            out.push((wid, w.to.0, amt, w.pre_fader));
         }
     }
     out
@@ -397,8 +434,9 @@ fn outgoing_stream_wires(
 fn route_channel_branches(
     graph: &ProjectGraph,
     src_channel_id: u64,
-    out_edges: &[(WireId, NodeId, f32)],
+    out_edges: &[(WireId, NodeId, f32, bool)],
     studio_effect_nodes: &BTreeSet<NodeId>,
+    owned_insert_owner: &BTreeMap<NodeId, NodeId>,
     bus_channels: &BTreeMap<NodeId, ChannelRef>,
     init_ctx: &ControlEvalCtx<'_>,
     channels: &mut Vec<Channel>,
@@ -417,13 +455,21 @@ fn route_channel_branches(
     }
 
     let mut primary_chosen = false;
-    for &(wid, dst_nid, raw_amt) in out_edges {
+    for &(wid, dst_nid, raw_amt, pre_fader) in out_edges {
         if let Some(&ChannelRef::Channel(ret_cid)) = bus_channels.get(&dst_nid) {
             if channels
                 .iter()
                 .any(|c| c.id == ret_cid && c.kind == ChannelKind::Return)
             {
-                add_send_on_channel(channels, src_channel_id, ret_cid, raw_amt, wid, send_wires);
+                add_send_on_channel(
+                    channels,
+                    src_channel_id,
+                    ret_cid,
+                    raw_amt,
+                    pre_fader,
+                    wid,
+                    send_wires,
+                );
                 continue;
             }
         }
@@ -441,12 +487,16 @@ fn route_channel_branches(
                 ChannelRef::Channel(src_channel_id),
                 dst_nid,
                 studio_effect_nodes,
+                owned_insert_owner,
                 bus_channels,
                 init_ctx,
                 channels,
                 master_inserts,
+                next_channel_id,
                 next_device_id,
+                return_bus_count,
                 effect_devices,
+                send_wires,
             );
             set_channel_output(channels, src_channel_id, terminal);
         } else if *return_bus_count < MAX_RETURNS {
@@ -462,14 +512,26 @@ fn route_channel_branches(
                 ChannelRef::Channel(ret_cid),
                 dst_nid,
                 studio_effect_nodes,
+                owned_insert_owner,
                 bus_channels,
                 init_ctx,
                 channels,
                 master_inserts,
+                next_channel_id,
                 next_device_id,
+                return_bus_count,
                 effect_devices,
+                send_wires,
             );
-            add_send_on_channel(channels, src_channel_id, ret_cid, raw_amt, wid, send_wires);
+            add_send_on_channel(
+                channels,
+                src_channel_id,
+                ret_cid,
+                raw_amt,
+                pre_fader,
+                wid,
+                send_wires,
+            );
         }
     }
 }
@@ -479,6 +541,7 @@ fn add_send_on_channel(
     src_cid: u64,
     ret_cid: u64,
     raw_amt: f32,
+    pre_fader: bool,
     wid: WireId,
     send_wires: &mut BTreeMap<WireId, (ChannelRef, u64)>,
 ) {
@@ -494,6 +557,7 @@ fn add_send_on_channel(
     ch.sends.push(ChannelSend {
         target: ret_cid,
         amount: raw_amt.clamp(0.0, 1.0),
+        pre_fader,
     });
     send_wires.insert(wid, (ChannelRef::Channel(src_cid), ret_cid));
 }
@@ -513,22 +577,82 @@ fn set_channel_output(channels: &mut [Channel], src_cid: u64, out: ChannelRef) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn attach_linear_effects_to_channel(
+fn attach_single_effect_to_channel(
     graph: &ProjectGraph,
     host_channel: ChannelRef,
-    start_nid: NodeId,
-    studio_effect_nodes: &BTreeSet<NodeId>,
-    bus_channels: &BTreeMap<NodeId, ChannelRef>,
+    fx_nid: NodeId,
     init_ctx: &ControlEvalCtx<'_>,
     channels: &mut [Channel],
     master_inserts: &mut Vec<EffectDevice>,
     next_device_id: &mut u64,
     effect_devices: &mut BTreeMap<NodeId, (ChannelRef, u64, EffectKindTag)>,
+) -> bool {
+    if effect_devices.contains_key(&fx_nid) || (*next_device_id as usize) > MAX_EFFECT_DEVICES {
+        return false;
+    }
+    let Some(fx_node) = graph.node(fx_nid) else {
+        return false;
+    };
+    let Some(kind) = body_to_effect_kind(&resolve_cloned_body(graph, fx_node, init_ctx)) else {
+        return false;
+    };
+    let can_push = match host_channel {
+        ChannelRef::Master => master_inserts.len() < MAX_INSERTS,
+        ChannelRef::Channel(cid) => channels
+            .iter()
+            .find(|c| c.id == cid)
+            .is_some_and(|c| c.inserts.len() < MAX_INSERTS),
+    };
+    if !can_push {
+        return false;
+    }
+    let tag = kind.tag();
+    let dev_id = alloc_id(next_device_id);
+    let dev = EffectDevice {
+        id: dev_id,
+        name: sanitize_channel_name(&fx_node.name),
+        bypassed: fx_node.muted,
+        kind,
+    };
+    match host_channel {
+        ChannelRef::Master => master_inserts.push(dev),
+        ChannelRef::Channel(cid) => {
+            if let Some(ch) = channels.iter_mut().find(|c| c.id == cid) {
+                ch.inserts.push(dev);
+            }
+        }
+    }
+    effect_devices.insert(fx_nid, (host_channel, dev_id, tag));
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_linear_effects_to_channel(
+    graph: &ProjectGraph,
+    host_channel: ChannelRef,
+    start_nid: NodeId,
+    studio_effect_nodes: &BTreeSet<NodeId>,
+    owned_insert_owner: &BTreeMap<NodeId, NodeId>,
+    bus_channels: &BTreeMap<NodeId, ChannelRef>,
+    init_ctx: &ControlEvalCtx<'_>,
+    channels: &mut Vec<Channel>,
+    master_inserts: &mut Vec<EffectDevice>,
+    next_channel_id: &mut u64,
+    next_device_id: &mut u64,
+    return_bus_count: &mut usize,
+    effect_devices: &mut BTreeMap<NodeId, (ChannelRef, u64, EffectKindTag)>,
+    send_wires: &mut BTreeMap<WireId, (ChannelRef, u64)>,
 ) -> ChannelRef {
     let mut cur = start_nid;
     let mut visited = BTreeSet::new();
 
     while studio_effect_nodes.contains(&cur) && visited.insert(cur) {
+        if let Some(&owner_bus) = owned_insert_owner.get(&cur) {
+            return bus_channels
+                .get(&owner_bus)
+                .copied()
+                .unwrap_or(ChannelRef::Master);
+        }
         if effect_devices.contains_key(&cur) {
             break;
         }
@@ -540,49 +664,74 @@ fn attach_linear_effects_to_channel(
         if in_count > 1 {
             break;
         }
-        let Some(fx_node) = graph.node(cur) else {
-            break;
-        };
-        let Some(kind) = body_to_effect_kind(&resolve_cloned_body(graph, fx_node, init_ctx)) else {
-            break;
-        };
-        let tag = kind.tag();
-        if (*next_device_id as usize) <= MAX_EFFECT_DEVICES {
-            let can_push = match host_channel {
-                ChannelRef::Master => master_inserts.len() < MAX_INSERTS,
-                ChannelRef::Channel(cid) => channels
+        let _ = attach_single_effect_to_channel(
+            graph,
+            host_channel,
+            cur,
+            init_ctx,
+            channels,
+            master_inserts,
+            next_device_id,
+            effect_devices,
+        );
+
+        let fx_out = outgoing_stream_wires(graph, &BTreeSet::from([cur]));
+        let mut main_edges: Vec<(WireId, NodeId, f32, bool)> = Vec::new();
+        for (wid, dst_nid, raw_amt, pre_fader) in fx_out {
+            if let Some(&ChannelRef::Channel(ret_cid)) = bus_channels.get(&dst_nid) {
+                if channels
                     .iter()
-                    .find(|c| c.id == cid)
-                    .is_some_and(|c| c.inserts.len() < MAX_INSERTS),
-            };
-            if can_push {
-                let dev_id = alloc_id(next_device_id);
-                let dev = EffectDevice {
-                    id: dev_id,
-                    name: sanitize_channel_name(&fx_node.name),
-                    bypassed: fx_node.muted,
-                    kind,
-                };
-                match host_channel {
-                    ChannelRef::Master => master_inserts.push(dev),
-                    ChannelRef::Channel(cid) => {
-                        if let Some(ch) = channels.iter_mut().find(|c| c.id == cid) {
-                            ch.inserts.push(dev);
-                        }
+                    .any(|c| c.id == ret_cid && c.kind == ChannelKind::Return)
+                {
+                    if let ChannelRef::Channel(host_cid) = host_channel {
+                        add_send_on_channel(
+                            channels, host_cid, ret_cid, raw_amt, pre_fader, wid, send_wires,
+                        );
                     }
+                    continue;
                 }
-                effect_devices.insert(cur, (host_channel, dev_id, tag));
+            }
+            main_edges.push((wid, dst_nid, raw_amt, pre_fader));
+        }
+
+        if main_edges.is_empty() {
+            return ChannelRef::Master;
+        }
+        // Honor any secondary parallel non-Return branches exiting a serial FX node.
+        if let ChannelRef::Channel(host_cid) = host_channel {
+            for &(wid, par_dst, raw_amt, pre_fader) in main_edges.iter().skip(1) {
+                if *return_bus_count >= MAX_RETURNS {
+                    break;
+                }
+                let ret_cid = alloc_id(next_channel_id);
+                *return_bus_count += 1;
+                channels.push(Channel::new(
+                    ret_cid,
+                    ChannelKind::Return,
+                    format!("Par {ret_cid}"),
+                ));
+                let _ = attach_linear_effects_to_channel(
+                    graph,
+                    ChannelRef::Channel(ret_cid),
+                    par_dst,
+                    studio_effect_nodes,
+                    owned_insert_owner,
+                    bus_channels,
+                    init_ctx,
+                    channels,
+                    master_inserts,
+                    next_channel_id,
+                    next_device_id,
+                    return_bus_count,
+                    effect_devices,
+                    send_wires,
+                );
+                add_send_on_channel(
+                    channels, host_cid, ret_cid, raw_amt, pre_fader, wid, send_wires,
+                );
             }
         }
-        let Some(nh) = graph
-            .wires()
-            .values()
-            .find(|w| !w.muted && w.from == (cur, OutPort::Out) && w.to.1 == InPort::AudioIn)
-            .map(|w| w.to.0)
-        else {
-            return ChannelRef::Master;
-        };
-        cur = nh;
+        cur = main_edges[0].1;
     }
 
     bus_channels
@@ -591,10 +740,12 @@ fn attach_linear_effects_to_channel(
         .unwrap_or(ChannelRef::Master)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attach_shared_master_effects(
     graph: &ProjectGraph,
     master_nid: NodeId,
     studio_effect_nodes: &BTreeSet<NodeId>,
+    owned_insert_owner: &BTreeMap<NodeId, NodeId>,
     init_ctx: &ControlEvalCtx<'_>,
     master_inserts: &mut Vec<EffectDevice>,
     next_device_id: &mut u64,
@@ -614,7 +765,10 @@ fn attach_shared_master_effects(
             break;
         }
         let src = incoming[0];
-        if !studio_effect_nodes.contains(&src) || effect_devices.contains_key(&src) {
+        if !studio_effect_nodes.contains(&src)
+            || effect_devices.contains_key(&src)
+            || owned_insert_owner.contains_key(&src)
+        {
             break;
         }
         chain.push(src);
@@ -622,24 +776,16 @@ fn attach_shared_master_effects(
     }
     chain.reverse();
     for fx_nid in chain {
-        if master_inserts.len() >= MAX_INSERTS || (*next_device_id as usize) > MAX_EFFECT_DEVICES {
-            break;
-        }
-        let Some(fx_node) = graph.node(fx_nid) else {
-            continue;
-        };
-        let Some(kind) = body_to_effect_kind(&resolve_cloned_body(graph, fx_node, init_ctx)) else {
-            continue;
-        };
-        let tag = kind.tag();
-        let dev_id = alloc_id(next_device_id);
-        master_inserts.push(EffectDevice {
-            id: dev_id,
-            name: sanitize_channel_name(&fx_node.name),
-            bypassed: fx_node.muted,
-            kind,
-        });
-        effect_devices.insert(fx_nid, (ChannelRef::Master, dev_id, tag));
+        let _ = attach_single_effect_to_channel(
+            graph,
+            ChannelRef::Master,
+            fx_nid,
+            init_ctx,
+            &mut [],
+            master_inserts,
+            next_device_id,
+            effect_devices,
+        );
     }
 }
 

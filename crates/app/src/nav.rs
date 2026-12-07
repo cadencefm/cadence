@@ -77,6 +77,7 @@ pub const fn body_domain(body: &NodeBody) -> SignalKind {
         NodeBody::Notes(_)
         | NodeBody::Euclidean(_)
         | NodeBody::Transform(_)
+        | NodeBody::Variation(_)
         | NodeBody::Split(_) => SignalKind::Events,
         NodeBody::Curve(_) | NodeBody::Macro(_) | NodeBody::Env(_) | NodeBody::Lfo(_) => {
             SignalKind::Control
@@ -100,37 +101,38 @@ pub const fn body_domain(body: &NodeBody) -> SignalKind {
     }
 }
 
-/// Canonical display rank across all 25 [`NodeBody`] kinds (and [`BusRole`]s).
+/// Canonical display rank across all 26 [`NodeBody`] kinds (and [`BusRole`]s).
 pub const fn body_kind_rank(body: &NodeBody) -> u8 {
     match body {
         NodeBody::Section(_) => 1,
         NodeBody::Notes(_) => 2,
         NodeBody::Euclidean(_) => 3,
         NodeBody::Transform(_) => 4,
-        NodeBody::Split(_) => 5,
-        NodeBody::Macro(_) => 6,
-        NodeBody::Curve(_) => 7,
-        NodeBody::Lfo(_) => 8,
-        NodeBody::Env(_) => 9,
-        NodeBody::Vco(_) => 10,
-        NodeBody::Sampler(_) => 11,
-        NodeBody::Noise(_) => 12,
-        NodeBody::AudioIn(_) => 13,
-        NodeBody::Resonator(_) => 14,
-        NodeBody::Filter(_) => 15,
-        NodeBody::Drive(_) => 16,
-        NodeBody::LoFi(_) => 17,
-        NodeBody::Vca(_) => 18,
-        NodeBody::Eq(_) => 19,
-        NodeBody::Compressor(_) => 20,
-        NodeBody::Chorus(_) => 21,
-        NodeBody::Delay(_) => 22,
-        NodeBody::Reverb(_) => 23,
-        NodeBody::Limiter(_) => 24,
+        NodeBody::Variation(_) => 5,
+        NodeBody::Split(_) => 6,
+        NodeBody::Macro(_) => 7,
+        NodeBody::Curve(_) => 8,
+        NodeBody::Lfo(_) => 9,
+        NodeBody::Env(_) => 10,
+        NodeBody::Vco(_) => 11,
+        NodeBody::Sampler(_) => 12,
+        NodeBody::Noise(_) => 13,
+        NodeBody::AudioIn(_) => 14,
+        NodeBody::Resonator(_) => 15,
+        NodeBody::Filter(_) => 16,
+        NodeBody::Drive(_) => 17,
+        NodeBody::LoFi(_) => 18,
+        NodeBody::Vca(_) => 19,
+        NodeBody::Eq(_) => 20,
+        NodeBody::Compressor(_) => 21,
+        NodeBody::Chorus(_) => 22,
+        NodeBody::Delay(_) => 23,
+        NodeBody::Reverb(_) => 24,
+        NodeBody::Limiter(_) => 25,
         NodeBody::Bus(b) => match b.role {
-            BusRole::Group => 25,
-            BusRole::Return => 26,
-            BusRole::Master => 27,
+            BusRole::Group => 26,
+            BusRole::Return => 27,
+            BusRole::Master => 28,
         },
     }
 }

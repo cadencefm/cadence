@@ -41,6 +41,10 @@ pub fn apply_content_or_live(app: &mut App, action: Action) -> Result<AppOutcome
         | Action::SetSectionMeter { .. }
         | Action::SetSectionLoop { .. }
         | Action::SetSectionDelta { .. }
+        | Action::SetSectionActivation { .. }
+        | Action::SetWirePreFader { .. }
+        | Action::AttachBusInsert { .. }
+        | Action::DetachBusInsert { .. }
         | Action::LoadSample { .. }
         | Action::SetSamplerRegion { .. }
         | Action::SetSamplerSlices { .. }
@@ -190,7 +194,7 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                     let _ = p.graph.connect_wire(
                         (active_sec, OutPort::Activate),
                         (mid, InPort::ScoreActivate),
-                        WirePayload::Activate,
+                        WirePayload::activate_default(),
                     );
                 }
                 Ok((mid, wire))
@@ -218,7 +222,7 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                     p.graph.connect_wire(
                         (active_sec, OutPort::Activate),
                         (nid, InPort::ScoreActivate),
-                        WirePayload::Activate,
+                        WirePayload::activate_default(),
                     )?;
                 }
                 let wid = p.graph.connect_wire(
@@ -345,7 +349,7 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                     p.graph.connect_wire(
                         (active_sec, OutPort::Activate),
                         (node, InPort::ScoreActivate),
-                        WirePayload::Activate,
+                        WirePayload::activate_default(),
                     )?;
                 }
                 Ok(())
@@ -629,7 +633,6 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                 else {
                     bail!("Node {section} is not a Section");
                 };
-                let is_child_section = sec.base_section.is_some();
                 match delta {
                     SectionDelta::Pin { target, norm } => {
                         sec.deltas.retain(
@@ -650,30 +653,51 @@ fn apply_param_and_content(app: &mut App, action: Action) -> Result<AppOutcome> 
                             sec.deltas.push(SectionDelta::MuteOverride { node, muted });
                         }
                     }
-                    SectionDelta::PhaseOffset { node, steps } => {
-                        sec.deltas.retain(|d| {
-                            !matches!(*d, SectionDelta::PhaseOffset { node: n, .. } if n == node)
-                        });
-                        if !remove && (is_child_section || steps != 0) {
-                            sec.deltas.push(SectionDelta::PhaseOffset { node, steps });
-                        }
+                }
+                Ok(())
+            })?;
+        }
+        Action::SetSectionActivation {
+            section,
+            target,
+            pass,
+            activation,
+        } => {
+            let created = app.doc.commit("Update Section Activation", None, |p, _| {
+                ensure!(
+                    matches!(
+                        p.graph.node(section).map(|n| &n.body),
+                        Some(NodeBody::Section(_))
+                    ),
+                    "Node {section} is not a Section"
+                );
+                match activation {
+                    Some(mut spec) => {
+                        spec.pass = pass.or(spec.pass);
+                        let wid = p.graph.upsert_activation_wire(section, target, spec)?;
+                        Ok(Some(wid))
                     }
-                    SectionDelta::Transpose { node, semitones } => {
-                        sec.deltas.retain(
-                            |d| !matches!(*d, SectionDelta::Transpose { node: n, .. } if n == node),
-                        );
-                        if !remove && (is_child_section || semitones != 0) {
-                            sec.deltas.push(SectionDelta::Transpose { node, semitones });
-                        }
-                    }
-                    other => {
-                        if remove {
-                            sec.deltas.retain(|d| *d != other);
-                        } else if !sec.deltas.contains(&other) {
-                            sec.deltas.push(other);
-                        }
+                    None => {
+                        p.graph.remove_activation_wire(section, target, pass);
+                        Ok(None)
                     }
                 }
+            })?;
+            out.created_wire = created;
+        }
+        Action::SetWirePreFader { wire, pre_fader } => {
+            app.doc.commit("Toggle Send Pre/Post", None, |p, _| {
+                p.graph.set_wire_pre_fader(wire, pre_fader)
+            })?;
+        }
+        Action::AttachBusInsert { bus, fx, index } => {
+            app.doc.commit("Attach Bus Insert", None, |p, _| {
+                p.graph.attach_bus_insert(bus, fx, index)
+            })?;
+        }
+        Action::DetachBusInsert { bus, fx } => {
+            app.doc.commit("Detach Bus Insert", None, |p, _| {
+                p.graph.detach_bus_insert(bus, fx);
                 Ok(())
             })?;
         }

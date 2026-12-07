@@ -279,7 +279,10 @@ pub fn build_node_sculpt_radial(
         }
     }
 
-    if matches!(node.body, NodeBody::Transform(_) | NodeBody::Euclidean(_)) {
+    if matches!(
+        node.body,
+        NodeBody::Transform(_) | NodeBody::Variation(_) | NodeBody::Euclidean(_)
+    ) {
         if let Some(tag) = alloc.allocate_preferred(Some(SafeTag::Z), "Freeze to Notes") {
             petals.push(RadialPetal {
                 tag: PetalTag::Safe(tag),
@@ -377,7 +380,10 @@ pub fn build_node_ops_radial(
             }),
         });
     }
-    if matches!(node.body, NodeBody::Transform(_) | NodeBody::Euclidean(_)) {
+    if matches!(
+        node.body,
+        NodeBody::Transform(_) | NodeBody::Variation(_) | NodeBody::Euclidean(_)
+    ) {
         petals.push(RadialPetal {
             tag: PetalTag::Safe(SafeTag::Z),
             label: "Freeze to Notes".into(),

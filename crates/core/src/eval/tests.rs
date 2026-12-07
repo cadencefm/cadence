@@ -5,11 +5,12 @@
 use super::*;
 use crate::dsp::limiter_lookahead_frames;
 use crate::graph::{
-    ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
-    EuclidSpec, EventRoute, GroupScope, InPort, MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort,
-    ParamId, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge, SectionDelta, SectionSpec,
-    SegmentShape, SplitSpec, TransformOp, TransposeMode, ValueScale, WireCurve, WirePayload,
-    WIRE_PARAM_AMOUNT,
+    ActivationSpec, ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain,
+    CurvePoint, CurveSpec, EuclidSpec, EventRoute, GroupScope, InPort, MacroSpec, NodeBody,
+    NoteSpan, NotesSpec, OutPort, ParamId, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge,
+    SectionDelta, SectionSpec, SegmentShape, SplitSpec, TransformOp, TransposeMode, ValueScale,
+    WireCurve, WirePayload, ACTIVATE_PARAM_PASS, ACTIVATE_PARAM_PHASE, ACTIVATE_PARAM_SUPPRESS,
+    ACTIVATE_PARAM_TRANSPOSE, ACTIVATE_PARAM_WIN_END, ACTIVATE_PARAM_WIN_START, WIRE_PARAM_AMOUNT,
 };
 use crate::mixer::{CompressorPatch, LimiterPatch, ReverbPatch};
 use crate::music::{EndRule, TimeSignature};
@@ -93,14 +94,14 @@ fn walk_score_handles_mixed_meter_volta_loopback_pickup_and_deltas() {
         .connect_wire(
             (sec_a, OutPort::Activate),
             (n_base, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
         .connect_wire(
             (sec_a, OutPort::Activate),
             (n_extra, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
 
@@ -121,20 +122,22 @@ fn walk_score_handles_mixed_meter_volta_loopback_pickup_and_deltas() {
                 scale: None,
                 swing: Some(0.12),
                 base_section: Some(sec_a),
-                deltas: vec![
-                    SectionDelta::Swap {
-                        inherited: n_base,
-                        replacement: n_alt,
-                    },
-                    SectionDelta::Suppress { node: n_extra },
-                    SectionDelta::Pin {
-                        target: ParamTarget::node(macro_id, ParamId(0)),
-                        norm: 0.85,
-                    },
-                ],
+                deltas: vec![SectionDelta::Pin {
+                    target: ParamTarget::node(macro_id, ParamId(0)),
+                    norm: 0.85,
+                }],
                 ..SectionSpec::default()
             }),
         )
+        .unwrap();
+    proj.graph
+        .upsert_activation_wire(end_1, n_base, ActivationSpec::suppressed())
+        .unwrap();
+    proj.graph
+        .upsert_activation_wire(end_1, n_alt, ActivationSpec::full())
+        .unwrap();
+    proj.graph
+        .upsert_activation_wire(end_1, n_extra, ActivationSpec::suppressed())
         .unwrap();
 
     // Ending 2 (pass 2): 1 bar of 3/4 (12 sixteenth steps) @ 96 BPM with 2-step anacrusis pickup.
@@ -599,14 +602,14 @@ fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_p
         .connect_wire(
             (sec, OutPort::Activate),
             (prog, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
         .connect_wire(
             (sec, OutPort::Activate),
             (euclid, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -728,7 +731,7 @@ fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_p
         .connect_wire(
             (sec, OutPort::Activate),
             (sc_kick, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -992,7 +995,7 @@ fn split_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
         .connect_wire(
             (sec, OutPort::Activate),
             (hat_pat, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -1099,7 +1102,7 @@ fn events_audition_follows_transitive_transform_chains_and_mutes_unrelated_drone
         .connect_wire(
             (sec, OutPort::Activate),
             (notes, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -1503,7 +1506,7 @@ fn split_event_route_validation_param_sculpting_and_audition() {
         .connect_wire(
             (sec, OutPort::Activate),
             (pat, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     p.graph
@@ -1700,7 +1703,7 @@ fn section_orchestration_spot_resolves_and_compiles_capo_phase_offset_and_transp
             .connect_wire(
                 (sec_a, OutPort::Activate),
                 (src, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
         proj.graph
@@ -1728,12 +1731,15 @@ fn section_orchestration_spot_resolves_and_compiles_capo_phase_offset_and_transp
                 bars: 1,
                 capo: Some(3),
                 base_section: Some(sec_a),
-                deltas: vec![
-                    SectionDelta::phase_offset(mel, 2),
-                    SectionDelta::transpose(mel, 5),
-                ],
                 ..SectionSpec::default()
             }),
+        )
+        .unwrap();
+    proj.graph
+        .upsert_activation_wire(
+            sec_b,
+            mel,
+            ActivationSpec::full().with_phase(2).with_transpose(5),
         )
         .unwrap();
     proj.graph
@@ -1744,7 +1750,7 @@ fn section_orchestration_spot_resolves_and_compiles_capo_phase_offset_and_transp
         )
         .unwrap();
 
-    let resolved_b = proj.resolve_section_orchestration(sec_b).unwrap();
+    let resolved_b = proj.resolve_section(sec_b).unwrap();
     assert_eq!(resolved_b.capo, 3);
     assert_eq!(resolved_b.phase_offsets.get(&mel), Some(&2));
     assert_eq!(resolved_b.transposes.get(&mel), Some(&5));
@@ -1997,21 +2003,21 @@ fn rhythmic_stream_filter_lowering_bus_duck_depth_and_sampler_frame_scaling() {
         .connect_wire(
             (sec, OutPort::Activate),
             (trig_notes, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
         .connect_wire(
             (sec, OutPort::Activate),
             (lfo, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
         .connect_wire(
             (sec, OutPort::Activate),
             (mod_curve, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -2141,14 +2147,14 @@ fn rhythmic_stream_filter_lowering_bus_duck_depth_and_sampler_frame_scaling() {
         .connect_wire(
             (sec, OutPort::Activate),
             (smp_curve, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
         .connect_wire(
             (sec, OutPort::Activate),
             (smp_notes, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .unwrap();
     proj.graph
@@ -2369,10 +2375,14 @@ fn phrase_clock_song_step_conditions_subsection_windows_and_multi_side_lcm() {
             }),
         )
         .unwrap();
-    if let Some(NodeBody::Section(sb)) = proj.graph.node_mut(sec_b).map(|n| &mut n.body) {
-        sb.deltas
-            .push(SectionDelta::activate_window(windowed_pulses, 0, 12));
-    }
+    // Wire Section B -> windowed_pulses via Activate(window: (0, 12)).
+    proj.graph
+        .upsert_activation_wire(
+            sec_b,
+            windowed_pulses,
+            ActivationSpec::full().with_window(0, 12),
+        )
+        .unwrap();
 
     let vco = proj
         .graph
@@ -2391,19 +2401,12 @@ fn phrase_clock_song_step_conditions_subsection_windows_and_multi_side_lcm() {
                 .connect_wire(
                     (s, OutPort::Activate),
                     (gen, InPort::ScoreActivate),
-                    WirePayload::Activate,
+                    WirePayload::activate_default(),
                 )
                 .unwrap();
         }
     }
-    // Also wire Section B -> windowed_pulses via Activate wire to prove SectionDelta window restricts it!
-    proj.graph
-        .connect_wire(
-            (sec_b, OutPort::Activate),
-            (windowed_pulses, InPort::ScoreActivate),
-            WirePayload::Activate,
-        )
-        .unwrap();
+    // Windowed activation wire for `windowed_pulses` was already attached above.
     for gen in [song_euclid, song_notes, windowed_pulses] {
         proj.graph
             .connect_wire(
@@ -2639,7 +2642,7 @@ fn sample_pitch_lock_every_turnarounds_and_bake_events_to_notes_spec() {
             .connect_wire(
                 (sec, OutPort::Activate),
                 (n, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate_default(),
             )
             .unwrap();
     }
@@ -2711,4 +2714,265 @@ fn sample_pitch_lock_every_turnarounds_and_bake_events_to_notes_spec() {
     let last = baked.events.last().unwrap();
     assert_eq!(last.start_tick, 60 * crate::graph::TICKS_PER_STEP);
     assert_eq!(last.notes, vec![PitchSpec::Midi(72)]);
+}
+
+#[test]
+fn shared_material_reuse_pass_scoped_activations_and_wire_param_sculpting() {
+    let mut proj = Project::new("Shared Material Reuse");
+    let intro = proj.start_section;
+    let master = proj.graph.master_bus_id().unwrap();
+    if let Some(NodeBody::Section(s)) = proj.graph.node_mut(intro).map(|n| &mut n.body) {
+        s.bars = 1;
+    }
+
+    let drop = proj
+        .graph
+        .insert_node(
+            "Drop",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    let chorus = proj
+        .graph
+        .insert_node(
+            "Chorus",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+
+    // Score roadmap: Intro -> Drop (LoopBack x1 = 2 passes) -> Chorus
+    let w_intro_drop = proj
+        .graph
+        .connect_wire(
+            (intro, OutPort::Out),
+            (drop, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+    let w_drop_loop = proj
+        .graph
+        .connect_wire(
+            (drop, OutPort::Out),
+            (drop, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::loop_back(1)),
+        )
+        .unwrap();
+    let w_drop_chorus = proj
+        .graph
+        .connect_wire(
+            (drop, OutPort::Out),
+            (chorus, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::next()),
+        )
+        .unwrap();
+
+    // Shared `Pad Chords` material: MIDI 60 at step 0 and step 8.
+    let pad_chords = proj
+        .graph
+        .insert_node(
+            "Pad Chords",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![
+                    NoteSpan::at_step(0, PitchSpec::Midi(60)).with_gate_steps(4.0),
+                    NoteSpan::at_step(8, PitchSpec::Midi(60)).with_gate_steps(4.0),
+                ],
+                ..NotesSpec::default()
+            }),
+        )
+        .unwrap();
+    // Gate mask pattern at step 0 only (bound to Intro as well so it is in section_bound_nodes).
+    let gate_mask = proj
+        .graph
+        .insert_node(
+            "Gate Mask",
+            NodeBody::Notes(NotesSpec {
+                length_bars: 1,
+                events: vec![NoteSpan::at_step(0, PitchSpec::Midi(48)).with_gate_steps(1.0)],
+                ..NotesSpec::default()
+            }),
+        )
+        .unwrap();
+
+    // Two distinct downstream transforms reusing `Pad Chords`:
+    // 1. `Drop Shift`: transposes `Pad Chords` by +7st (MIDI 67)
+    // 2. `Drop Mask`: masks `Pad Chords` by `Gate Mask` (only step 0 survives) and shifts +12st (MIDI 72)
+    let drop_shift = proj
+        .graph
+        .insert_node(
+            "Drop Shift",
+            NodeBody::Transform(TransformOp::Transpose {
+                amount: 7,
+                mode: TransposeMode::Semitones,
+            }),
+        )
+        .unwrap();
+    let drop_mask = proj
+        .graph
+        .insert_node("Drop Mask", NodeBody::Transform(TransformOp::Mask))
+        .unwrap();
+
+    // Distinct sink VCOs so we can tell exactly which path fired on which step.
+    let pad_vco = proj
+        .graph
+        .insert_node("Pad VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let lead_vco = proj
+        .graph
+        .insert_node("Lead VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let pluck_vco = proj
+        .graph
+        .insert_node("Pluck VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    for v in [pad_vco, lead_vco, pluck_vco] {
+        proj.graph
+            .connect_wire(
+                (v, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+    }
+
+    // Wire Materials -> Transforms -> Voices
+    proj.graph
+        .connect_wire(
+            (pad_chords, OutPort::Out),
+            (pad_vco, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (pad_chords, OutPort::Out),
+            (drop_shift, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (drop_shift, OutPort::Out),
+            (lead_vco, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (pad_chords, OutPort::Out),
+            (drop_mask, InPort::MainIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (gate_mask, OutPort::Out),
+            (drop_mask, InPort::SideIn),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (drop_mask, OutPort::Out),
+            (pluck_vco, InPort::Events),
+            WirePayload::events_default(),
+        )
+        .unwrap();
+
+    // Intro activates `Pad Chords` and `Gate Mask` directly (NOT `Drop Shift` or `Drop Mask`).
+    proj.graph
+        .upsert_activation_wire(intro, pad_chords, ActivationSpec::full())
+        .unwrap();
+    proj.graph
+        .upsert_activation_wire(intro, gate_mask, ActivationSpec::full())
+        .unwrap();
+
+    // Drop activates `Drop Shift` (baseline: all passes) AND `Drop Mask` (pass 2 ONLY with +12st transpose)!
+    // Neither `Pad Chords` nor `Gate Mask` is directly activated in Drop!
+    proj.graph
+        .upsert_activation_wire(drop, drop_shift, ActivationSpec::full())
+        .unwrap();
+    let pass2_wid = proj
+        .graph
+        .upsert_activation_wire(
+            drop,
+            drop_mask,
+            ActivationSpec::full().with_pass(2).with_transpose(12),
+        )
+        .unwrap();
+
+    // Chorus activates BOTH `Pad Chords` in [0, 8) AND `Drop Shift(Pad Chords)` in [8, 16) simultaneously!
+    proj.graph
+        .upsert_activation_wire(chorus, pad_chords, ActivationSpec::full().with_window(0, 8))
+        .unwrap();
+    proj.graph
+        .upsert_activation_wire(
+            chorus,
+            drop_shift,
+            ActivationSpec::full().with_window(8, 16),
+        )
+        .unwrap();
+
+    // Verify ScoreTimeline exit_wire_id progression and pass counts.
+    let tl = walk_score(&proj).expect("walk score");
+    assert_eq!(tl.spans.len(), 4);
+    assert_eq!(tl.spans[0].exit_wire_id, Some(w_intro_drop));
+    assert_eq!(tl.spans[1].exit_wire_id, Some(w_drop_loop));
+    assert_eq!(tl.spans[2].exit_wire_id, Some(w_drop_chorus));
+    assert_eq!(tl.spans[3].exit_wire_id, None);
+    assert!(!tl.spans[1].active_nodes.contains(&drop_mask));
+    assert!(tl.spans[2].active_nodes.contains(&drop_mask));
+
+    let score = compile_graph_project(&proj).expect("compile shared material reuse");
+    let midis_at = |step: u64| -> Vec<u8> {
+        let mut m: Vec<u8> = score.step_events(step).iter().map(|e| e.midi).collect();
+        m.sort();
+        m
+    };
+
+    // Span 0 (Intro, steps 0..16): Pad Chords plays MIDI 60 at steps 0 & 8; Drop transforms stay silent!
+    assert_eq!(midis_at(0), vec![60]);
+    assert_eq!(midis_at(8), vec![60]);
+
+    // Span 1 (Drop pass 1, steps 16..32): Pad Chords direct voice is SILENT (no 60!),
+    // while `Drop Shift(Pad Chords)` plays MIDI 67 at steps 16 & 24, and pass-2 `Drop Mask` stays silent!
+    assert_eq!(midis_at(16), vec![67]);
+    assert_eq!(midis_at(24), vec![67]);
+
+    // Span 2 (Drop pass 2, steps 32..48): BOTH `Drop Shift` (67 at 32 & 40) AND pass-2 `Drop Mask`
+    // (60 + 12 = 72 at step 32 only, masked by Gate Mask!) fire, while raw Pad Chords (60) stays silent!
+    assert_eq!(midis_at(32), vec![67, 72]);
+    assert_eq!(midis_at(40), vec![67]);
+
+    // Span 3 (Chorus, steps 48..64): Pad Chords plays [0, 8) -> step 48 = MIDI 60,
+    // while `Drop Shift(Pad Chords)` plays [8, 16) -> step 56 = MIDI 67 (NOT clipped by Pad Chords' [0, 8) window!).
+    assert_eq!(midis_at(48), vec![60]);
+    assert_eq!(midis_at(56), vec![67]);
+
+    // Verify SmartWire parameter sculpting across all 6 `ACTIVATE_PARAM_*` parameters.
+    let w = proj.graph.wire_mut(pass2_wid).unwrap();
+    assert!(w.read_param_norm(ACTIVATE_PARAM_PASS).unwrap() > 0.0);
+    assert!(w.write_param_norm(ACTIVATE_PARAM_WIN_START, 4.0 / 256.0));
+    assert!(w.write_param_norm(ACTIVATE_PARAM_WIN_END, 12.0 / 256.0));
+    assert!(w.write_param_norm(ACTIVATE_PARAM_PHASE, 0.5));
+    assert!(w.write_param_norm(ACTIVATE_PARAM_TRANSPOSE, 0.5));
+    assert!(w.write_param_norm(ACTIVATE_PARAM_PASS, 0.0));
+    assert!(w.write_param_norm(ACTIVATE_PARAM_SUPPRESS, 1.0));
+    assert!(w.read_param_norm(ACTIVATE_PARAM_SUPPRESS).unwrap() > 0.5);
+    assert!(matches!(
+        w.payload,
+        WirePayload::Activate(ActivationSpec {
+            window: Some((4, 12)),
+            phase_offset_steps: 0,
+            transpose_semitones: 0,
+            pass: None,
+            suppress: true,
+        })
+    ));
 }

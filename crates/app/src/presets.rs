@@ -135,7 +135,7 @@ pub fn insert_starter_rig_into_project(
         project.graph.connect_wire(
             (section_id, OutPort::Activate),
             (notes, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )?;
     }
 
@@ -593,7 +593,9 @@ fn build_factory_percussion_kit() -> SubgraphPresetEntry {
     let gid = g
         .create_group("Percussion Kit", GroupScope::Visual, members.clone())
         .expect("factory kit group");
-    g.group_mut(gid).expect("group").folded = true;
+    let grp = g.group_mut(gid).expect("group");
+    grp.kind = cadence_core::graph::GroupKind::Kit;
+    grp.folded = true;
     g.pin_group_macro(
         gid,
         Some(SafeTag::D),
@@ -884,9 +886,13 @@ fn build_factory_pad_texture() -> SubgraphPresetEntry {
     )
     .expect("chorus -> reverb");
 
-    let poly_members = BTreeSet::from([vco, flt, env, lfo, vca]);
+    let all_members = BTreeSet::from([vco, flt, env, lfo, vca, chorus, reverb]);
     let gid = g
-        .create_group("Pad Texture", GroupScope::poly_default(), poly_members)
+        .create_group(
+            "Pad Texture",
+            GroupScope::poly_default(),
+            all_members.clone(),
+        )
         .expect("factory pad group");
     g.group_mut(gid).expect("group").folded = true;
     g.pin_group_macro(
@@ -914,7 +920,6 @@ fn build_factory_pad_texture() -> SubgraphPresetEntry {
     )
     .expect("pin release");
 
-    let all_members = BTreeSet::from([vco, flt, env, lfo, vca, chorus, reverb]);
     let mut preset = SubgraphPreset::extract(&g, "Pad Texture", Some("Pad".into()), &all_members)
         .expect("extract Pad Texture");
     preset.entry_port = Some((vco, InPort::PitchCv));

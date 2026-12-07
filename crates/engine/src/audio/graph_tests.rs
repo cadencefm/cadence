@@ -14,8 +14,8 @@ use cadence_core::eval::{
 };
 use cadence_core::graph::{
     BusSpec, CombineMode, EuclidSpec, GroupScope, InPort, MacroSpec, NodeBody, NoteSpan, NotesSpec,
-    OutPort, ParamId, ParamTarget, PitchSpec, Project, ScoreEdge, ScoreTransition, SectionDelta,
-    SectionSpec, WireCurve, WirePayload,
+    OutPort, ParamId, ParamTarget, PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec,
+    WireCurve, WirePayload,
 };
 use cadence_core::music::{EndRule, TimeSignature};
 use cadence_core::rack::{
@@ -107,7 +107,7 @@ fn cross_port_pitch_and_trig_resonator_renders_pitch_shifts_without_false_retrig
         .connect_wire(
             (sec, OutPort::Activate),
             (prog, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act prog");
     project
@@ -115,7 +115,7 @@ fn cross_port_pitch_and_trig_resonator_renders_pitch_shifts_without_false_retrig
         .connect_wire(
             (sec, OutPort::Activate),
             (euclid, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act euclid");
     project
@@ -322,7 +322,7 @@ fn macro_inverse_fanout_and_live_runtime_hotswap_drive_opposite_audio_changes() 
         .connect_wire(
             (sec, OutPort::Activate),
             (notes, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act");
     project
@@ -498,7 +498,7 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
         )
         .expect("volta1");
 
-    // Volta 2: 3/4 (12 steps) @ 100 BPM with 2-step pickup overlap and SectionDelta::Swap(low_pat -> high_pat)
+    // Volta 2: 3/4 (12 steps) @ 100 BPM with 2-step pickup overlap and Activate swap (low_pat -> high_pat)
     let volta2 = project
         .graph
         .insert_node(
@@ -513,14 +513,27 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
                 scale: None,
                 swing: None,
                 base_section: Some(verse),
-                deltas: vec![SectionDelta::Swap {
-                    inherited: low_pat,
-                    replacement: high_pat,
-                }],
+                deltas: Vec::new(),
                 ..SectionSpec::default()
             }),
         )
         .expect("volta2");
+    project
+        .graph
+        .upsert_activation_wire(
+            volta2,
+            low_pat,
+            cadence_core::graph::ActivationSpec::suppressed(),
+        )
+        .expect("volta2 suppress low_pat");
+    project
+        .graph
+        .upsert_activation_wire(
+            volta2,
+            high_pat,
+            cadence_core::graph::ActivationSpec::full(),
+        )
+        .expect("volta2 activate high_pat");
 
     let vco = project
         .graph
@@ -588,7 +601,7 @@ fn mixed_meter_volta_score_renders_exact_frame_count_and_delta_swaps_to_wav() {
         .connect_wire(
             (verse, OutPort::Activate),
             (low_pat, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act low");
     project
@@ -891,7 +904,7 @@ fn stream_rhythmic_filter_trig_in_sweeps_cutoff_audibly_and_stays_rt_safe() {
         .connect_wire(
             (sec, OutPort::Activate),
             (trigs, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("act");
     project

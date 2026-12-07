@@ -533,6 +533,10 @@ pub struct ChannelMeter {
     pub input_peak_hold: [f32; 2],
     pub output_peak: [f32; 2],
     pub output_peak_hold: [f32; 2],
+    /// Independent post-fader exponential L/R RMS amplitudes (`>= 0.0`).
+    pub output_rms: [f32; 2],
+    /// Live stereo phase correlation (`-1.0` antiphase .. `0.0` uncorrelated/silent .. `+1.0` mono).
+    pub stereo_correlation: f32,
     /// Informational 32-bit float headroom flag: true when an internal float bus
     /// exceeds 0 dBFS (`> 1.0`) on input or output (does NOT mean audible clipping!).
     pub hot: bool,
@@ -549,6 +553,8 @@ impl Default for ChannelMeter {
             input_peak_hold: [0.0; 2],
             output_peak: [0.0; 2],
             output_peak_hold: [0.0; 2],
+            output_rms: [0.0; 2],
+            stereo_correlation: 0.0,
             hot: false,
             clipped: false,
         }

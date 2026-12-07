@@ -10,7 +10,7 @@ use super::events::MAX_EVENT_DAG_DEPTH;
 use crate::graph::{
     EventRoute, GroupId, GroupScope, InPort, NodeBody, NodeId, ProjectGraph, WireId, WirePayload,
 };
-use crate::mixer::{Channel, ChannelKind, ChannelRef, LiveFlags, MAX_AUDIO_CHANNELS};
+use crate::mixer::{Channel, ChannelKind, ChannelRef, ChannelStrip, LiveFlags, MAX_AUDIO_CHANNELS};
 use crate::rack::{
     compile_zone_graph, InPort as RackInPort, ModuleKindTag, RackPatch, VoiceMode, VoiceSettings,
 };
@@ -267,7 +267,10 @@ fn find_upstream_split_choke(
         let Some(node) = graph.node(cur) else {
             continue;
         };
-        if !matches!(node.body, NodeBody::Transform(_) | NodeBody::Split(_)) {
+        if !matches!(
+            node.body,
+            NodeBody::Transform(_) | NodeBody::Variation(_) | NodeBody::Split(_)
+        ) {
             continue;
         }
         for w in graph.wires().values() {
@@ -335,7 +338,11 @@ pub(crate) fn lower_voice_groups_and_rigs(
             break;
         }
         let cid = alloc_id(next_channel_id);
-        let ch = Channel::new(cid, ChannelKind::Audio, sanitize_channel_name(&grp.name));
+        let mut ch = Channel::new(cid, ChannelKind::Audio, sanitize_channel_name(&grp.name));
+        ch.strip = ChannelStrip {
+            gain: grp.output.gain,
+            pan: grp.output.pan,
+        };
         let inst_idx = instruments.len() as u8;
         let inst_id = GROUP_INST_ID_BIT | (gid.get() & (GROUP_INST_ID_BIT - 1));
         if let Some((inst, vg)) =
@@ -388,18 +395,20 @@ fn build_group_instrument(
     let mut node_to_module = BTreeMap::new();
     let mut wire_to_cable = BTreeMap::new();
 
-    if grp
-        .members
-        .iter()
-        .any(|&nid| graph.node(nid).is_some_and(|n| n.solo))
+    if grp.output.solo
+        || grp
+            .members
+            .iter()
+            .any(|&nid| graph.node(nid).is_some_and(|n| n.solo))
     {
         let _ = flags.set_channel_solo(ChannelRef::Channel(channel_id), true);
     }
-    if !grp.members.is_empty()
-        && grp
-            .members
-            .iter()
-            .all(|&nid| graph.node(nid).is_none_or(|n| n.muted))
+    if grp.output.muted
+        || (!grp.members.is_empty()
+            && grp
+                .members
+                .iter()
+                .all(|&nid| graph.node(nid).is_none_or(|n| n.muted)))
     {
         let _ = flags.set_channel_muted(ChannelRef::Channel(channel_id), true);
     }
@@ -560,6 +569,7 @@ fn build_continuous_instrument(
                     NodeBody::Notes(_)
                         | NodeBody::Euclidean(_)
                         | NodeBody::Transform(_)
+                        | NodeBody::Variation(_)
                         | NodeBody::Split(_)
                 )
             })

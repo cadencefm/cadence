@@ -9,8 +9,10 @@ use super::transforms::{apply_swing_window, apply_transform_op, lcm_period};
 use crate::graph::{
     out_port_signal, ChordVoicing, EuclidSpec, EventRoute, InPort, NodeBody, NodeId, NoteSpan,
     NotesSpec, OutPort, ParamId, ParamTarget, PhraseClock, PitchSpec, Project, ProjectGraph,
-    ScaleSpec, SignalKind, SmartWire, TransformOp, WirePayload, MAX_BARS_PER_PATTERN,
-    MAX_CHORD_TONES, MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE, MAX_RATCHET, MIN_DUR_TICKS,
+    ScaleSpec, SignalKind, SmartWire, TransformOp, VariationSpec, WirePayload,
+    MAX_BARS_PER_PATTERN, MAX_CHORD_TONES, MAX_DUR_TICKS, MAX_LOCKS_PER_NOTE, MAX_RATCHET,
+    MIN_DUR_TICKS, TICKS_PER_STEP, VARIATION_TRANSPOSE_MAX, VARIATION_TRANSPOSE_MIN,
+    VARIATION_VEL_SCALE_MAX, VARIATION_VEL_SCALE_MIN,
 };
 use crate::music::{
     euclidean_hit, steps_to_ticks, ticks_to_steps, ticks_to_steps_f32, TimeSignature,
@@ -404,7 +406,27 @@ pub(crate) fn event_node_period_depth(
                 | TransformOp::Degrade { .. }
                 | TransformOp::SamplePitch { .. }
                 | TransformOp::Lock { .. }
-                | TransformOp::Shape => Ok(main_p),
+                | TransformOp::Shape
+                | TransformOp::ExtractRhythm { .. }
+                | TransformOp::ExtractContour { .. } => Ok(main_p),
+            }
+        }
+        NodeBody::Variation(spec) => {
+            if let Some(main_id) = upstream_event_source(graph, node_id, InPort::MainIn) {
+                event_node_period_depth(graph, main_id, time_signature, depth + 1)
+            } else if !spec.additions.is_empty() {
+                let max_end = spec
+                    .additions
+                    .iter()
+                    .map(|s| s.start_tick.saturating_add(s.dur_tick))
+                    .max()
+                    .unwrap_or(MIN_DUR_TICKS);
+                let bar_ticks = time_signature.ticks_per_bar().max(MIN_DUR_TICKS);
+                let bars = max_end.div_ceil(bar_ticks).max(1);
+                Ok(ticks_to_steps(bars.saturating_mul(bar_ticks))
+                    .clamp(MIN_PERIOD_STEPS, MAX_PERIOD_STEPS))
+            } else {
+                Ok(DEFAULT_PERIOD_STEPS)
             }
         }
         NodeBody::Split(_) => {
@@ -541,6 +563,30 @@ pub fn evaluate_event_wire_window(
     Ok(filtered)
 }
 
+fn subtree_has_active_node(
+    graph: &ProjectGraph,
+    node_id: NodeId,
+    active: &BTreeSet<NodeId>,
+    depth: usize,
+) -> bool {
+    if depth > MAX_EVENT_DAG_DEPTH {
+        return false;
+    }
+    if active.contains(&node_id) {
+        return true;
+    }
+    graph.wires().values().any(|w| {
+        !w.muted
+            && w.to.0 == node_id
+            && matches!(w.to.1, InPort::MainIn | InPort::SideIn | InPort::Events)
+            && graph
+                .node(w.from.0)
+                .and_then(|n| out_port_signal(&n.body, w.from.1))
+                == Some(SignalKind::Events)
+            && subtree_has_active_node(graph, w.from.0, active, depth + 1)
+    })
+}
+
 pub(crate) fn evaluate_port_input_raw(
     graph: &ProjectGraph,
     dst_node_id: NodeId,
@@ -550,6 +596,23 @@ pub(crate) fn evaluate_port_input_raw(
     win_end: f64,
     depth: usize,
 ) -> Result<Vec<EvalEvent>> {
+    let mut port_env = *env;
+    if let Some(active) = env.active_nodes {
+        if active.contains(&dst_node_id) && !env.ancestor_activated {
+            let any_feeder_active = graph.wires().values().any(|w| {
+                !w.muted
+                    && w.to == (dst_node_id, port)
+                    && graph
+                        .node(w.from.0)
+                        .and_then(|n| out_port_signal(&n.body, w.from.1))
+                        == Some(SignalKind::Events)
+                    && subtree_has_active_node(graph, w.from.0, active, 0)
+            });
+            if !any_feeder_active {
+                port_env.ancestor_activated = true;
+            }
+        }
+    }
     let mut out = Vec::new();
     let mut count = 0usize;
     for w in graph.wires().values() {
@@ -562,9 +625,9 @@ pub(crate) fn evaluate_port_input_raw(
         {
             continue;
         }
-        let mut slice = evaluate_node_raw(graph, w.from.0, env, win_start, win_end, depth)?;
+        let mut slice = evaluate_node_raw(graph, w.from.0, &port_env, win_start, win_end, depth)?;
         if let WirePayload::Events(route) = w.payload {
-            slice = filter_events_by_route(graph, slice, route, env);
+            slice = filter_events_by_route(graph, slice, route, &port_env);
         }
         count += 1;
         if count == 1 {
@@ -659,6 +722,8 @@ fn chain_has_explicit_swing(
             });
             main_has || side_has
         }
+        NodeBody::Variation(_) => upstream_event_source(graph, node_id, InPort::MainIn)
+            .is_some_and(|m| chain_has_explicit_swing(graph, m, env, depth + 1)),
         NodeBody::Split(_) => graph.wires().values().any(|w| {
             !w.muted
                 && w.to == (node_id, InPort::Events)
@@ -692,6 +757,8 @@ fn chain_has_explicit_follow(
             upstream_event_source(graph, node_id, InPort::MainIn)
                 .is_some_and(|m| chain_has_explicit_follow(graph, m, env, depth + 1))
         }
+        NodeBody::Variation(_) => upstream_event_source(graph, node_id, InPort::MainIn)
+            .is_some_and(|m| chain_has_explicit_follow(graph, m, env, depth + 1)),
         NodeBody::Split(_) => graph.wires().values().any(|w| {
             !w.muted
                 && w.to == (node_id, InPort::Events)
@@ -725,14 +792,20 @@ pub(crate) fn evaluate_node_raw(
         .is_some_and(|b| b.contains(&node_id));
     let is_active_here = env.active_nodes.is_none_or(|a| a.contains(&node_id));
 
-    let phase_shift = env
-        .node_phase_offsets
-        .and_then(|m| m.get(&node_id).copied())
-        .map_or(0.0, f64::from);
-    let transpose_st = env
-        .node_transposes
-        .and_then(|m| m.get(&node_id).copied())
-        .unwrap_or(0);
+    let phase_shift = if env.ancestor_activated {
+        0.0
+    } else {
+        env.node_phase_offsets
+            .and_then(|m| m.get(&node_id).copied())
+            .map_or(0.0, f64::from)
+    };
+    let transpose_st = if env.ancestor_activated {
+        0
+    } else {
+        env.node_transposes
+            .and_then(|m| m.get(&node_id).copied())
+            .unwrap_or(0)
+    };
 
     let q_start = win_start - phase_shift;
     let q_end = win_end - phase_shift;
@@ -742,10 +815,7 @@ pub(crate) fn evaluate_node_raw(
             if muted {
                 return Ok(Vec::new());
             }
-            if env.active_nodes.is_some()
-                && !is_active_here
-                && (is_bound || !env.ancestor_activated)
-            {
+            if env.active_nodes.is_some() && !is_active_here && !env.ancestor_activated {
                 return Ok(Vec::new());
             }
             if env.solo_nodes.is_some_and(|s| !s.contains(&node_id)) {
@@ -757,10 +827,7 @@ pub(crate) fn evaluate_node_raw(
             if muted {
                 return Ok(Vec::new());
             }
-            if env.active_nodes.is_some()
-                && !is_active_here
-                && (is_bound || !env.ancestor_activated)
-            {
+            if env.active_nodes.is_some() && !is_active_here && !env.ancestor_activated {
                 return Ok(Vec::new());
             }
             if env.solo_nodes.is_some_and(|s| !s.contains(&node_id)) {
@@ -769,7 +836,7 @@ pub(crate) fn evaluate_node_raw(
             eval_euclid_spec(graph, node_id, spec, env, q_start, q_end)
         }
         NodeBody::Transform(op) => {
-            if is_bound && !is_active_here {
+            if is_bound && !is_active_here && !env.ancestor_activated {
                 return Ok(Vec::new());
             }
             let Some(main_id) = upstream_event_source(graph, node_id, InPort::MainIn) else {
@@ -777,7 +844,7 @@ pub(crate) fn evaluate_node_raw(
             };
             let mut sub_env = *env;
             if env.active_nodes.is_some() && is_active_here {
-                sub_env.ancestor_activated = true;
+                sub_env.active_windows = None;
             }
             if node.solo {
                 sub_env.solo_nodes = None;
@@ -806,16 +873,41 @@ pub(crate) fn evaluate_node_raw(
                 )?
             }
         }
-        NodeBody::Split(_) => {
-            if muted {
-                return Ok(Vec::new());
-            }
-            if is_bound && !is_active_here {
+        NodeBody::Variation(spec) => {
+            if is_bound && !is_active_here && !env.ancestor_activated {
                 return Ok(Vec::new());
             }
             let mut sub_env = *env;
             if env.active_nodes.is_some() && is_active_here {
-                sub_env.ancestor_activated = true;
+                sub_env.active_windows = None;
+            }
+            if node.solo {
+                sub_env.solo_nodes = None;
+            }
+            if muted {
+                evaluate_port_input_raw(
+                    graph,
+                    node_id,
+                    InPort::MainIn,
+                    &sub_env,
+                    q_start,
+                    q_end,
+                    depth + 1,
+                )?
+            } else {
+                eval_variation_spec(graph, node_id, spec, &sub_env, q_start, q_end, depth + 1)?
+            }
+        }
+        NodeBody::Split(_) => {
+            if muted {
+                return Ok(Vec::new());
+            }
+            if is_bound && !is_active_here && !env.ancestor_activated {
+                return Ok(Vec::new());
+            }
+            let mut sub_env = *env;
+            if env.active_nodes.is_some() && is_active_here {
+                sub_env.active_windows = None;
             }
             if node.solo {
                 sub_env.solo_nodes = None;
@@ -839,12 +931,14 @@ pub(crate) fn evaluate_node_raw(
             ev.step_pos >= win_start - EVENT_WINDOW_EPS && ev.step_pos < win_end - EVENT_WINDOW_EPS
         });
     }
-    if let Some(&(w_start, w_end)) = env.active_windows.and_then(|m| m.get(&node_id)) {
-        let ws = f64::from(w_start);
-        let we = f64::from(w_end);
-        events.retain(|ev| {
-            ev.step_pos >= ws - EVENT_WINDOW_EPS && ev.step_pos < we - EVENT_WINDOW_EPS
-        });
+    if !env.ancestor_activated {
+        if let Some(&(w_start, w_end)) = env.active_windows.and_then(|m| m.get(&node_id)) {
+            let ws = f64::from(w_start);
+            let we = f64::from(w_end);
+            events.retain(|ev| {
+                ev.step_pos >= ws - EVENT_WINDOW_EPS && ev.step_pos < we - EVENT_WINDOW_EPS
+            });
+        }
     }
     if transpose_st != 0 {
         for ev in &mut events {
@@ -1190,7 +1284,7 @@ pub fn bake_events_node_to_notes_spec(
         .node(sec_id)
         .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
     {
-        Some(project.resolve_section_orchestration(sec_id)?)
+        Some(project.resolve_section(sec_id)?)
     } else {
         None
     };
@@ -1283,4 +1377,358 @@ pub fn bake_events_node_to_notes_spec(
 
     spec.validate_spec()?;
     Ok(spec)
+}
+
+fn eval_variation_spec(
+    graph: &ProjectGraph,
+    node_id: NodeId,
+    spec: &VariationSpec,
+    env: &EventEvalEnv<'_>,
+    win_start: f64,
+    win_end: f64,
+    depth: usize,
+) -> Result<Vec<EvalEvent>> {
+    let period = event_node_period_depth(graph, node_id, env.time_signature, depth)
+        .unwrap_or(DEFAULT_PERIOD_STEPS)
+        .max(MIN_PERIOD_STEPS);
+    let max_delta_steps = spec
+        .overrides
+        .iter()
+        .map(|ov| ticks_to_steps(ov.tick_delta.unsigned_abs()))
+        .fold(0.0_f64, f64::max);
+
+    let upstream = evaluate_port_input_raw(
+        graph,
+        node_id,
+        InPort::MainIn,
+        env,
+        win_start - max_delta_steps,
+        win_end + max_delta_steps,
+        depth,
+    )?;
+
+    let mut out = Vec::with_capacity(upstream.len() + spec.additions.len());
+    for mut ev in upstream {
+        let local_step = ev.step_pos.rem_euclid(period);
+        let ev_tick = (local_step * f64::from(TICKS_PER_STEP)).round() as u32;
+        if spec.muted_ticks.iter().any(|&mt| mt.abs_diff(ev_tick) <= 2) {
+            continue;
+        }
+        if let Some(ov) = spec
+            .overrides
+            .iter()
+            .find(|ov| ov.target_tick.abs_diff(ev_tick) <= 2)
+        {
+            if ov.tick_delta != 0 {
+                ev.step_pos += f64::from(ov.tick_delta) / f64::from(TICKS_PER_STEP);
+            }
+            if ov.transpose_semitones != 0 {
+                ev.pitch.apply_semitone_transpose(ov.transpose_semitones);
+            }
+            if let Some(v) = ov.velocity {
+                ev.velocity = v.clamp(0.01, 1.0);
+            }
+            if let Some(gs) = ov.gate_scale {
+                ev.gate = (ev.gate * gs).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS);
+            }
+        }
+        if ev.step_pos < win_start - EVENT_WINDOW_EPS || ev.step_pos >= win_end - EVENT_WINDOW_EPS {
+            continue;
+        }
+        let cctx = env.control_ctx(ev.step_pos);
+        let tr = resolve_node_param_denorm(graph, node_id, VariationSpec::PARAM_TRANSPOSE, &cctx)
+            .map_or(spec.transpose, |v| {
+                v.round().clamp(
+                    f32::from(VARIATION_TRANSPOSE_MIN),
+                    f32::from(VARIATION_TRANSPOSE_MAX),
+                ) as i8
+            });
+        let vs =
+            resolve_node_param_denorm(graph, node_id, VariationSpec::PARAM_VELOCITY_SCALE, &cctx)
+                .unwrap_or(spec.velocity_scale)
+                .clamp(VARIATION_VEL_SCALE_MIN, VARIATION_VEL_SCALE_MAX);
+        if tr != 0 {
+            ev.pitch.apply_semitone_transpose(tr);
+        }
+        ev.velocity = (ev.velocity * vs).clamp(0.0, 1.0);
+        if ev.velocity > 0.0 {
+            out.push(ev);
+        }
+    }
+
+    if !spec.additions.is_empty() {
+        let spb = env.time_signature.steps_per_bar().max(1) as f64;
+        let length_bars = ((period / spb)
+            .ceil()
+            .clamp(1.0, f64::from(MAX_BARS_PER_PATTERN))) as u16;
+        let add_notes = NotesSpec {
+            length_bars,
+            events: spec.additions.clone(),
+            ..NotesSpec::default()
+        };
+        let mut added = eval_notes_spec(node_id, &add_notes, env, win_start, win_end);
+        for ev in &mut added {
+            let cctx = env.control_ctx(ev.step_pos);
+            let tr =
+                resolve_node_param_denorm(graph, node_id, VariationSpec::PARAM_TRANSPOSE, &cctx)
+                    .map_or(spec.transpose, |v| {
+                        v.round().clamp(
+                            f32::from(VARIATION_TRANSPOSE_MIN),
+                            f32::from(VARIATION_TRANSPOSE_MAX),
+                        ) as i8
+                    });
+            let vs = resolve_node_param_denorm(
+                graph,
+                node_id,
+                VariationSpec::PARAM_VELOCITY_SCALE,
+                &cctx,
+            )
+            .unwrap_or(spec.velocity_scale)
+            .clamp(VARIATION_VEL_SCALE_MIN, VARIATION_VEL_SCALE_MAX);
+            if tr != 0 {
+                ev.pitch.apply_semitone_transpose(tr);
+            }
+            ev.velocity = (ev.velocity * vs).clamp(0.0, 1.0);
+        }
+        added.retain(|ev| ev.velocity > 0.0);
+        out.append(&mut added);
+    }
+
+    sort_eval_events(&mut out);
+    Ok(out)
+}
+
+/// Multi-hop evaluation result carrying the upstream causal chain, contributing root material
+/// event streams, and final evaluated output events over a bounded section/pass window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProvenanceEval {
+    pub target: NodeId,
+    pub window_steps: f64,
+    /// Ordered causal upstream nodes leading into `target` (root materials first, `target` last).
+    pub chain_nodes: Vec<NodeId>,
+    /// Contributing root Material/Generator inputs (`(source_node_id, evaluated_events)`).
+    pub inputs: Vec<(NodeId, Vec<EvalEvent>)>,
+    /// Final evaluated events emitted by `target` over `[win_start, win_end)`.
+    pub outputs: Vec<EvalEvent>,
+}
+
+fn collect_event_provenance_chain(
+    graph: &ProjectGraph,
+    node_id: NodeId,
+    depth: usize,
+    visited: &mut BTreeSet<NodeId>,
+    chain_out: &mut Vec<NodeId>,
+    roots_out: &mut Vec<NodeId>,
+) {
+    if depth > MAX_EVENT_DAG_DEPTH || !visited.insert(node_id) {
+        return;
+    }
+    let Some(node) = graph.node(node_id) else {
+        return;
+    };
+    let mut parents: Vec<NodeId> = graph
+        .wires()
+        .values()
+        .filter(|w| {
+            !w.muted
+                && w.to.0 == node_id
+                && matches!(w.to.1, InPort::MainIn | InPort::SideIn | InPort::Events)
+                && graph
+                    .node(w.from.0)
+                    .and_then(|n| out_port_signal(&n.body, w.from.1))
+                    == Some(SignalKind::Events)
+        })
+        .map(|w| w.from.0)
+        .collect();
+    parents.sort();
+    parents.dedup();
+    for p in parents {
+        collect_event_provenance_chain(graph, p, depth + 1, visited, chain_out, roots_out);
+    }
+    if matches!(node.body, NodeBody::Notes(_) | NodeBody::Euclidean(_)) {
+        roots_out.push(node_id);
+    }
+    chain_out.push(node_id);
+}
+
+/// Evaluate any arbitrary-depth `Events` node (`Notes`, `Euclidean`, `Transform`, `Variation`,
+/// `Split`) over `[win_start, win_end)` in section/pass context, returning full multi-hop
+/// provenance (`chain_nodes`, contributing root `inputs`, and final `outputs`).
+pub fn evaluate_events_window_with_provenance(
+    project: &Project,
+    section_id: Option<NodeId>,
+    pass: Option<u8>,
+    target: NodeId,
+    win_start: f64,
+    win_end: f64,
+) -> Result<ProvenanceEval> {
+    let node = project
+        .graph
+        .node(target)
+        .with_context(|| format!("Events node {target} does not exist"))?;
+    ensure!(
+        out_port_signal(&node.body, OutPort::Out) == Some(SignalKind::Events),
+        "Node '{}' ({target}) does not emit Events",
+        node.name
+    );
+
+    let sec_id = section_id.unwrap_or(project.start_section);
+    let resolved = if project
+        .graph
+        .node(sec_id)
+        .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
+    {
+        Some(project.resolve_section_for_pass(sec_id, pass)?)
+    } else {
+        None
+    };
+    let section_start_song_step = super::walk::walk_score(project)
+        .ok()
+        .and_then(|tl| {
+            tl.spans
+                .iter()
+                .find(|s| {
+                    s.section_id == sec_id && pass.is_none_or(|p| u16::from(p) == s.pass_index)
+                })
+                .or_else(|| tl.spans.iter().find(|s| s.section_id == sec_id))
+                .map(|s| s.start_step as f64)
+        })
+        .unwrap_or(0.0);
+
+    let bpm = resolved.as_ref().map_or(project.meta.bpm, |r| r.bpm);
+    let time_signature = resolved
+        .as_ref()
+        .map_or(project.meta.time_signature, |r| r.time_signature);
+    let scale = resolved.as_ref().map_or(&project.meta.scale, |r| &r.scale);
+    let section_swing = resolved.as_ref().map_or(project.meta.swing, |r| r.swing);
+    let capo = resolved.as_ref().map_or(0, |r| r.capo);
+    let harmony_source = resolved.as_ref().and_then(|r| r.harmony_source);
+
+    let env = EventEvalEnv {
+        section_start_song_step,
+        bpm,
+        time_signature,
+        scale,
+        section_swing,
+        capo,
+        harmony_source,
+        pins: resolved.as_ref().map(|r| &r.pins),
+        live: None,
+        active_nodes: None,
+        active_windows: None,
+        section_bound_nodes: None,
+        solo_nodes: None,
+        mute_overrides: resolved.as_ref().map(|r| &r.mute_overrides),
+        node_phase_offsets: resolved.as_ref().map(|r| &r.phase_offsets),
+        node_transposes: resolved.as_ref().map(|r| &r.transposes),
+        unmute_node: Some(target),
+        ancestor_activated: true,
+    };
+
+    let mut visited = BTreeSet::new();
+    let mut chain_nodes = Vec::new();
+    let mut root_ids = Vec::new();
+    collect_event_provenance_chain(
+        &project.graph,
+        target,
+        0,
+        &mut visited,
+        &mut chain_nodes,
+        &mut root_ids,
+    );
+
+    let mut inputs = Vec::with_capacity(root_ids.len());
+    for root_id in root_ids {
+        let root_evs = evaluate_events_window(&project.graph, root_id, &env, win_start, win_end)?;
+        inputs.push((root_id, root_evs));
+    }
+    let outputs = evaluate_events_window(&project.graph, target, &env, win_start, win_end)?;
+
+    Ok(ProvenanceEval {
+        target,
+        window_steps: (win_end - win_start).max(0.0),
+        chain_nodes,
+        inputs,
+        outputs,
+    })
+}
+
+/// Trace downstream from `events_node` (through `Transform`/`Variation` hops) to any `Split`
+/// drum/kit router and return a MIDI-note-to-pad-label map (e.g. `36 -> "BD"`, `38 -> "SD"`,
+/// `42 -> "CH"`, `46 -> "OH"`).
+pub fn resolve_kit_pad_labels(graph: &ProjectGraph, events_node: NodeId) -> BTreeMap<u8, String> {
+    let mut labels = BTreeMap::new();
+    let mut visited = BTreeSet::from([events_node]);
+    let mut queue = std::collections::VecDeque::from([(events_node, 0usize)]);
+    let mut split_ids = Vec::new();
+
+    while let Some((cur, depth)) = queue.pop_front() {
+        if depth > MAX_EVENT_DAG_DEPTH {
+            continue;
+        }
+        if graph
+            .node(cur)
+            .is_some_and(|n| matches!(n.body, NodeBody::Split(_)))
+        {
+            split_ids.push(cur);
+            continue;
+        }
+        for w in graph.wires().values() {
+            if w.muted || w.from.0 != cur {
+                continue;
+            }
+            if matches!(w.to.1, InPort::MainIn | InPort::SideIn | InPort::Events)
+                && graph.node(w.to.0).is_some_and(|n| {
+                    matches!(
+                        n.body,
+                        NodeBody::Transform(_) | NodeBody::Variation(_) | NodeBody::Split(_)
+                    )
+                })
+                && visited.insert(w.to.0)
+            {
+                queue.push_back((w.to.0, depth + 1));
+            }
+        }
+    }
+
+    for split_id in split_ids {
+        for w in graph.wires().values() {
+            if w.muted || w.from != (split_id, OutPort::Out) {
+                continue;
+            }
+            let WirePayload::Events(route) = w.payload else {
+                continue;
+            };
+            if route.low_midi != route.high_midi {
+                continue;
+            }
+            if let Some(dst) = graph.node(w.to.0) {
+                let short = concise_kit_pad_label(&dst.name);
+                labels.entry(route.low_midi).or_insert(short);
+            }
+        }
+    }
+    labels
+}
+
+fn concise_kit_pad_label(name: &str) -> String {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("kick") || lower == "bd" {
+        "BD".into()
+    } else if lower.contains("snare") || lower == "sd" {
+        "SD".into()
+    } else if lower.contains("closed") || lower.contains("ch ") || lower == "ch" {
+        "CH".into()
+    } else if lower.contains("open") || lower.contains("oh ") || lower == "oh" {
+        "OH".into()
+    } else if lower.contains("clap") || lower == "cp" {
+        "CP".into()
+    } else if lower.contains("rim") || lower == "rs" {
+        "RS".into()
+    } else if lower.contains("hat") || lower == "hh" {
+        "HH".into()
+    } else {
+        trimmed.chars().take(6).collect()
+    }
 }

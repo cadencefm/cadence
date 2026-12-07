@@ -28,7 +28,7 @@ pub fn wire_activate(project: &mut Project, section: NodeId, target: NodeId) -> 
         .connect_wire(
             (section, OutPort::Activate),
             (target, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )
         .expect("connect activate wire")
 }

@@ -7,7 +7,7 @@ use crate::dsp::gain::{
     MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB,
 };
 use crate::dsp::math::{db_to_lin, log_to_norm, norm_to_log};
-use crate::graph::ids::{ParamId, SafeTag};
+use crate::graph::ids::{NodeId, ParamId, SafeTag, WireId};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -98,6 +98,39 @@ impl ParamSpec {
     #[inline]
     pub fn parse(&self, input: &str) -> Result<f32> {
         self.scale.parse(input)
+    }
+
+    /// Canonical normalized semantic parameter slug (`"cutoff"`, `"decay"`, `"mid_freq"`, etc.).
+    #[inline]
+    pub fn slug(&self) -> String {
+        normalize_choice_token(self.name)
+    }
+}
+
+/// Human-readable semantic parameter address resolving to a [`crate::graph::ParamTarget`] via
+/// [`crate::graph::ProjectGraph::resolve_param_key`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ParamKey {
+    Node { node: NodeId, slug: String },
+    Wire { wire: WireId, slug: String },
+}
+
+impl ParamKey {
+    #[inline]
+    pub fn node(node: NodeId, slug: impl Into<String>) -> Self {
+        Self::Node {
+            node,
+            slug: normalize_choice_token(&slug.into()),
+        }
+    }
+
+    #[inline]
+    pub fn wire(wire: WireId, slug: impl Into<String>) -> Self {
+        Self::Wire {
+            wire,
+            slug: normalize_choice_token(&slug.into()),
+        }
     }
 }
 

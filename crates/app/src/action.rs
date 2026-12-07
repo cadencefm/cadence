@@ -2,8 +2,8 @@
 //! side-effect [`AppOutcome`] / [`HostCommand`] boundary contracts.
 
 use cadence_core::graph::{
-    CurvePoint, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, OutPort, ParamId,
-    ParamTarget, PitchSpec, Project, SafeTag, ScaleSpec, SectionDelta, SubgraphPreset,
+    ActivationSpec, CurvePoint, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, OutPort,
+    ParamId, ParamTarget, PitchSpec, Project, SafeTag, ScaleSpec, SectionDelta, SubgraphPreset,
     UpdatePolicy, WireId, WirePayload,
 };
 use cadence_core::midi_map::{MidiSource, MidiTarget, MidiValueMode};
@@ -359,6 +359,33 @@ pub enum Action {
         delta: SectionDelta,
         #[serde(default)]
         remove: bool,
+    },
+    /// Upsert (`activation: Some(spec)`) or remove (`activation: None`) the
+    /// `Section.Activate -> target.ScoreActivate` smart wire for `pass`.
+    SetSectionActivation {
+        section: NodeId,
+        target: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activation: Option<ActivationSpec>,
+    },
+    /// Toggle pre-fader vs post-fader tapping on an audio send wire.
+    SetWirePreFader {
+        wire: WireId,
+        pre_fader: bool,
+    },
+    /// Attach or reorder a studio effect node in a Bus's owned insert chain.
+    AttachBusInsert {
+        bus: NodeId,
+        fx: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
+    /// Detach a studio effect node from a Bus's owned insert chain (leaving the node intact).
+    DetachBusInsert {
+        bus: NodeId,
+        fx: NodeId,
     },
     LoadSample {
         node: NodeId,

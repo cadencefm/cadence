@@ -123,8 +123,7 @@ pub fn route_lens(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
                 .project()
                 .graph
                 .wire(wire_id)
-                .is_some_and(|w| w.from.0 != bus_id)
-                || app.lens.pre_fader_sends.contains(&wire_id);
+                .is_some_and(|w| w.pre_fader);
             app.lens.active_radial_target = Some(radial_target);
             app.modals
                 .open_radial(crate::radial::lens_menus::build_aux_send_radial(
@@ -400,7 +399,7 @@ fn ensure_jam_notes_node(app: &mut App, target_synth: NodeId) -> Option<NodeId> 
                 let _ = p.graph.connect_wire(
                     (active_sec, OutPort::Activate),
                     (nid, InPort::ScoreActivate),
-                    WirePayload::Activate,
+                    WirePayload::activate_default(),
                 );
             }
             let targets: Vec<NodeId> = match group_id.and_then(|g| p.graph.group(g)) {

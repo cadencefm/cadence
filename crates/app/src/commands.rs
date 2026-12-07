@@ -364,6 +364,27 @@ pub const NODE_CREATION_SPECS: &[NodeCreationSpec] = &[
         build: build_lock_transform_body,
     },
     NodeCreationSpec {
+        id: "node.new_transform_extract_rhythm",
+        title: "New ExtractRhythm Transform Node",
+        default_name: "Extract Rhythm",
+        summary: "Create an ExtractRhythm transform extracting onset timing onto a fixed pitch",
+        build: |_| NodeBody::Transform(TransformOp::ExtractRhythm { pitch_midi: 60 }),
+    },
+    NodeCreationSpec {
+        id: "node.new_transform_extract_contour",
+        title: "New ExtractContour Transform Node",
+        default_name: "Extract Contour",
+        summary: "Create an ExtractContour transform extracting relative melodic pitch contour",
+        build: |_| NodeBody::Transform(TransformOp::ExtractContour { anchor_midi: 60 }),
+    },
+    NodeCreationSpec {
+        id: "node.new_variation",
+        title: "New Variation Material Node",
+        default_name: "Variation",
+        summary: "Create a live-linked non-destructive sparse delta Variation node",
+        build: |_| NodeBody::Variation(cadence_core::graph::VariationSpec::default()),
+    },
+    NodeCreationSpec {
         id: "node.new_split",
         title: "New Split Pad Router",
         default_name: "Split",
@@ -3663,7 +3684,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn all_25_node_body_samples() -> [NodeBody; 25] {
+    fn all_node_body_samples() -> [NodeBody; 26] {
         [
             NodeBody::Section(SectionSpec::default()),
             NodeBody::Notes(NotesSpec::default()),
@@ -3671,6 +3692,7 @@ mod tests {
             NodeBody::Curve(CurveSpec::default()),
             NodeBody::Macro(MacroSpec::default()),
             NodeBody::Transform(TransformOp::Reverse),
+            NodeBody::Variation(cadence_core::graph::VariationSpec::default()),
             NodeBody::Split(SplitSpec::default()),
             NodeBody::Vco(VcoModule::default()),
             NodeBody::Sampler(SamplerModule::default()),
@@ -3694,14 +3716,14 @@ mod tests {
     }
 
     #[test]
-    fn node_creation_specs_cover_all_25_node_body_variants_and_validate() {
+    fn node_creation_specs_cover_all_node_body_variants_and_validate() {
         let base_project = Project::new("Node Catalog Spec");
         let covered: HashSet<std::mem::Discriminant<NodeBody>> = NODE_CREATION_SPECS
             .iter()
             .map(|spec| std::mem::discriminant(&(spec.build)(&base_project)))
             .collect();
 
-        let expected = all_25_node_body_samples();
+        let expected = all_node_body_samples();
         for sample in &expected {
             assert!(
                 covered.contains(&std::mem::discriminant(sample)),
@@ -3709,7 +3731,7 @@ mod tests {
                 sample.kind_label()
             );
         }
-        assert_eq!(covered.len(), 25);
+        assert_eq!(covered.len(), expected.len());
 
         for spec in NODE_CREATION_SPECS {
             let mut proj = Project::new("Validate Creation");

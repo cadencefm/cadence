@@ -8,7 +8,8 @@ use super::phrase_ops::{
     transpose_focused_phrase_span,
 };
 use super::{
-    collect_bus_mix_targets, collect_master_mix_targets, lens_kind_for_body, ordered_split_zones,
+    activate_orbit_part_action, collect_bus_mix_targets, collect_master_mix_targets,
+    effective_section_activation, lens_kind_for_body, ordered_split_zones,
     resolve_section_orbit_parts, BusMixTarget, LensController, LensKind, MasterMixTarget,
     BUS_PARAM_GAIN, BUS_PARAM_PAN, BUS_PARAM_WIDTH, LENS_HANDLE_2D_POINT, LENS_HANDLE_BUS_CORE,
     LENS_HANDLE_BUS_FEEDER, LENS_HANDLE_BUS_INSERT, LENS_HANDLE_BUS_STRIP, LENS_HANDLE_NOTE_EVENT,
@@ -24,9 +25,10 @@ use crate::param_ops::DEFAULT_CURVE_EXP_K;
 use crate::starfield::MoonCorner;
 use cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS;
 use cadence_core::graph::{
-    BusRole, CurvePoint, EuclidSpec, NodeBody, NodeId, NoteSpan, ParamId, ParamTarget, PitchSpec,
-    Project, SectionDelta, SegmentShape, TupletGroup, WireId, SECTION_TRANSPOSE_MAX,
-    SECTION_TRANSPOSE_MIN, TICKS_PER_BEAT, TICKS_PER_STEP,
+    ActivationSpec, BusRole, CurvePoint, EuclidSpec, NodeBody, NodeId, NoteSpan, ParamId,
+    ParamTarget, PitchSpec, Project, SectionDelta, SegmentShape, TupletGroup, WireId,
+    SECTION_PHASE_MAX, SECTION_PHASE_MIN, SECTION_TRANSPOSE_MAX, SECTION_TRANSPOSE_MIN,
+    TICKS_PER_BEAT, TICKS_PER_STEP,
 };
 use cadence_core::music::NeoRiemannianOp;
 
@@ -313,66 +315,79 @@ fn handle_conductor_orbit(
         }
         KeyCode::Char('s') if !parts.is_empty() => {
             let target_node = parts[lens.orbit_selected_part];
-            LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
-                section: section_id,
-                delta: SectionDelta::suppress(target_node),
-                remove: false,
-            })
+            if orbit.suppressed_ids.contains(&target_node) {
+                LensKeyOutcome::DispatchAction(activate_orbit_part_action(
+                    project,
+                    section_id,
+                    target_node,
+                ))
+            } else {
+                LensKeyOutcome::DispatchAction(Action::SetSectionActivation {
+                    section: section_id,
+                    target: target_node,
+                    pass: None,
+                    activation: Some(ActivationSpec::suppressed()),
+                })
+            }
         }
         KeyCode::Char('[') if !parts.is_empty() => {
             let target_node = parts[lens.orbit_selected_part];
-            let cur = resolved
-                .as_ref()
-                .and_then(|r| r.phase_offsets.get(&target_node).copied())
-                .unwrap_or(0);
-            LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
+            let mut spec = effective_section_activation(project, section_id, target_node, None);
+            spec.suppress = false;
+            spec.phase_offset_steps = spec
+                .phase_offset_steps
+                .saturating_sub(1)
+                .clamp(SECTION_PHASE_MIN, SECTION_PHASE_MAX);
+            LensKeyOutcome::DispatchAction(Action::SetSectionActivation {
                 section: section_id,
-                delta: SectionDelta::phase_offset(target_node, cur.saturating_sub(1)),
-                remove: false,
+                target: target_node,
+                pass: None,
+                activation: Some(spec),
             })
         }
         KeyCode::Char(']') if !parts.is_empty() => {
             let target_node = parts[lens.orbit_selected_part];
-            let cur = resolved
-                .as_ref()
-                .and_then(|r| r.phase_offsets.get(&target_node).copied())
-                .unwrap_or(0);
-            LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
+            let mut spec = effective_section_activation(project, section_id, target_node, None);
+            spec.suppress = false;
+            spec.phase_offset_steps = spec
+                .phase_offset_steps
+                .saturating_add(1)
+                .clamp(SECTION_PHASE_MIN, SECTION_PHASE_MAX);
+            LensKeyOutcome::DispatchAction(Action::SetSectionActivation {
                 section: section_id,
-                delta: SectionDelta::phase_offset(target_node, cur.saturating_add(1)),
-                remove: false,
+                target: target_node,
+                pass: None,
+                activation: Some(spec),
             })
         }
         KeyCode::Char('+' | '=') if !parts.is_empty() => {
             let target_node = parts[lens.orbit_selected_part];
-            let cur = resolved
-                .as_ref()
-                .and_then(|r| r.transposes.get(&target_node).copied())
-                .unwrap_or(0);
-            LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
+            let mut spec = effective_section_activation(project, section_id, target_node, None);
+            spec.suppress = false;
+            spec.transpose_semitones = spec
+                .transpose_semitones
+                .saturating_add(1)
+                .clamp(SECTION_TRANSPOSE_MIN, SECTION_TRANSPOSE_MAX);
+            LensKeyOutcome::DispatchAction(Action::SetSectionActivation {
                 section: section_id,
-                delta: SectionDelta::transpose(
-                    target_node,
-                    cur.saturating_add(1)
-                        .clamp(SECTION_TRANSPOSE_MIN, SECTION_TRANSPOSE_MAX),
-                ),
-                remove: false,
+                target: target_node,
+                pass: None,
+                activation: Some(spec),
             })
         }
         KeyCode::Char('-') if !parts.is_empty() => {
             let target_node = parts[lens.orbit_selected_part];
-            let cur = resolved
-                .as_ref()
-                .and_then(|r| r.transposes.get(&target_node).copied())
-                .unwrap_or(0);
-            LensKeyOutcome::DispatchAction(Action::SetSectionDelta {
+            let mut spec = effective_section_activation(project, section_id, target_node, None);
+            spec.suppress = false;
+            spec.transpose_semitones = spec
+                .transpose_semitones
+                .saturating_sub(1)
+                .clamp(SECTION_TRANSPOSE_MIN, SECTION_TRANSPOSE_MAX);
+            LensKeyOutcome::DispatchAction(Action::SetSectionActivation {
                 section: section_id,
-                delta: SectionDelta::transpose(
-                    target_node,
-                    cur.saturating_sub(1)
-                        .clamp(SECTION_TRANSPOSE_MIN, SECTION_TRANSPOSE_MAX),
-                ),
-                remove: false,
+                target: target_node,
+                pass: None,
+                activation: Some(spec),
             })
         }
         KeyCode::Char('e') => {
@@ -1561,7 +1576,7 @@ mod tests {
 
     fn bus_spec(app: &App, id: NodeId) -> cadence_core::graph::BusSpec {
         match app.project().graph.node(id).map(|n| &n.body) {
-            Some(NodeBody::Bus(b)) => *b,
+            Some(NodeBody::Bus(b)) => b.clone(),
             other => panic!("expected Bus for {id}, got {other:?}"),
         }
     }

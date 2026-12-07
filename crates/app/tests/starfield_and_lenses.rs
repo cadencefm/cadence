@@ -226,7 +226,7 @@ fn build_full_voice_rig_app() -> (App, FullVoiceRig) {
     app.apply(Action::ConnectWire {
         from: (sec_a, OutPort::Activate),
         to: (notes, InPort::ScoreActivate),
-        payload: WirePayload::Activate,
+        payload: WirePayload::activate_default(),
     })
     .unwrap();
     app.apply(Action::ConnectWire {

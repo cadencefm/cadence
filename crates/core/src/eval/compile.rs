@@ -1089,7 +1089,7 @@ fn emit_route_events(
     }
 }
 
-/// Collect all nodes explicitly bound by any `Section` activation wire or orchestration delta.
+/// Collect all nodes explicitly bound by any `Section` activation wire or mute override.
 pub fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<NodeId> {
     let mut bound = BTreeSet::new();
     for w in graph.wires().values() {
@@ -1100,28 +1100,12 @@ pub fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<NodeId> {
     for node in graph.nodes().values() {
         if let NodeBody::Section(sec) = &node.body {
             for d in &sec.deltas {
-                match *d {
-                    SectionDelta::Activate { node: id, .. }
-                    | SectionDelta::Suppress { node: id } => {
-                        bound.insert(id);
-                    }
-                    SectionDelta::Swap {
-                        inherited,
-                        replacement,
-                    } => {
-                        bound.insert(inherited);
-                        bound.insert(replacement);
-                    }
-                    SectionDelta::MuteOverride {
-                        node: id,
-                        muted: true,
-                    } => {
-                        bound.insert(id);
-                    }
-                    SectionDelta::Pin { .. }
-                    | SectionDelta::MuteOverride { muted: false, .. }
-                    | SectionDelta::PhaseOffset { .. }
-                    | SectionDelta::Transpose { .. } => {}
+                if let SectionDelta::MuteOverride {
+                    node: id,
+                    muted: true,
+                } = *d
+                {
+                    bound.insert(id);
                 }
             }
         }
@@ -1138,6 +1122,7 @@ fn collect_solo_event_nodes(graph: &ProjectGraph) -> Option<BTreeSet<NodeId>> {
                 NodeBody::Notes(_)
                     | NodeBody::Euclidean(_)
                     | NodeBody::Transform(_)
+                    | NodeBody::Variation(_)
                     | NodeBody::Split(_)
             )
         {

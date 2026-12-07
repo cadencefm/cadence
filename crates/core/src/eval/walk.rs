@@ -1,5 +1,5 @@
 //! Deterministic nonlinear `Score` graph walk (`walk_score`) resolving `Section` `Δ` inheritance
-//! via [`crate::graph::resolve_section_orchestration`], `VoltaPass` endings, `LoopBack` repeats,
+//! via [`crate::graph::Project::resolve_section_for_pass`], `VoltaPass` endings, `LoopBack` repeats,
 //! `DalSegno` / `DaCapo` / `ToCoda` / `Fine` roadmaps, `pickup_steps` anacrusis overlaps, `EndRule`,
 //! `MAX_BARS`, meter-derived `960 PPQ` tick spans, active rig/part summaries, and the mixed-meter
 //! [`BarMap`].
@@ -47,9 +47,9 @@ pub struct SectionPartSummary {
     pub role: PartRole,
     /// Downstream rig/group or instrument target names driven by this part.
     pub targets: Vec<String>,
-    /// Resolved section-local step phase offset (from `SectionDelta::PhaseOffset`).
+    /// Resolved section-local step phase offset (from `ActivationSpec.phase_offset_steps`).
     pub phase_offset_steps: i16,
-    /// Resolved section-local semitone transpose (from `SectionDelta::Transpose`).
+    /// Resolved section-local semitone transpose (from `ActivationSpec.transpose_semitones`).
     pub transpose_semitones: i8,
 }
 
@@ -107,9 +107,9 @@ pub struct SectionSpan {
     pub pins: BTreeMap<ParamTarget, f32>,
     /// Resolved section-scoped per-node mute overrides (`base_section` `Δ` inheritance applied).
     pub mute_overrides: BTreeMap<NodeId, bool>,
-    /// Resolved section-scoped per-node phase offsets in steps (`SectionDelta::PhaseOffset`).
+    /// Resolved section-scoped per-node phase offsets in steps.
     pub phase_offsets: BTreeMap<NodeId, i16>,
-    /// Resolved section-scoped per-node semitone transpositions (`SectionDelta::Transpose`).
+    /// Resolved section-scoped per-node semitone transpositions.
     pub transposes: BTreeMap<NodeId, i8>,
     /// Deterministic active rig/part summary for arrangement views.
     pub active_parts: Vec<SectionPartSummary>,
@@ -117,6 +117,8 @@ pub struct SectionSpan {
     pub incoming_wire: Option<WireId>,
     /// Incoming transition rule (`None` on initial entry).
     pub transition_in: Option<ScoreTransition>,
+    /// Outgoing `Score` wire taken to exit this span (`None` when the walk terminates here).
+    pub exit_wire_id: Option<WireId>,
 }
 
 impl SectionSpan {
@@ -251,7 +253,14 @@ pub fn walk_score_with_live(
             "Score wire targeted non-Section node {current_id}"
         );
 
-        let resolved: ResolvedSection = project.resolve_section_orchestration(current_id)?;
+        let pass = {
+            let entry = visit_counts.entry(current_id).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
+
+        let resolved: ResolvedSection =
+            project.resolve_section_for_pass(current_id, u8::try_from(pass).ok())?;
         let bars = usize::from(resolved.bars.max(1));
         let next_bar_cursor = bar_cursor + bars;
         ensure!(
@@ -260,12 +269,6 @@ pub fn walk_score_with_live(
              check for unbounded Next cycles or excessive LoopBack repeats",
             sec_node.name
         );
-
-        let pass = {
-            let entry = visit_counts.entry(current_id).or_insert(0);
-            *entry = entry.saturating_add(1);
-            *entry
-        };
 
         let eff_bpm = resolve_section_conductor_f64(
             project,
@@ -368,6 +371,7 @@ pub fn walk_score_with_live(
             active_parts,
             incoming_wire,
             transition_in: incoming_edge.map(|e| e.transition),
+            exit_wire_id: None,
         });
 
         bar_cursor = next_bar_cursor;
@@ -389,6 +393,9 @@ pub fn walk_score_with_live(
             &mut loop_taken,
             &mut jump_taken,
         )? {
+            if let Some(last) = spans.last_mut() {
+                last.exit_wire_id = Some(wid);
+            }
             current_id = target_sec;
             incoming_wire = Some(wid);
             incoming_edge = Some(edge);
@@ -613,7 +620,7 @@ fn trace_downstream_targets(graph: &ProjectGraph, root: NodeId) -> (Vec<String>,
                 continue;
             };
             match &dst_node.body {
-                NodeBody::Transform(_) => {
+                NodeBody::Transform(_) | NodeBody::Variation(_) => {
                     if visited.insert(dst) {
                         queue.push_back((dst, depth + 1));
                     }
@@ -653,7 +660,7 @@ fn classify_part_role(
 ) -> PartRole {
     match body {
         NodeBody::Curve(_) | NodeBody::Lfo(_) | NodeBody::Macro(_) => PartRole::Modulation,
-        NodeBody::Transform(_) => PartRole::Transform,
+        NodeBody::Transform(_) | NodeBody::Variation(_) => PartRole::Transform,
         NodeBody::Euclidean(_) => PartRole::Rhythm,
         NodeBody::Notes(spec) => {
             if reaches_split {

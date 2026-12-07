@@ -1,14 +1,15 @@
 //! Validated node, smart-wire, and transparent group mutations with atomic reference pruning.
 
-use super::validate::{validate_wire_endpoints, validate_wire_param_target};
+use super::validate::{validate_wire_endpoints, validate_wire_param_target, wire_dedup_key};
 use super::{Project, ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
 use crate::graph::groups::{Group, GroupScope, MAX_MACRO_PINS};
 use crate::graph::ids::{GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId};
 use crate::graph::nodes::{
-    validate_printable_name, BusRole, Node, NodeBody, SectionDelta, TransformOp,
+    is_bus_insert_body, validate_printable_name, BusRole, Node, NodeBody, SectionDelta, TransformOp,
 };
 use crate::graph::ports::{InPort, OutPort};
-use crate::graph::wires::{SmartWire, WirePayload};
+use crate::graph::wires::{ActivationSpec, SmartWire, WirePayload};
+use crate::mixer::MAX_INSERTS;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +23,7 @@ pub(super) fn node_allowed_in_scope(body: &NodeBody, scope: &GroupScope) -> bool
             | NodeBody::Curve(_)
             | NodeBody::Macro(_)
             | NodeBody::Transform(_)
+            | NodeBody::Variation(_)
             | NodeBody::Split(_)
             | NodeBody::Vco(_)
             | NodeBody::Sampler(_)
@@ -64,6 +66,7 @@ pub(super) fn node_allowed_in_scope(body: &NodeBody, scope: &GroupScope) -> bool
             | NodeBody::Curve(_)
             | NodeBody::Macro(_)
             | NodeBody::Transform(_)
+            | NodeBody::Variation(_)
             | NodeBody::Split(_)
             | NodeBody::AudioIn(_)
             | NodeBody::Bus(_) => false,
@@ -123,33 +126,11 @@ pub(super) fn remap_or_retain_node_refs(
                 sec.deltas = std::mem::take(&mut sec.deltas)
                     .into_iter()
                     .filter_map(|d| match d {
-                        SectionDelta::Activate { node: n, window } => {
-                            Some(SectionDelta::Activate {
-                                node: map_node(n)?,
-                                window,
-                            })
-                        }
-                        SectionDelta::Suppress { node: n } => {
-                            Some(SectionDelta::suppress(map_node(n)?))
-                        }
-                        SectionDelta::Swap {
-                            inherited,
-                            replacement,
-                        } => Some(SectionDelta::swap(
-                            map_node(inherited)?,
-                            map_node(replacement)?,
-                        )),
                         SectionDelta::Pin { target, norm } => {
                             Some(SectionDelta::pin(map_target(target)?, norm))
                         }
                         SectionDelta::MuteOverride { node: n, muted } => {
                             Some(SectionDelta::mute_override(map_node(n)?, muted))
-                        }
-                        SectionDelta::PhaseOffset { node: n, steps } => {
-                            Some(SectionDelta::phase_offset(map_node(n)?, steps))
-                        }
-                        SectionDelta::Transpose { node: n, semitones } => {
-                            Some(SectionDelta::transpose(map_node(n)?, semitones))
                         }
                     })
                     .collect();
@@ -162,7 +143,21 @@ pub(super) fn remap_or_retain_node_refs(
                         .collect();
                 }
             }
+            NodeBody::Variation(var) => {
+                for span in &mut var.additions {
+                    span.locks = std::mem::take(&mut span.locks)
+                        .into_iter()
+                        .filter_map(|(t, v)| Some((map_target(t)?, v)))
+                        .collect();
+                }
+            }
             NodeBody::Transform(op) => remap_or_degrade_transform_targets(op, &map_target),
+            NodeBody::Bus(bus) => {
+                bus.inserts = std::mem::take(&mut bus.inserts)
+                    .into_iter()
+                    .filter_map(&map_node)
+                    .collect();
+            }
             _ => {}
         }
     }
@@ -270,11 +265,15 @@ impl ProjectGraph {
             .with_context(|| format!("Destination node {} does not exist", to.0))?;
         validate_wire_endpoints(&from_node.body, from, &to_node.body, to, &payload)?;
         validate_wire_param_target(&self.wires, None, to)?;
-        ensure!(
-            matches!(payload, WirePayload::Score(_))
-                || !self.wires.values().any(|w| w.from == from && w.to == to),
-            "Duplicate wire between {from:?} and {to:?}"
-        );
+        if let Some(key) = wire_dedup_key(from, to, &payload) {
+            ensure!(
+                !self
+                    .wires
+                    .values()
+                    .any(|w| wire_dedup_key(w.from, w.to, &w.payload) == Some(key)),
+                "Duplicate wire between {from:?} and {to:?}"
+            );
+        }
 
         let id = self.alloc_wire_id();
         self.wires.insert(
@@ -285,6 +284,7 @@ impl ProjectGraph {
                 to,
                 payload,
                 muted,
+                pre_fader: false,
             },
         );
         if let Err(err) = self.check_acyclic_domains() {
@@ -292,6 +292,129 @@ impl ProjectGraph {
             return Err(err);
         }
         Ok(id)
+    }
+
+    /// Find an existing `Section.Activate -> target.ScoreActivate` wire matching `pass`.
+    pub fn find_activation_wire(
+        &self,
+        section: NodeId,
+        target: NodeId,
+        pass: Option<u8>,
+    ) -> Option<WireId> {
+        self.wires.iter().find_map(|(&wid, w)| match w.payload {
+            WirePayload::Activate(spec)
+                if w.from == (section, OutPort::Activate)
+                    && w.to == (target, InPort::ScoreActivate)
+                    && spec.pass == pass =>
+            {
+                Some(wid)
+            }
+            _ => None,
+        })
+    }
+
+    /// Insert or update the `Section.Activate -> target.ScoreActivate` wire for `spec.pass`.
+    pub fn upsert_activation_wire(
+        &mut self,
+        section: NodeId,
+        target: NodeId,
+        spec: ActivationSpec,
+    ) -> Result<WireId> {
+        spec.validate()?;
+        if let Some(wid) = self.find_activation_wire(section, target, spec.pass) {
+            if let Some(w) = self.wires.get_mut(&wid) {
+                w.payload = WirePayload::Activate(spec);
+                w.muted = false;
+            }
+            return Ok(wid);
+        }
+        self.connect_wire(
+            (section, OutPort::Activate),
+            (target, InPort::ScoreActivate),
+            WirePayload::Activate(spec),
+        )
+    }
+
+    /// Disconnect the `Section.Activate -> target.ScoreActivate` wire matching `pass`, if present.
+    pub fn remove_activation_wire(
+        &mut self,
+        section: NodeId,
+        target: NodeId,
+        pass: Option<u8>,
+    ) -> Option<SmartWire> {
+        let wid = self.find_activation_wire(section, target, pass)?;
+        self.disconnect_wire(wid)
+    }
+
+    /// Return the [`NodeId`] of the `Bus` owning `fx_id` in its `BusSpec::inserts` chain, if any.
+    pub fn bus_owner_of_insert(&self, fx_id: NodeId) -> Option<NodeId> {
+        self.nodes.iter().find_map(|(&bid, n)| match &n.body {
+            NodeBody::Bus(b) if b.inserts.contains(&fx_id) => Some(bid),
+            _ => None,
+        })
+    }
+
+    /// Attach studio effect node `fx_id` into `bus_id`'s ordered owned insert chain (detaching it
+    /// from any previous owning bus if moved, or reordering within `bus_id`).
+    pub fn attach_bus_insert(
+        &mut self,
+        bus_id: NodeId,
+        fx_id: NodeId,
+        index: Option<usize>,
+    ) -> Result<()> {
+        ensure!(
+            matches!(
+                self.nodes.get(&bus_id).map(|n| &n.body),
+                Some(NodeBody::Bus(_))
+            ),
+            "Node {bus_id} is not a Bus"
+        );
+        let fx_node = self
+            .nodes
+            .get(&fx_id)
+            .with_context(|| format!("Insert node {fx_id} does not exist"))?;
+        ensure!(
+            is_bus_insert_body(&fx_node.body),
+            "Node '{}' ({}) cannot be attached as a Bus insert",
+            fx_node.name,
+            fx_node.body.kind_label()
+        );
+        if let Some(prev_bus) = self.bus_owner_of_insert(fx_id) {
+            if prev_bus != bus_id {
+                self.detach_bus_insert(prev_bus, fx_id);
+            }
+        }
+        let Some(NodeBody::Bus(bus)) = self.nodes.get_mut(&bus_id).map(|n| &mut n.body) else {
+            bail!("Bus {bus_id} missing");
+        };
+        bus.inserts.retain(|&id| id != fx_id);
+        ensure!(
+            bus.inserts.len() < MAX_INSERTS,
+            "Bus insert chain limit ({MAX_INSERTS}) reached"
+        );
+        let pos = index.map_or(bus.inserts.len(), |i| i.min(bus.inserts.len()));
+        bus.inserts.insert(pos, fx_id);
+        Ok(())
+    }
+
+    /// Detach studio effect node `fx_id` from `bus_id`'s owned insert chain (leaving the node intact).
+    pub fn detach_bus_insert(&mut self, bus_id: NodeId, fx_id: NodeId) -> bool {
+        let Some(NodeBody::Bus(bus)) = self.nodes.get_mut(&bus_id).map(|n| &mut n.body) else {
+            return false;
+        };
+        let before = bus.inserts.len();
+        bus.inserts.retain(|&id| id != fx_id);
+        bus.inserts.len() != before
+    }
+
+    /// Set the `pre_fader` send tap flag on `wire_id`.
+    pub fn set_wire_pre_fader(&mut self, wire_id: WireId, pre_fader: bool) -> Result<()> {
+        let w = self
+            .wires
+            .get_mut(&wire_id)
+            .with_context(|| format!("Wire {wire_id} does not exist"))?;
+        w.pre_fader = pre_fader;
+        Ok(())
     }
 
     /// Disconnect `wire_id`, cascade-removing any `InPort::WireParam` wires targeting it,

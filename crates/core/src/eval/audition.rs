@@ -20,8 +20,8 @@ use super::bar_map::step_seconds_at_bpm;
 use super::compile::{compile_graph_project_in, CompileContext};
 use super::events::event_node_period_steps_in;
 use crate::graph::{
-    CombineMode, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort,
-    PitchSpec, Project, WireCurve, WireId, WirePayload, MAX_BARS_PER_PATTERN,
+    ActivationSpec, CombineMode, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan,
+    NotesSpec, OutPort, PitchSpec, Project, WireCurve, WireId, WirePayload, MAX_BARS_PER_PATTERN,
 };
 use crate::music::EndRule;
 use crate::score::ScoreWindow;
@@ -111,9 +111,10 @@ pub fn compile_audition_plan_in(
 
     match &node.body {
         NodeBody::Section(_) => compile_section_audition(project, target, ctx),
-        NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_) => {
-            compile_events_audition(project, target, ctx)
-        }
+        NodeBody::Notes(_)
+        | NodeBody::Euclidean(_)
+        | NodeBody::Transform(_)
+        | NodeBody::Variation(_) => compile_events_audition(project, target, ctx),
         NodeBody::Split(_) => compile_split_audition(project, target, ctx),
         NodeBody::Curve(_) | NodeBody::Macro(_) => compile_control_audition(project, target, ctx),
         _ => compile_audio_node_audition(project, target, ctx),
@@ -226,7 +227,7 @@ fn compile_split_audition(
     aud.graph.connect_wire(
         (aud_sec, OutPort::Activate),
         (notes_id, InPort::ScoreActivate),
-        WirePayload::Activate,
+        WirePayload::activate_default(),
     )?;
     aud.graph.connect_wire(
         (notes_id, OutPort::Out),
@@ -289,9 +290,7 @@ fn compile_events_audition(
         collect_event_audition_chain(&mut aud.graph, target);
     prune_non_audition_event_sinks(&mut aud.graph, &downstream_emitters);
 
-    let resolved = project
-        .resolve_section_orchestration(project.start_section)
-        .ok();
+    let resolved = project.resolve_section(project.start_section).ok();
     let ts = resolved
         .as_ref()
         .map_or(project.meta.time_signature, |r| r.time_signature);
@@ -312,10 +311,19 @@ fn compile_events_audition(
             w.from == (aud_sec, OutPort::Activate) && w.to == (ev_nid, InPort::ScoreActivate)
         });
         if !already {
+            let mut spec = ActivationSpec::full();
+            if let Some(res) = resolved.as_ref() {
+                if let Some(&ph) = res.phase_offsets.get(&ev_nid) {
+                    spec = spec.with_phase(ph);
+                }
+                if let Some(&tr) = res.transposes.get(&ev_nid) {
+                    spec = spec.with_transpose(tr);
+                }
+            }
             let _ = aud.graph.connect_wire(
                 (aud_sec, OutPort::Activate),
                 (ev_nid, InPort::ScoreActivate),
-                WirePayload::Activate,
+                WirePayload::activate(spec),
             );
         }
     }
@@ -380,6 +388,7 @@ fn compile_control_audition(
                     NodeBody::Notes(_)
                         | NodeBody::Euclidean(_)
                         | NodeBody::Transform(_)
+                        | NodeBody::Variation(_)
                         | NodeBody::Split(_)
                 )
             })
@@ -409,7 +418,7 @@ fn compile_control_audition(
         aud.graph.connect_wire(
             (start_sec, OutPort::Activate),
             (notes_id, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )?;
         aud.graph.connect_wire(
             (notes_id, OutPort::Out),
@@ -509,7 +518,7 @@ fn compile_audio_node_audition(
         aud.graph.connect_wire(
             (aud_sec, OutPort::Activate),
             (notes_id, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )?;
         for (dst_nid, dst_port) in trig_targets {
             let _ = aud.graph.connect_wire(

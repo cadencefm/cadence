@@ -135,6 +135,8 @@ pub fn project_telemetry_from_snapshot(
                                 input_peak_hold: cm.input_peak_hold,
                                 output_peak: cm.output_peak,
                                 output_peak_hold: cm.output_peak_hold,
+                                output_rms: cm.output_rms,
+                                stereo_correlation: cm.stereo_correlation,
                                 hot: cm.hot,
                                 clipped: cm.clipped,
                             },

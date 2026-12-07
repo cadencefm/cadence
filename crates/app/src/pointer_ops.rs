@@ -1702,8 +1702,7 @@ impl App {
                         .project()
                         .graph
                         .wire(wid)
-                        .is_some_and(|w| w.from.0 != node_id)
-                        || self.lens.pre_fader_sends.contains(&wid);
+                        .is_some_and(|w| w.pre_fader);
                     self.modals.open_radial(lens_menus::build_aux_send_radial(
                         self.doc.project(),
                         node_id,

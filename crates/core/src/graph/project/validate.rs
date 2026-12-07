@@ -5,11 +5,11 @@ use super::{ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
 use crate::graph::groups::MAX_MACRO_PINS;
 use crate::graph::ids::{NodeId, ParamTarget, SafeTagAllocator, WireId, MAX_SAFE_ID};
 use crate::graph::nodes::{
-    validate_printable_name, BusRole, Node, NodeBody, SectionDelta, SectionSpec,
-    MAX_SECTION_INHERITANCE_DEPTH,
+    is_bus_insert_body, validate_printable_name, BusRole, Node, NodeBody, SectionDelta,
+    SectionSpec, MAX_SECTION_INHERITANCE_DEPTH,
 };
 use crate::graph::ports::{can_connect, out_port_signal, InPort, OutPort, SignalKind};
-use crate::graph::wires::{SmartWire, WirePayload};
+use crate::graph::wires::{ActivationSpec, SmartWire, WirePayload};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,7 +48,7 @@ pub(super) fn validate_wire_endpoints(
     let sig = out_port_signal(from_body, from.1);
     match (from.1, to.1, payload) {
         (OutPort::Out, InPort::ScoreIn, WirePayload::Score(_))
-        | (OutPort::Activate, InPort::ScoreActivate, WirePayload::Activate) => Ok(()),
+        | (OutPort::Activate, InPort::ScoreActivate, WirePayload::Activate(_)) => Ok(()),
         (OutPort::Out, port, WirePayload::Events(_))
             if sig == Some(SignalKind::Events)
                 && !matches!(port, InPort::ScoreIn | InPort::ScoreActivate) =>
@@ -67,6 +67,26 @@ pub(super) fn validate_wire_endpoints(
             from.1,
             to.1
         ),
+    }
+}
+
+/// Authoritative deduplication key for non-`Score` wires.
+/// `WirePayload::Score` permits multiple transitions between the same two sections (e.g. Volta 1 & 2).
+/// Deduplication key for non-`Score` wires.
+/// `WirePayload::Activate(spec)` permits one baseline wire (`pass: None`) plus at most one override
+/// per pass (`pass: Some(p)`) between the same `(Section.Activate -> Node.ScoreActivate)` endpoints.
+pub(super) type WireDedupKey = ((NodeId, OutPort), (NodeId, InPort), Option<u8>);
+
+#[inline]
+pub(super) fn wire_dedup_key(
+    from: (NodeId, OutPort),
+    to: (NodeId, InPort),
+    payload: &WirePayload,
+) -> Option<WireDedupKey> {
+    match payload {
+        WirePayload::Score(_) => None,
+        WirePayload::Activate(ActivationSpec { pass, .. }) => Some((from, to, *pass)),
+        WirePayload::Signal { .. } | WirePayload::Events(_) => Some((from, to, None)),
     }
 }
 
@@ -160,6 +180,7 @@ impl ProjectGraph {
         );
 
         let mut master_count = 0usize;
+        let mut owned_bus_inserts = BTreeSet::new();
         for (&id, node) in &self.nodes {
             ensure!(id == node.id, "Node map key {id} mismatches node.id");
             ensure!(
@@ -170,8 +191,29 @@ impl ProjectGraph {
             node.body
                 .validate()
                 .with_context(|| format!("Node '{}' ({id})", node.name))?;
-            if matches!(&node.body, NodeBody::Bus(b) if b.role == BusRole::Master) {
-                master_count += 1;
+            if let NodeBody::Bus(b) = &node.body {
+                if b.role == BusRole::Master {
+                    master_count += 1;
+                }
+                for &ins_id in &b.inserts {
+                    let ins_node = self.nodes.get(&ins_id).with_context(|| {
+                        format!(
+                            "Bus '{}' ({id}) references missing insert {ins_id}",
+                            node.name
+                        )
+                    })?;
+                    ensure!(
+                        is_bus_insert_body(&ins_node.body),
+                        "Bus '{}' ({id}) insert '{}' ({}) is not a studio effect",
+                        node.name,
+                        ins_node.name,
+                        ins_node.body.kind_label()
+                    );
+                    ensure!(
+                        owned_bus_inserts.insert(ins_id),
+                        "Insert node {ins_id} is owned by more than one Bus (or duplicated in Bus {id})"
+                    );
+                }
             }
             if let Some(gid) = node.group {
                 let g = self
@@ -187,6 +229,13 @@ impl ProjectGraph {
                 NodeBody::Section(sec) => self.validate_section_links(id, sec)?,
                 NodeBody::Notes(notes) => {
                     for span in &notes.events {
+                        for &(t, _) in &span.locks {
+                            self.validate_param_target(t, true)?;
+                        }
+                    }
+                }
+                NodeBody::Variation(var) => {
+                    for span in &var.additions {
                         for &(t, _) in &span.locks {
                             self.validate_param_target(t, true)?;
                         }
@@ -220,9 +269,9 @@ impl ProjectGraph {
                 .with_context(|| format!("Wire {wid} target node missing"))?;
             validate_wire_endpoints(&from_n.body, wire.from, &to_n.body, wire.to, &wire.payload)?;
             validate_wire_param_target(&self.wires, Some(wid), wire.to)?;
-            if !matches!(wire.payload, WirePayload::Score(_)) {
+            if let Some(key) = wire_dedup_key(wire.from, wire.to, &wire.payload) {
                 ensure!(
-                    seen_pairs.insert((wire.from, wire.to)),
+                    seen_pairs.insert(key),
                     "Duplicate wire {wid} between {:?} and {:?}",
                     wire.from,
                     wire.to
@@ -240,6 +289,7 @@ impl ProjectGraph {
             validate_printable_name(&group.name, 64, "Group")?;
             group.scope.validate()?;
             group.scope.validate_members(&group.members)?;
+            group.output.validate()?;
             for &nid in &group.members {
                 ensure!(
                     self.nodes.get(&nid).and_then(|n| n.group) == Some(gid),
@@ -283,22 +333,8 @@ impl ProjectGraph {
         }
         for delta in &sec.deltas {
             match *delta {
-                SectionDelta::Activate { node, .. }
-                | SectionDelta::Suppress { node }
-                | SectionDelta::MuteOverride { node, .. }
-                | SectionDelta::PhaseOffset { node, .. }
-                | SectionDelta::Transpose { node, .. } => {
+                SectionDelta::MuteOverride { node, .. } => {
                     ensure!(self.nodes.contains_key(&node), "Section delta node missing");
-                }
-                SectionDelta::Swap {
-                    inherited,
-                    replacement,
-                } => {
-                    ensure!(
-                        self.nodes.contains_key(&inherited)
-                            && self.nodes.contains_key(&replacement),
-                        "Section Swap node missing"
-                    );
                 }
                 SectionDelta::Pin { target, .. } => self.validate_param_target(target, false)?,
             }
@@ -353,7 +389,12 @@ impl ProjectGraph {
         check_dag(
             &self.nodes,
             &self.wires,
-            |n| matches!(n.body, NodeBody::Transform(_) | NodeBody::Split(_)),
+            |n| {
+                matches!(
+                    n.body,
+                    NodeBody::Transform(_) | NodeBody::Variation(_) | NodeBody::Split(_)
+                )
+            },
             |w| matches!(w.to.1, InPort::MainIn | InPort::SideIn | InPort::Events),
             "Events Transform/Split",
         )?;

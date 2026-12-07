@@ -5,7 +5,7 @@ use crate::action::{Action, AppOutcome};
 use crate::apply::wire_attached_node_in_graph;
 use crate::authoring::plan_cord_plug;
 use crate::commands::{self, UiCommand};
-use crate::lens::activate_orbit_part_action;
+use crate::lens::{activate_orbit_part_action, section_inherits_active_part};
 use crate::midi::MidiTarget;
 use crate::param_ops::{reset_sculpt_target, write_sculpt_norm};
 use crate::presets::{insert_starter_rig_into_project, starter_rig_label};
@@ -16,8 +16,8 @@ use crate::radial::{
 use crate::starfield::{solve_starfield_with_timeline, STARFIELD_VIEWPORT_H, STARFIELD_VIEWPORT_W};
 use crate::{App, DEFAULT_TOAST_TTL_SECS};
 use cadence_core::graph::{
-    BusSpec, ClusterEndpoint, EventRoute, GroupScope, InPort, NodeBody, NodeId, OutPort,
-    ParamTarget, ScoreEdge, SectionDelta, ValueScale, WirePayload, MAX_MODULES_PER_ZONE,
+    ActivationSpec, BusSpec, ClusterEndpoint, EventRoute, GroupScope, InPort, NodeBody, NodeId,
+    OutPort, ParamTarget, ScoreEdge, SectionDelta, ValueScale, WirePayload, MAX_MODULES_PER_ZONE,
 };
 use cadence_core::rack::{SamplerModule, VcoModule};
 use std::collections::BTreeSet;
@@ -1016,59 +1016,17 @@ fn spawn_starter_rig(app: &mut App, hub: NodeId, rig: StarterRigKind) -> AppOutc
 
 fn execute_toggle_send_pre_post(
     app: &mut App,
-    bus_id: NodeId,
+    _bus_id: NodeId,
     wire_id: cadence_core::graph::WireId,
 ) -> AppOutcome {
     let Some(w) = app.doc.project().graph.wire(wire_id).copied() else {
         return app.empty_outcome();
     };
-    let feeders: Vec<NodeId> = app
-        .doc
-        .project()
-        .graph
-        .wires()
-        .values()
-        .filter_map(|fw| {
-            (fw.to.0 == bus_id && matches!(fw.to.1, InPort::AudioIn | InPort::MainIn))
-                .then_some(fw.from.0)
-        })
-        .collect();
-
-    if w.from.0 != bus_id {
-        // Currently pre-fader (tapping upstream feeder directly) -> rewire back to post-fader (`bus_id -> Return`).
-        let mut actions = vec![Action::DisconnectWire { wire: wire_id }];
-        actions.push(Action::ConnectWire {
-            from: (bus_id, OutPort::Out),
-            to: w.to,
-            payload: w.payload,
-        });
-        app.lens.pre_fader_sends.remove(&wire_id);
-        let out = app.run_or_banner(Action::Transaction { actions });
-        app.set_status_toast("Aux Send: Post-Fader", DEFAULT_TOAST_TTL_SECS);
-        return out;
-    }
-
-    if feeders.len() == 1 && !app.lens.pre_fader_sends.contains(&wire_id) {
-        let feeder = feeders[0];
-        let actions = vec![
-            Action::DisconnectWire { wire: wire_id },
-            Action::ConnectWire {
-                from: (feeder, OutPort::Out),
-                to: w.to,
-                payload: w.payload,
-            },
-        ];
-        let out = app.run_or_banner(Action::Transaction { actions });
-        app.set_status_toast("Aux Send: Pre-Fader", DEFAULT_TOAST_TTL_SECS);
-        return out;
-    }
-
-    let now_pre = if app.lens.pre_fader_sends.remove(&wire_id) {
-        false
-    } else {
-        app.lens.pre_fader_sends.insert(wire_id);
-        true
-    };
+    let now_pre = !w.pre_fader;
+    let out = app.run_or_banner(Action::SetWirePreFader {
+        wire: wire_id,
+        pre_fader: now_pre,
+    });
     app.set_status_toast(
         if now_pre {
             "Aux Send: Pre-Fader"
@@ -1077,7 +1035,7 @@ fn execute_toggle_send_pre_post(
         },
         DEFAULT_TOAST_TTL_SECS,
     );
-    app.empty_outcome()
+    out
 }
 
 fn execute_create_bus_aux_send(
@@ -1157,23 +1115,27 @@ fn execute_orbit_activate_part(app: &mut App, section: NodeId, part: NodeId) -> 
 }
 
 fn execute_orbit_remove_part(app: &mut App, section: NodeId, part: NodeId) -> AppOutcome {
-    let direct_wire = app
+    if section_inherits_active_part(app.doc.project(), section, part) {
+        return app.run_or_banner(Action::SetSectionActivation {
+            section,
+            target: part,
+            pass: None,
+            activation: Some(ActivationSpec::suppressed()),
+        });
+    }
+    if let Some(wid) = app
         .doc
         .project()
         .graph
-        .wires()
-        .iter()
-        .find_map(|(&wid, w)| {
-            (w.from == (section, OutPort::Activate) && w.to == (part, InPort::ScoreActivate))
-                .then_some(wid)
-        });
-    if let Some(wid) = direct_wire {
+        .find_activation_wire(section, part, None)
+    {
         return app.run_or_banner(Action::DisconnectWire { wire: wid });
     }
-    app.run_or_banner(Action::SetSectionDelta {
+    app.run_or_banner(Action::SetSectionActivation {
         section,
-        delta: SectionDelta::suppress(part),
-        remove: false,
+        target: part,
+        pass: None,
+        activation: Some(ActivationSpec::suppressed()),
     })
 }
 
@@ -1188,7 +1150,7 @@ fn execute_orbit_spawn_part(
         p.graph.connect_wire(
             (section, OutPort::Activate),
             (pid, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         )?;
         Ok(pid)
     });

@@ -25,8 +25,8 @@ use cadence_core::dsp::{channel_gain_to_norm, norm_to_channel_gain, CHANNEL_GAIN
 use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{
     BusRole, CurveClock, CurveDomain, InPort, MacroSpec, NodeBody, NodeId, ParamId, ParamTarget,
-    PitchSpec, Project, ScaleSpec, SignalKind, TransformOp, TransposeMode, TupletGroup,
-    UpdatePolicy, ValueScale, WireId, WirePayload, DEFAULT_DUR_TICKS, TICKS_PER_STEP,
+    PitchSpec, Project, SignalKind, TransformOp, TransposeMode, TupletGroup, UpdatePolicy,
+    ValueScale, WireId, WirePayload, DEFAULT_DUR_TICKS, TICKS_PER_STEP,
 };
 use cadence_core::music::{analyze_chord, TimeSignature};
 use cadence_core::sampler::SampleLoopMode;
@@ -560,10 +560,10 @@ fn build_conductor_orbit_lens(
     let NodeBody::Section(sec) = &project.graph.node(section_id)?.body else {
         return None;
     };
-    let resolved = project.resolve_section_orchestration(section_id).ok()?;
+    let resolved = project.resolve_section(section_id).ok()?;
     let inherited_active: BTreeSet<NodeId> = sec
         .base_section
-        .and_then(|base| project.resolve_section_orchestration(base).ok())
+        .and_then(|base| project.resolve_section(base).ok())
         .map(|r| r.active_nodes)
         .unwrap_or_default();
     let orbit = resolve_section_orbit_parts(project, section_id);
@@ -671,7 +671,7 @@ fn orbit_part_routing_target(project: &Project, node_id: NodeId) -> String {
     for w in project.graph.wires().values() {
         if w.muted
             || w.from.0 != node_id
-            || matches!(w.payload, WirePayload::Score(_) | WirePayload::Activate)
+            || matches!(w.payload, WirePayload::Score(_) | WirePayload::Activate(_))
         {
             continue;
         }
@@ -733,31 +733,24 @@ fn orbit_part_beat_onsets(
                 .collect();
             (v, steps)
         }
-        NodeBody::Transform(_) => {
-            let upstream = project.graph.wires().values().find_map(|w| {
-                if !w.muted
-                    && w.to.0 == node_id
-                    && matches!(w.to.1, InPort::MainIn | InPort::Events)
-                {
-                    Some(w.from.0)
-                } else {
-                    None
-                }
-            });
-            if let Some(src_id) = upstream {
-                if src_id != node_id {
-                    let inherited = orbit_part_beat_onsets(project, src_id, time_sig, 0);
-                    if !inherited.is_empty() {
-                        (inherited, 16.0)
-                    } else {
-                        (vec![0.0, 0.25, 0.5, 0.75], 16.0)
-                    }
-                } else {
-                    (vec![0.0, 0.25, 0.5, 0.75], 16.0)
-                }
-            } else {
-                (vec![0.0, 0.25, 0.5, 0.75], 16.0)
-            }
+        NodeBody::Transform(_) | NodeBody::Variation(_) => {
+            let period =
+                cadence_core::eval::event_node_period_steps_in(&project.graph, node_id, time_sig)
+                    .unwrap_or(16.0)
+                    .max(1.0);
+            let mut onsets: Vec<f32> = cadence_core::eval::evaluate_events_window_with_provenance(
+                project, None, None, node_id, 0.0, period,
+            )
+            .map(|prov| {
+                prov.outputs
+                    .into_iter()
+                    .map(|ev| ((ev.step_pos / period) as f32).rem_euclid(1.0))
+                    .collect()
+            })
+            .unwrap_or_default();
+            onsets.sort_by(f32::total_cmp);
+            onsets.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            (onsets, period as f32)
         }
         _ => (vec![0.0, 0.25, 0.5, 0.75], 16.0),
     };
@@ -909,6 +902,23 @@ fn build_phrase_bloom_lens(
     let playhead_steps = ((cur_step % u64::from(length_steps)) as f32) + step_fraction;
     let playhead_tick = Some(playhead_steps * TICKS_PER_STEP as f32);
 
+    let kit_pad_labels = cadence_core::eval::resolve_kit_pad_labels(&project.graph, node_id);
+    let pitch_labels = if kit_pad_labels.is_empty() {
+        shared_midi_note_labels()
+    } else {
+        let mut custom = (*shared_midi_note_labels()).clone();
+        for (midi, label) in kit_pad_labels {
+            if let Some(slot) = custom.get_mut(usize::from(midi)) {
+                *slot = label;
+            }
+        }
+        Arc::new(custom)
+    };
+    let cursor_note_name = pitch_labels
+        .get(usize::from(app.lens.phrase_cursor_midi))
+        .cloned()
+        .unwrap_or_else(|| cadence_core::music::note_name(app.lens.phrase_cursor_midi));
+
     Some(PhraseBloomLensView {
         node_id,
         length_bars: ns.length_bars,
@@ -918,7 +928,7 @@ fn build_phrase_bloom_lens(
         grid_ticks: app.lens.phrase_grid_ticks,
         grid_label: app.lens.phrase_grid_label(),
         cursor_midi: app.lens.phrase_cursor_midi,
-        cursor_note_name: cadence_core::music::note_name(app.lens.phrase_cursor_midi),
+        cursor_note_name,
         focused_span_index,
         velocity_lane_focused: app.lens.phrase_velocity_lane,
         compose_mode: app.lens.compose_mode,
@@ -929,7 +939,7 @@ fn build_phrase_bloom_lens(
         root_pitch_class,
         scale_pitch_classes,
         scale_label,
-        pitch_labels: shared_midi_note_labels(),
+        pitch_labels,
         spans,
         ghost_steps,
         playhead_tick,
@@ -1161,8 +1171,15 @@ fn build_transform_diff_lens(
     eval_ctx: &ControlEvalCtx<'_>,
 ) -> Option<TransformDiffLensView> {
     let node = project.graph.node(node_id)?;
-    let NodeBody::Transform(op) = &node.body else {
-        return None;
+    let op_summary = match &node.body {
+        NodeBody::Transform(op) => format_transform_label(op),
+        NodeBody::Variation(var) => format!(
+            "Variation ({:+}st · -{} / +{})",
+            var.transpose,
+            var.muted_ticks.len(),
+            var.additions.len()
+        ),
+        _ => return None,
     };
 
     let source_wire = project.graph.wires().values().find(|w| {
@@ -1179,75 +1196,73 @@ fn build_transform_diff_lens(
         &app.filter_grooves,
     );
 
-    let scale = project
-        .resolve_section(app.nav.active_section)
-        .map(|r| r.scale)
-        .unwrap_or_else(|_| project.meta.scale.clone());
+    let resolved_sec = project.resolve_section(app.nav.active_section).ok();
+    let scale = resolved_sec
+        .as_ref()
+        .map(|r| r.scale.clone())
+        .unwrap_or_else(|| project.meta.scale.clone());
+    let time_sig = resolved_sec
+        .as_ref()
+        .map(|r| r.time_signature)
+        .unwrap_or(project.meta.time_signature);
+    let period = cadence_core::eval::event_node_period_steps_in(&project.graph, node_id, time_sig)
+        .unwrap_or(16.0)
+        .clamp(1.0, 64.0);
+
     let mut diffs = Vec::new();
-    if let Some(src) = source_node {
-        if let NodeBody::Notes(ns) = &src.body {
-            for ev in ns.events.iter().take(MAX_TRANSFORM_DIFF_PREVIEW_EVENTS) {
-                let in_midi = resolve_pitch_to_midi(ev.primary_pitch(), &scale);
-                let input_label = cadence_core::music::note_name(in_midi);
-                let (output_label, changed) = preview_transform_note(op, in_midi, ev.velocity);
-                diffs.push(TransformDiffEntryView {
-                    step: ev.step_index(),
-                    input_label,
-                    output_label,
-                    changed,
-                });
-            }
+    if let Ok(prov) = cadence_core::eval::evaluate_events_window_with_provenance(
+        project,
+        Some(app.nav.active_section),
+        None,
+        node_id,
+        0.0,
+        period,
+    ) {
+        let primary_in: Vec<&cadence_core::eval::EvalEvent> =
+            prov.inputs.iter().flat_map(|(_, evs)| evs.iter()).collect();
+        let format_eval_pitch = |ep: &cadence_core::eval::EvalPitch| -> String {
+            ep.resolve_tones(&scale, 0)
+                .and_then(|t| t.first().copied())
+                .map_or_else(|| "Trig".into(), cadence_core::music::note_name)
+        };
+        let row_count = prov
+            .outputs
+            .len()
+            .max(primary_in.len())
+            .min(MAX_TRANSFORM_DIFF_PREVIEW_EVENTS);
+        for idx in 0..row_count {
+            let in_ev = primary_in.get(idx).copied();
+            let out_ev = prov.outputs.get(idx);
+            let step = out_ev
+                .map(|e| e.step_pos.round().max(0.0) as u16)
+                .or_else(|| in_ev.map(|e| e.step_pos.round().max(0.0) as u16))
+                .unwrap_or(0);
+            let input_label = in_ev.map_or_else(|| "—".into(), |e| format_eval_pitch(&e.pitch));
+            let output_label = out_ev.map_or_else(|| "—".into(), |e| format_eval_pitch(&e.pitch));
+            let changed = match (in_ev, out_ev) {
+                (Some(a), Some(b)) => {
+                    input_label != output_label
+                        || (a.step_pos - b.step_pos).abs() > 1e-3
+                        || (a.velocity - b.velocity).abs() > 1e-2
+                }
+                _ => true,
+            };
+            diffs.push(TransformDiffEntryView {
+                step,
+                input_label,
+                output_label,
+                changed,
+            });
         }
     }
 
     Some(TransformDiffLensView {
         node_id,
         source_name,
-        op_summary: format_transform_label(op),
+        op_summary,
         params,
         diffs,
     })
-}
-
-fn preview_transform_note(op: &TransformOp, midi: u8, velocity: f32) -> (String, bool) {
-    match op {
-        TransformOp::Transpose { amount, mode } => match mode {
-            TransposeMode::Semitones => {
-                let out = (i16::from(midi) + *amount).clamp(0, 127) as u8;
-                (cadence_core::music::note_name(out), out != midi)
-            }
-            TransposeMode::Degrees => (format!("{amount:+} deg"), *amount != 0),
-        },
-        TransformOp::Fold {
-            low_midi,
-            high_midi,
-        } => {
-            let mut m = midi;
-            while m < *low_midi {
-                m = m.saturating_add(12);
-            }
-            while m > *high_midi && m >= 12 {
-                m -= 12;
-            }
-            (cadence_core::music::note_name(m), m != midi)
-        }
-        TransformOp::Velocity { scale } => {
-            let next_vel = (velocity * scale).clamp(0.0, 1.0);
-            (
-                format!(
-                    "{} vel {:.0}%",
-                    cadence_core::music::note_name(midi),
-                    next_vel * 100.0
-                ),
-                (*scale - 1.0).abs() > 1e-3,
-            )
-        }
-        TransformOp::Ratchet { count, .. } => (
-            format!("{} ×{count}", cadence_core::music::note_name(midi)),
-            *count > 1,
-        ),
-        _ => (format_transform_label(op), true),
-    }
 }
 
 fn format_transform_label(op: &TransformOp) -> String {
@@ -1297,15 +1312,19 @@ fn format_transform_label(op: &TransformOp) -> String {
         TransformOp::Shape => "Shape".into(),
         TransformOp::Concat => "Concat".into(),
         TransformOp::Stack => "Stack".into(),
+        TransformOp::ExtractRhythm { pitch_midi } => {
+            format!(
+                "Extract Rhythm ({})",
+                cadence_core::music::note_name(*pitch_midi)
+            )
+        }
+        TransformOp::ExtractContour { anchor_midi } => {
+            format!(
+                "Extract Contour ({})",
+                cadence_core::music::note_name(*anchor_midi)
+            )
+        }
     }
-}
-
-fn compute_waveform_rms_norm(samples: Option<&Vec<f32>>) -> f32 {
-    let Some(buf) = samples.filter(|b| !b.is_empty()) else {
-        return 0.0;
-    };
-    let mean_sq = buf.iter().map(|&s| s * s).sum::<f32>() / (buf.len() as f32);
-    meter_level_to_norm(mean_sq.sqrt())
 }
 
 fn build_soundstage_macro_lens(
@@ -1352,8 +1371,7 @@ fn build_soundstage_macro_lens(
 
             let mut bus_strips: Vec<BusStripMixView> = Vec::new();
             let mut feeders: Vec<BusFeederView> = Vec::new();
-            let mut sends =
-                collect_bus_sends(project, node_id, eval_ctx, &app.lens.pre_fader_sends);
+            let mut sends = collect_bus_sends(project, node_id, eval_ctx);
             let mut aux_send_arcs: Vec<MasterAuxSendArcView> = Vec::new();
             let mut bus_feeder_counts: BTreeMap<NodeId, usize> = BTreeMap::new();
 
@@ -1435,9 +1453,9 @@ fn build_soundstage_macro_lens(
                     };
                     let hold_l = bm.output_peak_hold[0].max(raw_l);
                     let hold_r = bm.output_peak_hold[1].max(raw_r);
-                    let rms_norm = compute_waveform_rms_norm(telemetry.node_waveforms.get(&bid));
-                    let bus_send_views =
-                        collect_bus_sends(project, bid, eval_ctx, &app.lens.pre_fader_sends);
+                    let rms_l = meter_level_to_norm(bm.output_rms[0]);
+                    let rms_r = meter_level_to_norm(bm.output_rms[1]);
+                    let bus_send_views = collect_bus_sends(project, bid, eval_ctx);
                     for sv in &bus_send_views {
                         if return_set.contains(&sv.target_node) {
                             aux_send_arcs.push(MasterAuxSendArcView {
@@ -1486,8 +1504,8 @@ fn build_soundstage_macro_lens(
                         peak_r: meter_level_to_norm(raw_r),
                         peak_hold_l: meter_level_to_norm(hold_l),
                         peak_hold_r: meter_level_to_norm(hold_r),
-                        rms_l: rms_norm,
-                        rms_r: rms_norm,
+                        rms_l,
+                        rms_r,
                         hot: bm.hot || raw_l > 1.0 || raw_r > 1.0,
                         clipped: bm.clipped,
                         send_levels: strip_sends,
@@ -1547,7 +1565,7 @@ fn build_soundstage_macro_lens(
                 gr_db,
                 gr_hold_db,
                 ceiling_db,
-                stereo_correlation: 1.0,
+                stereo_correlation: meter.stereo_correlation.clamp(-1.0, 1.0),
                 master_selected,
                 destination_label,
                 sends,
@@ -1682,7 +1700,6 @@ fn collect_bus_sends(
     project: &Project,
     bus_id: NodeId,
     eval_ctx: &ControlEvalCtx<'_>,
-    pre_fader_sends: &BTreeSet<WireId>,
 ) -> Vec<BusSendView> {
     let wire_spec = wire_amount_spec();
     collect_bus_mix_targets(project, bus_id)
@@ -1711,8 +1728,7 @@ fn collect_bus_sends(
                 .param_spec(WIRE_PARAM_AMOUNT)
                 .unwrap_or(wire_spec)
                 .format(amount_norm);
-            let tapped_from_feeder = w.from.0 != bus_id;
-            let is_pre = tapped_from_feeder || pre_fader_sends.contains(&wid);
+            let is_pre = w.pre_fader;
             Some(BusSendView {
                 wire_id: wid,
                 target_node,
@@ -1860,20 +1876,6 @@ fn resolve_bus_destination_label(
         Some(format!("{} → {dest_name}", first_ins.name))
     } else {
         Some(dest_name)
-    }
-}
-
-#[inline]
-fn resolve_pitch_to_midi(pitch: PitchSpec, scale: &ScaleSpec) -> u8 {
-    match pitch {
-        PitchSpec::Midi(m) => m,
-        PitchSpec::Degree {
-            degree,
-            accidental,
-            octave,
-            ..
-        } => scale.degree_to_midi(i16::from(degree), accidental, octave),
-        PitchSpec::Trigger => 36,
     }
 }
 

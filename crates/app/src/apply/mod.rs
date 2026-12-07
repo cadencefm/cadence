@@ -607,7 +607,7 @@ pub fn wire_attached_node_in_graph(
         let _ = p.graph.connect_wire(
             (active_section, OutPort::Activate),
             (new_id, InPort::ScoreActivate),
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         );
     }
     Ok(())

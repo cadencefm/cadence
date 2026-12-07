@@ -262,7 +262,7 @@ pub fn infer_best_connection(
         return Ok((
             (src.0, OutPort::Activate),
             InPort::ScoreActivate,
-            WirePayload::Activate,
+            WirePayload::activate_default(),
         ));
     }
     // Section -> Section roadmap (`Section.Out -> Section.ScoreIn`).
