@@ -1,6 +1,8 @@
 //! Searchable `?` Help & Reference overlay with categorized tabs, live `/` filtering,
 //! and dynamically sized multi-line word-wrapped rows.
-use super::overlay_frame;
+use super::{
+    draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
+};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::{HelpEntry, HelpView};
@@ -45,7 +47,7 @@ impl HelpColumns {
         let max_key_w = (body.w - cat_w - 160.0).max(120.0);
         let key_w = (body.w * 0.33).clamp(220.0, 360.0).min(max_key_w);
         let desc_x = key_x + key_w + 10.0;
-        let desc_w = (body.right() - desc_x - 6.0).max(char_w);
+        let desc_w = (body.right() - desc_x - 10.0).max(char_w);
 
         let key_inner_w = (key_w - KEY_PILL_PAD_X * 2.0 - 2.0).max(char_w);
         let desc_inner_w = (desc_w - 2.0).max(char_w);
@@ -199,209 +201,203 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
         view.entries.len(),
         view.total_entries
     );
-    let inner = overlay_frame(dl, rect, &title, theme.accent.focus, theme);
-    dl.push_clip(inner);
-
-    // 1. Top tab pills (matching Rack deck tabs).
-    let (tab_row, rest) = inner.split_top(28.0);
-    let mut tx = tab_row.x;
-    let cw = theme.char_width(theme.font.small);
-    let filtering = !view.query.trim().is_empty();
-    for (label, active) in &view.tabs {
-        let tw = label.chars().count() as f32 * cw + 18.0;
-        if tx + tw > tab_row.right() {
-            break;
-        }
-        let tr = Rect::new(tx, tab_row.y + 1.0, tw, 22.0);
-        let is_active = *active && !filtering;
-        dl.panel(
-            tr,
-            if is_active {
-                theme.accent.focus.with_alpha(0.22)
-            } else {
-                theme.surface.recessed
-            },
-            if is_active {
-                theme.accent.focus
-            } else {
-                theme.border.subtle
-            },
-            theme.radii.badge,
-            1.0,
-            if is_active { 0.16 } else { 0.0 },
-        );
-        dl.text(
-            tr,
-            *label,
-            theme.font.small,
-            is_active,
-            if is_active {
-                theme.accent.focus
-            } else {
-                theme.text.secondary
-            },
-            TextAlign::Center,
-        );
-        tx += tw + 5.0;
-    }
-
-    // 2. Live `/` search filter bar right below tabs.
-    let (search_row, rest) = rest.split_top(30.0);
-    let search_box = Rect::new(search_row.x, search_row.y + 2.0, search_row.w, 24.0);
-    dl.panel(
-        search_box,
-        theme.surface.recessed,
-        if view.searching {
-            theme.accent.focus
-        } else if filtering {
-            theme.accent.warning_key
-        } else {
-            theme.border.hairline
-        },
-        theme.radii.badge,
-        if view.searching { 1.4 } else { 1.0 },
-        if view.searching { 0.18 } else { 0.0 },
-    );
-    let search_text = if view.searching {
-        format!("/ {}▏", view.query)
-    } else if filtering {
-        format!("/ {}   (searching all tabs · Esc clears)", view.query)
-    } else {
-        "/  Press / to search keybindings, commands, or algebra ops...".into()
-    };
-    dl.text(
-        search_box.inset(8.0, 0.0),
-        search_text,
-        theme.font.small,
-        view.searching || filtering,
-        if view.searching {
-            theme.accent.focus
-        } else if filtering {
-            theme.accent.warning_key
-        } else {
-            theme.text.muted
-        },
-        TextAlign::Left,
-    );
-
-    // 3. Multi-line word-wrapped filtered entry list.
-    let (body, footer) = rest.split_bottom(24.0);
-    let cols = HelpColumns::compute(body, theme);
-    let layouts = layout_entries(&view.entries, &cols);
-    let (start, end) = compute_visible_window(&layouts, view.scroll, body.h);
-
-    dl.push_clip(body);
-    if view.entries.is_empty() {
-        dl.text(
-            body.inset(8.0, 12.0),
-            "No matching help entries · press Esc to clear filter",
-            theme.font.body,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-    } else {
-        let mut y = body.y;
-        for (idx, (entry, layout)) in view.entries[start..end]
-            .iter()
-            .zip(&layouts[start..end])
-            .enumerate()
-        {
-            let abs_idx = start + idx;
-            let row_h = layout.height;
-            if abs_idx % 2 == 1 {
-                dl.rounded(
-                    Rect::new(body.x, y + 1.0, body.w, row_h - 2.0),
-                    theme.surface.recessed.with_alpha(0.45),
-                    theme.radii.badge,
-                );
+    let inner = draw_modal_sheet(dl, rect, &title, theme.accent.focus, theme);
+    dl.with_clip(inner, |dl| {
+        // 1. Top tab pills (matching Rack deck tabs).
+        let (tab_row, rest) = inner.split_top(28.0);
+        let mut tx = tab_row.x;
+        let cw = theme.char_width(theme.font.small);
+        let filtering = !view.query.trim().is_empty();
+        for (label, active) in &view.tabs {
+            let tw = label.chars().count() as f32 * cw + 18.0;
+            if tx + tw > tab_row.right() {
+                break;
             }
-
-            // Category badge vertically centered within the multi-line row.
-            let badge_y = y + (row_h - CAT_BADGE_H) * 0.5;
-            let badge = Rect::new(cols.cat_x, badge_y, cols.cat_w, CAT_BADGE_H);
-            dl.rounded(badge, theme.surface.recessed, theme.radii.badge);
+            let tr = Rect::new(tx, tab_row.y + 1.0, tw, 22.0);
+            let is_active = *active && !filtering;
+            let (tbg, tborder, tfg) = if is_active {
+                theme.pill_colors(theme.accent.focus, true)
+            } else {
+                (
+                    theme.surface.recessed,
+                    theme.border.subtle,
+                    theme.text.secondary,
+                )
+            };
+            dl.panel(
+                tr,
+                tbg,
+                tborder,
+                theme.radii.badge,
+                1.0,
+                if is_active { 0.16 } else { 0.0 },
+            );
             dl.text(
-                badge,
-                entry.category,
-                theme.font.small - 1.0,
-                true,
-                theme.accent.routing,
+                tr,
+                *label,
+                theme.font.small,
+                is_active,
+                tfg,
                 TextAlign::Center,
             );
-
-            // Keybinding pill expands vertically when wrapped and centers within the row.
-            let key_text_h = layout.key_lines.len() as f32 * cols.line_h;
-            let key_pill_h = (key_text_h + KEY_PILL_PAD_Y * 2.0).max(MIN_KEY_PILL_H);
-            let key_pill_y = y + (row_h - key_pill_h) * 0.5;
-            let krect = Rect::new(cols.key_x, key_pill_y, cols.key_w, key_pill_h);
-            dl.rounded(
-                krect,
-                theme.accent.warning_key.with_alpha(0.12),
-                theme.radii.badge,
-            );
-            let key_top = krect.y + (krect.h - key_text_h) * 0.5;
-            let key_inner_w = (krect.w - KEY_PILL_PAD_X * 2.0).max(0.0);
-            for (li, line) in layout.key_lines.iter().enumerate() {
-                dl.text(
-                    Rect::new(
-                        krect.x + KEY_PILL_PAD_X,
-                        key_top + li as f32 * cols.line_h,
-                        key_inner_w,
-                        cols.line_h,
-                    ),
-                    line.as_str(),
-                    cols.text_size,
-                    true,
-                    theme.accent.warning_key,
-                    TextAlign::Left,
-                );
-            }
-
-            // Description block vertically centered within the multi-line row.
-            let desc_text_h = layout.desc_lines.len() as f32 * cols.line_h;
-            let desc_top = y + (row_h - desc_text_h) * 0.5;
-            for (li, line) in layout.desc_lines.iter().enumerate() {
-                dl.text(
-                    Rect::new(
-                        cols.desc_x,
-                        desc_top + li as f32 * cols.line_h,
-                        cols.desc_w,
-                        cols.line_h,
-                    ),
-                    line.as_str(),
-                    cols.text_size,
-                    false,
-                    theme.text.primary,
-                    TextAlign::Left,
-                );
-            }
-
-            y += row_h;
+            tx += tw + 5.0;
         }
-    }
-    dl.pop_clip();
 
-    dl.text(
-        footer,
-        "H/L or Tab switch tab  ·  / search  ·  j/k scroll  ·  ? or Esc close",
-        theme.font.small,
-        true,
-        theme.accent.warning_key,
-        TextAlign::Left,
-    );
-    if !view.entries.is_empty() {
-        let range_label = format!("rows {}–{} / {}", start + 1, end, view.entries.len());
+        // 2. Shared live `/` search filter bar right below tabs (ASCII "..." avoids ellipsis assertions).
+        let (search_row, rest) = rest.split_top(30.0);
+        draw_search_bar(
+            dl,
+            Rect::new(search_row.x, search_row.y + 2.0, search_row.w, 24.0),
+            &SearchBarSpec {
+                query: &view.query,
+                searching: view.searching,
+                prefix: "/ ",
+                placeholder: "/  Press / to search keybindings, commands, or algebra ops...",
+                filter_suffix: Some("   (searching all tabs · Esc clears)"),
+                right_meta: None,
+                active_accent: theme.accent.focus,
+                filter_accent: theme.accent.warning_key,
+                body_font: false,
+                placeholder_when_empty_searching: false,
+            },
+            theme,
+        );
+
+        // 3. Multi-line word-wrapped filtered entry list.
+        let (body, footer) = rest.split_bottom(24.0);
+        let cols = HelpColumns::compute(body, theme);
+        let layouts = layout_entries(&view.entries, &cols);
+        let (start, end) = compute_visible_window(&layouts, view.scroll, body.h);
+        let overflows = start > 0 || end < view.entries.len();
+        let row_bg_w = if overflows {
+            (body.w - SCROLLBAR_RESERVE_PX).max(40.0)
+        } else {
+            body.w
+        };
+
+        dl.with_clip(body, |dl| {
+            if view.entries.is_empty() {
+                dl.text(
+                    body.inset(8.0, 12.0),
+                    "No matching help entries · press Esc to clear filter",
+                    theme.font.body,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+            } else {
+                let (key_bg, key_border, key_fg) =
+                    theme.pill_colors(theme.accent.warning_key, false);
+                let mut y = body.y;
+                for (idx, (entry, layout)) in view.entries[start..end]
+                    .iter()
+                    .zip(&layouts[start..end])
+                    .enumerate()
+                {
+                    let abs_idx = start + idx;
+                    let row_h = layout.height;
+                    if abs_idx % 2 == 1 {
+                        dl.rounded(
+                            Rect::new(body.x, y + 1.0, row_bg_w, row_h - 2.0),
+                            theme.dimmed(theme.surface.recessed, 0.45),
+                            theme.radii.badge,
+                        );
+                    }
+
+                    // Category badge vertically centered within the multi-line row.
+                    let badge_y = y + (row_h - CAT_BADGE_H) * 0.5;
+                    let badge = Rect::new(cols.cat_x, badge_y, cols.cat_w, CAT_BADGE_H);
+                    dl.rounded(badge, theme.surface.recessed, theme.radii.badge);
+                    dl.text(
+                        badge,
+                        entry.category,
+                        theme.font.small - 1.0,
+                        true,
+                        theme.accent.routing,
+                        TextAlign::Center,
+                    );
+
+                    // Keybinding pill expands vertically when wrapped and centers within the row.
+                    let key_text_h = layout.key_lines.len() as f32 * cols.line_h;
+                    let key_pill_h = (key_text_h + KEY_PILL_PAD_Y * 2.0).max(MIN_KEY_PILL_H);
+                    let key_pill_y = y + (row_h - key_pill_h) * 0.5;
+                    let krect = Rect::new(cols.key_x, key_pill_y, cols.key_w, key_pill_h);
+                    dl.panel(krect, key_bg, key_border, theme.radii.badge, 0.8, 0.0);
+                    let key_top = krect.y + (krect.h - key_text_h) * 0.5;
+                    let key_inner_w = (krect.w - KEY_PILL_PAD_X * 2.0).max(0.0);
+                    for (li, line) in layout.key_lines.iter().enumerate() {
+                        dl.text(
+                            Rect::new(
+                                krect.x + KEY_PILL_PAD_X,
+                                key_top + li as f32 * cols.line_h,
+                                key_inner_w,
+                                cols.line_h,
+                            ),
+                            line.as_str(),
+                            cols.text_size,
+                            true,
+                            key_fg,
+                            TextAlign::Left,
+                        );
+                    }
+
+                    // Description block vertically centered within the multi-line row.
+                    let desc_text_h = layout.desc_lines.len() as f32 * cols.line_h;
+                    let desc_top = y + (row_h - desc_text_h) * 0.5;
+                    for (li, line) in layout.desc_lines.iter().enumerate() {
+                        dl.text(
+                            Rect::new(
+                                cols.desc_x,
+                                desc_top + li as f32 * cols.line_h,
+                                cols.desc_w,
+                                cols.line_h,
+                            ),
+                            line.as_str(),
+                            cols.text_size,
+                            false,
+                            theme.text.primary,
+                            TextAlign::Left,
+                        );
+                    }
+
+                    y += row_h;
+                }
+                if overflows {
+                    let total_h: f32 = layouts.iter().map(|l| l.height).sum();
+                    let offset_h: f32 = layouts[..start].iter().map(|l| l.height).sum();
+                    draw_vertical_scrollbar(
+                        dl,
+                        body,
+                        offset_h,
+                        body.h,
+                        total_h,
+                        theme.accent.focus,
+                        theme,
+                    );
+                }
+            }
+        });
+
         dl.text(
             footer,
-            range_label,
+            "H/L or Tab switch tab  ·  / search  ·  j/k scroll  ·  ? or Esc close",
             theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Right,
+            true,
+            theme.accent.warning_key,
+            TextAlign::Left,
         );
-    }
-    dl.pop_clip();
+        if !view.entries.is_empty() {
+            let range_label = format!("rows {}–{} / {}", start + 1, end, view.entries.len());
+            dl.text(
+                footer,
+                range_label,
+                theme.font.small,
+                false,
+                theme.text.muted,
+                TextAlign::Right,
+            );
+        }
+    });
 }
 
 #[cfg(test)]

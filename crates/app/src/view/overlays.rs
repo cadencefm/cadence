@@ -527,6 +527,16 @@ impl App {
                         self.config.theme.label().to_string(),
                         "Switches all GPU decks, cables, meters & HUDs immediately",
                     ),
+                    crate::SettingsCoreRow::FontFamily => (
+                        "GPU Font",
+                        self.config.font_family.label().to_string(),
+                        "Switches embedded monospace vector typeface (Intel One / JetBrains)",
+                    ),
+                    crate::SettingsCoreRow::UiScale => (
+                        "UI Scale",
+                        format!("{:.0}%", self.config.ui_scale * 100.0),
+                        "Scales typography, chrome, and spacing across 85%–150%",
+                    ),
                     crate::SettingsCoreRow::Preset => (
                         "Startup Layout",
                         preset_name.to_string(),

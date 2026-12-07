@@ -3,12 +3,23 @@
 //! glowing live modulated ghost arcs when automated via `ParamAddress::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::CardShell;
+use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::{
     MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView, UiModeKind,
 };
 use std::f32::consts::PI;
+
+fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
+    let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
+    shell.shadow_offset_y = 2.0;
+    shell.shadow_expand = 0.5;
+    shell.shadow_alpha = 0.16;
+    shell.sheen_inset_x = (radius + 4.0).max(8.0);
+    shell
+}
 
 const ARC_START_RAD: f32 = 0.75 * PI; // 135° (7:30 clock position)
 const ARC_SWEEP_RAD: f32 = 1.50 * PI; // 270° clockwise sweep to 405° (4:30 clock position)
@@ -62,34 +73,32 @@ pub fn draw_macros(
     if inner.w < 180.0 || inner.h < 100.0 {
         return;
     }
-    dl.push_clip(inner);
+    dl.with_clip(inner, |dl| {
+        let body = inner;
 
-    let body = inner;
+        // Split top 1D horizontal Macro strip (M1–M8) and bottom scrollable Selected Macro Bindings panel.
+        let console_h = if body.h >= 240.0 {
+            (body.h * 0.44).clamp(148.0, 224.0)
+        } else {
+            body.h
+        };
+        let (console_rect, lower_raw) = body.split_top(console_h);
 
-    // Split top 1D horizontal Macro strip (M1–M8) and bottom scrollable Selected Macro Bindings panel.
-    let console_h = if body.h >= 240.0 {
-        (body.h * 0.44).clamp(148.0, 224.0)
-    } else {
-        body.h
-    };
-    let (console_rect, lower_raw) = body.split_top(console_h);
+        let dial_focused = focused && view.selected_binding.is_none();
+        draw_macro_console(dl, console_rect, view, dial_focused, theme);
 
-    let dial_focused = focused && view.selected_binding.is_none();
-    draw_macro_console(dl, console_rect, view, dial_focused, theme);
-
-    if lower_raw.h >= 72.0 {
-        let bindings_rect = Rect::new(
-            lower_raw.x,
-            lower_raw.y + 8.0,
-            lower_raw.w,
-            (lower_raw.h - 8.0).max(0.0),
-        );
-        if let Some(selected) = view.slots.get(view.selected_index) {
-            draw_bindings_panel(dl, bindings_rect, selected, theme);
+        if lower_raw.h >= 72.0 {
+            let bindings_rect = Rect::new(
+                lower_raw.x,
+                lower_raw.y + 8.0,
+                lower_raw.w,
+                (lower_raw.h - 8.0).max(0.0),
+            );
+            if let Some(selected) = view.slots.get(view.selected_index) {
+                draw_bindings_panel(dl, bindings_rect, selected, theme);
+            }
         }
-    }
-
-    dl.pop_clip();
+    });
 }
 
 /// Compute horizontal `(first_slot, visible_slots)` window keeping `selected` in view
@@ -175,7 +184,7 @@ fn draw_macro_console(
             if has_left {
                 theme.accent.focus
             } else {
-                theme.text.muted.with_alpha(0.32)
+                theme.dimmed(theme.text.muted, 0.32)
             },
             TextAlign::Center,
         );
@@ -187,7 +196,7 @@ fn draw_macro_console(
             if has_right {
                 theme.accent.focus
             } else {
-                theme.text.muted.with_alpha(0.32)
+                theme.dimmed(theme.text.muted, 0.32)
             },
             TextAlign::Center,
         );
@@ -223,23 +232,14 @@ fn draw_macro_card(
 ) {
     let accent = theme.track_color(usize::from(slot.index));
     let automated = slot.effective_value.is_some();
-    let card_bg = if slot.learning {
-        theme.surface.recessed.mix(theme.accent.warning_key, 0.22)
-    } else if slot.selected {
-        theme.surface.recessed.mix(accent, 0.20)
-    } else if slot.configured {
-        theme.surface.recessed
-    } else {
-        theme.surface.recessed.with_alpha(0.62)
-    };
     let border_col = if slot.learning {
-        theme.accent.warning_key
+        theme.focus_ring(theme.accent.warning_key)
     } else if dial_focused {
-        theme.accent.focus
+        theme.focus_ring(theme.accent.focus)
     } else if slot.selected {
-        accent.with_alpha(0.70)
+        theme.subtle_border(accent)
     } else if automated {
-        theme.accent.modulation.with_alpha(0.70)
+        theme.subtle_border(theme.accent.modulation)
     } else if slot.configured {
         theme.border.hairline
     } else {
@@ -261,9 +261,36 @@ fn draw_macro_card(
     } else {
         0.0
     };
-    dl.panel(rect, card_bg, border_col, theme.radii.panel, border_w, glow);
 
-    let inner = rect.inset(7.0, 6.0);
+    let inner = if slot.learning || slot.selected || dial_focused || automated {
+        let tint_accent = if slot.learning {
+            theme.accent.warning_key
+        } else if automated && !slot.selected {
+            theme.accent.modulation
+        } else {
+            accent
+        };
+        let (fill_top, fill_bot, _) =
+            theme.card_surface(tint_accent, true, dial_focused || slot.learning);
+        let shadow = Rect::new(rect.x - 0.5, rect.y + 2.0, rect.w + 1.0, rect.h + 0.25);
+        dl.rounded(shadow, theme.scrim(0.18), theme.radii.panel + 0.5);
+        dl.quad_full(
+            rect,
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(theme.radii.panel)
+                .with_border(border_col, border_w)
+                .with_emissive(glow),
+        );
+        draw_glass_top_sheen(dl, rect, theme.radii.panel + 2.0, theme.glass.highlight);
+        rect.inset(7.0, 6.0)
+    } else {
+        let mut shell = macro_glass_shell(theme.radii.panel, 7.0, 6.0).with_border(border_col);
+        if !slot.configured {
+            shell.opacity = 0.72;
+            shell.shadow_alpha = 0.10;
+        }
+        shell.draw(dl, rect, theme)
+    };
     if inner.w < 24.0 || inner.h < 34.0 {
         return;
     }
@@ -338,7 +365,7 @@ fn draw_macro_card(
             let val_steps = ((slot.value * ARC_SEGMENTS as f32).ceil() as usize).max(2);
             let val_pts = sample_arc(cx, cy, radius, 0.0, slot.value, val_steps);
             let static_col = if automated {
-                accent.with_alpha(0.42)
+                theme.dimmed(accent, 0.42)
             } else {
                 accent
             };
@@ -353,10 +380,7 @@ fn draw_macro_card(
             &[p_in, p_out],
             2.0,
             if slot.configured {
-                theme
-                    .text
-                    .primary
-                    .with_alpha(if automated { 0.55 } else { 0.92 })
+                theme.dimmed(theme.text.primary, if automated { 0.55 } else { 0.92 })
             } else {
                 theme.text.muted
             },
@@ -505,15 +529,7 @@ fn target_kind_color(kind: MacroTargetKind, theme: &Theme) -> Color {
 
 fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, theme: &Theme) {
     let accent = theme.track_color(usize::from(slot.index));
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = area.inset(10.0, 7.0);
+    let inner = macro_glass_shell(theme.radii.panel, 10.0, 7.0).draw(dl, area, theme);
     if inner.w < 120.0 || inner.h < 36.0 {
         return;
     }
@@ -608,25 +624,27 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
     let first = bindings_scroll_window(total, selected_idx, visible);
     let automated = slot.effective_value.is_some();
 
-    for (vis_i, b) in slot.bindings.iter().skip(first).take(visible).enumerate() {
-        let r = Rect::new(
-            list_rect.x,
-            list_rect.y + vis_i as f32 * row_h,
-            list_rect.w,
-            row_h - 3.0,
-        );
-        draw_binding_row(
-            dl,
-            r,
-            b,
-            BindingRowStyle {
-                vis_index: first + vis_i,
-                accent,
-                automated,
-            },
-            theme,
-        );
-    }
+    dl.with_clip(list_rect, |dl| {
+        for (vis_i, b) in slot.bindings.iter().skip(first).take(visible).enumerate() {
+            let r = Rect::new(
+                list_rect.x,
+                list_rect.y + vis_i as f32 * row_h,
+                list_rect.w,
+                row_h - 3.0,
+            );
+            draw_binding_row(
+                dl,
+                r,
+                b,
+                BindingRowStyle {
+                    vis_index: first + vis_i,
+                    accent,
+                    automated,
+                },
+                theme,
+            );
+        }
+    });
 
     if let Some(foot) = footer_rect {
         let shown_end = (first + visible).min(total);
@@ -663,10 +681,11 @@ fn draw_binding_row(
         automated,
     } = style;
     if b.selected {
+        let (sbg, _, _) = theme.row_colors(true, false);
         dl.panel(
             r,
-            theme.surface.selection,
-            theme.accent.focus,
+            sbg,
+            theme.focus_ring(theme.accent.focus),
             theme.radii.badge,
             1.4,
             theme.glow.focus_border,
@@ -674,13 +693,13 @@ fn draw_binding_row(
     } else if vis_i % 2 == 1 {
         dl.rounded(
             r,
-            theme.surface.elevated.with_alpha(0.50),
+            theme.dimmed(theme.surface.elevated, 0.50),
             theme.radii.badge,
         );
     } else {
         dl.rounded(
             r,
-            theme.surface.elevated.with_alpha(0.24),
+            theme.dimmed(theme.surface.elevated, 0.24),
             theme.radii.badge,
         );
     }
@@ -712,20 +731,14 @@ fn draw_binding_row(
     // 2. Kind badge pill (`RACK`, `MOD`, `CABLE`, `ZONE`, `FX`, `CH`, `SEND`).
     let kcol = target_kind_color(b.target_kind, theme);
     let krect = Rect::new(r.x + idx_w + 4.0, r.y + 3.0, kind_w, r.h - 6.0);
-    dl.panel(
-        krect,
-        kcol.with_alpha(0.16),
-        kcol.with_alpha(0.65),
-        theme.radii.badge,
-        1.0,
-        0.0,
-    );
+    let (kbg, kbdr, kfg) = theme.pill_colors(kcol, false);
+    dl.panel(krect, kbg, kbdr, theme.radii.badge, 1.0, 0.0);
     dl.text(
         krect,
         b.target_kind.badge(),
         theme.font.small - 1.5,
         true,
-        kcol,
+        kfg,
         TextAlign::Center,
     );
 
@@ -748,29 +761,18 @@ fn draw_binding_row(
     };
     let range_font = theme.font.small - 0.5;
     let range_cw = theme.char_width(range_font);
-    let range_col = if b.inverted {
-        theme.accent.warning_key
-    } else {
-        theme.accent.focus
-    };
     if b.inverted {
         let pill_w = (range_text.chars().count() as f32 * range_cw + 16.0).clamp(112.0, range_w);
         let inv_pill = Rect::new(rx + range_w - pill_w, r.y + 2.5, pill_w, r.h - 5.0);
         let max_chars = ((pill_w - 8.0) / range_cw).max(6.0) as usize;
-        dl.panel(
-            inv_pill,
-            theme.accent.warning_key.with_alpha(0.14),
-            theme.accent.warning_key.with_alpha(0.75),
-            theme.radii.badge,
-            1.0,
-            0.12,
-        );
+        let (ibg, ibdr, ifg) = theme.pill_colors(theme.accent.warning_key, false);
+        dl.panel(inv_pill, ibg, ibdr, theme.radii.badge, 1.0, 0.12);
         dl.text(
             inv_pill.inset(4.0, 0.0),
             trim_label(&range_text, max_chars),
             range_font,
             true,
-            range_col,
+            ifg,
             TextAlign::Center,
         );
     } else {
@@ -780,7 +782,7 @@ fn draw_binding_row(
             trim_label(&range_text, max_chars),
             range_font,
             false,
-            range_col,
+            theme.accent.focus,
             TextAlign::Right,
         );
     }
@@ -795,9 +797,9 @@ fn draw_binding_row(
         let sx = track.x + track.w * lo;
         let sw = (track.w * (hi - lo)).max(2.0);
         let span_col = if b.inverted {
-            theme.accent.warning_key.with_alpha(0.42)
+            theme.dimmed(theme.accent.warning_key, 0.42)
         } else {
-            accent.with_alpha(0.38)
+            theme.dimmed(accent, 0.38)
         };
         dl.rounded(Rect::new(sx, track.y, sw, track.h), span_col, 3.5);
 

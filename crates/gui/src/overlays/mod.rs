@@ -14,9 +14,178 @@ mod song_props;
 
 pub use hud::{draw_jam_hud, draw_lane_layer_hud};
 
-use crate::display::{DisplayList, Rect, TextAlign};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::CardShell;
 use cadence_app::view::OverlayView;
+
+/// Standard horizontal gutter width reserved for vertical scrollbars inside overflowing lists.
+pub(crate) const SCROLLBAR_RESERVE_PX: f32 = 8.0;
+
+/// Draw a crisp vertical scrollbar track and thumb along the right edge of `track_area`
+/// whenever `total > visible`. Supports both discrete row windows and pixel-scroll viewports.
+pub(crate) fn draw_vertical_scrollbar(
+    dl: &mut DisplayList,
+    track_area: Rect,
+    offset: f32,
+    visible: f32,
+    total: f32,
+    accent: Color,
+    theme: &Theme,
+) -> bool {
+    if !total.is_finite()
+        || !visible.is_finite()
+        || total <= visible + 0.5
+        || track_area.h < 14.0
+        || track_area.w < 4.0
+    {
+        return false;
+    }
+    let track_w = 3.5;
+    let track = Rect::new(
+        (track_area.right() - track_w - 1.0).max(track_area.x),
+        track_area.y + 2.0,
+        track_w,
+        (track_area.h - 4.0).max(8.0),
+    );
+    dl.rounded(track, theme.meter.track_bg, track_w * 0.5);
+    let frac = (visible / total).clamp(0.12, 1.0);
+    let thumb_h = (track.h * frac).clamp(14.0_f32.min(track.h), track.h);
+    let max_offset = (total - visible).max(1e-4);
+    let norm = if offset.is_finite() {
+        (offset / max_offset).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thumb_y = track.y + norm * (track.h - thumb_h);
+    dl.rounded(
+        Rect::new(track.x, thumb_y, track.w, thumb_h),
+        theme.dimmed(accent, 0.78),
+        track_w * 0.5,
+    );
+    true
+}
+
+/// Shared configuration for [`draw_search_bar`] across browser, palette, help, and file modals.
+pub(super) struct SearchBarSpec<'a> {
+    pub query: &'a str,
+    pub searching: bool,
+    pub prefix: &'a str,
+    pub placeholder: &'a str,
+    pub filter_suffix: Option<&'a str>,
+    pub right_meta: Option<&'a str>,
+    pub active_accent: Color,
+    pub filter_accent: Color,
+    pub body_font: bool,
+    pub placeholder_when_empty_searching: bool,
+}
+
+/// Render a unified `/` or `>` modal search bar with 2-stop recessed depth, polarity-safe text
+/// contrast, active caret, and optional right-aligned match counter.
+pub(super) fn draw_search_bar(
+    dl: &mut DisplayList,
+    rect: Rect,
+    spec: &SearchBarSpec<'_>,
+    theme: &Theme,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let has_query = !spec.query.is_empty();
+    let border_col = if spec.searching {
+        theme.focus_ring(spec.active_accent)
+    } else if has_query {
+        theme.focus_ring(spec.filter_accent)
+    } else {
+        theme.border.subtle
+    };
+    let fill_top = if spec.searching {
+        theme.tint_surface(spec.active_accent, 0.24)
+    } else if has_query {
+        theme.tint_surface(spec.filter_accent, 0.16)
+    } else {
+        theme.surface.recessed
+    };
+    let fill_bot = theme.surface.recessed;
+    let radius = if spec.body_font {
+        theme.radii.pill
+    } else {
+        theme.radii.badge
+    };
+    let emissive = if spec.searching {
+        theme.glow.edit_border * 0.40
+    } else if has_query {
+        0.12
+    } else {
+        0.0
+    };
+    dl.quad_full(
+        rect,
+        QuadStyle::gradient(fill_top, fill_bot)
+            .with_radius(radius)
+            .with_border(border_col, if spec.searching { 1.4 } else { 1.0 })
+            .with_emissive(emissive),
+    );
+
+    let pad_x = if spec.body_font { 10.0 } else { 8.0 };
+    let inner = rect.inset(pad_x, 0.0);
+    let (text_rect, meta_rect) = if let Some(meta) = spec.right_meta {
+        let meta_cw = theme.char_width(theme.font.small);
+        let meta_w =
+            (meta.chars().count() as f32 * meta_cw + 14.0).clamp(64.0, (inner.w * 0.42).max(64.0));
+        let (l, r) = inner.split_right(meta_w);
+        (
+            Rect::new(l.x, l.y, (l.w - 6.0).max(0.0), l.h),
+            Some((r, meta)),
+        )
+    } else {
+        (inner, None)
+    };
+
+    let font_sz = if spec.body_font {
+        theme.font.body
+    } else {
+        theme.font.small
+    };
+    let cw = theme.char_width(font_sz);
+    let max_chars = ((text_rect.w - 2.0) / cw).floor().max(8.0) as usize;
+
+    let (display, bold, text_col) = if spec.searching {
+        if !has_query && spec.placeholder_when_empty_searching {
+            (spec.placeholder.to_owned(), false, theme.text.muted)
+        } else {
+            let prefix_len = spec.prefix.chars().count();
+            let trimmed_q = trim_label(spec.query, max_chars.saturating_sub(prefix_len + 1).max(4));
+            (
+                format!("{}{trimmed_q}▏", spec.prefix),
+                true,
+                theme.text.primary,
+            )
+        }
+    } else if has_query {
+        let full = match spec.filter_suffix {
+            Some(suf) => format!("{}{}{suf}", spec.prefix, spec.query),
+            None => format!("{}{}", spec.prefix, spec.query),
+        };
+        (trim_label(&full, max_chars), true, theme.text.primary)
+    } else {
+        (spec.placeholder.to_owned(), false, theme.text.muted)
+    };
+
+    dl.text(text_rect, display, font_sz, bold, text_col, TextAlign::Left);
+
+    if let Some((mr, meta)) = meta_rect {
+        let max_meta = (mr.w / theme.char_width(theme.font.small)).floor().max(4.0) as usize;
+        dl.text(
+            mr,
+            trim_label(meta, max_meta),
+            theme.font.small,
+            true,
+            theme.text.secondary,
+            TextAlign::Right,
+        );
+    }
+}
 
 pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView, theme: &Theme) {
     match overlay {
@@ -115,7 +284,7 @@ pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView,
 }
 
 pub(super) fn draw_scrim(dl: &mut DisplayList, viewport: Rect, theme: &Theme) {
-    dl.fill(viewport, theme.surface.overlay_scrim);
+    dl.fill(viewport, theme.scrim(1.0));
 }
 
 pub(super) fn centered(viewport: Rect, max_w: f32, max_h: f32) -> Rect {
@@ -129,33 +298,42 @@ pub(super) fn centered(viewport: Rect, max_w: f32, max_h: f32) -> Rect {
     )
 }
 
-pub(super) fn overlay_frame(
+/// Render a 2-stop floating glass modal sheet with soft backdrop shadow, top specular sheen,
+/// tinted header ribbon, and title text, returning the padded content area.
+pub(super) fn draw_modal_sheet(
     dl: &mut DisplayList,
     rect: Rect,
     title: &str,
     accent: Color,
     theme: &Theme,
 ) -> Rect {
-    dl.panel(
-        rect,
-        theme.surface.overlay,
-        accent,
-        theme.radii.panel,
-        1.5,
-        theme.glow.focus_border,
+    let mut shell = CardShell::stage_glass(theme.radii.panel + 1.0, 1.5, 1.5)
+        .with_border(theme.focus_ring(accent));
+    shell.opacity = 1.0;
+    let frame_inner = shell.draw(dl, rect, theme);
+    let (hdr, body) = frame_inner.split_top(28.0);
+    dl.quad_full(
+        hdr,
+        QuadStyle::gradient(
+            theme.translucent_tint(accent, 0.72),
+            theme.translucent_tint(accent, 0.18),
+        )
+        .with_radius((theme.radii.panel - 0.5).max(2.0)),
     );
-    let (hdr, body) = rect.inset(1.5, 1.5).split_top(28.0);
-    dl.fill(hdr, accent.with_alpha(0.14));
     dl.fill(
         Rect::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0),
         theme.border.hairline,
     );
+    let title_rect = hdr.inset(12.0, 0.0);
+    let max_title = (title_rect.w / theme.char_width(theme.font.body))
+        .floor()
+        .max(8.0) as usize;
     dl.text(
-        hdr.inset(12.0, 0.0),
-        title,
+        title_rect,
+        trim_label(title, max_title),
         theme.font.body,
         true,
-        accent,
+        theme.focus_ring(accent),
         TextAlign::Left,
     );
     body.inset(12.0, 10.0)
@@ -172,15 +350,23 @@ pub(super) enum GroupedListItem<'a, T> {
     Row(&'a T),
 }
 
+/// Laid-out grouped vertical list with clamped scroll offset and total content height.
+pub(super) struct GroupedListLayout<'a, T> {
+    pub items: Vec<(f32, f32, GroupedListItem<'a, T>)>,
+    pub scroll_y: f32,
+    pub content_h: f32,
+}
+
 /// Lay out a grouped vertical list of 42px rows (46px stride) with 18px group headers and compute
-/// a clamped scroll offset that keeps the selected row and its group header inside `viewport_h`.
+/// a clamped scroll offset and total content height that keeps the selected row and its group
+/// header inside `viewport_h`.
 pub(super) fn layout_grouped_rows<'a, T>(
     rows: &'a [T],
     top_pad: f32,
     viewport_h: f32,
     group_of: impl Fn(&T) -> &'static str,
     selected_of: impl Fn(&T) -> bool,
-) -> (Vec<(f32, f32, GroupedListItem<'a, T>)>, f32) {
+) -> GroupedListLayout<'a, T> {
     let mut items = Vec::with_capacity(rows.len() + 6);
     let mut cursor_y = top_pad;
     let mut selected_top = 0.0_f32;
@@ -205,7 +391,8 @@ pub(super) fn layout_grouped_rows<'a, T>(
         items.push((cursor_y, 42.0, GroupedListItem::Row(row)));
         cursor_y += 46.0;
     }
-    let max_scroll = (cursor_y - viewport_h).max(0.0);
+    let content_h = cursor_y;
+    let max_scroll = (content_h - viewport_h).max(0.0);
     let scroll_y = if max_scroll <= 0.0 {
         0.0
     } else {
@@ -219,7 +406,11 @@ pub(super) fn layout_grouped_rows<'a, T>(
             desired
         }
     };
-    (items, scroll_y)
+    GroupedListLayout {
+        items,
+        scroll_y,
+        content_h,
+    }
 }
 
 #[cfg(test)]

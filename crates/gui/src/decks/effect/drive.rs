@@ -96,11 +96,7 @@ pub(super) fn draw_drive_visual(
                 let is_zero = val == 0.0;
                 dl.fill(
                     Rect::new(plot.x, y, plot.w, if is_zero { 1.2 } else { 1.0 }),
-                    if is_zero {
-                        theme.border.grid_bar
-                    } else {
-                        theme.border.grid_step
-                    },
+                    theme.grid_line(is_zero),
                 );
                 dl.text(
                     Rect::new(y_axis.x, y - 6.0, y_axis.w - 4.0, 12.0),
@@ -113,7 +109,7 @@ pub(super) fn draw_drive_visual(
             }
             dl.fill(
                 Rect::new(px_of(0.0), plot.y, 1.0, plot.h),
-                theme.border.grid_bar,
+                theme.grid_line(true),
             );
             for (val, label, align) in [
                 (-1.0_f32, "-1.0", TextAlign::Left),
@@ -128,28 +124,29 @@ pub(super) fn draw_drive_visual(
                 dl.text(rx, label, font_sz, false, theme.text.muted, align);
             }
 
-            dl.push_clip(plot);
-            // Unity linear reference diagonal y = x.
-            dl.polyline(
-                &[(px_of(-1.0), py_of(-1.0)), (px_of(1.0), py_of(1.0))],
-                1.1,
-                theme.border.grid_bar,
-                0.0,
-                None,
-            );
-            let pts: Vec<(f32, f32)> = curve.iter().map(|&(x, y)| (px_of(x), py_of(y))).collect();
-            dl.polyline(
-                &pts,
-                2.1,
-                shaper_col,
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * 0.85
-                },
-                Some((py_of(0.0), if bypassed { 0.04 } else { 0.16 })),
-            );
-            dl.pop_clip();
+            dl.with_clip(plot, |dl| {
+                // Unity linear reference diagonal y = x.
+                dl.polyline(
+                    &[(px_of(-1.0), py_of(-1.0)), (px_of(1.0), py_of(1.0))],
+                    1.1,
+                    theme.grid_line(true),
+                    0.0,
+                    None,
+                );
+                let pts: Vec<(f32, f32)> =
+                    curve.iter().map(|&(x, y)| (px_of(x), py_of(y))).collect();
+                dl.polyline(
+                    &pts,
+                    2.1,
+                    shaper_col,
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * 0.85
+                    },
+                    Some((py_of(0.0), if bypassed { 0.04 } else { 0.16 })),
+                );
+            });
         }
     }
 
@@ -161,10 +158,7 @@ pub(super) fn draw_drive_visual(
             theme.accent.routing
         };
         let marker_line_col =
-            theme
-                .accent
-                .warning_key
-                .with_alpha(if bypassed { 0.25 } else { 0.65 });
+            theme.dimmed(theme.accent.warning_key, if bypassed { 0.25 } else { 0.65 });
         let marker_dot_col = if bypassed {
             theme.text.muted
         } else {

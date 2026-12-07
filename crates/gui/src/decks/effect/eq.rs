@@ -1,6 +1,7 @@
 //! Parametric Studio EQ response visualizer for the GPU Effect deck.
 use super::{
-    build_curve_pts, draw_card_header, draw_card_panel, draw_freq_ticks_and_grid, sample_curve_y,
+    build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
+    draw_freq_ticks_and_grid, sample_curve_y,
 };
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
@@ -83,7 +84,7 @@ pub(super) fn draw_eq_visual(
         plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0)
     };
 
-    // dB gridlines + left labels.
+    // Calibrated dB gridlines + left labels.
     let font_sz = theme.font.small - 2.0;
     for (db, label, show_label) in [
         (18.0_f32, "+18", true),
@@ -98,11 +99,7 @@ pub(super) fn draw_eq_visual(
         let is_zero = db == 0.0;
         dl.fill(
             Rect::new(plot.x, y, plot.w, if is_zero { 1.2 } else { 1.0 }),
-            if is_zero {
-                theme.border.grid_bar
-            } else {
-                theme.border.grid_step
-            },
+            theme.grid_line(is_zero),
         );
         if show_label {
             dl.text(
@@ -122,190 +119,178 @@ pub(super) fn draw_eq_visual(
 
     draw_freq_ticks_and_grid(dl, plot, x_axis, freq_high_hz, theme);
 
-    dl.push_clip(plot);
-    let zero_y = y_of_db(0.0);
+    dl.with_clip(plot, |dl| {
+        let zero_y = y_of_db(0.0);
 
-    if hpf_active {
-        let hx = plot.x + plot.w * hpf_norm.clamp(0.0, 1.0);
-        dl.fill(
-            Rect::new(plot.x, plot.y, (hx - plot.x).max(0.0), plot.h),
-            theme
-                .accent
-                .warning_key
-                .with_alpha(if bypassed { 0.03 } else { 0.08 }),
-        );
-        dl.fill(
-            Rect::new(hx, plot.y, 1.0, plot.h),
-            theme
-                .accent
-                .warning_key
-                .with_alpha(if bypassed { 0.25 } else { 0.65 }),
-        );
-    }
+        if hpf_active {
+            let hx = plot.x + plot.w * hpf_norm.clamp(0.0, 1.0);
+            dl.fill(
+                Rect::new(plot.x, plot.y, (hx - plot.x).max(0.0), plot.h),
+                theme
+                    .translucent_tint(theme.accent.warning_key, if bypassed { 0.12 } else { 0.32 }),
+            );
+            dl.fill(
+                Rect::new(hx, plot.y, 1.0, plot.h),
+                theme.dimmed(theme.accent.warning_key, if bypassed { 0.25 } else { 0.65 }),
+            );
+        }
 
-    // Parametric Mid-band Q bandwidth ribbon + edge markers.
-    let qx0 = plot.x + plot.w * mid_q_span.0.clamp(0.0, 1.0);
-    let qx1 = plot.x + plot.w * mid_q_span.1.clamp(0.0, 1.0);
-    let mid_x = plot.x + plot.w * mid_hz_norm.clamp(0.0, 1.0);
-    let mid_y = sample_curve_y(curve_db, mid_hz_norm, bounds, plot);
-    let mid_col = if bypassed {
-        theme.text.muted
-    } else {
-        theme.accent.focus
-    };
-    if qx1 > qx0 {
-        let band_alpha = if bypassed {
-            0.03
-        } else if mid_db.abs() > 0.1 {
-            0.12
+        // Parametric Mid-band Q bandwidth ribbon + edge markers.
+        let qx0 = plot.x + plot.w * mid_q_span.0.clamp(0.0, 1.0);
+        let qx1 = plot.x + plot.w * mid_q_span.1.clamp(0.0, 1.0);
+        let mid_x = plot.x + plot.w * mid_hz_norm.clamp(0.0, 1.0);
+        let mid_y = sample_curve_y(curve_db, mid_hz_norm, bounds, plot);
+        let mid_col = if bypassed {
+            theme.text.muted
         } else {
-            0.07
+            theme.accent.focus
         };
+        if qx1 > qx0 {
+            let emphasis = if bypassed {
+                0.12
+            } else if mid_db.abs() > 0.1 {
+                0.48
+            } else {
+                0.28
+            };
+            dl.fill(
+                Rect::new(qx0, plot.y, qx1 - qx0, plot.h),
+                theme.translucent_tint(mid_col, emphasis),
+            );
+            let edge_col = theme.dimmed(mid_col, if bypassed { 0.16 } else { 0.30 });
+            dl.fill(Rect::new(qx0, plot.y, 1.0, plot.h), edge_col);
+            dl.fill(Rect::new(qx1, plot.y, 1.0, plot.h), edge_col);
+        }
         dl.fill(
-            Rect::new(qx0, plot.y, qx1 - qx0, plot.h),
-            mid_col.with_alpha(band_alpha),
+            Rect::new(mid_x - 0.5, plot.y, 1.0, plot.h),
+            theme.dimmed(mid_col, if bypassed { 0.22 } else { 0.50 }),
         );
-        dl.fill(
-            Rect::new(qx0, plot.y, 1.0, plot.h),
-            mid_col.with_alpha(if bypassed { 0.14 } else { 0.28 }),
-        );
-        dl.fill(
-            Rect::new(qx1, plot.y, 1.0, plot.h),
-            mid_col.with_alpha(if bypassed { 0.14 } else { 0.28 }),
-        );
-    }
-    dl.fill(
-        Rect::new(mid_x - 0.5, plot.y, 1.0, plot.h),
-        mid_col.with_alpha(if bypassed { 0.22 } else { 0.50 }),
-    );
 
-    let pts = build_curve_pts(curve_db, bounds, plot);
-    dl.polyline(
-        &pts,
-        2.0,
-        curve_col,
-        if bypassed {
-            0.0
-        } else {
-            theme.glow.scope * 0.8
-        },
-        Some((zero_y, if bypassed { 0.05 } else { 0.18 })),
-    );
-
-    if let Some(live) = live_curve_db {
-        if live.len() >= 2 && !bypassed {
-            let lpts = build_curve_pts(live, bounds, plot);
-            dl.polyline(&lpts, 1.8, theme.accent.modulation, 0.45, None);
-            if let Some(mod_nx) = mod_mid_hz_norm {
-                let mx = plot.x + plot.w * mod_nx.clamp(0.0, 1.0);
-                let my = sample_curve_y(live, mod_nx, bounds, plot);
-                dl.rounded_glow(
-                    Rect::new(mx - 4.0, my - 4.0, 8.0, 8.0),
+        // Shaded live modulation sweep corridor between static and automated EQ curves.
+        if let Some(live) = live_curve_db {
+            if live.len() >= 2 && !bypassed {
+                draw_curve_corridor(
+                    dl,
+                    plot,
+                    curve_db,
+                    live,
+                    bounds,
                     theme.accent.modulation,
-                    4.0,
-                    0.50,
+                    theme,
                 );
             }
         }
-    }
 
-    // Band anchor dots (HPF + Low/High shelves; Mid gets the dedicated interactive handle below).
-    if hpf_active {
-        let hx = plot.x + plot.w * hpf_norm.clamp(0.0, 1.0);
-        let hy = sample_curve_y(curve_db, hpf_norm, bounds, plot);
-        dl.rounded_glow(
-            Rect::new(hx - 3.0, hy - 3.0, 6.0, 6.0),
+        let pts = build_curve_pts(curve_db, bounds, plot);
+        dl.polyline(
+            &pts,
+            2.0,
+            curve_col,
             if bypassed {
+                0.0
+            } else {
+                theme.glow.scope * 0.8
+            },
+            Some((zero_y, if bypassed { 0.05 } else { 0.18 })),
+        );
+
+        if let Some(live) = live_curve_db {
+            if live.len() >= 2 && !bypassed {
+                let lpts = build_curve_pts(live, bounds, plot);
+                dl.polyline(
+                    &lpts,
+                    1.85,
+                    theme.accent.modulation,
+                    theme.glow.scope * 0.85,
+                    None,
+                );
+                if let Some(mod_nx) = mod_mid_hz_norm {
+                    let mx = plot.x + plot.w * mod_nx.clamp(0.0, 1.0);
+                    let my = sample_curve_y(live, mod_nx, bounds, plot);
+                    draw_control_handle(
+                        dl,
+                        mx,
+                        my,
+                        theme.accent.modulation,
+                        true,
+                        false,
+                        0.55,
+                        theme,
+                    );
+                }
+            }
+        }
+
+        // Band 2D control handle rings (HPF + Low/High shelves).
+        if hpf_active {
+            let hx = plot.x + plot.w * hpf_norm.clamp(0.0, 1.0);
+            let hy = sample_curve_y(curve_db, hpf_norm, bounds, plot);
+            let col = if bypassed {
                 theme.text.muted
             } else {
                 theme.accent.warning_key
-            },
-            3.0,
-            if bypassed { 0.0 } else { 0.4 },
-        );
-    }
-    for (idx, col_base) in [
-        (0usize, theme.accent.routing),
-        (2usize, theme.accent.playhead),
-    ] {
-        let bn = band_norms[idx];
-        let bx = plot.x + plot.w * bn.clamp(0.0, 1.0);
-        let by = sample_curve_y(curve_db, bn, bounds, plot);
-        let col = if bypassed { theme.text.muted } else { col_base };
-        dl.rounded_glow(
-            Rect::new(bx - 3.0, by - 3.0, 6.0, 6.0),
-            col,
-            3.0,
-            if bypassed { 0.0 } else { 0.35 },
-        );
-    }
+            };
+            draw_control_handle(dl, hx, hy, col, false, bypassed, 0.42, theme);
+        }
+        for (idx, col_base) in [
+            (0usize, theme.accent.routing),
+            (2usize, theme.accent.playhead),
+        ] {
+            let bn = band_norms[idx];
+            let bx = plot.x + plot.w * bn.clamp(0.0, 1.0);
+            let by = sample_curve_y(curve_db, bn, bounds, plot);
+            let col = if bypassed { theme.text.muted } else { col_base };
+            draw_control_handle(dl, bx, by, col, false, bypassed, 0.38, theme);
+        }
 
-    // Dedicated Mid-band interactive handle + Q bandwidth bracket + crisp badge.
-    if qx1 - qx0 >= 8.0 {
-        let bw_y = mid_y.clamp(plot.y + 8.0, plot.bottom() - 8.0);
-        dl.fill(
-            Rect::new(qx0, bw_y - 0.75, qx1 - qx0, 1.5),
-            mid_col.with_alpha(if bypassed { 0.30 } else { 0.65 }),
-        );
-        dl.fill(
-            Rect::new(qx0, bw_y - 4.0, 1.5, 8.0),
-            mid_col.with_alpha(if bypassed { 0.35 } else { 0.80 }),
-        );
-        dl.fill(
-            Rect::new(qx1 - 1.5, bw_y - 4.0, 1.5, 8.0),
-            mid_col.with_alpha(if bypassed { 0.35 } else { 0.80 }),
-        );
-    }
-    dl.panel(
-        Rect::new(mid_x - 6.0, mid_y - 6.0, 12.0, 12.0),
-        theme.surface.elevated.with_alpha(0.90),
-        mid_col,
-        6.0,
-        1.5,
-        if bypassed { 0.0 } else { 0.42 },
-    );
-    dl.rounded_glow(
-        Rect::new(mid_x - 3.0, mid_y - 3.0, 6.0, 6.0),
-        mid_col,
-        3.0,
-        if bypassed { 0.0 } else { 0.55 },
-    );
+        // Dedicated Mid-band 2D handle ring + Q bandwidth bracket + crisp badge.
+        if qx1 - qx0 >= 8.0 {
+            let bw_y = mid_y.clamp(plot.y + 8.0, plot.bottom() - 8.0);
+            dl.fill(
+                Rect::new(qx0, bw_y - 0.75, qx1 - qx0, 1.5),
+                theme.dimmed(mid_col, if bypassed { 0.30 } else { 0.65 }),
+            );
+            let cap_col = theme.dimmed(mid_col, if bypassed { 0.35 } else { 0.80 });
+            dl.fill(Rect::new(qx0, bw_y - 4.0, 1.5, 8.0), cap_col);
+            dl.fill(Rect::new(qx1 - 1.5, bw_y - 4.0, 1.5, 8.0), cap_col);
+        }
+        draw_control_handle(dl, mid_x, mid_y, mid_col, true, bypassed, 0.55, theme);
 
-    if plot.w >= 140.0 && plot.h >= 44.0 {
-        let tag = if mid_db.abs() >= 0.05 {
-            format!("M {} · {:+.1}dB · Q{:.1}", format_hz(mid_hz), mid_db, mid_q)
-        } else {
-            format!("M {} · Q{:.1}", format_hz(mid_hz), mid_q)
-        };
-        let tag_font = theme.font.small - 2.0;
-        let tag_w = (tag.chars().count() as f32 * theme.char_width(tag_font) + 10.0)
-            .min((plot.w - 8.0).max(40.0));
-        let tag_h = 15.0;
-        let tag_x = (mid_x - tag_w * 0.5)
-            .clamp(plot.x + 4.0, (plot.right() - tag_w - 4.0).max(plot.x + 4.0));
-        let tag_y = if mid_y - plot.y >= tag_h + 10.0 {
-            mid_y - tag_h - 8.0
-        } else {
-            (mid_y + 9.0).min(plot.bottom() - tag_h - 3.0)
-        };
-        let tag_rect = Rect::new(tag_x, tag_y, tag_w, tag_h);
-        dl.panel(
-            tag_rect,
-            theme.surface.elevated.with_alpha(0.92),
-            mid_col.with_alpha(0.75),
-            theme.radii.badge,
-            1.0,
-            if bypassed { 0.0 } else { 0.18 },
-        );
-        let max_chars = ((tag_w - 6.0) / theme.char_width(tag_font)).max(1.0) as usize;
-        dl.text(
-            tag_rect,
-            trim_label(&tag, max_chars),
-            tag_font,
-            true,
-            mid_col,
-            TextAlign::Center,
-        );
-    }
-    dl.pop_clip();
+        if plot.w >= 140.0 && plot.h >= 44.0 {
+            let tag = if mid_db.abs() >= 0.05 {
+                format!("M {} · {:+.1}dB · Q{:.1}", format_hz(mid_hz), mid_db, mid_q)
+            } else {
+                format!("M {} · Q{:.1}", format_hz(mid_hz), mid_q)
+            };
+            let tag_font = theme.font.small - 2.0;
+            let tag_w = (tag.chars().count() as f32 * theme.char_width(tag_font) + 10.0)
+                .min((plot.w - 8.0).max(40.0));
+            let tag_h = 15.0;
+            let tag_x = (mid_x - tag_w * 0.5)
+                .clamp(plot.x + 4.0, (plot.right() - tag_w - 4.0).max(plot.x + 4.0));
+            let tag_y = if mid_y - plot.y >= tag_h + 10.0 {
+                mid_y - tag_h - 8.0
+            } else {
+                (mid_y + 9.0).min(plot.bottom() - tag_h - 3.0)
+            };
+            let tag_rect = Rect::new(tag_x, tag_y, tag_w, tag_h);
+            dl.panel(
+                tag_rect,
+                theme.translucent_overlay(0.94),
+                theme.subtle_border(mid_col),
+                theme.radii.badge,
+                1.0,
+                if bypassed { 0.0 } else { 0.18 },
+            );
+            let max_chars = ((tag_w - 6.0) / theme.char_width(tag_font)).max(1.0) as usize;
+            dl.text(
+                tag_rect,
+                trim_label(&tag, max_chars),
+                tag_font,
+                true,
+                mid_col,
+                TextAlign::Center,
+            );
+        }
+    });
 }

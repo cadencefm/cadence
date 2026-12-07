@@ -9,7 +9,7 @@
 use crate::chrome::{DECK_FRAME_INSET_X, DECK_FRAME_INSET_Y};
 use crate::display::Rect;
 use cadence_app::layout::{DeckKind, Layout, Shape, Spot};
-use cadence_app::view::{DeckView, FrameView};
+use cadence_app::view::{DeckView, FrameView, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
 
 const GAP: f32 = 6.0;
 const HEADER_H: f32 = 54.0;
@@ -17,6 +17,34 @@ const FOOTER_H: f32 = 56.0;
 const TRAIL_H: f32 = 22.0;
 const OUTPUT_H: f32 = 104.0;
 const DOCK_MIN_W: f32 = 760.0;
+
+#[inline]
+fn sanitize_ui_scale(ui_scale: f32) -> f32 {
+    if ui_scale.is_finite() {
+        ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    } else {
+        UI_SCALE_DEFAULT
+    }
+}
+
+/// Scale top/bottom chrome, breadcrumb trail, and pinned Output deck heights cleanly
+/// with `ui_scale` while keeping `ui_scale == 1.0` geometry pixel-exact.
+fn scaled_chrome_heights(ui_scale: f32, viewport_h: f32) -> (f32, f32, f32, f32) {
+    let s = sanitize_ui_scale(ui_scale);
+    if (s - 1.0).abs() < 1e-4 {
+        return (HEADER_H, FOOTER_H, TRAIL_H, OUTPUT_H);
+    }
+    let vh = if viewport_h.is_finite() {
+        viewport_h.max(0.0)
+    } else {
+        0.0
+    };
+    let header_h = (HEADER_H * s).round().min((vh * 0.18).max(HEADER_H));
+    let footer_h = (FOOTER_H * s).round().min((vh * 0.18).max(FOOTER_H));
+    let trail_h = (TRAIL_H * s).round().min((vh * 0.08).max(TRAIL_H));
+    let output_h = (OUTPUT_H * s).round().min((vh * 0.26).max(OUTPUT_H));
+    (header_h, footer_h, trail_h, output_h)
+}
 
 pub struct FrameLayoutRects {
     pub header: Rect,
@@ -51,10 +79,20 @@ fn dock_width_for_kinds(body_w: f32, tall_kinds: impl IntoIterator<Item = DeckKi
     width.min(body_w * 0.48)
 }
 
-/// Compute actual logical inner width and height of the Mixer pane from `Layout`.
+/// Compute actual logical inner width and height of the Mixer pane from `Layout` at default scale (`1.0`).
 pub fn compute_pane_metrics(layout: &Layout, viewport: Rect) -> ViewportPaneMetrics {
-    let (_, rest) = viewport.split_top(HEADER_H);
-    let (body_outer, _) = rest.split_bottom(FOOTER_H);
+    compute_pane_metrics_scaled(layout, viewport, UI_SCALE_DEFAULT)
+}
+
+/// Compute actual logical inner width and height of the Mixer pane from `Layout` and `ui_scale`.
+pub fn compute_pane_metrics_scaled(
+    layout: &Layout,
+    viewport: Rect,
+    ui_scale: f32,
+) -> ViewportPaneMetrics {
+    let (header_h, footer_h, trail_h, output_h) = scaled_chrome_heights(ui_scale, viewport.h);
+    let (_, rest) = viewport.split_top(header_h);
+    let (body_outer, _) = rest.split_bottom(footer_h);
     let body = body_outer.inset(GAP, GAP);
 
     if layout.zoomed() {
@@ -86,7 +124,7 @@ pub fn compute_pane_metrics(layout: &Layout, viewport: Rect) -> ViewportPaneMetr
         let mut main_h = body.h;
         let has_output = layout.pinned().iter().any(|d| d.kind == DeckKind::Output);
         if has_output && main_w >= 460.0 && main_h >= 260.0 {
-            main_h = (main_h - OUTPUT_H - GAP).max(0.0);
+            main_h = (main_h - output_h - GAP).max(0.0);
         }
         let stacked_count = layout
             .pinned()
@@ -95,9 +133,9 @@ pub fn compute_pane_metrics(layout: &Layout, viewport: Rect) -> ViewportPaneMetr
             .count();
         if stacked_count > 0 {
             let stack_est = (main_h * 0.44).max(120.0).min(main_h * 0.52);
-            (main_h - stack_est - TRAIL_H - GAP).max(0.0)
+            (main_h - stack_est - trail_h - GAP).max(0.0)
         } else {
-            (main_h - TRAIL_H - 2.0).max(0.0)
+            (main_h - trail_h - 2.0).max(0.0)
         }
     };
 
@@ -108,8 +146,10 @@ pub fn compute_pane_metrics(layout: &Layout, viewport: Rect) -> ViewportPaneMetr
 }
 
 pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
-    let (header, rest) = viewport.split_top(HEADER_H);
-    let (body_outer, footer) = rest.split_bottom(FOOTER_H);
+    let (header_h, footer_h, trail_h, output_h) =
+        scaled_chrome_heights(frame.chrome.ui_scale, viewport.h);
+    let (header, rest) = viewport.split_top(header_h);
+    let (body_outer, footer) = rest.split_bottom(footer_h);
     let body = body_outer.inset(GAP, GAP);
 
     if frame.zoomed {
@@ -156,7 +196,7 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
         .find(|(_, d)| d.pinned && d.kind == DeckKind::Output)
     {
         if main.w >= 460.0 && main.h >= 260.0 {
-            let (top, out_rect) = main.split_bottom(OUTPUT_H);
+            let (top, out_rect) = main.split_bottom(output_h);
             main = Rect::new(top.x, top.y, top.w, (top.h - GAP).max(0.0));
             decks.push((idx, out_rect));
         }
@@ -233,9 +273,9 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
             }
         }
         let remaining = (main.bottom() - y).max(0.0);
-        if remaining > TRAIL_H + 40.0 {
-            trail = Some(Rect::new(main.x, y, main.w, TRAIL_H));
-            y += TRAIL_H + 2.0;
+        if remaining > trail_h + 40.0 {
+            trail = Some(Rect::new(main.x, y, main.w, trail_h));
+            y += trail_h + 2.0;
             decks.push((
                 w_idx,
                 Rect::new(main.x, y, main.w, (main.bottom() - y).max(0.0)),
@@ -299,5 +339,24 @@ mod tests {
         assert_eq!(zoomed_slots, 13);
         assert!(zoomed.mixer_inner_w > docked.mixer_inner_w);
         assert!(mixer_detail_visible_rows(zoomed.mixer_inner_h) >= 5);
+    }
+
+    #[test]
+    fn chrome_heights_scale_monotonically_with_ui_scale_and_preserve_default_geometry() {
+        let (h_def, f_def, t_def, o_def) = scaled_chrome_heights(1.0, 900.0);
+        assert_eq!((h_def, f_def, t_def, o_def), (54.0, 56.0, 22.0, 104.0));
+
+        let (h_lo, f_lo, t_lo, o_lo) = scaled_chrome_heights(UI_SCALE_MIN, 900.0);
+        let (h_hi, f_hi, t_hi, o_hi) = scaled_chrome_heights(UI_SCALE_MAX, 900.0);
+        assert!(h_lo < h_def && h_def < h_hi);
+        assert!(f_lo < f_def && f_def < f_hi);
+        assert!(t_lo < t_def && t_def < t_hi);
+        assert!(o_lo < o_def && o_def < o_hi);
+
+        // Non-finite scale falls back cleanly to default geometry.
+        assert_eq!(
+            scaled_chrome_heights(f32::NAN, 900.0),
+            (HEADER_H, FOOTER_H, TRAIL_H, OUTPUT_H)
+        );
     }
 }

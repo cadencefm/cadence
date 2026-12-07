@@ -1,19 +1,90 @@
 //! Semantic view projection for the dedicated Sample / Waveform deck (`DeckKind::Sample`).
 use super::*;
 use crate::sample_deck::{
-    active_slice_index_for_cursor, effective_sampler_bounds, is_wav_locator, sample_deck_window,
+    active_slice_index_for_cursor, effective_sampler_bounds, format_sample_time, is_wav_locator,
+    sample_deck_window,
 };
+use crate::state::SampleWaveformCache;
 use crate::SampleToolbarField;
-use cadence_core::dsp::{compute_waveform_peaks_window, slice_regions};
+use cadence_core::dsp::{
+    compute_waveform_peaks_window, sanitize_sample, slice_regions, stereo_mid_f32,
+};
 use cadence_core::material::Id;
+use cadence_core::music::note_name;
 use cadence_core::rack::{ModuleKind, SampleLoopMode, MAX_ZONES};
 use cadence_core::runtime::{
     AudioInputMode, AudioInputStatus, AudioSnapshot, CapturePhase, InputMonitorMode,
 };
 use std::path::Path;
+use std::sync::Arc;
 
 const WAVEFORM_DETAIL_BINS: usize = 512;
 const WAVEFORM_OVERVIEW_BINS: usize = 160;
+
+/// Compute `(min, max)` peak bins and parallel RMS envelope bins in one single pass
+/// over `[start_frame, end_frame)` using `cadence_core::dsp::stereo_mid_f32`.
+fn compute_waveform_peaks_and_rms_window(
+    left: &[f32],
+    right: Option<&[f32]>,
+    start_frame: usize,
+    end_frame: usize,
+    max_bins: usize,
+) -> (Vec<(f32, f32)>, Vec<f32>) {
+    let total = left.len();
+    if total == 0 || max_bins == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let start = start_frame.min(total.saturating_sub(1));
+    let end = end_frame.clamp(start + 1, total);
+    let span = end - start;
+    let bins = max_bins.min(span).max(1);
+    let mut peaks = Vec::with_capacity(bins);
+    let mut rms_bins = Vec::with_capacity(bins);
+    for b in 0..bins {
+        let s = start + b * span / bins;
+        let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
+        let mut lo = 0.0_f32;
+        let mut hi = 0.0_f32;
+        let mut sum_sq = 0.0_f64;
+        for i in s..e {
+            let l = left.get(i).copied().unwrap_or(0.0);
+            let mono = match right {
+                Some(r) => stereo_mid_f32([l, r.get(i).copied().unwrap_or(l)]),
+                None => sanitize_sample(l),
+            };
+            lo = lo.min(mono);
+            hi = hi.max(mono);
+            let mf = f64::from(mono);
+            sum_sq += mf * mf;
+        }
+        let rms = (sum_sq / (e - s).max(1) as f64).sqrt().clamp(0.0, 1.0) as f32;
+        peaks.push((lo, hi));
+        rms_bins.push(rms);
+    }
+    (peaks, rms_bins)
+}
+
+fn format_duration_short(frames: usize, sample_rate: u32) -> String {
+    if sample_rate == 0 {
+        return format!("{frames}f");
+    }
+    let secs = frames as f64 / f64::from(sample_rate);
+    if secs < 1.0 {
+        format!("{:.0}ms", secs * 1000.0)
+    } else if secs < 10.0 {
+        format!("{secs:.2}s")
+    } else {
+        format!("{secs:.1}s")
+    }
+}
+
+fn format_frame_range(start: usize, end: usize, sample_rate: u32) -> String {
+    format!(
+        "{}–{}",
+        format_sample_time(start, sample_rate),
+        format_sample_time(end, sample_rate)
+    )
+}
 
 /// Live hardware input & active recording waveform monitor projection inside `DeckKind::Sample`.
 #[derive(Clone, Debug)]
@@ -83,7 +154,14 @@ pub struct SampleDeckView {
     pub zoom: f32,
     pub cursor_frame: usize,
     pub peaks: Vec<(f32, f32)>,
+    /// Parallel RMS envelope (`0.0..=1.0`, 1:1 with `peaks`) for dual-layer studio waveform rendering.
+    pub rms_peaks: Vec<f32>,
     pub overview_peaks: Vec<(f32, f32)>,
+    pub cursor_time_label: String,
+    pub duration_label: String,
+    pub root_note_label: String,
+    pub loop_range_label: String,
+    pub crop_range_label: String,
     pub slices: Vec<SampleSliceView>,
     pub active_slice_idx: Option<usize>,
     pub toolbar_field: SampleToolbarField,
@@ -91,7 +169,7 @@ pub struct SampleDeckView {
     pub min_gap_ms: f32,
     pub grid_divisions: usize,
     pub snap_zero: bool,
-    pub record_monitor: Option<SampleRecordMonitorView>,
+    pub record_monitor: Option<Box<SampleRecordMonitorView>>,
 }
 
 impl App {
@@ -100,7 +178,7 @@ impl App {
         snapshot: &AudioSnapshot,
         default_target_label: &str,
         sample_loaded: bool,
-    ) -> Option<SampleRecordMonitorView> {
+    ) -> Option<Box<SampleRecordMonitorView>> {
         let inp = snapshot.input;
         let phase = if self.recording.phase != CapturePhase::Idle {
             self.recording.phase
@@ -143,7 +221,7 @@ impl App {
             .clone()
             .or_else(|| self.config.audio_input_device.clone())
             .unwrap_or_else(|| "Audio Input".into());
-        Some(SampleRecordMonitorView {
+        Some(Box::new(SampleRecordMonitorView {
             phase,
             input_running,
             device_name,
@@ -174,7 +252,7 @@ impl App {
             punch_in_label,
             live_scope: super::instrument::sanitize_wave(&snapshot.input_waveform),
             recording_peaks: self.recording.live_peaks.clone(),
-        })
+        }))
     }
 
     pub(super) fn build_sample_deck_view(
@@ -196,7 +274,8 @@ impl App {
         let zone_name = zone.map_or_else(|| "Zone".into(), |z| z.name.clone());
         let module_name = module.map_or_else(|| "Sampler".into(), |m| m.name.clone());
         let sample_path = smp.and_then(|s| s.path.clone());
-        let bpm = self.project().bpm;
+        let query_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+        let bpm = self.project().tempo_at(query_step, self.live.live_values());
         let sample = self.loaded_sample_for(instrument_id, zone_id, module_id);
 
         let load_error = sample_path.as_deref().and_then(|locator| {
@@ -244,7 +323,13 @@ impl App {
                 zoom: 1.0,
                 cursor_frame: 0,
                 peaks: Vec::new(),
+                rms_peaks: Vec::new(),
                 overview_peaks: Vec::new(),
+                cursor_time_label: "0f".into(),
+                duration_label: "—".into(),
+                root_note_label: note_name(60),
+                loop_range_label: "Off".into(),
+                crop_range_label: "—".into(),
                 slices: Vec::new(),
                 active_slice_idx: None,
                 toolbar_field: self.sample_ui.toolbar_field,
@@ -293,7 +378,13 @@ impl App {
                 zoom: 1.0,
                 cursor_frame: 0,
                 peaks: Vec::new(),
+                rms_peaks: Vec::new(),
                 overview_peaks: Vec::new(),
+                cursor_time_label: "0f".into(),
+                duration_label: "—".into(),
+                root_note_label: note_name(smp.root_midi),
+                loop_range_label: "Off".into(),
+                crop_range_label: "—".into(),
                 slices: Vec::new(),
                 active_slice_idx: None,
                 toolbar_field: self.sample_ui.toolbar_field,
@@ -331,23 +422,74 @@ impl App {
             self.sample_ui.view_start_frame.set(view_start_frame);
         }
 
-        let peaks = compute_waveform_peaks_window(
-            &sample.left,
-            sample.right.as_deref(),
-            view_start_frame,
-            view_end_frame,
-            WAVEFORM_DETAIL_BINS,
-        );
-        let overview_peaks = if sample.peaks.len() <= WAVEFORM_OVERVIEW_BINS {
-            sample.peaks.to_vec()
+        let (peaks, rms_peaks, overview_peaks) = {
+            let mut slot = self.sample_ui.waveform_cache.borrow_mut();
+            let same_sample = slot.as_ref().is_some_and(|c| {
+                c.target == target
+                    && c.total_frames == total_frames
+                    && std::ptr::eq(c.sample.as_ptr(), Arc::as_ptr(&sample))
+            });
+            if same_sample
+                && slot.as_ref().is_some_and(|c| {
+                    c.view_start_frame == view_start_frame && c.view_end_frame == view_end_frame
+                })
+            {
+                let c = slot.as_ref().expect("checked");
+                (
+                    c.detail_peaks.to_vec(),
+                    c.detail_rms.to_vec(),
+                    c.overview_peaks.to_vec(),
+                )
+            } else {
+                let (detail_peaks_vec, detail_rms_vec) = compute_waveform_peaks_and_rms_window(
+                    &sample.left,
+                    sample.right.as_deref(),
+                    view_start_frame,
+                    view_end_frame,
+                    WAVEFORM_DETAIL_BINS,
+                );
+                let overview_arc: Arc<[(f32, f32)]> = if same_sample {
+                    Arc::clone(&slot.as_ref().expect("checked").overview_peaks)
+                } else if sample.peaks.len() <= WAVEFORM_OVERVIEW_BINS {
+                    Arc::from(sample.peaks.as_ref())
+                } else {
+                    Arc::from(compute_waveform_peaks_window(
+                        &sample.left,
+                        sample.right.as_deref(),
+                        0,
+                        total_frames,
+                        WAVEFORM_OVERVIEW_BINS,
+                    ))
+                };
+                let detail_peaks_arc: Arc<[(f32, f32)]> = Arc::from(detail_peaks_vec.as_slice());
+                let detail_rms_arc: Arc<[f32]> = Arc::from(detail_rms_vec.as_slice());
+                let overview_vec = overview_arc.to_vec();
+                *slot = Some(SampleWaveformCache {
+                    target,
+                    sample: Arc::downgrade(&sample),
+                    total_frames,
+                    view_start_frame,
+                    view_end_frame,
+                    detail_peaks: detail_peaks_arc,
+                    detail_rms: detail_rms_arc,
+                    overview_peaks: overview_arc,
+                });
+                (detail_peaks_vec, detail_rms_vec, overview_vec)
+            }
+        };
+
+        let cursor_time_label = format_sample_time(cursor_frame, sample.sample_rate);
+        let duration_label = format_duration_short(total_frames, sample.sample_rate);
+        let root_note_label = note_name(smp.root_midi);
+        let loop_range_label = if smp.loop_mode == SampleLoopMode::Off || total_frames == 0 {
+            "Off".into()
         } else {
-            compute_waveform_peaks_window(
-                &sample.left,
-                sample.right.as_deref(),
-                0,
-                total_frames,
-                WAVEFORM_OVERVIEW_BINS,
-            )
+            format_frame_range(loop_start, loop_end, sample.sample_rate)
+        };
+        let crop_range_label = if total_frames == 0 {
+            "—".into()
+        } else {
+            format_frame_range(sample_start, sample_end, sample.sample_rate)
         };
 
         let regions = slice_regions(&smp.slices, sample_start, sample_end);
@@ -419,7 +561,13 @@ impl App {
             zoom,
             cursor_frame,
             peaks,
+            rms_peaks,
             overview_peaks,
+            cursor_time_label,
+            duration_label,
+            root_note_label,
+            loop_range_label,
+            crop_range_label,
             slices,
             active_slice_idx,
             toolbar_field: self.sample_ui.toolbar_field,

@@ -13,12 +13,32 @@
 //! smooth sub-step song position (`song_position_smooth`) across loops and live
 //! section jumps without desyncing on raw `absolute_step`.
 use crate::App;
+use cadence_core::dsp::MAX_CHANNEL_GAIN;
 use cadence_core::macros::MacroControl;
-use cadence_core::material::{Id, NodeBody, TransformOp};
+use cadence_core::material::{Id, NodeBody, PhaseMode, TransformOp};
 use cadence_core::mixer::{ChannelParam, ChannelRef};
-use cadence_core::params::{resolve_control_for_rack, ParamAddress};
+use cadence_core::params::{resolve_control_for_rack, InstrumentParam, ParamAddress};
 use cadence_core::runtime::AudioSnapshot;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+/// Per-frame precomputed lookup cache eliminating repeated `sheets()` builds and
+/// node-graph walks across multiple controls, module visuals, and patchbay cables.
+#[derive(Default)]
+pub(crate) struct LiveParamCache {
+    inst_ctrl_pills: HashMap<Id, HashMap<InstrumentParam, Vec<String>>>,
+    inst_active_controls: HashMap<Id, HashMap<InstrumentParam, f32>>,
+    active_query_bits: Option<u64>,
+}
+
+impl LiveParamCache {
+    fn ensure_query_time(&mut self, query_time: f64) {
+        let bits = query_time.to_bits();
+        if self.active_query_bits != Some(bits) {
+            self.inst_active_controls.clear();
+            self.active_query_bits = Some(bits);
+        }
+    }
+}
 
 /// What a driven parameter is doing at one moment.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +73,23 @@ impl App {
         }
     }
 
+    /// Label (`‡Section` for instance override, `§Section` for section default) if a
+    /// section or instance value covers `target` at `step`.
+    pub(crate) fn active_section_value_label(
+        &self,
+        target: ParamAddress,
+        step: u64,
+    ) -> Option<String> {
+        let (inst, sec) = self.project().instance_at(step)?;
+        if inst.values.iter().any(|(a, _)| *a == target) {
+            Some(format!("‡{}", sec.name))
+        } else if sec.values.iter().any(|(a, _)| *a == target) {
+            Some(format!("§{}", sec.name))
+        } else {
+            None
+        }
+    }
+
     /// What drives `target` at `query_time`: its live value if it has one, otherwise its
     /// direct modulation curve or covering section/instance value. `None` when none of those
     /// drive `target` at `query_time`.
@@ -61,9 +98,7 @@ impl App {
         let step = query_time.max(0.0).floor() as u64;
         let mod_driver = project.driver(target);
         let sec_value = project.section_value_at(target, step);
-        let sec_label = project
-            .instance_at(step)
-            .map(|(_, sec)| format!("§{}", sec.name));
+        let sec_label = self.active_section_value_label(target, step);
 
         if let Some(value) = self.live.live_value(target) {
             let curve = mod_driver
@@ -116,24 +151,247 @@ impl App {
         self.driven_value_at(ParamAddress::Macro { index }, query_time)
     }
 
-    /// What drives Project Macro `index` at the current smooth transport time.
-    pub(crate) fn live_macro_modulation(
+    /// Collect active `TransformOp::Control` curve values targeting `inst_id` at `query_time`,
+    /// strictly respecting enabled lane flags, active live overrides, solo audition, and
+    /// arranged sheet placement bounds (`[played.from, played.until)`).
+    ///
+    /// Outermost non-bypassed `TransformOp::Control` wins per target, matching compiler order.
+    fn collect_active_instrument_controls(
         &self,
-        index: u8,
-        snapshot: &AudioSnapshot,
-    ) -> Option<Driven> {
-        self.live_macro_modulation_at(index, self.live_query_time(snapshot))
+        inst_id: Id,
+        query_time: f64,
+    ) -> HashMap<InstrumentParam, f32> {
+        let mut out = HashMap::new();
+        let project = self.project();
+        let Some(inst) = project.instrument(inst_id) else {
+            return out;
+        };
+        let rack = &inst.rack;
+        let step = query_time.max(0.0).floor() as u64;
+        let frac = (query_time - query_time.floor()).clamp(0.0, 0.9999);
+
+        let mut active_roots: Vec<(Id, f64)> = Vec::new();
+        if let Some(aud) = self.live.audition {
+            if aud.instrument == inst_id {
+                active_roots.push((aud.node, query_time));
+            }
+            if aud.solo {
+                // While solo auditioning, arranged lanes are silent.
+                self.collect_chain_control_values(rack, &active_roots, &mut out);
+                return out;
+            }
+        }
+
+        let has_matching_lanes = project
+            .lanes
+            .iter()
+            .any(|l| l.instrument == inst_id && self.flags().lane_enabled(l.id));
+        if has_matching_lanes {
+            let sheets = project.sheets();
+            for lane in project.lanes.iter().filter(|l| l.instrument == inst_id) {
+                if !self.flags().lane_enabled(lane.id) {
+                    continue;
+                }
+                if let (Some(state), Some(from_step)) =
+                    (self.live.lane_state(lane.id), self.override_from(lane.id))
+                {
+                    if step >= from_step {
+                        let pat_step = match state.entry.phase {
+                            PhaseMode::Song => step as i64 + i64::from(state.entry.offset_steps),
+                            PhaseMode::Section => {
+                                let origin = project
+                                    .instance_at(step)
+                                    .map_or(0i64, |(si, _)| i64::from(si.start_step));
+                                (step as i64 - origin) + i64::from(state.entry.offset_steps)
+                            }
+                            PhaseMode::Restart => {
+                                (step.saturating_sub(from_step)) as i64
+                                    + i64::from(state.entry.offset_steps)
+                            }
+                        };
+                        active_roots.push((state.entry.node, pat_step as f64 + frac));
+                        continue;
+                    }
+                }
+                if let Some(played) = sheets.at(lane.id, step) {
+                    if let Some(place) = played.as_play() {
+                        let pat_time = place.pattern_time(step as i64) as f64 + frac;
+                        active_roots.push((place.node, pat_time));
+                    }
+                }
+            }
+        }
+
+        self.collect_chain_control_values(rack, &active_roots, &mut out);
+        out
+    }
+
+    fn collect_chain_control_values(
+        &self,
+        rack: &cadence_core::rack::RackPatch,
+        active_roots: &[(Id, f64)],
+        out: &mut HashMap<InstrumentParam, f32>,
+    ) {
+        if active_roots.is_empty() {
+            return;
+        }
+        let project = self.project();
+        for &(root_id, pat_time) in active_roots {
+            let mut pending = vec![root_id];
+            let mut seen = HashSet::new();
+            while let Some(node_id) = pending.pop() {
+                if !seen.insert(node_id) {
+                    continue;
+                }
+                let Some(node) = project.node(node_id) else {
+                    continue;
+                };
+                match &node.body {
+                    NodeBody::Apply {
+                        op,
+                        bypassed,
+                        main,
+                        side,
+                    } => {
+                        if *bypassed && op.can_bypass() {
+                            pending.push(*main);
+                            continue;
+                        }
+                        if let TransformOp::Control { target } = op {
+                            if let (Ok(param), Some(&curve_id)) =
+                                (resolve_control_for_rack(target, rack), side.first())
+                            {
+                                if let std::collections::hash_map::Entry::Vacant(e) =
+                                    out.entry(param)
+                                {
+                                    if let Some(val) = project
+                                        .value_at(curve_id, pat_time)
+                                        .ok()
+                                        .filter(|v| v.is_finite())
+                                        .map(|v| v.clamp(0.0, 1.0))
+                                    {
+                                        e.insert(val);
+                                    }
+                                }
+                            }
+                        }
+                        if matches!(
+                            op,
+                            TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
+                        ) {
+                            // Push side before main so DFS visits main before side branches.
+                            for &s in side.iter().rev() {
+                                pending.push(s);
+                            }
+                        }
+                        pending.push(*main);
+                    }
+                    NodeBody::Variation { base, .. } => pending.push(*base),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn collect_instrument_control_pills(
+        &self,
+        inst_id: Id,
+    ) -> HashMap<InstrumentParam, Vec<String>> {
+        let mut out: HashMap<InstrumentParam, Vec<String>> = HashMap::new();
+        let project = self.project();
+        let Some(inst) = project.instrument(inst_id) else {
+            return out;
+        };
+        let rack = &inst.rack;
+        for lane in project.lanes.iter().filter(|l| l.instrument == inst_id) {
+            let mut pending: Vec<Id> = lane
+                .placements
+                .iter()
+                .map(|p| p.node)
+                .chain(lane.launch.iter().map(|l| l.node))
+                .chain(
+                    project
+                        .sheet_items()
+                        .filter(|item| item.lane() == lane.id)
+                        .filter_map(|item| item.as_play().map(|p| p.node)),
+                )
+                .collect();
+            let mut seen = HashSet::new();
+            let mut lane_targets: HashSet<InstrumentParam> = HashSet::new();
+            while let Some(node_id) = pending.pop() {
+                if !seen.insert(node_id) {
+                    continue;
+                }
+                let Some(node) = project.node(node_id) else {
+                    continue;
+                };
+                match &node.body {
+                    NodeBody::Apply {
+                        op,
+                        bypassed,
+                        main,
+                        side,
+                    } => {
+                        if *bypassed && op.can_bypass() {
+                            pending.push(*main);
+                            continue;
+                        }
+                        if let TransformOp::Control { target } = op {
+                            if let Ok(param) = resolve_control_for_rack(target, rack) {
+                                lane_targets.insert(param);
+                            }
+                        }
+                        pending.push(*main);
+                        if matches!(
+                            op,
+                            TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
+                        ) {
+                            pending.extend_from_slice(side);
+                        }
+                    }
+                    NodeBody::Variation { base, .. } => pending.push(*base),
+                    _ => {}
+                }
+            }
+            if !lane_targets.is_empty() {
+                let pill = format!("Ctrl:{}", lane.name);
+                for param in lane_targets {
+                    out.entry(param).or_default().push(pill.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Evaluate the live normalized value (`0.0..=1.0`) of `address` at `query_time`
     /// if actively driven by a live value, direct `Modulation`, covering section/instance
-    /// value, or Macro binding.
+    /// value, Macro binding, or active `TransformOp::Control` curve.
     ///
     /// Returns `None` when `address` is purely static at `query_time`.
     pub(crate) fn evaluate_live_param_at(
         &self,
         address: ParamAddress,
         query_time: f64,
+    ) -> Option<f32> {
+        self.evaluate_live_param_inner(address, query_time, None)
+    }
+
+    /// Cached sibling of [`App::evaluate_live_param_at`] for multi-control views so per-instrument
+    /// active `TransformOp::Control` graphs are walked at most once per frame.
+    pub(crate) fn evaluate_live_param_cached(
+        &self,
+        address: ParamAddress,
+        query_time: f64,
+        cache: &mut LiveParamCache,
+    ) -> Option<f32> {
+        self.evaluate_live_param_inner(address, query_time, Some(cache))
+    }
+
+    fn evaluate_live_param_inner(
+        &self,
+        address: ParamAddress,
+        query_time: f64,
+        cache: Option<&mut LiveParamCache>,
     ) -> Option<f32> {
         let project = self.project();
         let step = query_time.max(0.0).floor() as u64;
@@ -196,6 +454,21 @@ impl App {
             }
         }
 
+        if let Some((inst_id, inst_param)) = address.as_instrument() {
+            if let Some(cache) = cache {
+                cache.ensure_query_time(query_time);
+                let map = cache
+                    .inst_active_controls
+                    .entry(inst_id)
+                    .or_insert_with(|| {
+                        self.collect_active_instrument_controls(inst_id, query_time)
+                    });
+                return map.get(&inst_param).copied();
+            }
+            let map = self.collect_active_instrument_controls(inst_id, query_time);
+            return map.get(&inst_param).copied();
+        }
+
         None
     }
 
@@ -216,6 +489,77 @@ impl App {
             .map(|driven| driven.value)
     }
 
+    /// Single point of truth for effective live linear channel gain (`0.0..=MAX_CHANNEL_GAIN`),
+    /// composing static `base_gain`, any live/section/macro fader trim (`evaluate_live_param_at`),
+    /// and any multiplicative `ChannelGainScale` modulation (`evaluate_channel_gain_scale_at`).
+    ///
+    /// Returns `(effective_gain, automated_gain_scale, is_dynamic)`.
+    pub(crate) fn evaluate_effective_channel_gain_at(
+        &self,
+        channel: ChannelRef,
+        base_gain: f32,
+        query_time: f64,
+    ) -> (f32, Option<f32>, bool) {
+        let gain_addr = ParamAddress::Channel {
+            channel,
+            param: ChannelParam::Gain,
+        };
+        let trim_gain = self
+            .evaluate_live_param_at(gain_addr, query_time)
+            .map(|v| ChannelParam::Gain.denormalize(v));
+        let scale = self.evaluate_channel_gain_scale_at(channel, query_time);
+        match (trim_gain, scale) {
+            (Some(tg), Some(sc)) => ((tg * sc).clamp(0.0, MAX_CHANNEL_GAIN), Some(sc), true),
+            (Some(tg), None) => (tg.clamp(0.0, MAX_CHANNEL_GAIN), None, true),
+            (None, Some(sc)) => (
+                (base_gain * sc).clamp(0.0, MAX_CHANNEL_GAIN),
+                Some(sc),
+                true,
+            ),
+            (None, None) => (base_gain.clamp(0.0, MAX_CHANNEL_GAIN), None, false),
+        }
+    }
+
+    /// Unified live modulator / driver label list for a Mixer channel parameter (`Gain` or `Pan`),
+    /// surfacing `LIVE`, direct modulation curves, covering `§Section` / `‡Instance` values via
+    /// [`App::driven_value_at`], and bound Project Macro labels (`M1 <name>`).
+    pub(crate) fn channel_modulator_labels(
+        &self,
+        address: ParamAddress,
+        query_time: f64,
+    ) -> Vec<String> {
+        let project = self.project();
+        let step = query_time.max(0.0).floor() as u64;
+        let driven = self.driven_value_at(address, query_time);
+        let mut labels = Vec::new();
+        let mut push_unique = |label: String| {
+            if !labels.iter().any(|existing| existing == &label) {
+                labels.push(label);
+            }
+        };
+
+        if driven.as_ref().is_some_and(|d| d.live) {
+            push_unique("LIVE".into());
+        }
+
+        for m in project.modulations.iter().filter(|m| m.target == address) {
+            let name = project
+                .node(m.node)
+                .map_or_else(|| "missing".into(), |n| n.display_name());
+            push_unique(name);
+        }
+
+        if let Some(sec_label) = self.active_section_value_label(address, step) {
+            push_unique(sec_label);
+        }
+
+        for mac_label in self.macro_modulator_labels(address) {
+            push_unique(mac_label);
+        }
+
+        labels
+    }
+
     /// Return formatted Macro labels (`"M1 <name>"`) bound to `address`, in ascending macro index order.
     pub(crate) fn macro_modulator_labels(&self, address: ParamAddress) -> Vec<String> {
         let mut ordered: Vec<&MacroControl> = self
@@ -231,9 +575,27 @@ impl App {
             .collect()
     }
 
-    /// Single point of truth for compact driver pills (`LIVE`, `M1`, Mod name, `§Section`, `Ctrl:Lane`)
+    /// Single point of truth for compact driver pills (`LIVE`, `M1`, Mod name, `§Section`, `‡Section`, `Ctrl:Lane`)
     /// surfaced on controlled parameter rows across Rack, Channel, Effect, Lane, and Placement decks.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn param_driver_pills(&self, address: ParamAddress) -> Vec<String> {
+        self.param_driver_pills_inner(address, None)
+    }
+
+    /// Cached sibling of [`App::param_driver_pills`] avoiding repeated per-instrument node graph walks.
+    pub(crate) fn param_driver_pills_cached(
+        &self,
+        address: ParamAddress,
+        cache: &mut LiveParamCache,
+    ) -> Vec<String> {
+        self.param_driver_pills_inner(address, Some(cache))
+    }
+
+    fn param_driver_pills_inner(
+        &self,
+        address: ParamAddress,
+        cache: Option<&mut LiveParamCache>,
+    ) -> Vec<String> {
         let project = self.project();
         let mut pills = Vec::new();
 
@@ -282,65 +644,18 @@ impl App {
         }
 
         if let Some((inst_id, inst_param)) = address.as_instrument() {
-            if let Some(inst) = project.instrument(inst_id) {
-                for lane in project.lanes.iter().filter(|l| l.instrument == inst_id) {
-                    let mut pending: Vec<Id> = lane
-                        .placements
-                        .iter()
-                        .map(|p| p.node)
-                        .chain(lane.launch.iter().map(|l| l.node))
-                        .chain(
-                            project
-                                .sheet_items()
-                                .filter(|item| item.lane() == lane.id)
-                                .filter_map(|item| item.as_play().map(|p| p.node)),
-                        )
-                        .collect();
-                    let mut seen = HashSet::new();
-                    let mut found = false;
-                    while let Some(node_id) = pending.pop() {
-                        if !seen.insert(node_id) {
-                            continue;
-                        }
-                        let Some(node) = project.node(node_id) else {
-                            continue;
-                        };
-                        match &node.body {
-                            NodeBody::Apply {
-                                op,
-                                bypassed,
-                                main,
-                                side,
-                            } => {
-                                if *bypassed && op.can_bypass() {
-                                    pending.push(*main);
-                                    continue;
-                                }
-                                if let TransformOp::Control { target } = op {
-                                    if resolve_control_for_rack(target, &inst.rack).ok()
-                                        == Some(inst_param)
-                                    {
-                                        found = true;
-                                        break;
-                                    }
-                                }
-                                pending.push(*main);
-                                if matches!(
-                                    op,
-                                    TransformOp::Every { .. }
-                                        | TransformOp::Concat
-                                        | TransformOp::Stack
-                                ) {
-                                    pending.extend_from_slice(side);
-                                }
-                            }
-                            NodeBody::Variation { base, .. } => pending.push(*base),
-                            _ => {}
-                        }
-                    }
-                    if found {
-                        pills.push(format!("Ctrl:{}", lane.name));
-                    }
+            if let Some(cache) = cache {
+                let map = cache
+                    .inst_ctrl_pills
+                    .entry(inst_id)
+                    .or_insert_with(|| self.collect_instrument_control_pills(inst_id));
+                if let Some(ctrl_pills) = map.get(&inst_param) {
+                    pills.extend(ctrl_pills.iter().cloned());
+                }
+            } else {
+                let map = self.collect_instrument_control_pills(inst_id);
+                if let Some(ctrl_pills) = map.get(&inst_param) {
+                    pills.extend(ctrl_pills.iter().cloned());
                 }
             }
         }

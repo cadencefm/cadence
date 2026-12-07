@@ -1,5 +1,5 @@
 //! Global Settings & Project Live Timing (`g,`) modal overlay.
-use super::overlay_frame;
+use super::{draw_modal_sheet, draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 
@@ -14,201 +14,217 @@ pub(super) fn draw_settings(
     } else {
         "CADENCE  ·  SETTINGS & LIVE TIMING"
     };
-    let inner = overlay_frame(dl, rect, title, theme.accent.focus, theme);
-    dl.push_clip(inner);
+    let inner = draw_modal_sheet(dl, rect, title, theme.accent.focus, theme);
+    dl.with_clip(inner, |dl| {
+        let footer_h = if view.editing_prompt.is_some() {
+            78.0
+        } else {
+            46.0
+        };
+        let (body, footer) = inner.split_bottom(footer_h);
 
-    let footer_h = if view.editing_prompt.is_some() {
-        78.0
-    } else {
-        46.0
-    };
-    let (body, footer) = inner.split_bottom(footer_h);
-
-    // Pre-compute vertical layout for all groups and rows so the viewport scrolls smoothly
-    // around the active cursor without ever clipping the selected row or its group header.
-    let (items, scroll_y) =
-        super::layout_grouped_rows(&view.rows, 2.0, body.h, |row| row.group, |row| row.selected);
-
-    dl.push_clip(body);
-    for (item_y, item_h, item) in items {
-        let y = body.y + item_y - scroll_y;
-        if y + item_h < body.y - 2.0 || y > body.bottom() + 2.0 {
-            continue;
-        }
-        match item {
-            super::GroupedListItem::Header(group) => {
-                dl.text(
-                    Rect::new(body.x + 2.0, y, body.w, 16.0),
-                    group,
-                    theme.font.small - 1.0,
-                    true,
-                    theme.accent.routing,
-                    TextAlign::Left,
-                );
-            }
-            super::GroupedListItem::Row(row) => {
-                let r = Rect::new(body.x, y, body.w, 42.0);
-                dl.panel(
-                    r,
-                    if row.selected {
-                        theme.surface.selection
-                    } else {
-                        theme.surface.overlay.mix(theme.surface.recessed, 0.70)
-                    },
-                    if row.selected {
-                        theme.accent.focus
-                    } else {
-                        theme.border.subtle
-                    },
-                    theme.radii.pill,
-                    if row.selected { 1.4 } else { 1.0 },
-                    if row.selected { 0.18 } else { 0.0 },
-                );
-                let (left, right) = r.inset(10.0, 4.0).split_right(260.0);
-                dl.text(
-                    Rect::new(left.x, left.y, left.w, 18.0),
-                    row.label.as_str(),
-                    theme.font.body,
-                    row.selected,
-                    if row.selected {
-                        theme.text.primary
-                    } else {
-                        theme.text.secondary
-                    },
-                    TextAlign::Left,
-                );
-                let max_detail =
-                    ((left.w - 4.0) / theme.char_width(theme.font.small - 1.0)).max(8.0) as usize;
-                dl.text(
-                    Rect::new(left.x, left.y + 18.0, left.w, 16.0),
-                    trim_label(&row.detail, max_detail),
-                    theme.font.small - 1.0,
-                    false,
-                    if row.selected {
-                        theme.text.secondary
-                    } else {
-                        theme.text.muted
-                    },
-                    TextAlign::Left,
-                );
-                let val_pill = Rect::new(right.x + 6.0, right.y + 4.0, right.w - 6.0, 26.0);
-                dl.panel(
-                    val_pill,
-                    if row.selected {
-                        theme.surface.recessed.mix(theme.accent.focus, 0.22)
-                    } else {
-                        theme.surface.elevated
-                    },
-                    if row.selected {
-                        theme.accent.focus
-                    } else {
-                        theme.border.hairline
-                    },
-                    theme.radii.badge,
-                    1.0,
-                    if row.selected { 0.12 } else { 0.0 },
-                );
-                let max_val =
-                    ((val_pill.w - 12.0) / theme.char_width(theme.font.small)).max(8.0) as usize;
-                let val_text = if row.label.starts_with("↪ ") {
-                    trim_path_tail(&row.value, max_val)
-                } else {
-                    trim_label(&row.value, max_val)
-                };
-                dl.text(
-                    val_pill.inset(6.0, 0.0),
-                    val_text,
-                    theme.font.small,
-                    true,
-                    theme.text.primary,
-                    TextAlign::Center,
-                );
-            }
-        }
-    }
-    dl.pop_clip();
-
-    let footer = if let Some((prompt, buf)) = &view.editing_prompt {
-        let (edit_row, rest_footer) = footer.split_top(30.0);
-        let edit_box = Rect::new(edit_row.x, edit_row.y + 2.0, edit_row.w, 24.0);
-        dl.panel(
-            edit_box,
-            theme.surface.recessed.mix(theme.accent.focus, 0.18),
-            theme.accent.focus,
-            theme.radii.badge,
-            1.2,
-            0.20,
+        // Pre-compute vertical layout for all groups and rows so the viewport scrolls smoothly
+        // around the active cursor without ever clipping the selected row or its group header.
+        let super::GroupedListLayout {
+            items,
+            scroll_y,
+            content_h,
+        } = super::layout_grouped_rows(
+            &view.rows,
+            2.0,
+            body.h,
+            |row| row.group,
+            |row| row.selected,
         );
-        let max_edit =
-            ((edit_box.w - 16.0) / theme.char_width(theme.font.small)).max(12.0) as usize;
-        let prefix = format!("{prompt}: ");
-        let suffix = "▏  (Enter add · Ctrl+u clear · Esc cancel)";
-        let overhead = prefix.chars().count() + suffix.chars().count();
-        let edit_text = if max_edit > overhead + 4 {
+        let overflows = content_h > body.h + 0.5;
+        let row_w = if overflows {
+            (body.w - SCROLLBAR_RESERVE_PX).max(120.0)
+        } else {
+            body.w
+        };
+
+        dl.with_clip(body, |dl| {
+            for (item_y, item_h, item) in items {
+                let y = body.y + item_y - scroll_y;
+                if y + item_h < body.y - 2.0 || y > body.bottom() + 2.0 {
+                    continue;
+                }
+                match item {
+                    super::GroupedListItem::Header(group) => {
+                        dl.text(
+                            Rect::new(body.x + 2.0, y, row_w, 16.0),
+                            group,
+                            theme.font.small - 1.0,
+                            true,
+                            theme.accent.routing,
+                            TextAlign::Left,
+                        );
+                    }
+                    super::GroupedListItem::Row(row) => {
+                        let r = Rect::new(body.x, y, row_w, 42.0);
+                        let (row_bg, row_border, row_fg) = theme.row_colors(row.selected, false);
+                        dl.panel(
+                            r,
+                            row_bg,
+                            row_border,
+                            theme.radii.pill,
+                            if row.selected { 1.4 } else { 1.0 },
+                            if row.selected { 0.16 } else { 0.0 },
+                        );
+                        let (left, right) = r.inset(10.0, 4.0).split_right(260.0);
+                        dl.text(
+                            Rect::new(left.x, left.y, left.w, 18.0),
+                            row.label.as_str(),
+                            theme.font.body,
+                            row.selected,
+                            row_fg,
+                            TextAlign::Left,
+                        );
+                        let max_detail = ((left.w - 4.0)
+                            / theme.char_width(theme.font.small - 1.0))
+                        .max(8.0) as usize;
+                        dl.text(
+                            Rect::new(left.x, left.y + 18.0, left.w, 16.0),
+                            trim_label(&row.detail, max_detail),
+                            theme.font.small - 1.0,
+                            false,
+                            if row.selected {
+                                theme.text.secondary
+                            } else {
+                                theme.text.muted
+                            },
+                            TextAlign::Left,
+                        );
+                        let val_pill = Rect::new(right.x + 6.0, right.y + 4.0, right.w - 6.0, 26.0);
+                        let (vbg, vborder, vfg) = if row.selected {
+                            theme.pill_colors(theme.accent.focus, true)
+                        } else {
+                            (
+                                theme.surface.elevated,
+                                theme.border.hairline,
+                                theme.text.primary,
+                            )
+                        };
+                        dl.panel(
+                            val_pill,
+                            vbg,
+                            vborder,
+                            theme.radii.badge,
+                            1.0,
+                            if row.selected { 0.12 } else { 0.0 },
+                        );
+                        let max_val = ((val_pill.w - 12.0) / theme.char_width(theme.font.small))
+                            .max(8.0) as usize;
+                        let val_text = if row.label.starts_with("↪ ") {
+                            trim_path_tail(&row.value, max_val)
+                        } else {
+                            trim_label(&row.value, max_val)
+                        };
+                        dl.text(
+                            val_pill.inset(6.0, 0.0),
+                            val_text,
+                            theme.font.small,
+                            true,
+                            vfg,
+                            TextAlign::Center,
+                        );
+                    }
+                }
+            }
+            if overflows {
+                draw_vertical_scrollbar(
+                    dl,
+                    body,
+                    scroll_y,
+                    body.h,
+                    content_h,
+                    theme.accent.focus,
+                    theme,
+                );
+            }
+        });
+
+        let footer = if let Some((prompt, buf)) = &view.editing_prompt {
+            let (edit_row, rest_footer) = footer.split_top(30.0);
+            let edit_box = Rect::new(edit_row.x, edit_row.y + 2.0, edit_row.w, 24.0);
+            dl.panel(
+                edit_box,
+                theme.tint_surface(theme.accent.focus, 0.58),
+                theme.focus_ring(theme.accent.focus),
+                theme.radii.badge,
+                1.2,
+                0.20,
+            );
+            let max_edit =
+                ((edit_box.w - 16.0) / theme.char_width(theme.font.small)).max(12.0) as usize;
+            let prefix = format!("{prompt}: ");
+            let suffix = "▏  (Enter add · Ctrl+u clear · Esc cancel)";
+            let overhead = prefix.chars().count() + suffix.chars().count();
+            let edit_text = if max_edit > overhead + 4 {
+                format!(
+                    "{prefix}{}{suffix}",
+                    trim_path_tail(buf, max_edit - overhead)
+                )
+            } else {
+                format!(
+                    "{prefix}{}▏",
+                    trim_path_tail(buf, max_edit.saturating_sub(prefix.chars().count() + 1))
+                )
+            };
+            dl.text(
+                edit_box.inset(8.0, 0.0),
+                edit_text,
+                theme.font.small,
+                true,
+                theme.text.primary,
+                TextAlign::Left,
+            );
+            rest_footer
+        } else {
+            footer
+        };
+        let (path_row, hint_row) = footer.split_top(20.0);
+        let pos_text = format!("{}/{}", view.cursor + 1, view.rows.len().max(1));
+        let (path_left, pos_right) = path_row.split_right(54.0);
+        let max_p = (path_left.w / theme.char_width(theme.font.small - 1.0)) as usize;
+        let cfg_prefix = "Config file: ";
+        let cfg_text = if max_p > cfg_prefix.len() + 2 {
             format!(
-                "{prefix}{}{suffix}",
-                trim_path_tail(buf, max_edit - overhead)
+                "{cfg_prefix}{}",
+                trim_path_tail(&view.config_path, max_p - cfg_prefix.len())
             )
         } else {
-            format!(
-                "{prefix}{}▏",
-                trim_path_tail(buf, max_edit.saturating_sub(prefix.chars().count() + 1))
-            )
+            trim_path_tail(&view.config_path, max_p)
         };
         dl.text(
-            edit_box.inset(8.0, 0.0),
-            edit_text,
-            theme.font.small,
-            true,
-            theme.text.primary,
+            path_left,
+            cfg_text,
+            theme.font.small - 1.0,
+            false,
+            theme.text.muted,
             TextAlign::Left,
         );
-        rest_footer
-    } else {
-        footer
-    };
-    let (path_row, hint_row) = footer.split_top(20.0);
-    let pos_text = format!("{}/{}", view.cursor + 1, view.rows.len().max(1));
-    let (path_left, pos_right) = path_row.split_right(54.0);
-    let max_p = (path_left.w / theme.char_width(theme.font.small - 1.0)) as usize;
-    let cfg_prefix = "Config file: ";
-    let cfg_text = if max_p > cfg_prefix.len() + 2 {
-        format!(
-            "{cfg_prefix}{}",
-            trim_path_tail(&view.config_path, max_p - cfg_prefix.len())
-        )
-    } else {
-        trim_path_tail(&view.config_path, max_p)
-    };
-    dl.text(
-        path_left,
-        cfg_text,
-        theme.font.small - 1.0,
-        false,
-        theme.text.muted,
-        TextAlign::Left,
-    );
-    dl.text(
-        pos_right,
-        pos_text,
-        theme.font.small - 1.0,
-        false,
-        theme.text.muted,
-        TextAlign::Right,
-    );
-    let max_h = (hint_row.w / theme.char_width(theme.font.small)) as usize;
-    dl.text(
-        hint_row,
-        trim_label(
-            "j/k · w/b · e edit (h/l adjust, Bksp reset) · Enter exact · a/x dir · F Finder · Ctrl+s save · Esc",
-            max_h,
-        ),
-        theme.font.small,
-        true,
-        theme.accent.warning_key,
-        TextAlign::Left,
-    );
-    dl.pop_clip();
+        dl.text(
+            pos_right,
+            pos_text,
+            theme.font.small - 1.0,
+            false,
+            theme.text.muted,
+            TextAlign::Right,
+        );
+        let max_h = (hint_row.w / theme.char_width(theme.font.small)) as usize;
+        dl.text(
+            hint_row,
+            trim_label(
+                "j/k · w/b · e edit (h/l adjust, Bksp reset) · Enter exact · a/x dir · F Finder · Ctrl+s save · Esc",
+                max_h,
+            ),
+            theme.font.small,
+            true,
+            theme.accent.warning_key,
+            TextAlign::Left,
+        );
+    });
 }
 
 #[cfg(test)]

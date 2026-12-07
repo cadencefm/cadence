@@ -484,6 +484,8 @@ pub(crate) enum SettingsDirKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsCoreRow {
     Theme,
+    FontFamily,
+    UiScale,
     Preset,
     KeyHints,
     Monitor,
@@ -501,8 +503,10 @@ pub(crate) enum SettingsCoreRow {
 }
 
 impl SettingsCoreRow {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Theme,
+        Self::FontFamily,
+        Self::UiScale,
         Self::Preset,
         Self::KeyHints,
         Self::Monitor,
@@ -529,7 +533,7 @@ impl SettingsCoreRow {
 
     pub(crate) fn group(self) -> &'static str {
         match self {
-            Self::Theme => "APPEARANCE",
+            Self::Theme | Self::FontFamily | Self::UiScale => "APPEARANCE",
             Self::Preset | Self::KeyHints => "WORKSPACE",
             Self::Monitor | Self::TopBarCpu | Self::TopBarMeter | Self::ArrangeLaneMeters => {
                 "MONITORING"
@@ -754,6 +758,24 @@ impl App {
         app.select_at_cursor();
         Ok(app)
     }
+    /// Update viewport-dependent paging and scroll metrics from the frontend's Mixer pane
+    /// inner dimensions so keyboard paging stays aligned without mutating `view_state` directly.
+    pub fn set_viewport_metrics(&mut self, mixer_inner_w: f32, mixer_inner_h: f32) {
+        let total_channels = self.channels().len();
+        self.view_state.mixer_page_size =
+            view::mixer_bank_capacity_for_width(mixer_inner_w, total_channels, true).max(1);
+        self.view_state.mixer_detail_rows =
+            view::mixer_detail_visible_rows_for_height(mixer_inner_h).max(1);
+        self.arrange_ui.page_steps = None;
+        let page_steps = self.arrange_page_steps();
+        self.set_arrange_page_size(page_steps);
+    }
+
+    /// Update the status banner message from the host/frontend without mutating `App::status` directly.
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = msg.into();
+    }
+
     /// Configure a directory for streaming auto-recorded session take journals.
     /// When unset (default for pure/headless runs), takes record in memory only.
     pub fn set_session_takes_dir(&mut self, dir: PathBuf) {
@@ -1702,6 +1724,25 @@ impl App {
                 self.config.theme = self.config.theme.cycle(step_sign as i32);
                 self.status = format!("Theme: {} (previewing live)", self.config.theme.label());
             }
+            SettingsCoreRow::FontFamily => {
+                self.config.font_family = self.config.font_family.cycle(step_sign as i32);
+                self.status = format!(
+                    "Font: {} (previewing live)",
+                    self.config.font_family.label()
+                );
+            }
+            SettingsCoreRow::UiScale => {
+                let delta = if coarse { 0.10 } else { 0.05 } * step_sign as f32;
+                let next = ((self.config.ui_scale + delta) * 20.0).round() / 20.0;
+                self.config.ui_scale = next.clamp(
+                    cadence_core::config::UI_SCALE_MIN,
+                    cadence_core::config::UI_SCALE_MAX,
+                );
+                self.status = format!(
+                    "UI Scale: {:.0}% (previewing live)",
+                    self.config.ui_scale * 100.0
+                );
+            }
             SettingsCoreRow::Preset => {
                 let next =
                     ((self.config.default_preset as isize - 1 + step_sign).rem_euclid(4) + 1) as u8;
@@ -1858,6 +1899,14 @@ impl App {
             SettingsCoreRow::Theme => {
                 self.config.theme = def.theme;
                 self.status = format!("Reset Theme → {}", self.config.theme.label());
+            }
+            SettingsCoreRow::FontFamily => {
+                self.config.font_family = def.font_family;
+                self.status = format!("Reset Font → {}", self.config.font_family.label());
+            }
+            SettingsCoreRow::UiScale => {
+                self.config.ui_scale = def.ui_scale;
+                self.status = format!("Reset UI Scale → {:.0}%", self.config.ui_scale * 100.0);
             }
             SettingsCoreRow::Preset => {
                 self.config.default_preset = def.default_preset;

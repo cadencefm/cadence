@@ -1796,37 +1796,40 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert!(fv.chrome.live_timing_cycle);
     assert!(fv.chrome.live_edits_on_launch);
 
-    // Settings overlay (`g,`) exposes Contextual Key Hints (2), Monitoring rows (3..=6),
-    // Auto-Record Takes (8), Default Scale (11), and LiveTiming rows 12, 13, 14 without
-    // marking global `config_dirty`!
+    // Settings overlay (`g,`) exposes Appearance rows (0..=2), Contextual Key Hints (4),
+    // Monitoring rows (5..=8), Auto-Record Takes (10), Default Scale (13), and LiveTiming
+    // rows 14, 15, 16 without marking global `config_dirty`!
     app.settings_ui.config_dirty = false;
     app.press_keys(["g", ","]).unwrap();
     let fv_settings = app.frame_view(&AudioSnapshot::default(), "silent");
     let Some(OverlayView::Settings(sv)) = fv_settings.overlay else {
         panic!("expected Settings overlay");
     };
-    assert_eq!(sv.rows.len(), 17);
-    assert_eq!(sv.rows[2].group, "WORKSPACE");
-    assert_eq!(sv.rows[2].label, "Contextual Key Hints");
-    assert_eq!(sv.rows[3].group, "MONITORING");
-    assert_eq!(sv.rows[3].label, "Output Monitor");
-    assert_eq!(sv.rows[4].label, "Top-Bar DSP CPU");
-    assert_eq!(sv.rows[5].label, "Top-Bar Stereo Meter");
-    assert_eq!(sv.rows[6].label, "Arrange Lane Meters");
-    assert_eq!(sv.rows[8].group, "TRANSPORT");
-    assert_eq!(sv.rows[8].label, "Auto-Record Takes");
-    assert_eq!(sv.rows[11].group, "NEW PROJECT");
-    assert_eq!(sv.rows[11].label, "Default Scale");
-    assert_eq!(sv.rows[12].group, "LIVE TIMING (PROJECT)");
-    assert_eq!(sv.rows[12].label, "Launch Quantize");
-    assert_eq!(sv.rows[13].label, "Live Edit Timing");
-    assert_eq!(sv.rows[14].label, "Late Tolerance");
-    assert_eq!(sv.rows[15].group, "ASSET DIRECTORIES");
-    assert_eq!(sv.rows[16].group, "ASSET DIRECTORIES");
+    assert_eq!(sv.rows.len(), 19);
+    assert_eq!(sv.rows[0].group, "APPEARANCE");
+    assert_eq!(sv.rows[1].label, "GPU Font");
+    assert_eq!(sv.rows[2].label, "UI Scale");
+    assert_eq!(sv.rows[4].group, "WORKSPACE");
+    assert_eq!(sv.rows[4].label, "Contextual Key Hints");
+    assert_eq!(sv.rows[5].group, "MONITORING");
+    assert_eq!(sv.rows[5].label, "Output Monitor");
+    assert_eq!(sv.rows[6].label, "Top-Bar DSP CPU");
+    assert_eq!(sv.rows[7].label, "Top-Bar Stereo Meter");
+    assert_eq!(sv.rows[8].label, "Arrange Lane Meters");
+    assert_eq!(sv.rows[10].group, "TRANSPORT");
+    assert_eq!(sv.rows[10].label, "Auto-Record Takes");
+    assert_eq!(sv.rows[13].group, "NEW PROJECT");
+    assert_eq!(sv.rows[13].label, "Default Scale");
+    assert_eq!(sv.rows[14].group, "LIVE TIMING (PROJECT)");
+    assert_eq!(sv.rows[14].label, "Launch Quantize");
+    assert_eq!(sv.rows[15].label, "Live Edit Timing");
+    assert_eq!(sv.rows[16].label, "Late Tolerance");
+    assert_eq!(sv.rows[17].group, "ASSET DIRECTORIES");
+    assert_eq!(sv.rows[18].group, "ASSET DIRECTORIES");
 
-    // Navigate to row 14 (Late Tolerance), enter edit sub-mode (`e`), and nudge +1 -> 2 steps via `l`.
+    // Navigate to row 16 (Late Tolerance), enter edit sub-mode (`e`), and nudge +1 -> 2 steps via `l`.
     app.press_keys([
-        cadence_app::KeyStep::text("j".repeat(14)),
+        cadence_app::KeyStep::text("j".repeat(16)),
         "e".into(),
         "l".into(),
     ])

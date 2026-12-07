@@ -60,86 +60,85 @@ pub fn draw_graph(
     if inner.w < 240.0 || inner.h < 120.0 {
         return;
     }
-    dl.push_clip(inner);
+    dl.with_clip(inner, |dl| {
+        let (legend_row, canvas) = inner.split_top(22.0);
+        draw_cable_legend(
+            dl,
+            legend_row,
+            &[
+                ("NODE", theme.accent.focus),
+                ("SIGNAL", theme.accent.routing),
+                ("MOD", theme.accent.modulation),
+                ("MACRO", theme.accent.audition),
+                ("DUCK", theme.accent.warning_key),
+                ("BUS", theme.accent.playhead),
+            ],
+            (!view.selected_cables.is_empty()).then_some(view.selected_cables.as_str()),
+            theme,
+        );
 
-    let (legend_row, canvas) = inner.split_top(22.0);
-    draw_cable_legend(
-        dl,
-        legend_row,
-        &[
-            ("NODE", theme.accent.focus),
-            ("SIGNAL", theme.accent.routing),
-            ("MOD", theme.accent.modulation),
-            ("MACRO", theme.accent.audition),
-            ("DUCK", theme.accent.warning_key),
-            ("BUS", theme.accent.playhead),
-        ],
-        (!view.selected_cables.is_empty()).then_some(view.selected_cables.as_str()),
-        theme,
-    );
+        let columns: Vec<CableColumn<'_>> = view
+            .columns
+            .iter()
+            .map(|col| {
+                let nodes = col
+                    .nodes
+                    .iter()
+                    .map(|node| {
+                        let activity = match node.target {
+                            GraphTarget::Instrument(_) | GraphTarget::Channel(_) => {
+                                audio_activity_norm(node.activity)
+                            }
+                            GraphTarget::Node(_)
+                            | GraphTarget::Lane(_)
+                            | GraphTarget::Macro(_)
+                            | GraphTarget::Effect(_) => node.activity.clamp(0.0, 1.0),
+                        };
+                        let mut cn = CableNode::new(
+                            &node.name,
+                            &node.badge,
+                            &node.detail,
+                            node_accent(node, theme),
+                        );
+                        cn.activity = activity;
+                        cn.hot = node.hot || node.activity > 1.0;
+                        cn.clipped = node.clipped;
+                        cn.bypassed = node.is_bypassed;
+                        cn.selected = node.selected;
+                        cn.in_path = node.in_path;
+                        cn.indented = node.is_effect;
+                        cn
+                    })
+                    .collect();
+                CableColumn::new(col.title, nodes)
+            })
+            .collect();
 
-    let columns: Vec<CableColumn<'_>> = view
-        .columns
-        .iter()
-        .map(|col| {
-            let nodes = col
-                .nodes
-                .iter()
-                .map(|node| {
-                    let activity = match node.target {
-                        GraphTarget::Instrument(_) | GraphTarget::Channel(_) => {
-                            audio_activity_norm(node.activity)
-                        }
-                        GraphTarget::Node(_)
-                        | GraphTarget::Lane(_)
-                        | GraphTarget::Macro(_)
-                        | GraphTarget::Effect(_) => node.activity.clamp(0.0, 1.0),
-                    };
-                    let mut cn = CableNode::new(
-                        &node.name,
-                        &node.badge,
-                        &node.detail,
-                        node_accent(node, theme),
-                    );
-                    cn.activity = activity;
-                    cn.hot = node.hot || node.activity > 1.0;
-                    cn.clipped = node.clipped;
-                    cn.bypassed = node.is_bypassed;
-                    cn.selected = node.selected;
-                    cn.in_path = node.in_path;
-                    cn.indented = node.is_effect;
-                    cn
-                })
-                .collect();
-            CableColumn::new(col.title, nodes)
-        })
-        .collect();
+        let edges: Vec<CableEdge<'_>> = view
+            .edges
+            .iter()
+            .map(|edge| {
+                let routing = if edge.kind == GraphEdgeKind::Signal {
+                    CableRouting::InsertSpine
+                } else {
+                    CableRouting::Bezier
+                };
+                CableEdge::new(
+                    edge.from_col,
+                    edge.from_row,
+                    edge.to_col,
+                    edge.to_row,
+                    edge_base_color(edge.kind, edge.color_index, theme),
+                    edge.highlighted,
+                )
+                .with_routing(routing)
+            })
+            .collect();
 
-    let edges: Vec<CableEdge<'_>> = view
-        .edges
-        .iter()
-        .map(|edge| {
-            let routing = if edge.kind == GraphEdgeKind::Signal {
-                CableRouting::InsertSpine
-            } else {
-                CableRouting::Bezier
-            };
-            CableEdge::new(
-                edge.from_col,
-                edge.from_row,
-                edge.to_col,
-                edge.to_row,
-                edge_base_color(edge.kind, edge.color_index, theme),
-                edge.highlighted,
-            )
-            .with_routing(routing)
-        })
-        .collect();
-
-    let cable_graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
-    draw_cable_graph(dl, canvas, &cable_graph, theme);
-
-    dl.pop_clip();
+        let cable_graph =
+            CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
+        draw_cable_graph(dl, canvas, &cable_graph, theme);
+    });
 }
 
 #[cfg(test)]

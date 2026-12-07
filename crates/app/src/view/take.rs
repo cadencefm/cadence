@@ -1,7 +1,8 @@
 //! Semantic Take deck view: bar-by-bar strip of heard performance, override/edit
 //! markers, loop indicators, and range selection for `Action::KeepRange` / `Alt+c`.
+use crate::state::{CachedTakeBar, TakeSummaryCache, TakeSummaryCacheKey};
 use crate::App;
-use cadence_core::take::TakeChange;
+use cadence_core::take::{Take, TakeChange, TakeEvent, TakeHeader};
 
 #[derive(Clone, Debug)]
 pub struct TakeDeckView {
@@ -40,13 +41,148 @@ pub struct TakeEventMarker {
     pub is_edit: bool,
 }
 
+fn take_cache_key(
+    is_active: bool,
+    header: &TakeHeader,
+    events: &[TakeEvent],
+    end_step: u64,
+) -> (TakeSummaryCacheKey, u64, usize) {
+    let steps_per_bar = header.project.time_signature.steps_per_bar().max(1) as u64;
+    let total_bars = end_step
+        .saturating_sub(header.start_step)
+        .div_ceil(steps_per_bar)
+        .max(1) as usize;
+    let last = events.last();
+    let key = TakeSummaryCacheKey {
+        is_active,
+        header_project_ptr: std::ptr::from_ref(header.project.as_ref()) as usize,
+        title: header.title.clone(),
+        start_step: header.start_step,
+        total_bars,
+        steps_per_bar,
+        event_count: events.len(),
+        last_event_at: last.map(|e| e.at),
+        last_event_label: last.map(|e| e.label.clone()),
+        initial_active_len: header.active.len(),
+        header_bpm_bits: header.project.bpm.to_bits(),
+        header_bars: header.project.bars,
+    };
+    (key, steps_per_bar, total_bars)
+}
+
+fn build_cached_take_summary(
+    key: TakeSummaryCacheKey,
+    take: &Take,
+    take_bar_steps: u64,
+    total_bars: usize,
+) -> TakeSummaryCache {
+    let states = take.states().unwrap_or_default();
+    let mut bars = Vec::with_capacity(total_bars);
+    for bar_idx in 0..total_bars {
+        let step = take.header.start_step + bar_idx as u64 * take_bar_steps;
+        let bar_end = step + take_bar_steps;
+        let st_idx = states
+            .partition_point(|(from, _)| *from <= step)
+            .saturating_sub(1);
+        let (song_bar, in_loop, overrides, muted_lanes) =
+            if let Some((_, state)) = states.get(st_idx) {
+                let seg = state.timeline.unwrap_or_else(|| {
+                    cadence_core::timeline::Segment::new(0, 0, None, state.project.end)
+                });
+                let song_len = state.project.arrangement_steps().max(1) as u64;
+                let state_bar_map = state.project.bar_map();
+                let sb = seg
+                    .song_step(step, song_len)
+                    .map(|s| state_bar_map.bar_at_step(s).bar + 1);
+                let ovs: Vec<(usize, String)> = state
+                    .active
+                    .iter()
+                    .map(|ov| {
+                        let lane_idx = state
+                            .project
+                            .lanes
+                            .iter()
+                            .position(|l| l.id == ov.lane)
+                            .unwrap_or(0);
+                        let name = state
+                            .project
+                            .node(ov.entry.node)
+                            .map_or_else(|| "?".into(), |n| n.display_name());
+                        (lane_idx, name)
+                    })
+                    .collect();
+                let muted = state
+                    .project
+                    .lanes
+                    .iter()
+                    .filter(|l| state.flags.lane_muted(l.id))
+                    .count();
+                (sb, seg.region.is_some(), ovs, muted)
+            } else {
+                (Some(bar_idx + 1), false, Vec::new(), 0)
+            };
+        let edited = take.events.iter().any(|ev| {
+            ev.at >= step
+                && ev.at < bar_end
+                && matches!(
+                    ev.change,
+                    TakeChange::Edits { .. } | TakeChange::Replace { .. }
+                )
+        });
+        bars.push(CachedTakeBar {
+            take_bar: bar_idx + 1,
+            song_bar,
+            in_loop,
+            overrides,
+            edited,
+            muted_lanes,
+        });
+    }
+
+    let events = take
+        .events
+        .iter()
+        .map(|ev| TakeEventMarker {
+            bar_offset: ev.at.saturating_sub(take.header.start_step) as f32 / take_bar_steps as f32,
+            label: ev.label.clone(),
+            is_edit: matches!(
+                ev.change,
+                TakeChange::Edits { .. } | TakeChange::Replace { .. }
+            ),
+        })
+        .collect();
+
+    TakeSummaryCache {
+        key,
+        title: take.header.title.clone(),
+        total_bars,
+        bars,
+        events,
+    }
+}
+
 impl App {
     pub(super) fn build_take_view(&self) -> TakeDeckView {
         let take_armed = self.takes.armed;
         let active_recording = self.take_recording().is_some();
         let take_capped = self.take_capped();
         let visual_selecting = self.takes.visual_anchor.is_some();
-        let Some(take) = self.current_take() else {
+
+        let meta = if let Some(journal) = &self.takes.active {
+            let end_step = journal
+                .end_step()
+                .max(self.live.next_step)
+                .max(journal.start_step() + 1);
+            Some((true, journal.header(), journal.events(), end_step))
+        } else {
+            self.takes
+                .last
+                .as_ref()
+                .map(|last| (false, &last.header, last.events.as_slice(), last.end_step))
+        };
+
+        let Some((is_active, header, events, end_step)) = meta else {
+            self.takes.summary_cache.borrow_mut().take();
             return TakeDeckView {
                 take_armed,
                 active_recording,
@@ -61,8 +197,23 @@ impl App {
                 events: Vec::new(),
             };
         };
-        let take_bar_steps = take.steps_per_bar();
-        let total_bars = take.bars() as usize;
+
+        let (key, take_bar_steps, total_bars) = take_cache_key(is_active, header, events, end_step);
+        let mut cache_slot = self.takes.summary_cache.borrow_mut();
+        let hit = cache_slot.as_ref().is_some_and(|c| c.key == key);
+        if !hit {
+            let summary = if let Some(journal) = &self.takes.active {
+                let snap = journal.snapshot(self.live.next_step);
+                build_cached_take_summary(key, &snap, take_bar_steps, total_bars)
+            } else if let Some(last) = &self.takes.last {
+                build_cached_take_summary(key, last, take_bar_steps, total_bars)
+            } else {
+                unreachable!()
+            };
+            *cache_slot = Some(summary);
+        }
+        let cached = cache_slot.as_ref().expect("populated take summary cache");
+        let total_bars = cached.total_bars;
         let cursor_bar = self.takes.cursor_bar.min(total_bars.saturating_sub(1));
         let mark_range = clamp_take_mark_range(
             self.takes.mark_start,
@@ -70,84 +221,19 @@ impl App {
             cursor_bar,
             total_bars,
         );
-
-        let states = take.states().unwrap_or_default();
-        let mut bars = Vec::with_capacity(total_bars);
-        for bar_idx in 0..total_bars {
-            let step = take.header.start_step + bar_idx as u64 * take_bar_steps;
-            let bar_end = step + take_bar_steps;
-            let st_idx = states
-                .partition_point(|(from, _)| *from <= step)
-                .saturating_sub(1);
-            let (song_bar, in_loop, overrides, muted_lanes) =
-                if let Some((_, state)) = states.get(st_idx) {
-                    let seg = state.timeline.unwrap_or_else(|| {
-                        cadence_core::timeline::Segment::new(0, 0, None, state.project.end)
-                    });
-                    let song_len = state.project.arrangement_steps().max(1) as u64;
-                    let state_bar_map = state.project.bar_map();
-                    let sb = seg
-                        .song_step(step, song_len)
-                        .map(|s| state_bar_map.bar_at_step(s).bar + 1);
-                    let ovs: Vec<(usize, String)> = state
-                        .active
-                        .iter()
-                        .map(|ov| {
-                            let lane_idx = state
-                                .project
-                                .lanes
-                                .iter()
-                                .position(|l| l.id == ov.lane)
-                                .unwrap_or(0);
-                            let name = state
-                                .project
-                                .node(ov.entry.node)
-                                .map_or_else(|| "?".into(), |n| n.display_name());
-                            (lane_idx, name)
-                        })
-                        .collect();
-                    let muted = state
-                        .project
-                        .lanes
-                        .iter()
-                        .filter(|l| state.flags.lane_muted(l.id))
-                        .count();
-                    (sb, seg.region.is_some(), ovs, muted)
-                } else {
-                    (Some(bar_idx + 1), false, Vec::new(), 0)
-                };
-            let edited = take.events.iter().any(|ev| {
-                ev.at >= step
-                    && ev.at < bar_end
-                    && matches!(
-                        ev.change,
-                        TakeChange::Edits { .. } | TakeChange::Replace { .. }
-                    )
-            });
-            let in_mark = mark_range.is_some_and(|(a, b)| (a..=b).contains(&bar_idx));
-            bars.push(TakeBarSummary {
-                take_bar: bar_idx + 1,
-                song_bar,
-                in_loop,
-                overrides,
-                edited,
-                muted_lanes,
-                selected: bar_idx == cursor_bar,
-                in_mark,
-            });
-        }
-
-        let events = take
-            .events
+        let bars = cached
+            .bars
             .iter()
-            .map(|ev| TakeEventMarker {
-                bar_offset: ev.at.saturating_sub(take.header.start_step) as f32
-                    / take_bar_steps as f32,
-                label: ev.label.clone(),
-                is_edit: matches!(
-                    ev.change,
-                    TakeChange::Edits { .. } | TakeChange::Replace { .. }
-                ),
+            .enumerate()
+            .map(|(bar_idx, b)| TakeBarSummary {
+                take_bar: b.take_bar,
+                song_bar: b.song_bar,
+                in_loop: b.in_loop,
+                overrides: b.overrides.clone(),
+                edited: b.edited,
+                muted_lanes: b.muted_lanes,
+                selected: bar_idx == cursor_bar,
+                in_mark: mark_range.is_some_and(|(a, b)| (a..=b).contains(&bar_idx)),
             })
             .collect();
 
@@ -157,12 +243,12 @@ impl App {
             take_capped,
             visual_selecting,
             empty: false,
-            title: take.header.title,
+            title: cached.title.clone(),
             total_bars,
             cursor_bar,
             mark_range,
             bars,
-            events,
+            events: cached.events.clone(),
         }
     }
 }

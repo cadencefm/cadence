@@ -1,27 +1,29 @@
-//! GPU-accelerated keyboard-driven frontend for Cadence (`winit` + `wgpu` + `glyphon`).
+//! GPU-accelerated keyboard-driven frontend for Cadence (`winit` + `wgpu` + `Slug`).
 //!
 //! Zero point-and-click, zero desktop widget toolkits: Cadence owns the entire GPU
-//! frame with semantic `&Theme` tokens, custom WGSL SDF/scope/bloom pipelines, and
-//! razor-sharp HiDPI JetBrains Mono typography.
+//! frame with semantic `&Theme` tokens, custom WGSL SDF/scope/bloom/Slug pipelines, and
+//! textureless HiDPI vector typography (`Intel One Mono` & `JetBrains Mono`).
 pub mod chrome;
 pub mod decks;
 pub mod display;
+pub mod font;
 pub mod gpu;
 pub mod headless;
 pub mod icon;
 pub mod keys;
 pub mod layout;
+pub mod metrics;
 pub mod overlays;
 pub mod theme;
+pub mod widgets;
 
 use anyhow::{Context, Result};
 use cadence_app::{App, Outcome};
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
-use decks::mixer::{mixer_bank_capacity, mixer_detail_visible_rows};
 use decks::populate_display_list;
 use display::{DisplayList, Rect};
 use gpu::GpuRenderer;
-use layout::compute_pane_metrics;
+use layout::compute_pane_metrics_scaled;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::Theme;
@@ -377,11 +379,11 @@ impl GuiApp<'_> {
             match self.app.handle_midi(msg) {
                 Ok(out) => {
                     if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                        self.app.status = format!("Audio: {err:#}");
+                        self.app.set_status(format!("Audio: {err:#}"));
                     }
                     result.quit |= out.quit;
                 }
-                Err(err) => self.app.status = format!("{err:#}"),
+                Err(err) => self.app.set_status(format!("{err:#}")),
             }
             self.redraw_needed = true;
             result.redraw = true;
@@ -389,10 +391,10 @@ impl GuiApp<'_> {
         match self.app.poll_browser_updates() {
             Ok(out) => {
                 if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                    self.app.status = format!("Audio: {err:#}");
+                    self.app.set_status(format!("Audio: {err:#}"));
                 }
             }
-            Err(err) => self.app.status = format!("{err:#}"),
+            Err(err) => self.app.set_status(format!("{err:#}")),
         }
         if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
             self.update_viewport_metrics(lw, lh);
@@ -416,7 +418,7 @@ impl GuiApp<'_> {
         let mut observed = self.app.observe_snapshot(snapshot);
         self.app.sync_midi_feedback(&mut observed);
         if let Err(err) = self.host.apply_outcome(self.app, &observed) {
-            self.app.status = format!("Audio: {err:#}");
+            self.app.set_status(format!("Audio: {err:#}"));
         }
     }
 
@@ -443,15 +445,10 @@ impl GuiApp<'_> {
     fn update_viewport_metrics(&mut self, logical_width: f32, logical_height: f32) {
         // Keep keyboard PageUp/PageDown & Arrange paging aligned with actual GUI pane geometry.
         let viewport = Rect::new(0.0, 0.0, logical_width.max(1.0), logical_height.max(1.0));
-        let metrics = compute_pane_metrics(self.app.layout(), viewport);
-        let total_channels = self.app.channels().len();
-        self.app.view_state.mixer_page_size =
-            mixer_bank_capacity(metrics.mixer_inner_w, total_channels, true).max(1);
-        self.app.view_state.mixer_detail_rows =
-            mixer_detail_visible_rows(metrics.mixer_inner_h).max(1);
-        self.app.arrange_ui.page_steps = None;
-        let page_steps = self.app.arrange_page_steps();
-        self.app.set_arrange_page_size(page_steps);
+        let metrics =
+            compute_pane_metrics_scaled(self.app.layout(), viewport, self.app.config.ui_scale);
+        self.app
+            .set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
     }
 
     fn record_normal_window_size(&mut self, lw: f32, lh: f32) {
@@ -483,7 +480,7 @@ impl GuiApp<'_> {
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
         let out = self.app.request_quit();
         if let Err(err) = self.host.apply_outcome(self.app, &out) {
-            self.app.status = format!("Audio: {err:#}");
+            self.app.set_status(format!("Audio: {err:#}"));
         }
         if out.quit {
             self.shutdown();
@@ -721,7 +718,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 match self.app.handle_key(key) {
                     Ok(out) => {
                         if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                            self.app.status = format!("Audio: {err:#}");
+                            self.app.set_status(format!("Audio: {err:#}"));
                         }
                         if out.quit {
                             self.shutdown();
@@ -729,7 +726,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             return;
                         }
                     }
-                    Err(err) => self.app.status = format!("{err:#}"),
+                    Err(err) => self.app.set_status(format!("{err:#}")),
                 }
                 // Re-sync metrics after key handling in case zoom/pin/arrange view changed.
                 if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
@@ -788,7 +785,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                                 &gpu.display_list,
                                 &active_theme,
                             ) {
-                                self.app.status = format!("GPU: {err:#}");
+                                self.app.set_status(format!("GPU: {err:#}"));
                             }
                             gpu.queue.present(surface_tex);
                         }
@@ -803,7 +800,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             self.next_surface_probe = Some(Instant::now() + ACTIVE_FRAME_INTERVAL);
                         }
                         wgpu::CurrentSurfaceTexture::Validation => {
-                            self.app.status = "GPU surface validation error".into();
+                            self.app.set_status("GPU surface validation error");
                         }
                     }
                 }

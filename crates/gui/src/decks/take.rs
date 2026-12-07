@@ -2,8 +2,9 @@
 //! showing heard song bars, loop passes, glowing live overrides, mid-take edits,
 //! Vim-style `v` visual range selection, `X` discard, and one-key `k`/`Enter` Keep.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::Theme;
+use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::{TakeDeckView, UiModeKind};
 
 pub fn draw_take(
@@ -61,233 +62,358 @@ pub fn draw_take(
     if inner.w < 120.0 || inner.h < 48.0 {
         return;
     }
-    dl.push_clip(inner);
-
-    if view.empty {
-        dl.text(
-            inner.inset(12.0, 12.0),
-            if view.take_armed {
+    dl.with_clip(inner, |dl| {
+        if view.empty {
+            let max_empty = ((inner.w - 24.0) / theme.char_width(theme.font.body))
+                .floor()
+                .max(12.0) as usize;
+            let msg = if view.take_armed {
                 "Take recording is armed. Press Space to record your performance, or tr to disarm."
             } else {
                 "Take recording is unarmed by default. Press tr to arm before pressing Space."
-            },
-            theme.font.body,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-        dl.pop_clip();
-        return;
-    }
-
-    let (body, footer) = inner.split_bottom(22.0);
-    let (bars_area, events_area) = if body.h >= 86.0 {
-        body.split_bottom(24.0)
-    } else {
-        (body, Rect::new(body.x, body.bottom(), body.w, 0.0))
-    };
-
-    // Horizontal scrolling bar cards centered on cursor_bar.
-    let card_w = (bars_area.w / 12.0).clamp(58.0, 108.0);
-    let gap = 4.0;
-    let visible = ((bars_area.w + gap) / (card_w + gap)).floor().max(1.0) as usize;
-    let first = centered_window_start(view.cursor_bar, view.total_bars, visible);
-
-    for (vis_idx, bar) in view.bars.iter().skip(first).take(visible).enumerate() {
-        let x = bars_area.x + vis_idx as f32 * (card_w + gap);
-        let r = Rect::new(x, bars_area.y + 2.0, card_w, (bars_area.h - 6.0).max(24.0));
-        let (bg, border, border_w, glow) = if bar.selected {
-            let sel_accent = if view.visual_selecting {
-                theme.accent.warning_key
-            } else {
-                theme.accent.focus
             };
-            (
-                theme.surface.recessed.mix(sel_accent, 0.20),
-                sel_accent,
-                1.6,
-                0.14,
-            )
-        } else if bar.in_mark {
-            let mark_accent = if view.visual_selecting {
-                theme.accent.warning_key
-            } else {
-                theme.accent.routing
-            };
-            (
-                theme.surface.recessed.mix(mark_accent, 0.12),
-                mark_accent,
-                1.0,
-                0.08,
-            )
-        } else if !bar.overrides.is_empty() {
-            (
-                theme.surface.recessed.mix(theme.accent.override_bar, 0.08),
-                theme.accent.override_bar.with_alpha(0.55),
-                1.0,
-                0.0,
-            )
-        } else {
-            (theme.surface.recessed, theme.border.subtle, 1.0, 0.0)
-        };
-        dl.panel(r, bg, border, theme.radii.pill, border_w, glow);
-
-        let (hdr, rest) = r.inset(5.0, 3.0).split_top(16.0);
-        let hdr_lbl = match (bar.song_bar, bar.in_loop) {
-            (Some(sb), true) => format!("{:02} ↩B{:02}", bar.take_bar, sb),
-            (Some(sb), false) => format!("{:02} B{:02}", bar.take_bar, sb),
-            (None, _) => format!("{:02} ···", bar.take_bar),
-        };
-        let hdr_text_rect = if bar.edited {
-            Rect::new(hdr.x, hdr.y, (hdr.w - 11.0).max(0.0), hdr.h)
-        } else {
-            hdr
-        };
-        let hdr_color = if bar.selected || bar.in_mark {
-            theme.text.primary
-        } else if bar.in_loop {
-            theme.accent.routing
-        } else {
-            theme.text.secondary
-        };
-        dl.text(
-            hdr_text_rect,
-            hdr_lbl,
-            theme.font.small - 0.5,
-            bar.selected || bar.in_mark,
-            hdr_color,
-            TextAlign::Left,
-        );
-        if bar.edited {
             dl.text(
-                hdr,
-                "✶",
-                theme.font.small,
-                true,
-                theme.accent.warning_key,
-                TextAlign::Right,
-            );
-        }
-
-        // Active live overrides inside this bar.
-        let mut cy = rest.y + 2.0;
-        let max_c = (rest.w / theme.char_width(theme.font.small - 1.0)) as usize;
-        for (lane_idx, node_name) in bar.overrides.iter().take(2) {
-            if cy + 14.0 > r.bottom() - 2.0 {
-                break;
-            }
-            let chip = Rect::new(rest.x, cy, rest.w, 14.0);
-            let col = theme.track_color(*lane_idx);
-            dl.panel(
-                chip,
-                theme.surface.recessed.mix(col, 0.20),
-                col.with_alpha(0.75),
-                2.0,
-                1.0,
-                0.0,
-            );
-            dl.text(
-                chip.inset(3.0, 0.0),
-                trim_label(node_name, max_c),
-                theme.font.small - 1.0,
-                true,
-                theme.text.primary,
+                inner.inset(12.0, 12.0),
+                trim_label(msg, max_empty),
+                theme.font.body,
+                false,
+                theme.text.muted,
                 TextAlign::Left,
             );
-            cy += 16.0;
+            return;
         }
-        if bar.overrides.is_empty() && rest.h >= 14.0 {
-            let body_color = if bar.selected {
-                if bar.muted_lanes > 0 {
-                    theme.text.primary
+
+        let (body, footer) = inner.split_bottom(22.0);
+        let (bars_area, events_area) = if body.h >= 86.0 {
+            body.split_bottom(24.0)
+        } else {
+            (body, Rect::new(body.x, body.bottom(), body.w, 0.0))
+        };
+
+        // Horizontal scrolling bar cards centered on cursor_bar with `+N` overflow badge when clipped.
+        let card_w = (bars_area.w / 12.0).clamp(58.0, 108.0);
+        let gap = 4.0;
+        let raw_visible = ((bars_area.w + gap) / (card_w + gap)).floor().max(1.0) as usize;
+        let bars_overflow = view.bars.len() > raw_visible && bars_area.w >= card_w + 40.0;
+        let (cards_strip, bar_overflow_pill) = if bars_overflow {
+            let (left, right) = bars_area.split_right(36.0);
+            (
+                Rect::new(left.x, left.y, (left.w - 4.0).max(card_w), left.h),
+                Some(right),
+            )
+        } else {
+            (bars_area, None)
+        };
+        let visible = ((cards_strip.w + gap) / (card_w + gap)).floor().max(1.0) as usize;
+        let first = centered_window_start(view.cursor_bar, view.total_bars, visible);
+        let shown_bars = view.bars.len().saturating_sub(first).min(visible);
+        let hidden_bars = view.bars.len().saturating_sub(shown_bars);
+
+        let hdr_font = theme.font.small - 0.5;
+        let hdr_cw = theme.char_width(hdr_font);
+        let body_font = theme.font.small - 1.0;
+        let body_cw = theme.char_width(body_font);
+
+        for (vis_idx, bar) in view.bars.iter().skip(first).take(visible).enumerate() {
+            let x = cards_strip.x + vis_idx as f32 * (card_w + gap);
+            let r = Rect::new(x, cards_strip.y + 2.0, card_w, (cards_strip.h - 6.0).max(24.0));
+            let (fill_top, fill_bot, border, border_w, glow, emphasized) = if bar.selected {
+                let sel_accent = if view.visual_selecting {
+                    theme.accent.warning_key
                 } else {
-                    theme.text.secondary
-                }
-            } else if bar.in_mark || bar.muted_lanes > 0 {
-                theme.text.secondary
+                    theme.accent.focus
+                };
+                (
+                    theme.tint_surface(sel_accent, 0.72),
+                    theme.tint_surface(sel_accent, 0.30),
+                    theme.focus_ring(sel_accent),
+                    1.6,
+                    0.14,
+                    true,
+                )
+            } else if bar.in_mark {
+                let mark_accent = if view.visual_selecting {
+                    theme.accent.warning_key
+                } else {
+                    theme.accent.routing
+                };
+                (
+                    theme.tint_surface(mark_accent, 0.48),
+                    theme.tint_surface(mark_accent, 0.18),
+                    theme.focus_ring(mark_accent),
+                    1.0,
+                    0.08,
+                    true,
+                )
+            } else if !bar.overrides.is_empty() {
+                (
+                    theme.tint_surface(theme.accent.override_bar, 0.30),
+                    theme.surface.recessed,
+                    theme.subtle_border(theme.accent.override_bar),
+                    1.0,
+                    0.0,
+                    false,
+                )
             } else {
-                theme.text.muted
+                (
+                    theme.surface.elevated,
+                    theme.surface.recessed,
+                    theme.border.subtle,
+                    1.0,
+                    0.0,
+                    false,
+                )
             };
+            dl.quad_full(
+                r,
+                QuadStyle::gradient(fill_top, fill_bot)
+                    .with_radius(theme.radii.pill)
+                    .with_border(border, border_w)
+                    .with_emissive(glow),
+            );
+            if emphasized {
+                draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
+            }
+
+            let (hdr, rest) = r.inset(5.0, 3.0).split_top(16.0);
+            let hdr_lbl = match (bar.song_bar, bar.in_loop) {
+                (Some(sb), true) => format!("{:02} ↩B{:02}", bar.take_bar, sb),
+                (Some(sb), false) => format!("{:02} B{:02}", bar.take_bar, sb),
+                (None, _) => format!("{:02} ···", bar.take_bar),
+            };
+            let hdr_text_rect = if bar.edited {
+                Rect::new(hdr.x, hdr.y, (hdr.w - 11.0).max(0.0), hdr.h)
+            } else {
+                hdr
+            };
+            let hdr_color = if bar.selected || bar.in_mark {
+                theme.text.primary
+            } else if bar.in_loop {
+                theme.accent.routing
+            } else {
+                theme.text.secondary
+            };
+            let max_hdr_c = (hdr_text_rect.w / hdr_cw).floor().max(2.0) as usize;
             dl.text(
-                Rect::new(rest.x, cy, rest.w, 14.0),
-                if bar.muted_lanes > 0 {
+                hdr_text_rect,
+                trim_label(&hdr_lbl, max_hdr_c),
+                hdr_font,
+                bar.selected || bar.in_mark,
+                hdr_color,
+                TextAlign::Left,
+            );
+            if bar.edited {
+                dl.text(
+                    hdr,
+                    "✶",
+                    theme.font.small,
+                    true,
+                    theme.accent.warning_key,
+                    TextAlign::Right,
+                );
+            }
+
+            // Active live overrides inside this bar with `+N` overflow badge when more exist than fit.
+            let mut cy = rest.y + 2.0;
+            let ov_avail_h = (r.bottom() - 2.0 - cy).max(0.0);
+            let max_ov_slots = ((ov_avail_h + 2.0) / 16.0).floor() as usize;
+            let total_ov = bar.overrides.len();
+            if total_ov > 0 && max_ov_slots > 0 {
+                let overflow_ov = total_ov > max_ov_slots;
+                let direct_count = if overflow_ov && max_ov_slots >= 2 {
+                    max_ov_slots - 1
+                } else {
+                    total_ov.min(max_ov_slots)
+                };
+                let hidden_ov = total_ov.saturating_sub(direct_count);
+                let inline_badge_w = if overflow_ov && max_ov_slots == 1 {
+                    24.0_f32.min(rest.w * 0.42)
+                } else {
+                    0.0
+                };
+                for (lane_idx, node_name) in bar.overrides.iter().take(direct_count) {
+                    let chip_w = (rest.w - inline_badge_w - if inline_badge_w > 0.0 { 2.0 } else { 0.0 }).max(12.0);
+                    let chip = Rect::new(rest.x, cy, chip_w, 14.0);
+                    let col = theme.track_color(*lane_idx);
+                    let (cbg, cborder, _) = theme.pill_colors(col, true);
+                    dl.panel(chip, cbg, cborder, 2.0, 1.0, 0.0);
+                    let max_c = ((chip.w - 6.0).max(0.0) / body_cw).floor().max(1.0) as usize;
+                    dl.text(
+                        chip.inset(3.0, 0.0),
+                        trim_label(node_name, max_c),
+                        body_font,
+                        true,
+                        theme.text.primary,
+                        TextAlign::Left,
+                    );
+                    if inline_badge_w > 0.0 && hidden_ov > 0 {
+                        let more_r = Rect::new(chip.right() + 2.0, cy, inline_badge_w, 14.0);
+                        let (mbg, mborder, mfg) =
+                            theme.pill_colors(theme.accent.override_bar, false);
+                        dl.panel(more_r, mbg, mborder, 2.0, 0.9, 0.0);
+                        dl.text(
+                            more_r,
+                            format!("+{hidden_ov}"),
+                            body_font,
+                            true,
+                            mfg,
+                            TextAlign::Center,
+                        );
+                    }
+                    cy += 16.0;
+                }
+                if overflow_ov && max_ov_slots >= 2 && hidden_ov > 0 {
+                    let more_chip = Rect::new(rest.x, cy, rest.w, 14.0);
+                    let (mbg, mborder, mfg) = theme.pill_colors(theme.accent.override_bar, false);
+                    dl.panel(more_chip, mbg, mborder, 2.0, 0.9, 0.0);
+                    let max_m = ((more_chip.w - 6.0).max(0.0) / body_cw).floor().max(2.0) as usize;
+                    let more_lbl = if max_m >= 7 {
+                        format!("+{hidden_ov} more")
+                    } else {
+                        format!("+{hidden_ov}")
+                    };
+                    dl.text(
+                        more_chip.inset(3.0, 0.0),
+                        trim_label(&more_lbl, max_m),
+                        body_font,
+                        true,
+                        mfg,
+                        TextAlign::Center,
+                    );
+                }
+            }
+            if bar.overrides.is_empty() && rest.h >= 14.0 {
+                let body_color = if bar.selected {
+                    if bar.muted_lanes > 0 {
+                        theme.text.primary
+                    } else {
+                        theme.text.secondary
+                    }
+                } else if bar.in_mark || bar.muted_lanes > 0 {
+                    theme.text.secondary
+                } else {
+                    theme.text.muted
+                };
+                let body_txt = if bar.muted_lanes > 0 {
                     format!("{} muted", bar.muted_lanes)
                 } else {
                     "arr.".into()
-                },
-                theme.font.small - 1.0,
-                bar.selected && bar.muted_lanes > 0,
-                body_color,
-                TextAlign::Left,
-            );
+                };
+                let max_body_c = (rest.w / body_cw).floor().max(2.0) as usize;
+                dl.text(
+                    Rect::new(rest.x, cy, rest.w, 14.0),
+                    trim_label(&body_txt, max_body_c),
+                    body_font,
+                    bar.selected && bar.muted_lanes > 0,
+                    body_color,
+                    TextAlign::Left,
+                );
+            }
         }
-    }
 
-    // Event marker pills for the visible bar window.
-    if events_area.h >= 18.0 && !view.events.is_empty() {
-        let mut ex = events_area.x;
-        let cw = theme.char_width(theme.font.small - 1.0);
-        for ev in &view.events {
-            let b = ev.bar_offset.floor() as usize;
-            if b < first || b >= first + visible {
-                continue;
+        if let Some(pill_area) = bar_overflow_pill {
+            if hidden_bars > 0 {
+                let pr = Rect::new(
+                    pill_area.x,
+                    pill_area.y + (pill_area.h - 22.0).max(0.0) * 0.5,
+                    pill_area.w,
+                    22.0_f32.min(pill_area.h),
+                );
+                let (pbg, pborder, pfg) = theme.pill_colors(theme.accent.focus, false);
+                dl.panel(pr, pbg, pborder, theme.radii.badge, 1.0, 0.0);
+                dl.text(
+                    pr,
+                    format!("+{hidden_bars}"),
+                    body_font,
+                    true,
+                    pfg,
+                    TextAlign::Center,
+                );
             }
-            let lbl = format!("B{:02} {}", b + 1, trim_label(&ev.label, 18));
-            let pw = lbl.chars().count() as f32 * cw + 12.0;
-            if ex + pw > events_area.right() {
-                break;
+        }
+
+        // Event marker pills for the visible bar window with `+N` overflow counter.
+        if events_area.h >= 18.0 && !view.events.is_empty() {
+            let vis_events: Vec<(usize, &cadence_app::view::TakeEventMarker)> = view
+                .events
+                .iter()
+                .filter_map(|ev| {
+                    let b = ev.bar_offset.floor() as usize;
+                    (b >= first && b < first + visible).then_some((b, ev))
+                })
+                .collect();
+            let mut ex = events_area.x;
+            for (idx, &(b, ev)) in vis_events.iter().enumerate() {
+                let rem_after = vis_events.len().saturating_sub(idx + 1);
+                let more_reserve = if rem_after > 0 { 38.0 } else { 0.0 };
+                let avail = events_area.right() - ex - more_reserve;
+                let raw_lbl = format!("B{:02} {}", b + 1, trim_label(&ev.label, 18));
+                let full_pw = raw_lbl.chars().count() as f32 * body_cw + 12.0;
+                if full_pw > avail && idx > 0 {
+                    let hidden = vis_events.len() - idx;
+                    let more_txt = format!("+{hidden}");
+                    let mw = (more_txt.chars().count() as f32 * body_cw + 12.0)
+                        .min((events_area.right() - ex).max(0.0));
+                    if mw >= 22.0 {
+                        let mr = Rect::new(ex, events_area.y + 3.0, mw, 17.0);
+                        let (mbg, mborder, mfg) =
+                            theme.pill_colors(theme.accent.modulation, false);
+                        dl.panel(mr, mbg, mborder, theme.radii.badge, 1.0, 0.0);
+                        dl.text(mr, more_txt, body_font, true, mfg, TextAlign::Center);
+                    }
+                    break;
+                }
+                let pw = full_pw.min((events_area.right() - ex - more_reserve).max(28.0));
+                let max_lbl_c = ((pw - 10.0).max(0.0) / body_cw).floor().max(3.0) as usize;
+                let lbl = trim_label(&raw_lbl, max_lbl_c);
+                let pr = Rect::new(ex, events_area.y + 3.0, pw, 17.0);
+                let col = if ev.is_edit {
+                    theme.accent.warning_key
+                } else {
+                    theme.accent.modulation
+                };
+                let (pbg, pborder, pfg) = theme.pill_colors(col, false);
+                dl.panel(pr, pbg, pborder, theme.radii.badge, 1.0, 0.0);
+                dl.text(
+                    pr.inset(5.0, 0.0),
+                    lbl,
+                    body_font,
+                    false,
+                    pfg,
+                    TextAlign::Left,
+                );
+                ex += pw + 5.0;
             }
-            let pr = Rect::new(ex, events_area.y + 3.0, pw, 17.0);
-            let col = if ev.is_edit {
+        }
+
+        let tr_hint = if view.active_recording || view.take_armed {
+            "tr disarm"
+        } else {
+            "tr arm"
+        };
+        let footer_text = if view.visual_selecting {
+            "VISUAL  ·  h/l extend range  ·  v lock  ·  Enter/Alt+c keep  ·  Esc clear".into()
+        } else {
+            format!(
+                "h/l bar  ·  v mark  ·  Enter/Alt+c keep  ·  Ctrl+s save  ·  Ctrl+Shift+s save as  ·  o load  ·  x clear  ·  X discard  ·  {tr_hint}"
+            )
+        };
+        let max_footer_c = (footer.w / theme.char_width(theme.font.small))
+            .floor()
+            .max(12.0) as usize;
+        dl.text(
+            footer,
+            trim_label(&footer_text, max_footer_c),
+            theme.font.small,
+            view.visual_selecting,
+            if view.visual_selecting {
                 theme.accent.warning_key
             } else {
-                theme.accent.modulation
-            };
-            dl.panel(
-                pr,
-                col.with_alpha(0.16),
-                col.with_alpha(0.65),
-                theme.radii.badge,
-                1.0,
-                0.0,
-            );
-            dl.text(
-                pr.inset(5.0, 0.0),
-                lbl,
-                theme.font.small - 1.0,
-                false,
-                col,
-                TextAlign::Left,
-            );
-            ex += pw + 5.0;
-        }
-    }
-
-    let tr_hint = if view.active_recording || view.take_armed {
-        "tr disarm"
-    } else {
-        "tr arm"
-    };
-    let footer_text = if view.visual_selecting {
-        "VISUAL  ·  h/l extend range  ·  v lock  ·  Enter/Alt+c keep  ·  Esc clear".into()
-    } else {
-        format!(
-            "h/l bar  ·  v mark  ·  Enter/Alt+c keep  ·  Ctrl+s save  ·  Ctrl+Shift+s save as  ·  o load  ·  x clear  ·  X discard  ·  {tr_hint}"
-        )
-    };
-    dl.text(
-        footer,
-        footer_text,
-        theme.font.small,
-        view.visual_selecting,
-        if view.visual_selecting {
-            theme.accent.warning_key
-        } else {
-            theme.text.muted
-        },
-        TextAlign::Left,
-    );
-    dl.pop_clip();
+                theme.text.muted
+            },
+            TextAlign::Left,
+        );
+    });
 }
 
 #[cfg(test)]
@@ -430,13 +556,13 @@ mod tests {
                 } else {
                     theme.accent.focus
                 };
-                let sel_bg = theme.surface.recessed.mix(sel_accent, 0.20);
+                let sel_bg = theme.tint_surface(sel_accent, 0.72);
                 let mark_accent = if visual {
                     theme.accent.warning_key
                 } else {
                     theme.accent.routing
                 };
-                let mark_bg = theme.surface.recessed.mix(mark_accent, 0.12);
+                let mark_bg = theme.tint_surface(mark_accent, 0.48);
 
                 let sel_hdr = dl
                     .base
@@ -487,5 +613,62 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn take_narrow_columns_trim_labels_and_emit_overflow_counters_for_bars_overrides_and_events() {
+        use cadence_app::view::TakeEventMarker;
+
+        let theme = Theme::cadence_dark();
+        let mut bars: Vec<TakeBarSummary> =
+            (0..16).map(|i| sample_bar(i, i == 0, false, 0)).collect();
+        bars[0].overrides = vec![
+            (0, "SuperLongLeadVariationA".into()),
+            (1, "BassAcidBreakB".into()),
+            (2, "PercussionFillC".into()),
+            (3, "PadLiftD".into()),
+            (4, "ArpShimmerE".into()),
+            (5, "SubDropF".into()),
+        ];
+        let events: Vec<TakeEventMarker> = (0..10)
+            .map(|i| TakeEventMarker {
+                bar_offset: 0.0,
+                label: format!("LiveEvent#{i:02}_LongLabel"),
+                is_edit: i % 2 == 0,
+            })
+            .collect();
+        let view = TakeDeckView {
+            take_armed: true,
+            active_recording: false,
+            take_capped: false,
+            visual_selecting: false,
+            empty: false,
+            title: "Live Jam".into(),
+            total_bars: bars.len(),
+            cursor_bar: 0,
+            mark_range: None,
+            bars,
+            events,
+        };
+        let narrow = Rect::new(0.0, 0.0, 420.0, 180.0);
+        let mut dl = DisplayList::new(narrow.w, narrow.h, 1.0);
+        draw_take(&mut dl, narrow, &view, true, UiModeKind::Normal, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+
+        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(
+            texts.iter().any(|t| t.starts_with('+') && t.len() >= 2),
+            "narrow Take deck must emit +N overflow counters, got: {texts:?}"
+        );
+        // Count distinct `+` overflow counters (bars + overrides + events -> at least 3).
+        let plus_badges = texts.iter().filter(|t| t.starts_with('+')).count();
+        assert!(
+            plus_badges >= 3,
+            "expected +N counters for overflowing bars, overrides, and events (got {plus_badges}): {texts:?}"
+        );
+        assert!(
+            !texts.contains(&"SuperLongLeadVariationA"),
+            "long override name must be trimmed to fit narrow bar card"
+        );
     }
 }

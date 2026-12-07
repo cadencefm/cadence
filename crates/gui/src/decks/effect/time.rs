@@ -87,11 +87,11 @@ pub(super) fn draw_delay_visual(
                 dl.fill(
                     Rect::new(x, plot.y, 1.0, plot.h),
                     if is_bar {
-                        theme.border.grid_bar
+                        theme.grid_line(true)
                     } else if is_beat {
-                        theme.border.grid_beat
+                        theme.dimmed(theme.grid_line(true), 0.58)
                     } else {
-                        theme.border.grid_step
+                        theme.grid_line(false)
                     },
                 );
                 if s % label_stride == 0 {
@@ -121,101 +121,101 @@ pub(super) fn draw_delay_visual(
             // Baseline hairline.
             dl.fill(
                 Rect::new(plot.x, plot.bottom() - 1.0, plot.w, 1.0),
-                theme.border.grid_bar,
+                theme.grid_line(true),
             );
 
-            dl.push_clip(plot);
-            // Exponential echo decay envelope across non-dry taps.
-            let env_pts: Vec<(f32, f32)> = taps
-                .iter()
-                .filter(|t| !t.is_dry)
-                .map(|t| {
-                    let x = plot.x + 8.0 + t.x_norm * (plot.w - 16.0).max(1.0);
-                    let y = plot.bottom()
-                        - 2.0
-                        - t.amplitude.clamp(0.0, 1.0) * (plot.h - 10.0).max(1.0);
-                    (x, y)
-                })
-                .collect();
-            if env_pts.len() >= 2 {
-                dl.polyline(
-                    &env_pts,
-                    1.3,
-                    tap_r_col.with_alpha(if bypassed { 0.25 } else { 0.50 }),
-                    0.0,
-                    None,
-                );
-            }
-
-            let bar_w = (plot.w / 32.0).clamp(6.0, 14.0);
-            let sub_w = (bar_w * 0.52).clamp(3.0, 7.0);
-            let pair_gap = 1.5;
-            for tap in taps {
-                let cx = plot.x + 8.0 + tap.x_norm * (plot.w - 16.0).max(1.0);
-                let bh = (tap.amplitude.clamp(0.0, 1.0) * (plot.h - 10.0)).max(0.0);
-                if bh < 1.5 {
-                    continue;
+            dl.with_clip(plot, |dl| {
+                // Exponential echo decay envelope across non-dry taps.
+                let env_pts: Vec<(f32, f32)> = taps
+                    .iter()
+                    .filter(|t| !t.is_dry)
+                    .map(|t| {
+                        let x = plot.x + 8.0 + t.x_norm * (plot.w - 16.0).max(1.0);
+                        let y = plot.bottom()
+                            - 2.0
+                            - t.amplitude.clamp(0.0, 1.0) * (plot.h - 10.0).max(1.0);
+                        (x, y)
+                    })
+                    .collect();
+                if env_pts.len() >= 2 {
+                    dl.polyline(
+                        &env_pts,
+                        1.3,
+                        theme.dimmed(tap_r_col, if bypassed { 0.25 } else { 0.55 }),
+                        0.0,
+                        None,
+                    );
                 }
-                let top_y = plot.bottom() - 2.0 - bh;
-                if !tap.is_dry && mode == DelayMode::Stereo {
-                    // Aligned dual L + R stereo tap bars at each echo step.
-                    let left_bar = Rect::new(cx - sub_w - pair_gap * 0.5, top_y, sub_w, bh);
-                    let right_bar = Rect::new(cx + pair_gap * 0.5, top_y, sub_w, bh);
-                    for (bar, col) in [(left_bar, tap_l_col), (right_bar, tap_r_col)] {
+
+                let bar_w = (plot.w / 32.0).clamp(6.0, 14.0);
+                let sub_w = (bar_w * 0.52).clamp(3.0, 7.0);
+                let pair_gap = 1.5;
+                for tap in taps {
+                    let cx = plot.x + 8.0 + tap.x_norm * (plot.w - 16.0).max(1.0);
+                    let bh = (tap.amplitude.clamp(0.0, 1.0) * (plot.h - 10.0)).max(0.0);
+                    if bh < 1.5 {
+                        continue;
+                    }
+                    let top_y = plot.bottom() - 2.0 - bh;
+                    if !tap.is_dry && mode == DelayMode::Stereo {
+                        // Aligned dual L + R stereo tap bars at each echo step.
+                        let left_bar = Rect::new(cx - sub_w - pair_gap * 0.5, top_y, sub_w, bh);
+                        let right_bar = Rect::new(cx + pair_gap * 0.5, top_y, sub_w, bh);
+                        for (bar, col) in [(left_bar, tap_l_col), (right_bar, tap_r_col)] {
+                            dl.gradient_v(
+                                bar,
+                                col,
+                                theme.dimmed(col, 0.28),
+                                2.0,
+                                if bypassed { 0.0 } else { 0.28 },
+                            );
+                            dl.rounded_glow(
+                                Rect::new(bar.x, bar.y, bar.w, 3.0),
+                                col,
+                                1.5,
+                                if bypassed { 0.0 } else { 0.55 },
+                            );
+                        }
+                    } else {
+                        let col = if tap.is_dry {
+                            theme.text.secondary
+                        } else if tap.left_channel {
+                            tap_l_col
+                        } else {
+                            tap_r_col
+                        };
+                        let bar = Rect::new(cx - bar_w * 0.5, top_y, bar_w, bh);
                         dl.gradient_v(
                             bar,
                             col,
-                            col.with_alpha(0.28),
-                            2.0,
-                            if bypassed { 0.0 } else { 0.28 },
+                            theme.dimmed(col, 0.28),
+                            2.5,
+                            if bypassed || tap.is_dry { 0.0 } else { 0.28 },
                         );
+                        // Crisp glowing cap.
                         dl.rounded_glow(
                             Rect::new(bar.x, bar.y, bar.w, 3.0),
                             col,
                             1.5,
-                            if bypassed { 0.0 } else { 0.55 },
+                            if bypassed || tap.is_dry { 0.0 } else { 0.55 },
                         );
                     }
-                } else {
-                    let col = if tap.is_dry {
-                        theme.text.secondary
-                    } else if tap.left_channel {
-                        tap_l_col
-                    } else {
-                        tap_r_col
+                }
+                if plot.w >= 140.0 && plot.h >= 34.0 {
+                    let legend = match mode {
+                        DelayMode::PingPong => "L / R BOUNCE",
+                        DelayMode::Stereo => "L + R STEREO",
                     };
-                    let bar = Rect::new(cx - bar_w * 0.5, top_y, bar_w, bh);
-                    dl.gradient_v(
-                        bar,
-                        col,
-                        col.with_alpha(0.28),
-                        2.5,
-                        if bypassed || tap.is_dry { 0.0 } else { 0.28 },
-                    );
-                    // Crisp glowing cap.
-                    dl.rounded_glow(
-                        Rect::new(bar.x, bar.y, bar.w, 3.0),
-                        col,
-                        1.5,
-                        if bypassed || tap.is_dry { 0.0 } else { 0.55 },
+                    dl.text(
+                        Rect::new(plot.right() - 96.0, plot.y + 2.0, 90.0, 12.0),
+                        legend,
+                        font_sz,
+                        true,
+                        theme.dimmed(badge_col, 0.88),
+                        TextAlign::Right,
                     );
                 }
-            }
-            if plot.w >= 140.0 && plot.h >= 34.0 {
-                let legend = match mode {
-                    DelayMode::PingPong => "L / R BOUNCE",
-                    DelayMode::Stereo => "L + R STEREO",
-                };
-                dl.text(
-                    Rect::new(plot.right() - 96.0, plot.y + 2.0, 90.0, 12.0),
-                    legend,
-                    font_sz,
-                    true,
-                    badge_col.with_alpha(0.85),
-                    TextAlign::Right,
-                );
-            }
-            dl.pop_clip();
+            });
         }
     }
 
@@ -285,7 +285,7 @@ pub(super) fn draw_delay_visual(
         if dry_w > 1.0 {
             dl.rounded(
                 Rect::new(track.x, track.y, dry_w, track.h),
-                theme.text.secondary.with_alpha(0.55),
+                theme.dimmed(theme.text.secondary, 0.55),
                 bar_h * 0.5,
             );
         }
@@ -361,11 +361,7 @@ pub(super) fn draw_chorus_visual(
                 let y = plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0);
                 dl.fill(
                     Rect::new(plot.x, y, plot.w, if v == 0.0 { 1.2 } else { 1.0 }),
-                    if v == 0.0 {
-                        theme.border.grid_bar
-                    } else {
-                        theme.border.grid_step
-                    },
+                    theme.grid_line(v == 0.0),
                 );
                 dl.text(
                     Rect::new(y_axis.x, y - 6.0, y_axis.w - 4.0, 12.0),
@@ -376,32 +372,32 @@ pub(super) fn draw_chorus_visual(
                     TextAlign::Right,
                 );
             }
-            dl.push_clip(plot);
-            let lpts = build_curve_pts(left_lfo, bounds, plot);
-            let rpts = build_curve_pts(right_lfo, bounds, plot);
-            dl.polyline(
-                &lpts,
-                2.0,
-                l_col,
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * 0.75
-                },
-                Some((mid_y, if bypassed { 0.04 } else { 0.14 })),
-            );
-            dl.polyline(
-                &rpts,
-                2.0,
-                r_col,
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * 0.75
-                },
-                Some((mid_y, if bypassed { 0.03 } else { 0.10 })),
-            );
-            dl.pop_clip();
+            dl.with_clip(plot, |dl| {
+                let lpts = build_curve_pts(left_lfo, bounds, plot);
+                let rpts = build_curve_pts(right_lfo, bounds, plot);
+                dl.polyline(
+                    &lpts,
+                    2.0,
+                    l_col,
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * 0.75
+                    },
+                    Some((mid_y, if bypassed { 0.04 } else { 0.14 })),
+                );
+                dl.polyline(
+                    &rpts,
+                    2.0,
+                    r_col,
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * 0.75
+                    },
+                    Some((mid_y, if bypassed { 0.03 } else { 0.10 })),
+                );
+            });
         }
     }
 

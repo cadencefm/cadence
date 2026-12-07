@@ -1,10 +1,13 @@
 //! Semantic view model for the unified GPU Devices Deck (`gd` / `Ctrl+d` — `Audio | MIDI`).
+use super::live_params::LiveParamCache;
 use crate::devices::{
     auto_buffer_label, format_buffer_latency, format_sample_rate, AudioDeckRow, DevicesTab,
 };
 use crate::midi::MidiDeckRow;
 use crate::{App, MidiLogEntry};
 use cadence_core::midi_map::{MidiSource, MidiTarget};
+use cadence_core::mixer::ChannelParam;
+use cadence_core::params::ParamAddress;
 use cadence_core::runtime::{
     default_auto_buffer_frames, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
     InputMonitorMode,
@@ -137,8 +140,116 @@ pub struct MidiDeckView {
     pub cursor: usize,
 }
 
+impl AudioDeckView {
+    /// Lightweight placeholder used while the `MIDI` tab is active so inactive Audio rows
+    /// and telemetry strings are not rebuilt every frame.
+    fn empty() -> Self {
+        Self {
+            rows: Vec::new(),
+            cursor: 0,
+            status: AudioStreamStatus::Silent,
+            cpu_load: 0.0,
+            peak_cpu_load: 0.0,
+            xrun_count: 0,
+            sample_rate: 0,
+            buffer_frames: 0,
+            latency_ms: None,
+            channels: 0,
+            format_label: String::new(),
+            active_output: None,
+            silent_mode: true,
+            overloaded: false,
+            failed: false,
+            last_error: None,
+            input: AudioInputView {
+                status: AudioInputStatus::Inactive,
+                active_input: None,
+                sample_rate: 0,
+                channels: 0,
+                buffer_frames: 0,
+                peak: [0.0; 2],
+                peak_hold: [0.0; 2],
+                clipped: false,
+                digital_silence: false,
+                mode_label: "",
+                monitor_label: "",
+                monitoring: false,
+                capture_phase: CapturePhase::Idle,
+                captured_sec: 0.0,
+                dropped_frames: 0,
+                round_trip_latency_ms: None,
+                latency_trim_ms: 0.0,
+                last_error: None,
+            },
+        }
+    }
+}
+
 impl App {
+    fn resolve_midi_live_param_norm(
+        &self,
+        address: ParamAddress,
+        query_time: f64,
+        cache: &mut LiveParamCache,
+    ) -> (Option<f32>, bool) {
+        if let ParamAddress::Channel {
+            channel,
+            param: ChannelParam::Gain,
+        } = address
+        {
+            let Some(base_norm) = self.read_param_normalized(address) else {
+                return (None, false);
+            };
+            let base_gain = ChannelParam::Gain.denormalize(base_norm);
+            let (eff_gain, _, is_dynamic) =
+                self.evaluate_effective_channel_gain_at(channel, base_gain, query_time);
+            return (Some(ChannelParam::Gain.normalize(eff_gain)), is_dynamic);
+        }
+        if let Some(live) = self.evaluate_live_param_cached(address, query_time, cache) {
+            (Some(live), true)
+        } else {
+            (self.read_param_normalized(address), false)
+        }
+    }
+
     pub(super) fn build_midi_view(&self, snapshot: &AudioSnapshot) -> MidiDeckView {
+        let active_tab = self.devices.tab;
+        let tabs = [
+            (DevicesTab::Audio.label(), active_tab == DevicesTab::Audio),
+            (DevicesTab::Midi.label(), active_tab == DevicesTab::Midi),
+        ];
+
+        if active_tab == DevicesTab::Audio {
+            return MidiDeckView {
+                active_tab,
+                tabs,
+                audio: Box::new(self.build_audio_deck_view(snapshot)),
+                midi_out_error: None,
+                in_port: None,
+                out_port: None,
+                in_count: self.midi.in_ports.len(),
+                out_count: self.midi.out_ports.len(),
+                profile_name: String::new(),
+                custom_profile_path: None,
+                feedback_label: "",
+                pad_mode_label: self.config.midi_pad_mode.label(),
+                pickup: self.config.midi_pickup,
+                recording: self.midi.record,
+                cc_last_recorded: None,
+                learn_target: None,
+                user_mapping_count: self.config.midi_mappings.len(),
+                device_rows: Vec::new(),
+                pads: Vec::new(),
+                macros: Vec::new(),
+                project_macro_count: 0,
+                log: Vec::new(),
+                mappings: Vec::new(),
+                cursor: 0,
+            };
+        }
+
+        let query_time = self.live_query_time(snapshot);
+        let mut live_cache = LiveParamCache::default();
         let profile = self.active_midi_profile();
         let effective = self.effective_midi_mappings();
         let pad_states = self.compute_pad_states();
@@ -170,7 +281,7 @@ impl App {
                 if let Some(mac_idx) = self.focused_macro_resolves_project_macro(slot) {
                     if let Some(mac) = self.project().macro_control(mac_idx) {
                         project_macro_count += 1;
-                        let live = self.live_macro_modulation(mac_idx, snapshot);
+                        let live = self.live_macro_modulation_at(mac_idx, query_time);
                         let norm = live.as_ref().map_or(mac.value, |driven| driven.value);
                         return MidiMacroTileView {
                             slot,
@@ -185,7 +296,9 @@ impl App {
                     }
                 }
                 if let Some((label, address)) = macro_targets.get(slot) {
-                    let norm = self.read_param_normalized(*address).unwrap_or(0.0);
+                    let (norm_opt, automated) =
+                        self.resolve_midi_live_param_norm(*address, query_time, &mut live_cache);
+                    let norm = norm_opt.unwrap_or(0.0);
                     let display = self.format_param_normalized_value(*address, norm);
                     MidiMacroTileView {
                         slot,
@@ -195,7 +308,7 @@ impl App {
                         cc_badge,
                         is_project_macro: false,
                         binding_count: 0,
-                        automated: false,
+                        automated,
                     }
                 } else {
                     MidiMacroTileView {
@@ -297,6 +410,21 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, (m, is_user))| {
+                let target_live_norm = |cache: &mut LiveParamCache| {
+                    self.resolve_target_project_macro(m.target)
+                        .map(|idx| {
+                            self.live_macro_modulation_at(idx, query_time)
+                                .map(|driven| driven.value)
+                                .unwrap_or_else(|| {
+                                    self.project().macro_control(idx).map_or(0.0, |mc| mc.value)
+                                })
+                        })
+                        .or_else(|| {
+                            self.resolve_target_param(m.target).and_then(|addr| {
+                                self.resolve_midi_live_param_norm(addr, query_time, cache).0
+                            })
+                        })
+                };
                 let live_norm = match m.source {
                     MidiSource::Cc { cc, .. } => self
                         .midi
@@ -304,18 +432,8 @@ impl App {
                         .get(usize::from(cc))
                         .and_then(|v| *v)
                         .map(|v| f32::from(v) / 127.0)
-                        .or_else(|| {
-                            self.resolve_target_project_macro(m.target).map(|idx| {
-                                self.project().macro_control(idx).map_or(0.0, |mc| mc.value)
-                            })
-                        }),
-                    _ => self
-                        .resolve_target_project_macro(m.target)
-                        .map(|idx| self.project().macro_control(idx).map_or(0.0, |mc| mc.value))
-                        .or_else(|| {
-                            self.resolve_target_param(m.target)
-                                .and_then(|addr| self.read_param_normalized(addr))
-                        }),
+                        .or_else(|| target_live_norm(&mut live_cache)),
+                    _ => target_live_norm(&mut live_cache),
                 };
                 let target_label = if let Some(idx) = self.resolve_target_project_macro(m.target) {
                     if let Some(mc) = self.project().macro_control(idx) {
@@ -354,17 +472,10 @@ impl App {
             })
             .collect();
 
-        let active_tab = self.devices.tab;
-        let tabs = [
-            (DevicesTab::Audio.label(), active_tab == DevicesTab::Audio),
-            (DevicesTab::Midi.label(), active_tab == DevicesTab::Midi),
-        ];
-        let audio = self.build_audio_deck_view(snapshot);
-
         MidiDeckView {
             active_tab,
             tabs,
-            audio: Box::new(audio),
+            audio: Box::new(AudioDeckView::empty()),
             midi_out_error: self.devices.midi_out_error.clone(),
             in_port: self.midi.port.clone(),
             out_port: self.midi.out_port.clone(),

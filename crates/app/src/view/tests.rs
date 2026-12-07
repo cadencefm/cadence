@@ -374,7 +374,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
         .unwrap();
     assert!(!mix.channels.is_empty());
 
-    // Instrument Rack deck (panel curves + ADSR + controls)
+    // Instrument Rack deck (active-tab payload for Panel, Patchbay, and Zones)
     let inst_id = app.selected_instrument.expect("selected instrument");
     app.open_instrument(inst_id).unwrap();
     let fv_inst = app.frame_view(&snap, "silent");
@@ -389,10 +389,11 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     assert!(!inst.controls.is_empty());
     match &inst.visual {
         InstrumentVisualView::Rack(rack) => {
+            assert_eq!(rack.active_tab, RackTab::Panel);
             assert_eq!(rack.tabs.len(), 3);
             assert!(!rack.modules.is_empty());
-            assert!(!rack.zones.is_empty());
-            assert_eq!(rack.patchbay.columns.len(), 4);
+            assert!(rack.zones.is_empty());
+            assert!(rack.patchbay.nodes.is_empty());
             assert_eq!(rack.patchbay.feedback_badge, "z-1");
             match &rack.visual {
                 ModuleVisualView::PinnedOverview {
@@ -408,6 +409,46 @@ fn frame_view_builds_every_deck_family_and_overlays() {
                 ModuleVisualView::Vco { curve, .. } => assert!(!curve.is_empty()),
                 _ => {}
             }
+        }
+        InstrumentVisualView::Missing => panic!("expected instrument visual"),
+    }
+    app.set_rack_tab(RackTab::Patchbay);
+    let fv_pb = app.frame_view(&snap, "silent");
+    match &fv_pb
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(i) => Some(i),
+            _ => None,
+        })
+        .unwrap()
+        .visual
+    {
+        InstrumentVisualView::Rack(rack) => {
+            assert_eq!(rack.active_tab, RackTab::Patchbay);
+            assert_eq!(rack.patchbay.columns.len(), 4);
+            assert!(!rack.patchbay.nodes.is_empty());
+            assert_eq!(rack.patchbay.feedback_badge, "z-1");
+            assert!(rack.zones.is_empty());
+        }
+        InstrumentVisualView::Missing => panic!("expected instrument visual"),
+    }
+    app.set_rack_tab(RackTab::Zones);
+    let fv_zones = app.frame_view(&snap, "silent");
+    match &fv_zones
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(i) => Some(i),
+            _ => None,
+        })
+        .unwrap()
+        .visual
+    {
+        InstrumentVisualView::Rack(rack) => {
+            assert_eq!(rack.active_tab, RackTab::Zones);
+            assert!(!rack.zones.is_empty());
+            assert!(rack.patchbay.nodes.is_empty());
         }
         InstrumentVisualView::Missing => panic!("expected instrument visual"),
     }
@@ -2530,4 +2571,874 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
         pattern_view_of(&fx_app, &past_end_snap).playback_status,
         "At song end · drives M1"
     );
+}
+
+#[test]
+fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
+    use cadence_core::material::{
+        ContextMode, Lane, Node, NodeBody, PhaseMode, Placement, TransformOp, ValuePoint,
+        ValueUnit, VoiceSlots,
+    };
+    use cadence_core::params::{ModuleParam, ParamAddress, ValueMode};
+    use cadence_core::rack::ModuleKind;
+
+    let mut project = Project::demo();
+    let inst = project
+        .instruments
+        .iter()
+        .find(|i| {
+            i.rack.zones.first().is_some_and(|z| {
+                z.modules
+                    .iter()
+                    .any(|m| matches!(m.kind, ModuleKind::Filter(_)))
+            })
+        })
+        .expect("demo instrument with Filter")
+        .clone();
+    let inst_id = inst.id;
+    let zone = &inst.rack.zones[0];
+    let zone_id = zone.id;
+    let filter_mod = zone
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        .expect("Filter module");
+    let filter_id = filter_mod.id;
+
+    // Replace existing lanes for this instrument with a single bounded placement [16, 32)
+    // carrying nested TransformOp::Control stages targeting cutoff (outer=0.85, inner=0.20).
+    project.lanes.retain(|l| l.instrument != inst_id);
+    for sec in &mut project.sections {
+        sec.items
+            .retain(|item| project.lanes.iter().any(|l| l.id == item.lane()));
+    }
+    let inner_curve_id = project.max_id() + 1;
+    let outer_curve_id = project.max_id() + 2;
+    let base_notes_id = project.max_id() + 3;
+    let inner_ctrl_id = project.max_id() + 4;
+    let outer_ctrl_id = project.max_id() + 5;
+    let lane_id = project.max_id() + 6;
+    let place_id = project.max_id() + 7;
+
+    project.nodes.push(Node::named(
+        inner_curve_id,
+        "InnerCutoff",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.20,
+            }],
+        },
+    ));
+    project.nodes.push(Node::named(
+        outer_curve_id,
+        "OuterCutoff",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.85,
+            }],
+        },
+    ));
+    project.nodes.push(Node::named(
+        base_notes_id,
+        "CtrlNotes",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![cadence_core::material::NoteEvent::degree(0, 0)],
+        },
+    ));
+    project.nodes.push(Node::named(
+        inner_ctrl_id,
+        "InnerCtrl",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "cutoff".into(),
+            },
+            bypassed: false,
+            main: base_notes_id,
+            side: vec![inner_curve_id],
+        },
+    ));
+    project.nodes.push(Node::named(
+        outer_ctrl_id,
+        "OuterCtrl",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "cutoff".into(),
+            },
+            bypassed: false,
+            main: inner_ctrl_id,
+            side: vec![outer_curve_id],
+        },
+    ));
+    project.lanes.push(Lane {
+        id: lane_id,
+        name: "CtrlLane".into(),
+        instrument: inst_id,
+        voice: VoiceSlots::default(),
+        placements: vec![Placement {
+            id: place_id,
+            node: outer_ctrl_id,
+            start_step: 16,
+            length_steps: 16,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
+            exceptions: Vec::new(),
+        }],
+        launch: Vec::new(),
+    });
+
+    let mut app = App::new_in_memory(project, "ctrl-bounds.json".into()).unwrap();
+    app.open_instrument(inst_id).unwrap();
+    app.rack_ui.tab = RackTab::Panel;
+    app.focus_rack_module_panel(inst_id, filter_id);
+
+    let cutoff_addr = ParamAddress::Module {
+        instrument: inst_id,
+        zone: zone_id,
+        module: filter_id,
+        param: ModuleParam::Cutoff,
+    };
+    // Outside placement span [0..16): must remain static (None).
+    assert_eq!(app.evaluate_live_param_at(cutoff_addr, 4.0), None);
+    // Inside placement span [16..32): outermost TransformOp::Control (0.85) wins over inner (0.20).
+    let live_inside = app
+        .evaluate_live_param_at(cutoff_addr, 20.0)
+        .expect("Control curve inside placement must evaluate live");
+    assert!((live_inside - 0.85).abs() < 1e-4);
+
+    // ControlView and ModuleVisualView::Filter must stay synchronized inside the placement.
+    let snap_inside = AudioSnapshot {
+        playing: true,
+        absolute_step: 20,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+    let fv_in = app.frame_view(&snap_inside, "silent");
+    let iv_in = fv_in
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => Some(iv),
+            _ => None,
+        })
+        .expect("InstrumentDeckView");
+    let cutoff_ctrl = iv_in
+        .controls
+        .iter()
+        .find(|c| c.label == "Cutoff")
+        .expect("Cutoff control");
+    assert!(cutoff_ctrl.controlled);
+    assert!((cutoff_ctrl.normalized.unwrap() - 0.85).abs() < 1e-3);
+    let expected_hz = ModuleParam::Cutoff.denormalize(0.85, 0);
+    let expected_norm = cadence_core::dsp::log_to_norm(expected_hz, 20.0, 20_000.0);
+    match &iv_in.visual {
+        InstrumentVisualView::Rack(r) => match &r.visual {
+            ModuleVisualView::Filter {
+                mod_cutoff_norm: Some(norm),
+                ..
+            } => assert!(
+                (norm - expected_norm).abs() < 0.02,
+                "Filter visual cutoff norm ({norm}) must match live_params ({expected_norm})"
+            ),
+            other => panic!("expected modulated Filter visual, got {other:?}"),
+        },
+        other => panic!("expected Rack visual, got {other:?}"),
+    }
+
+    // Outside placement span [32..): Filter visual is unmodulated again.
+    let snap_outside = AudioSnapshot {
+        playing: true,
+        absolute_step: 40,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+    let fv_out = app.frame_view(&snap_outside, "silent");
+    let iv_out = fv_out
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => Some(iv),
+            _ => None,
+        })
+        .expect("InstrumentDeckView");
+    match &iv_out.visual {
+        InstrumentVisualView::Rack(r) => match &r.visual {
+            ModuleVisualView::Filter {
+                mod_cutoff_norm: None,
+                ..
+            } => {}
+            other => panic!("expected static Filter visual outside placement, got {other:?}"),
+        },
+        other => panic!("expected Rack visual, got {other:?}"),
+    }
+}
+
+#[test]
+fn midi_deck_evaluates_live_macro_tiles_and_gates_inactive_tab() {
+    use cadence_core::material::{NodeBody, ValuePoint, ValueUnit};
+    use cadence_core::params::ValueMode;
+
+    let mut project = Project::demo();
+    // Ensure slot 0 resolves a focused parameter rather than a project macro.
+    project.macros.clear();
+
+    let mut app = App::new_in_memory(project, "midi-live.json".into()).unwrap();
+    app.open_devices_tab(DevicesTab::Midi);
+    let (_, macro_target) = app
+        .focused_macro_targets()
+        .into_iter()
+        .next()
+        .expect("at least one focused Smart Macro target");
+    // Drive the focused Smart Macro target with a live Modulation curve.
+    let curve_id = app.project().max_id() + 1;
+    app.apply(crate::Action::CreateNode {
+        name: Some("LiveMacroMod".into()),
+        body: NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.40,
+            }],
+        },
+    })
+    .unwrap();
+    let _ = curve_id;
+    let mod_node_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("LiveMacroMod"))
+        .expect("LiveMacroMod")
+        .id;
+    app.apply(crate::Action::AddModulation {
+        name: "MacroMod".into(),
+        target: macro_target,
+        node: mod_node_id,
+    })
+    .unwrap();
+    app.open_devices_tab(DevicesTab::Midi);
+
+    let snap = AudioSnapshot {
+        playing: true,
+        absolute_step: 4,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+    let fv_midi = app.frame_view(&snap, "silent");
+    let mv_midi = fv_midi
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Midi(m) => Some(m),
+            _ => None,
+        })
+        .expect("MidiDeckView");
+    assert_eq!(mv_midi.active_tab, DevicesTab::Midi);
+    assert!(
+        mv_midi.audio.rows.is_empty(),
+        "MIDI tab must skip building AudioDeckView rows"
+    );
+    assert!(
+        mv_midi.macros.iter().any(|tile| tile.automated),
+        "Modulated focused channel gain must mark Smart Macro tile as automated"
+    );
+
+    app.open_devices_tab(DevicesTab::Audio);
+    let fv_audio = app.frame_view(&snap, "silent");
+    let mv_audio = fv_audio
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Midi(m) => Some(m),
+            _ => None,
+        })
+        .expect("MidiDeckView on Audio tab");
+    assert_eq!(mv_audio.active_tab, DevicesTab::Audio);
+    assert!(!mv_audio.audio.rows.is_empty());
+    assert!(
+        mv_audio.pads.is_empty() && mv_audio.macros.is_empty() && mv_audio.mappings.is_empty(),
+        "Audio tab must skip building MIDI pads/macros/mappings"
+    );
+}
+
+#[test]
+fn graph_and_mixer_reflect_live_channel_gain_and_driver_pills() {
+    use cadence_core::material::{
+        Modulation, Node, NodeBody, Section, SectionInstance, ValuePoint, ValueUnit,
+    };
+    use cadence_core::mixer::ChannelParam;
+    use cadence_core::params::{ParamAddress, ValueMode};
+
+    let mut project = Project::demo();
+    let ch0 = project.mixer.channels[0].id;
+    let ch1 = project.mixer.channels[1].id;
+    project.mixer.channels[0].strip.gain = 1.0;
+
+    // Add a direct ChannelGainScale modulation (0.5 => ~-6.0 dB) on ch0.
+    let duck_id = project.max_id() + 1;
+    project.nodes.push(Node::named(
+        duck_id,
+        "DuckCurve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.50,
+            }],
+        },
+    ));
+    project.modulations.push(Modulation {
+        id: duck_id + 1,
+        name: "Duck".into(),
+        node: duck_id,
+        target: ParamAddress::Channel {
+            channel: ChannelRef::Channel(ch0),
+            param: ChannelParam::Gain,
+        },
+    });
+
+    // Add a covering Section default on ch0 pan (`§Chorus`) and instance override on ch1 pan (`‡Chorus`).
+    let sec_id = duck_id + 2;
+    let inst_id = duck_id + 3;
+    project.sections.clear();
+    project.instances.clear();
+    let mut section = Section::new(sec_id, "Chorus", 32);
+    section.values.push((
+        ParamAddress::Channel {
+            channel: ChannelRef::Channel(ch0),
+            param: ChannelParam::Pan,
+        },
+        0.35,
+    ));
+    project.sections.push(section);
+    let mut instance = SectionInstance::new(inst_id, sec_id, 0);
+    instance.values.push((
+        ParamAddress::Channel {
+            channel: ChannelRef::Channel(ch1),
+            param: ChannelParam::Pan,
+        },
+        -0.5,
+    ));
+    project.instances.push(instance);
+
+    let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
+    // Set a LIVE override on Master Gain.
+    app.live.set_live_value(
+        ParamAddress::Channel {
+            channel: ChannelRef::Master,
+            param: ChannelParam::Gain,
+        },
+        Some(ChannelParam::Gain.normalize(0.5)),
+        "Master Gain".into(),
+    );
+
+    let snap = AudioSnapshot {
+        playing: true,
+        absolute_step: 4,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+
+    // Graph deck must format live effective gain (~-6.0 dB) rather than static 0.0 dB.
+    app.open_deck(DeckKind::Graph).unwrap();
+    let fv_graph = app.frame_view(&snap, "silent");
+    let graph = fv_graph
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Graph(g) => Some(g),
+            _ => None,
+        })
+        .expect("GraphDeckView");
+    let ch0_node = graph
+        .columns
+        .iter()
+        .flat_map(|c| &c.nodes)
+        .find(|n| n.target == GraphTarget::Channel(ChannelRef::Channel(ch0)))
+        .expect("ch0 graph node");
+    assert!(
+        ch0_node.detail.contains("-6.0 dB"),
+        "Graph channel detail must format live modulated gain (-6.0 dB), got {:?}",
+        ch0_node.detail
+    );
+    let master_node = graph
+        .columns
+        .iter()
+        .flat_map(|c| &c.nodes)
+        .find(|n| n.target == GraphTarget::Channel(ChannelRef::Master))
+        .expect("Master graph node");
+    assert!(
+        master_node.detail.contains("-6.0 dB"),
+        "Graph Master detail must format live gain override (-6.0 dB), got {:?}",
+        master_node.detail
+    );
+
+    // Mixer deck must surface §Section, ‡Instance, and LIVE driver pills via driven_value_at.
+    app.open_deck(DeckKind::Mixer).unwrap();
+    let fv_mix = app.frame_view(&snap, "silent");
+    let mixer = fv_mix
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Mixer(m) => Some(m),
+            _ => None,
+        })
+        .expect("MixerDeckView");
+    let s0 = mixer
+        .channels
+        .iter()
+        .find(|s| s.channel == ChannelRef::Channel(ch0))
+        .expect("ch0 strip");
+    assert!(
+        s0.pan_modulators.iter().any(|l| l == "§Chorus"),
+        "expected §Chorus pill on ch0 pan, got {:?}",
+        s0.pan_modulators
+    );
+    let s1 = mixer
+        .channels
+        .iter()
+        .find(|s| s.channel == ChannelRef::Channel(ch1))
+        .expect("ch1 strip");
+    assert!(
+        s1.pan_modulators.iter().any(|l| l == "‡Chorus"),
+        "expected ‡Chorus pill on ch1 pan, got {:?}",
+        s1.pan_modulators
+    );
+    let master_strip = mixer
+        .channels
+        .iter()
+        .find(|s| s.channel == ChannelRef::Master)
+        .expect("Master strip");
+    assert!(
+        master_strip.level_modulators.iter().any(|l| l == "LIVE"),
+        "expected LIVE pill on Master gain, got {:?}",
+        master_strip.level_modulators
+    );
+}
+
+#[test]
+fn output_deck_projects_master_rms_and_stereo_correlation() {
+    let app = demo_app();
+    let snap = AudioSnapshot {
+        playing: true,
+        sample_rate: 48_000,
+        peak_left: 0.72,
+        peak_right: 0.68,
+        channel_meters: vec![ChannelMeter {
+            channel: ChannelRef::Master,
+            output_peak: [0.72, 0.68],
+            output_rms: [0.41, 0.37],
+            stereo_correlation: 0.84,
+            ..ChannelMeter::default()
+        }],
+        ..AudioSnapshot::default()
+    };
+    let fv = app.frame_view(&snap, "CoreAudio 48 kHz");
+    let out = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Output(o) => Some(o),
+            _ => None,
+        })
+        .expect("OutputDeckView");
+    assert!((out.rms_left - 0.41).abs() < 1e-5);
+    assert!((out.rms_right - 0.37).abs() < 1e-5);
+    assert!((out.stereo_correlation - 0.84).abs() < 1e-5);
+}
+
+#[test]
+fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
+    use cadence_core::rack::{module_sample_key, ModuleKindTag, RackPatch};
+    use cadence_core::sampler::{SampleData, SampleMetadata};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    let mut project = Project::demo();
+    let inst_id = project.instruments[0].id;
+    let rack = RackPatch::default_sampler();
+    let zone_id = rack.zones[0].id;
+    let sampler_mod_id = rack.zones[0]
+        .modules
+        .iter()
+        .find(|m| m.kind.tag() == ModuleKindTag::Sampler)
+        .expect("Sampler module")
+        .id;
+    project
+        .apply(cadence_core::material::Edit::UpdateRackPatch { id: inst_id, rack })
+        .unwrap();
+
+    let mut app = App::new_in_memory(project, "sample-cache.json".into()).unwrap();
+    let sr = 48_000u32;
+    let frames = 48_000usize;
+    let left: Box<[f32]> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.8)
+        .collect();
+    let sample_v1 = Arc::new(SampleData {
+        path_label: "sine.wav".into(),
+        resolved_path: PathBuf::from("sine.wav"),
+        name: "sine".into(),
+        sample_rate: sr,
+        channels: 1,
+        frames,
+        left,
+        right: None,
+        peaks: vec![(-0.8, 0.8); 64].into_boxed_slice(),
+        meta: SampleMetadata::default(),
+    });
+    let key = module_sample_key(inst_id, zone_id, sampler_mod_id);
+    app.assets.samples.insert(key, Arc::clone(&sample_v1));
+    app.open_sample_deck_for(inst_id, zone_id, sampler_mod_id)
+        .unwrap();
+
+    let snap = AudioSnapshot::default();
+    let fv1 = app.frame_view(&snap, "silent");
+    let sv1 = fv1
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Sample(s) => Some(s),
+            _ => None,
+        })
+        .expect("SampleDeckView");
+    assert_eq!(sv1.peaks.len(), sv1.rms_peaks.len());
+    assert!(!sv1.rms_peaks.is_empty());
+    for (&(mn, mx), &rms) in sv1.peaks.iter().zip(sv1.rms_peaks.iter()) {
+        let peak = mn.abs().max(mx.abs());
+        assert!(
+            rms >= 0.0 && rms <= peak + 1e-4,
+            "RMS ({rms}) must lie in [0, peak={peak}]"
+        );
+    }
+    assert!(!sv1.duration_label.is_empty());
+    assert!(!sv1.cursor_time_label.is_empty());
+    assert!(!sv1.root_note_label.is_empty());
+    assert!(!sv1.crop_range_label.is_empty());
+
+    // Cache must be populated and reused on identical viewport frames.
+    let ptr_before = app
+        .sample_ui
+        .waveform_cache
+        .borrow()
+        .as_ref()
+        .expect("waveform cache populated")
+        .detail_rms
+        .as_ptr();
+    let _ = app.frame_view(&snap, "silent");
+    let ptr_after = app
+        .sample_ui
+        .waveform_cache
+        .borrow()
+        .as_ref()
+        .expect("waveform cache still present")
+        .detail_rms
+        .as_ptr();
+    assert_eq!(
+        ptr_before, ptr_after,
+        "identical viewport frame must hit SampleWaveformCache without rescanning PCM"
+    );
+
+    // Replacing Arc<SampleData> with identical frame count must invalidate cache via Weak ptr.
+    let quiet_left: Box<[f32]> = vec![0.1; frames].into_boxed_slice();
+    let sample_v2 = Arc::new(SampleData {
+        path_label: "quiet.wav".into(),
+        resolved_path: PathBuf::from("quiet.wav"),
+        name: "quiet".into(),
+        sample_rate: sr,
+        channels: 1,
+        frames,
+        left: quiet_left,
+        right: None,
+        peaks: vec![(-0.1, 0.1); 64].into_boxed_slice(),
+        meta: SampleMetadata::default(),
+    });
+    app.assets.samples.insert(key, sample_v2);
+    let fv2 = app.frame_view(&snap, "silent");
+    let sv2 = fv2
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Sample(s) => Some(s),
+            _ => None,
+        })
+        .expect("SampleDeckView after reload");
+    assert!(
+        sv2.rms_peaks.iter().all(|&r| (r - 0.1).abs() < 1e-3),
+        "new Arc<SampleData> with same frame count must invalidate SampleWaveformCache"
+    );
+}
+
+#[test]
+fn take_deck_caches_summary_replay_across_frames() {
+    use cadence_core::take::{Take, TakeHeader};
+
+    let mut app = demo_app();
+    app.takes.last = Some(Take {
+        header: TakeHeader {
+            take: 1,
+            title: "Cache Take".into(),
+            start_step: 0,
+            active: Vec::new(),
+            project: Box::new(app.project().clone()),
+            flags: Default::default(),
+            segment: None,
+        },
+        events: Vec::new(),
+        end_step: 32,
+    });
+    app.open_deck(DeckKind::Take).unwrap();
+
+    let snap = AudioSnapshot::default();
+    let fv1 = app.frame_view(&snap, "silent");
+    let tv1 = fv1
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Take(t) => Some(t),
+            _ => None,
+        })
+        .expect("TakeDeckView");
+    assert_eq!(tv1.total_bars, 2);
+    assert!(tv1.bars[0].selected && !tv1.bars[1].selected);
+    let bars_ptr_before = app
+        .takes
+        .summary_cache
+        .borrow()
+        .as_ref()
+        .expect("take summary cache populated")
+        .bars
+        .as_ptr();
+
+    // Moving cursor bar must reuse the cached replay buffer while updating selection flags.
+    app.takes.cursor_bar = 1;
+    let fv2 = app.frame_view(&snap, "silent");
+    let tv2 = fv2
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Take(t) => Some(t),
+            _ => None,
+        })
+        .expect("TakeDeckView frame 2");
+    assert!(!tv2.bars[0].selected && tv2.bars[1].selected);
+    let bars_ptr_after = app
+        .takes
+        .summary_cache
+        .borrow()
+        .as_ref()
+        .expect("take summary cache preserved")
+        .bars
+        .as_ptr();
+    assert_eq!(
+        bars_ptr_before, bars_ptr_after,
+        "cursor navigation must reuse cached TakeSummaryCache replay without re-running Take::states()"
+    );
+}
+
+#[test]
+fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
+    use cadence_core::material::{Edit, Section, SectionInstance};
+    use cadence_core::rack::{InPort, LfoModule, ModuleKind, PatchCable, RackModule, RackPatch};
+
+    let mut project = Project::demo();
+    project.bpm = 120.0;
+    let inst_id = project.instruments[0].id;
+    let mut rack = RackPatch::default_synth();
+    // Add an LFO and patch it solely into Filter cutoff with negative attenuverter (-0.5),
+    // plus scale the Env -> VCA CV cable amount to 0.5.
+    let zone = &mut rack.zones[0];
+    let vca_id = zone
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Vca(_)))
+        .expect("VCA")
+        .id;
+    let flt_id = zone
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        .expect("Filter")
+        .id;
+    let lfo_id = zone.modules.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+    zone.modules.push(RackModule {
+        id: lfo_id,
+        name: "LFO".into(),
+        kind: ModuleKind::Lfo(LfoModule {
+            sync: true,
+            division_steps: 4.0,
+            bipolar: true,
+            ..LfoModule::default()
+        }),
+    });
+    let cab_id = zone.cables.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+    // Filter::Cv spans ±6 octaves; -3.0 octaves maps to -0.5 normalized attenuverter depth.
+    zone.cables
+        .push(PatchCable::new(cab_id, lfo_id, flt_id, InPort::Cv, -3.0));
+    for c in &mut zone.cables {
+        if c.to_module == vca_id && c.to_port == InPort::Cv {
+            c.amount = 0.5;
+        }
+    }
+    project
+        .apply(Edit::UpdateRackPatch { id: inst_id, rack })
+        .unwrap();
+
+    // Add a covering section with tempo override 160 BPM so LFO sync reports 160 BPM rate (2.67 Hz).
+    let sec_id = project.max_id() + 1;
+    let inst_sec_id = project.max_id() + 2;
+    project.sections.clear();
+    project.instances.clear();
+    let mut section = Section::new(sec_id, "Fast", 32);
+    section.conductor.tempo = Some(160.0);
+    project.sections.push(section);
+    project
+        .instances
+        .push(SectionInstance::new(inst_sec_id, sec_id, 0));
+
+    let mut app = App::new_in_memory(project, "rack-atten.json".into()).unwrap();
+    app.open_instrument(inst_id).unwrap();
+    app.rack_ui.tab = RackTab::Panel;
+    let snap = AudioSnapshot {
+        playing: true,
+        absolute_step: 4,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+
+    // LFO visual must invert polarity and scale amplitude by -0.5, and report 160 BPM (2.67 Hz).
+    app.focus_rack_module_panel(inst_id, lfo_id);
+    let fv_lfo = app.frame_view(&snap, "silent");
+    let lfo_vis = fv_lfo
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => match &iv.visual {
+                InstrumentVisualView::Rack(r) => Some(r.visual.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("LFO visual");
+    match lfo_vis {
+        ModuleVisualView::Lfo {
+            curve, rate_label, ..
+        } => {
+            assert!(
+                rate_label.contains("2.67 Hz"),
+                "Quarter-note LFO at 160 BPM must show 2.67 Hz, got {rate_label:?}"
+            );
+            let peak = curve.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+            assert!(
+                (peak - 0.5).abs() < 0.06,
+                "LFO curve with -0.5 cable attenuverter must scale peak to ~0.5, got {peak}"
+            );
+            assert!(
+                curve[1] < 0.0,
+                "Negative cable attenuverter must invert rising sine phase: {:?}",
+                &curve[..4]
+            );
+        }
+        other => panic!("expected Lfo visual, got {other:?}"),
+    }
+
+    // VCA visual must scale effective transfer curve by incoming CV cable amount (0.5).
+    app.focus_rack_module_panel(inst_id, vca_id);
+    let fv_vca = app.frame_view(&snap, "silent");
+    let vca_vis = fv_vca
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => match &iv.visual {
+                InstrumentVisualView::Rack(r) => Some(r.visual.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("VCA visual");
+    match vca_vis {
+        ModuleVisualView::Vca { transfer_curve, .. } => {
+            let max_y = transfer_curve.last().copied().unwrap_or(0.0);
+            assert!(
+                max_y <= 0.60,
+                "VCA transfer max with 0.5 CV cable attenuverter must scale below 0.60, got {max_y}"
+            );
+        }
+        other => panic!("expected Vca visual, got {other:?}"),
+    }
+}
+
+#[test]
+fn placement_density_bins_and_host_viewport_setters() {
+    use cadence_core::material::{Node, NodeBody, ValuePoint, ValueUnit};
+    use cadence_core::params::ValueMode;
+
+    let mut project = Project::demo();
+    let rhy_id = project.max_id() + 1;
+    let val_id = project.max_id() + 2;
+    let mut steps = vec![false; 16];
+    steps[0] = true;
+    steps[8] = true;
+    project
+        .nodes
+        .push(Node::named(rhy_id, "HalfBeat", NodeBody::Rhythm { steps }));
+    project.nodes.push(Node::named(
+        val_id,
+        "RampVal",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 15,
+                    value: 1.0,
+                },
+            ],
+        },
+    ));
+
+    let rhy_bins = compute_placement_density_bins(&project, rhy_id, 16);
+    assert_eq!(rhy_bins.len(), PLACEMENT_DENSITY_BINS);
+    assert_eq!(rhy_bins[0], 255);
+    assert_eq!(rhy_bins[8], 255);
+    assert_eq!(rhy_bins[4], 0);
+
+    let val_bins = compute_placement_density_bins(&project, val_id, 16);
+    assert_eq!(val_bins.len(), PLACEMENT_DENSITY_BINS);
+    assert!(
+        val_bins[15] > val_bins[0],
+        "Ramp Values node density bins must rise across the placement: {val_bins:?}"
+    );
+
+    let mut app = App::new_in_memory(project, "host-setters.json".into()).unwrap();
+    let total_channels = app.channels().len();
+    app.set_viewport_metrics(920.0, 540.0);
+    assert_eq!(
+        app.view_state.mixer_page_size,
+        mixer_bank_capacity_for_width(920.0, total_channels, true)
+    );
+    assert_eq!(
+        app.view_state.mixer_detail_rows,
+        mixer_detail_visible_rows_for_height(540.0)
+    );
+    app.set_status("Audio ready");
+    assert_eq!(app.status, "Audio ready");
 }

@@ -1,7 +1,8 @@
 //! Eurorack Patchbay column, node, and cable view projection.
+use super::super::live_params::LiveParamCache;
 use super::{
-    module_card_detail, sanitize_wave, PatchbayCableKind, PatchbayCableView, PatchbayColumnView,
-    PatchbayDeckView, PatchbayNodeView,
+    module_card_detail, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
+    PatchbayNodeView,
 };
 use crate::rack::patchbay_columns;
 use crate::App;
@@ -23,7 +24,7 @@ fn port_y_for(target_tag: ModuleKindTag, port: InPort) -> f32 {
     0.24 + frac * 0.52
 }
 
-pub(super) fn empty_patchbay_view(live: &[f32]) -> PatchbayDeckView {
+pub(super) fn empty_patchbay_view(live_waveform: Vec<f32>) -> PatchbayDeckView {
     PatchbayDeckView {
         columns: PATCHBAY_COLUMNS
             .iter()
@@ -41,7 +42,7 @@ pub(super) fn empty_patchbay_view(live: &[f32]) -> PatchbayDeckView {
         selected_summary: "No zones".into(),
         has_feedback: false,
         feedback_badge: "z-1",
-        live_waveform: sanitize_wave(live),
+        live_waveform,
     }
 }
 
@@ -50,9 +51,10 @@ impl App {
         &self,
         inst_id: Id,
         zone: &RackZone,
-        live: &[f32],
+        live_waveform: Vec<f32>,
         snapshot: &AudioSnapshot,
         query_time: f64,
+        live_cache: &mut LiveParamCache,
     ) -> PatchbayDeckView {
         let cols_ids = patchbay_columns(zone);
         let mut sel_col = self
@@ -158,6 +160,7 @@ impl App {
                         cable: cable.id,
                     },
                     query_time,
+                    live_cache,
                 )
                 .map(|norm| {
                     cadence_core::rack::denormalize_cable_amount(dst_tag, cable.to_port, norm)
@@ -207,7 +210,7 @@ impl App {
             selected_summary,
             has_feedback,
             feedback_badge: "z-1",
-            live_waveform: sanitize_wave(live),
+            live_waveform,
         }
     }
 }

@@ -132,11 +132,15 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
     dl.panel(
         info_rect,
         if cable_focused {
-            accent.with_alpha(0.14)
+            theme.tint_surface(accent, 0.48)
         } else {
             theme.surface.recessed
         },
-        accent.with_alpha(if cable_focused { 0.85 } else { 0.45 }),
+        if cable_focused {
+            theme.focus_ring(accent)
+        } else {
+            theme.dimmed(accent, 0.48)
+        },
         theme.radii.pill,
         1.0,
         0.0,
@@ -158,53 +162,40 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
         (info_rect.w - 17.0).max(0.0),
         (info_rect.h - 6.0).max(0.0),
     );
-    dl.push_clip(inner);
-    let mut right_reserve = 0.0;
-    if pb.has_feedback && inner.w >= 160.0 {
-        let fb_text = format!("{} FEEDBACK", pb.feedback_badge);
-        let ffont = theme.font.small - 1.5;
-        let fw = (fb_text.chars().count() as f32 * theme.char_width(ffont) + 12.0).min(110.0);
-        let fr = Rect::new(
-            inner.right() - fw,
-            inner.y + ((inner.h - 16.0) * 0.5).max(0.0),
-            fw,
-            16.0_f32.min(inner.h),
-        );
-        dl.panel(
-            fr,
-            theme.accent.alert.with_alpha(0.18),
-            theme.accent.alert.with_alpha(0.85),
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        dl.text(
-            fr,
-            fb_text,
-            ffont,
-            true,
-            theme.accent.alert,
-            TextAlign::Center,
-        );
-        right_reserve = fw + 8.0;
-    }
+    dl.with_clip(inner, |dl| {
+        let mut right_reserve = 0.0;
+        if pb.has_feedback && inner.w >= 160.0 {
+            let fb_text = format!("{} FEEDBACK", pb.feedback_badge);
+            let ffont = theme.font.small - 1.5;
+            let fw = (fb_text.chars().count() as f32 * theme.char_width(ffont) + 12.0).min(110.0);
+            let fr = Rect::new(
+                inner.right() - fw,
+                inner.y + ((inner.h - 16.0) * 0.5).max(0.0),
+                fw,
+                16.0_f32.min(inner.h),
+            );
+            let (fb_bg, fb_border, fb_fg) = theme.pill_colors(theme.accent.alert, false);
+            dl.panel(fr, fb_bg, fb_border, theme.radii.badge, 1.0, 0.0);
+            dl.text(fr, fb_text, ffont, true, fb_fg, TextAlign::Center);
+            right_reserve = fw + 8.0;
+        }
 
-    let text_w = (inner.w - right_reserve).max(0.0);
-    let cw = theme.char_width(theme.font.small);
-    let max_c = (text_w / cw).floor().max(4.0) as usize;
-    dl.text(
-        Rect::new(inner.x, inner.y, text_w, inner.h),
-        trim_label(&pb.selected_summary, max_c),
-        theme.font.small,
-        true,
-        if cable_focused {
-            accent
-        } else {
-            theme.text.primary
-        },
-        TextAlign::Left,
-    );
-    dl.pop_clip();
+        let text_w = (inner.w - right_reserve).max(0.0);
+        let cw = theme.char_width(theme.font.small);
+        let max_c = (text_w / cw).floor().max(4.0) as usize;
+        dl.text(
+            Rect::new(inner.x, inner.y, text_w, inner.h),
+            trim_label(&pb.selected_summary, max_c),
+            theme.font.small,
+            true,
+            if cable_focused {
+                accent
+            } else {
+                theme.text.primary
+            },
+            TextAlign::Left,
+        );
+    });
 
     if let Some(sr) = scope_rect {
         draw_compact_scope_strip(dl, sr, &pb.live_waveform, theme);

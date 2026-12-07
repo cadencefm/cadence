@@ -48,120 +48,117 @@ fn draw_module_pill_strip(
     if row.is_empty() || pills.is_empty() {
         return;
     }
-    dl.push_clip(row);
+    dl.with_clip(row, |dl| {
+        let font = theme.font.small;
+        let tag_font = theme.font.small - 2.0;
+        let cw = theme.char_width(font);
+        let tcw = theme.char_width(tag_font);
+        let gap = 5.0;
+        let pill_h = (row.h - 6.0).clamp(17.0, 22.0);
+        let pill_y = row.y + 2.0;
 
-    let font = theme.font.small;
-    let tag_font = theme.font.small - 2.0;
-    let cw = theme.char_width(font);
-    let tcw = theme.char_width(tag_font);
-    let gap = 5.0;
-    let pill_h = (row.h - 6.0).clamp(17.0, 22.0);
-    let pill_y = row.y + 2.0;
+        let widths: Vec<f32> = pills
+            .iter()
+            .map(|p| {
+                let tag_w = p.tag.chars().count() as f32 * tcw + 8.0;
+                let lbl_w = p.label.chars().count() as f32 * cw;
+                (tag_w + lbl_w + 18.0).clamp(58.0, 180.0)
+            })
+            .collect();
+        let active_idx = pills.iter().position(|p| p.active).unwrap_or(0);
+        let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
 
-    let widths: Vec<f32> = pills
-        .iter()
-        .map(|p| {
-            let tag_w = p.tag.chars().count() as f32 * tcw + 8.0;
-            let lbl_w = p.label.chars().count() as f32 * cw;
-            (tag_w + lbl_w + 18.0).clamp(58.0, 180.0)
-        })
-        .collect();
-    let active_idx = pills.iter().position(|p| p.active).unwrap_or(0);
-    let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
-
-    let mut x = row.x;
-    if start > 0 {
-        let r = Rect::new(x, pill_y, 14.0, pill_h);
-        dl.text(r, "◀", tag_font, true, theme.text.muted, TextAlign::Center);
-        x += 16.0;
-    }
-
-    let right_limit = if end < pills.len() {
-        row.right() - 18.0
-    } else {
-        row.right()
-    };
-
-    for idx in start..end {
-        let p = &pills[idx];
-        let accent = pill_accent(p, theme);
-        let pw = widths[idx].min((right_limit - x).max(0.0));
-        if pw < 32.0 {
-            break;
+        let mut x = row.x;
+        if start > 0 {
+            let r = Rect::new(x, pill_y, 14.0, pill_h);
+            dl.text(r, "◀", tag_font, true, theme.text.muted, TextAlign::Center);
+            x += 16.0;
         }
-        let pr = Rect::new(x, pill_y, pw, pill_h);
-        if p.active {
-            dl.panel(
-                pr,
-                accent.with_alpha(0.20),
-                accent,
-                theme.radii.badge,
-                1.3,
-                0.18,
-            );
+
+        let right_limit = if end < pills.len() {
+            row.right() - 18.0
         } else {
-            dl.panel(
-                pr,
-                theme.surface.recessed,
-                accent.with_alpha(0.32),
-                theme.radii.badge,
-                1.0,
-                0.0,
-            );
-            dl.rounded(
-                Rect::new(pr.x + 1.0, pr.y + 3.0, 2.5, (pr.h - 6.0).max(4.0)),
-                accent.with_alpha(0.75),
-                1.0,
-            );
-        }
+            row.right()
+        };
 
-        let tag_w = (p.tag.chars().count() as f32 * tcw + 6.0).min(pw * 0.42);
-        let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
-        dl.rounded(
-            tag_rect,
-            accent.with_alpha(if p.active { 0.30 } else { 0.14 }),
-            theme.radii.badge,
-        );
-        dl.text(
-            tag_rect,
-            p.tag,
-            tag_font,
-            true,
+        for idx in start..end {
+            let p = &pills[idx];
+            let accent = pill_accent(p, theme);
+            let pw = widths[idx].min((right_limit - x).max(0.0));
+            if pw < 32.0 {
+                break;
+            }
+            let pr = Rect::new(x, pill_y, pw, pill_h);
             if p.active {
-                accent
+                let (bg, border, _) = theme.pill_colors(accent, true);
+                dl.panel(pr, bg, border, theme.radii.badge, 1.3, 0.18);
             } else {
-                accent.with_alpha(0.90)
-            },
-            TextAlign::Center,
-        );
+                dl.panel(
+                    pr,
+                    theme.surface.recessed,
+                    theme.dimmed(accent, 0.34),
+                    theme.radii.badge,
+                    1.0,
+                    0.0,
+                );
+                dl.rounded(
+                    Rect::new(pr.x + 1.0, pr.y + 3.0, 2.5, (pr.h - 6.0).max(4.0)),
+                    theme.dimmed(accent, 0.78),
+                    1.0,
+                );
+            }
 
-        let lbl_x = tag_rect.right() + 5.0;
-        let lbl_w = (pr.right() - lbl_x - 5.0).max(0.0);
-        if lbl_w >= 14.0 {
-            let max_c = (lbl_w / cw).floor().max(1.0) as usize;
-            dl.text(
-                Rect::new(lbl_x, pr.y, lbl_w, pr.h),
-                trim_label(&p.label, max_c),
-                font,
-                p.active,
+            let tag_w = (p.tag.chars().count() as f32 * tcw + 6.0).min(pw * 0.42);
+            let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
+            let (tag_bg, _, tag_fg) = theme.pill_colors(accent, p.active);
+            dl.rounded(
+                tag_rect,
                 if p.active {
-                    theme.text.primary
+                    theme.translucent_tint(accent, 0.95)
                 } else {
-                    theme.text.secondary
+                    tag_bg
                 },
-                TextAlign::Left,
+                theme.radii.badge,
             );
+            dl.text(
+                tag_rect,
+                p.tag,
+                tag_font,
+                true,
+                if p.active {
+                    theme.focus_ring(accent)
+                } else {
+                    tag_fg
+                },
+                TextAlign::Center,
+            );
+
+            let lbl_x = tag_rect.right() + 5.0;
+            let lbl_w = (pr.right() - lbl_x - 5.0).max(0.0);
+            if lbl_w >= 14.0 {
+                let max_c = (lbl_w / cw).floor().max(1.0) as usize;
+                dl.text(
+                    Rect::new(lbl_x, pr.y, lbl_w, pr.h),
+                    trim_label(&p.label, max_c),
+                    font,
+                    p.active,
+                    if p.active {
+                        theme.text.primary
+                    } else {
+                        theme.text.secondary
+                    },
+                    TextAlign::Left,
+                );
+            }
+
+            x += pw + gap;
         }
 
-        x += pw + gap;
-    }
-
-    if end < pills.len() {
-        let r = Rect::new(row.right() - 14.0, pill_y, 14.0, pill_h);
-        dl.text(r, "▶", tag_font, true, theme.text.muted, TextAlign::Center);
-    }
-
-    dl.pop_clip();
+        if end < pills.len() {
+            let r = Rect::new(row.right() - 14.0, pill_y, 14.0, pill_h);
+            dl.text(r, "▶", tag_font, true, theme.text.muted, TextAlign::Center);
+        }
+    });
 }
 
 /// Window horizontally around `active_idx` when total pill width exceeds `row_w`.

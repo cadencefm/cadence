@@ -11,7 +11,7 @@
 //!   piano strip + live dry oscilloscope + zone/voice/rack control list.
 //!
 //! Zero duplicated DSP math (all curves pre-sampled via `cadence_core::dsp::*` in `cadence-app`),
-//! zero hardcoded RGBA outside `theme.rs`, and strictly balanced `push_clip`/`pop_clip`.
+//! zero hardcoded RGBA outside `theme.rs`, and strictly balanced clips via `DisplayList::with_clip`.
 mod panel;
 mod patchbay;
 mod visuals;
@@ -22,9 +22,10 @@ mod tests;
 
 use crate::chrome::{draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec};
 use crate::decks::object::draw_control_list;
-pub(super) use crate::decks::vis::draw_card_panel;
-use crate::display::{DisplayList, Rect, TextAlign};
+pub(super) use crate::decks::vis::{draw_card_panel, draw_dry_scope_card};
+use crate::display::{DisplayList, Rect};
 use crate::theme::{Color, Theme};
+use crate::widgets::Oscilloscope;
 use cadence_app::view::{
     InstrumentDeckView, InstrumentVisualView, RackDeckView, RackTab, UiModeKind,
 };
@@ -61,18 +62,14 @@ pub fn draw_instrument(
     if inner.w < 160.0 || inner.h < 90.0 {
         return;
     }
-    dl.push_clip(inner);
-
-    match &view.visual {
+    dl.with_clip(inner, |dl| match &view.visual {
         InstrumentVisualView::Rack(rack) => {
             draw_rack_deck(dl, inner, view, rack, theme);
         }
         InstrumentVisualView::Missing => {
             draw_control_list(dl, inner, &view.controls, view.control_cursor, theme);
         }
-    }
-
-    dl.pop_clip();
+    });
 }
 
 fn draw_rack_deck(
@@ -177,113 +174,22 @@ pub(super) fn draw_badge_header(
     );
 }
 
-struct ScopePlotStyle<'a> {
-    stroke: f32,
-    glow: f32,
-    fill_alpha: f32,
-    empty_label: &'a str,
-    empty_font: f32,
-}
-
-fn draw_scope_plot_body(
-    dl: &mut DisplayList,
-    plot: Rect,
-    waveform: &[f32],
-    style: ScopePlotStyle<'_>,
-    theme: &Theme,
-) {
-    if plot.is_empty() {
-        return;
-    }
-    dl.push_clip(plot);
-    let mid_y = plot.y + plot.h * 0.5;
-    dl.fill(
-        Rect::new(plot.x, mid_y, plot.w, 1.0),
-        theme.border.grid_step,
-    );
-    if waveform.len() >= 2 {
-        let n = waveform.len();
-        let half_h = (plot.h * 0.44).max(1.0);
-        let pts: Vec<(f32, f32)> = waveform
-            .iter()
-            .enumerate()
-            .map(|(i, &s)| {
-                let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-                let y = mid_y - s.clamp(-1.0, 1.0) * half_h;
-                (x, y)
-            })
-            .collect();
-        dl.polyline(
-            &pts,
-            style.stroke,
-            theme.accent.focus,
-            style.glow,
-            Some((mid_y, style.fill_alpha)),
-        );
-    } else {
-        dl.text(
-            plot,
-            style.empty_label,
-            style.empty_font,
-            false,
-            theme.text.muted,
-            TextAlign::Center,
-        );
-    }
-    dl.pop_clip();
-}
-
-pub(super) fn draw_live_scope_card(
-    dl: &mut DisplayList,
-    rect: Rect,
-    label: &str,
-    right_badge: Option<&str>,
-    waveform: &[f32],
-    theme: &Theme,
-) {
-    let inner = draw_card_panel(dl, rect, theme);
-    let (hdr, plot) = inner.split_top(16.0);
-    draw_simple_card_header(dl, hdr, label, right_badge, theme.accent.focus, theme);
-    draw_scope_plot_body(
-        dl,
-        plot,
-        waveform,
-        ScopePlotStyle {
-            stroke: 1.6,
-            glow: theme.glow.scope,
-            fill_alpha: 0.14,
-            empty_label: "silent",
-            empty_font: theme.font.small - 1.0,
-        },
-        theme,
-    );
-}
-
 pub(super) fn draw_compact_scope_strip(
     dl: &mut DisplayList,
     rect: Rect,
     waveform: &[f32],
     theme: &Theme,
 ) {
-    dl.panel(
-        rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.pill,
-        1.0,
-        0.0,
-    );
-    draw_scope_plot_body(
-        dl,
-        rect.inset(6.0, 4.0),
-        waveform,
-        ScopePlotStyle {
-            stroke: 1.45,
-            glow: theme.glow.scope * 0.75,
-            fill_alpha: 0.12,
-            empty_label: "DRY SCOPE",
-            empty_font: theme.font.small - 2.0,
-        },
-        theme,
-    );
+    if rect.is_empty() {
+        return;
+    }
+    dl.with_clip(rect, |dl| {
+        Oscilloscope::new(waveform, theme.accent.focus)
+            .stroke_width(1.45)
+            .fill_alpha(Some(0.14))
+            .framed(true)
+            .show_graticules(true)
+            .trigger_lock(true)
+            .draw(dl, rect, theme);
+    });
 }

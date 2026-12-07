@@ -41,7 +41,7 @@ pub(super) fn draw_overview(
         } else if vis_idx % 2 == 1 {
             dl.fill(
                 Rect::new(body.x, y, body.w, row_h),
-                theme.surface.recessed.with_alpha(0.32),
+                theme.dimmed(theme.surface.recessed, 0.32),
             );
         }
         dl.fill(
@@ -109,10 +109,11 @@ pub(super) fn draw_overview(
                 30.0,
                 15.0,
             );
+            let (lbg, lborder, lfg) = theme.pill_colors(theme.accent.override_bar, false);
             dl.panel(
                 lr,
-                theme.accent.override_bar.with_alpha(0.22),
-                theme.accent.override_bar,
+                lbg,
+                lborder,
                 theme.radii.badge,
                 1.0,
                 theme.glow.override_bar * 0.45,
@@ -122,7 +123,7 @@ pub(super) fn draw_overview(
                 "LIVE",
                 theme.font.small - 2.0,
                 true,
-                theme.accent.override_bar,
+                lfg,
                 TextAlign::Center,
             );
         }
@@ -131,7 +132,7 @@ pub(super) fn draw_overview(
             let meter_rect = Rect::new(
                 body.x + geom.gutter_w - 14.0,
                 y + (row_h - meter_h) * 0.5,
-                9.0,
+                10.0,
                 meter_h,
             );
             draw_lane_meter_pill(
@@ -161,103 +162,106 @@ pub(super) fn draw_overview(
         let pitch_span = f32::from((hi - lo).max(4));
 
         let row_tl = Rect::new(geom.timeline_x, y, geom.timeline_w, row_h);
-        dl.push_clip(row_tl);
-        draw_vertical_time_grid(dl, row_tl, view, geom, theme);
+        dl.with_clip(row_tl, |dl| {
+            draw_vertical_time_grid(dl, row_tl, view, geom, theme);
 
-        // Subtle cursor step highlight on selected lane (full-height edit cursor line is drawn in arrange/mod.rs).
-        if lane.selected && cx1 > geom.timeline_x && cx0 < body.right() {
-            dl.fill(
-                Rect::new(cx0, y + 1.0, (cx1 - cx0).max(2.0), (row_h - 2.0).max(1.0)),
-                theme.accent.focus.with_alpha(0.14),
-            );
-        }
-
-        // Subtle live override band across overridden span.
-        if let Some(ov) = &lane.override_info {
-            let ox0 = geom.step_to_x(ov.from_step as f64).max(geom.timeline_x);
-            let ox1 = geom.step_to_x(ov.end_step as f64).min(body.right());
-            if ox1 > ox0 + 1.0 {
-                let band = Rect::new(ox0, y + 1.0, ox1 - ox0, (row_h - 3.0).max(4.0));
-                dl.fill(band, theme.accent.override_bar.with_alpha(0.09));
-                dl.rounded_glow(
-                    Rect::new(band.x, band.y, band.w, 1.5),
-                    theme.accent.override_bar.with_alpha(0.85),
-                    0.5,
-                    theme.glow.override_bar * 0.60,
-                );
-                dl.rounded_glow(
-                    Rect::new(band.x, band.bottom() - 1.5, band.w, 1.5),
-                    theme.accent.override_bar.with_alpha(0.85),
-                    0.5,
-                    theme.glow.override_bar * 0.60,
+            // Subtle cursor step highlight on selected lane (full-height edit cursor line is drawn in arrange/mod.rs).
+            if lane.selected && cx1 > geom.timeline_x && cx0 < body.right() {
+                dl.fill(
+                    Rect::new(cx0, y + 1.0, (cx1 - cx0).max(2.0), (row_h - 2.0).max(1.0)),
+                    theme.translucent_tint(theme.accent.focus, 0.55),
                 );
             }
-        }
 
-        // Draw static arrangement notes first, then live override notes on top.
-        for draw_live_pass in [false, true] {
-            for note in lane_notes
-                .iter()
-                .copied()
-                .filter(|n| n.live_override == draw_live_pass)
-            {
-                let onset = f64::from(note.step) + f64::from(note.offset);
-                let x0 = geom.step_to_x(onset);
-                let x1 = geom.step_to_x(onset + f64::from(note.gate.max(0.18)));
-                if x1 <= geom.timeline_x || x0 >= body.right() {
-                    continue;
-                }
-                let norm_y = 1.0 - f32::from(note.midi.saturating_sub(lo)) / pitch_span;
-                let nh = (row_h / (pitch_span * 0.55).max(3.0)).clamp(3.0, 8.0);
-                let ny = y + 3.0 + norm_y * (row_h - nh - 6.0).max(0.0);
-                let displaced = !note.live_override
-                    && lane.override_info.as_ref().is_some_and(|ov| {
-                        let s = u64::from(note.step);
-                        s >= ov.from_step && s < ov.end_step
-                    });
-                let base = if note.live_override {
-                    theme.accent.override_bar
-                } else if note.local_exception {
-                    theme.accent.modulation
-                } else {
-                    lane_col
-                };
-                let mut vel_col = base.scale_rgb(0.50 + 0.50 * note.velocity.clamp(0.0, 1.0));
-                if displaced {
-                    vel_col = vel_col.with_alpha(0.28);
-                } else if note.channel_muted {
-                    vel_col = vel_col.with_alpha(0.50);
-                }
-                let sounding = !displaced
-                    && view.playing
-                    && view
-                        .playhead_step
-                        .is_some_and(|ph| ph >= onset && ph <= onset + f64::from(note.gate));
-                let nr = Rect::new(x0, ny, (x1 - x0).max(2.5), nh);
-                if note.selected {
-                    dl.panel(nr, vel_col, theme.accent.warning_key, 2.0, 1.25, 0.45);
-                } else {
-                    let glow = if sounding {
-                        theme.glow.active_note
-                    } else if note.live_override {
-                        theme.glow.override_bar * 0.45
-                    } else {
-                        0.0
-                    };
+            // Subtle live override band across overridden span.
+            if let Some(ov) = &lane.override_info {
+                let ox0 = geom.step_to_x(ov.from_step as f64).max(geom.timeline_x);
+                let ox1 = geom.step_to_x(ov.end_step as f64).min(body.right());
+                if ox1 > ox0 + 1.0 {
+                    let band = Rect::new(ox0, y + 1.0, ox1 - ox0, (row_h - 3.0).max(4.0));
+                    dl.fill(
+                        band,
+                        theme.translucent_tint(theme.accent.override_bar, 0.35),
+                    );
                     dl.rounded_glow(
-                        nr,
-                        if sounding {
-                            base.scale_rgb(1.25)
-                        } else {
-                            vel_col
-                        },
-                        2.0,
-                        glow,
+                        Rect::new(band.x, band.y, band.w, 1.5),
+                        theme.dimmed(theme.accent.override_bar, 0.85),
+                        0.5,
+                        theme.glow.override_bar * 0.60,
+                    );
+                    dl.rounded_glow(
+                        Rect::new(band.x, band.bottom() - 1.5, band.w, 1.5),
+                        theme.dimmed(theme.accent.override_bar, 0.85),
+                        0.5,
+                        theme.glow.override_bar * 0.60,
                     );
                 }
             }
-        }
-        dl.pop_clip();
+
+            // Draw static arrangement notes first, then live override notes on top.
+            for draw_live_pass in [false, true] {
+                for note in lane_notes
+                    .iter()
+                    .copied()
+                    .filter(|n| n.live_override == draw_live_pass)
+                {
+                    let onset = f64::from(note.step) + f64::from(note.offset);
+                    let x0 = geom.step_to_x(onset);
+                    let x1 = geom.step_to_x(onset + f64::from(note.gate.max(0.18)));
+                    if x1 <= geom.timeline_x || x0 >= body.right() {
+                        continue;
+                    }
+                    let norm_y = 1.0 - f32::from(note.midi.saturating_sub(lo)) / pitch_span;
+                    let nh = (row_h / (pitch_span * 0.55).max(3.0)).clamp(3.0, 8.0);
+                    let ny = y + 3.0 + norm_y * (row_h - nh - 6.0).max(0.0);
+                    let displaced = !note.live_override
+                        && lane.override_info.as_ref().is_some_and(|ov| {
+                            let s = u64::from(note.step);
+                            s >= ov.from_step && s < ov.end_step
+                        });
+                    let base = if note.live_override {
+                        theme.accent.override_bar
+                    } else if note.local_exception {
+                        theme.accent.modulation
+                    } else {
+                        lane_col
+                    };
+                    let mut vel_col = base.scale_rgb(0.50 + 0.50 * note.velocity.clamp(0.0, 1.0));
+                    if displaced {
+                        vel_col = theme.dimmed(vel_col, 0.28);
+                    } else if note.channel_muted {
+                        vel_col = theme.dimmed(vel_col, 0.50);
+                    }
+                    let sounding = !displaced
+                        && view.playing
+                        && view
+                            .playhead_step
+                            .is_some_and(|ph| ph >= onset && ph <= onset + f64::from(note.gate));
+                    let nr = Rect::new(x0, ny, (x1 - x0).max(2.5), nh);
+                    if note.selected {
+                        dl.panel(nr, vel_col, theme.accent.warning_key, 2.0, 1.25, 0.45);
+                    } else {
+                        let glow = if sounding {
+                            theme.glow.active_note
+                        } else if note.live_override {
+                            theme.glow.override_bar * 0.45
+                        } else {
+                            0.0
+                        };
+                        dl.rounded_glow(
+                            nr,
+                            if sounding {
+                                base.brighten(0.24)
+                            } else {
+                                vel_col
+                            },
+                            2.0,
+                            glow,
+                        );
+                    }
+                }
+            }
+        });
     }
 
     draw_gutter_scrollbar(dl, body, geom, scroll, view.focused, theme);

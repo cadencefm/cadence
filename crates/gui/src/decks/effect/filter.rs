@@ -1,7 +1,7 @@
 //! Rhythmic Filter / PCF frequency response and step-envelope visualizer for the GPU Effect deck.
 use super::{
-    build_curve_pts, draw_card_header, draw_card_panel, draw_freq_ticks_and_grid,
-    draw_meter_bar_row, sample_curve_y, split_side_card,
+    build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
+    draw_freq_ticks_and_grid, draw_meter_bar_row, sample_curve_y, split_side_card,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
@@ -73,11 +73,7 @@ pub(super) fn draw_filter_visual(
                 let is_zero = db == 0.0;
                 dl.fill(
                     Rect::new(plot.x, y, plot.w, if is_zero { 1.2 } else { 1.0 }),
-                    if is_zero {
-                        theme.border.grid_bar
-                    } else {
-                        theme.border.grid_step
-                    },
+                    theme.grid_line(is_zero),
                 );
                 if db == -24.0 && plot.h < 58.0 {
                     continue;
@@ -97,74 +93,98 @@ pub(super) fn draw_filter_visual(
             }
             draw_freq_ticks_and_grid(dl, plot, x_axis, freq_high_hz, theme);
 
-            dl.push_clip(plot);
-            let pts = build_curve_pts(curve_db, bounds, plot);
-            dl.polyline(
-                &pts,
-                2.0,
-                curve_col,
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * 0.75
-                },
-                Some((plot.bottom(), if bypassed { 0.04 } else { 0.16 })),
-            );
+            dl.with_clip(plot, |dl| {
+                let base_x = plot.x + plot.w * cutoff_norm.clamp(0.0, 1.0);
+                let base_y = sample_curve_y(curve_db, cutoff_norm, bounds, plot);
 
-            let base_x = plot.x + plot.w * cutoff_norm.clamp(0.0, 1.0);
-            let base_y = sample_curve_y(curve_db, cutoff_norm, bounds, plot);
-
-            if let Some(mod_norm) = mod_cutoff_norm {
+                // Shaded live modulation sweep corridor + cutoff travel ribbon behind curves.
                 if !bypassed {
-                    let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
-                    let x0 = base_x.min(mod_x);
-                    let x1 = base_x.max(mod_x);
-                    if x1 - x0 >= 1.5 {
-                        dl.fill(
-                            Rect::new(x0, plot.y, x1 - x0, plot.h),
-                            theme.accent.modulation.with_alpha(0.16),
-                        );
-                    }
-                    if let Some(mc) = mod_curve_db {
-                        if mc.len() >= 2 {
-                            let mpts = build_curve_pts(mc, bounds, plot);
-                            dl.polyline(
-                                &mpts,
-                                1.9,
-                                theme.accent.modulation,
-                                theme.glow.scope * 0.85,
-                                Some((plot.bottom(), 0.12)),
+                    if let Some(mod_norm) = mod_cutoff_norm {
+                        let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
+                        let x0 = base_x.min(mod_x);
+                        let x1 = base_x.max(mod_x);
+                        if x1 - x0 >= 1.5 {
+                            dl.fill(
+                                Rect::new(x0, plot.y, x1 - x0, plot.h),
+                                theme.translucent_tint(theme.accent.modulation, 0.55),
                             );
                         }
                     }
-                    let mod_y = mod_curve_db.map_or_else(
-                        || sample_curve_y(curve_db, mod_norm, bounds, plot),
-                        |mc| sample_curve_y(mc, mod_norm, bounds, plot),
-                    );
-                    dl.fill(
-                        Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
-                        theme.accent.modulation.with_alpha(0.75),
-                    );
-                    dl.rounded_glow(
-                        Rect::new(mod_x - 4.0, mod_y - 4.0, 8.0, 8.0),
-                        theme.accent.modulation,
-                        4.0,
-                        0.55,
-                    );
+                    if let Some(mc) = mod_curve_db {
+                        draw_curve_corridor(
+                            dl,
+                            plot,
+                            curve_db,
+                            mc,
+                            bounds,
+                            theme.accent.modulation,
+                            theme,
+                        );
+                    }
                 }
-            }
 
-            dl.fill(
-                Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
-                curve_col.with_alpha(0.55),
-            );
-            dl.rounded_glow(
-                Rect::new(base_x - 3.0, base_y - 3.0, 6.0, 6.0),
-                curve_col,
-                3.0,
-                if bypassed { 0.0 } else { 0.35 },
-            );
-            dl.pop_clip();
+                let pts = build_curve_pts(curve_db, bounds, plot);
+                dl.polyline(
+                    &pts,
+                    2.0,
+                    curve_col,
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * 0.75
+                    },
+                    Some((plot.bottom(), if bypassed { 0.04 } else { 0.16 })),
+                );
+
+                // Static cutoff vertical guide & 2D handle ring.
+                dl.fill(
+                    Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
+                    theme.dimmed(curve_col, if bypassed { 0.30 } else { 0.52 }),
+                );
+
+                if let Some(mod_norm) = mod_cutoff_norm {
+                    if !bypassed {
+                        if let Some(mc) = mod_curve_db {
+                            if mc.len() >= 2 {
+                                let mpts = build_curve_pts(mc, bounds, plot);
+                                dl.polyline(
+                                    &mpts,
+                                    1.95,
+                                    theme.accent.modulation,
+                                    theme.glow.scope * 0.85,
+                                    Some((plot.bottom(), 0.10)),
+                                );
+                            }
+                        }
+                        let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
+                        let mod_y = mod_curve_db.map_or_else(
+                            || sample_curve_y(curve_db, mod_norm, bounds, plot),
+                            |mc| sample_curve_y(mc, mod_norm, bounds, plot),
+                        );
+                        dl.fill(
+                            Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
+                            theme.dimmed(theme.accent.modulation, 0.75),
+                        );
+                        draw_control_handle(
+                            dl, base_x, base_y, curve_col, false, false, 0.35, theme,
+                        );
+                        draw_control_handle(
+                            dl,
+                            mod_x,
+                            mod_y,
+                            theme.accent.modulation,
+                            true,
+                            false,
+                            0.58,
+                            theme,
+                        );
+                    } else {
+                        draw_control_handle(dl, base_x, base_y, curve_col, true, true, 0.0, theme);
+                    }
+                } else {
+                    draw_control_handle(dl, base_x, base_y, curve_col, true, bypassed, 0.45, theme);
+                }
+            });
         }
     }
 
@@ -333,99 +353,99 @@ pub(crate) fn draw_filter_env_plot(
     if plot.w < 16.0 || plot.h < 12.0 || steps.is_empty() {
         return;
     }
-    dl.push_clip(plot);
-    // Subtle baseline + half-height guide.
-    dl.fill(
-        Rect::new(plot.x, plot.bottom() - 1.0, plot.w, 1.0),
-        theme.border.grid_bar,
-    );
-    dl.fill(
-        Rect::new(plot.x, plot.y + plot.h * 0.5, plot.w, 1.0),
-        theme.border.grid_step.with_alpha(0.55),
-    );
-
-    let n = steps.len();
-    let cell_w = plot.w / n as f32;
-    let gap = if cell_w >= 10.0 {
-        2.0
-    } else if cell_w >= 5.0 {
-        1.0
-    } else {
-        0.5
-    };
-    let bar_w = (cell_w - gap).max(1.5);
-    let max_h = (plot.h - 3.0).max(4.0);
-    let group = if resolution == 32 { 8 } else { 4 };
-
-    for (i, &val) in steps.iter().enumerate() {
-        let bx = plot.x + i as f32 * cell_w + gap * 0.5;
-        let is_active = active_step == Some(i);
-        if i > 0 && i % group == 0 {
-            dl.fill(
-                Rect::new(plot.x + i as f32 * cell_w, plot.y, 1.0, plot.h - 1.0),
-                theme.border.grid_step.with_alpha(0.45),
-            );
-        }
-        if is_active && !bypassed {
-            dl.fill(
-                Rect::new(bx - 0.5, plot.y, bar_w + 1.0, plot.h - 1.0),
-                theme.accent.playhead.with_alpha(0.14),
-            );
-        }
-        if val > 0.005 {
-            let bh = (val.clamp(0.0, 1.0) * max_h).max(3.0);
-            let by = plot.bottom() - 1.0 - bh;
-            let col = if bypassed {
-                theme.text.muted
-            } else if is_active {
-                theme.accent.playhead
-            } else if smooth_attack {
-                theme.accent.focus.with_alpha(0.55 + 0.40 * val)
-            } else {
-                env_col.with_alpha(0.50 + 0.45 * val)
-            };
-            let glow = if bypassed {
-                0.0
-            } else if is_active {
-                0.55
-            } else {
-                0.15 * val
-            };
-            dl.rounded_glow(Rect::new(bx, by, bar_w, bh), col, 1.5, glow);
-        } else {
-            let col = if is_active && !bypassed {
-                theme.accent.playhead.with_alpha(0.85)
-            } else {
-                theme.border.hairline
-            };
-            dl.fill(Rect::new(bx, plot.bottom() - 2.5, bar_w, 1.5), col);
-        }
-    }
-
-    // Smooth coupled ODE envelope contour (matching real-time RhythmicEnv decay & attack tau).
-    if env_curve.len() >= 2 {
-        let total = env_curve.len() as f32;
-        let cpts: Vec<(f32, f32)> = env_curve
-            .iter()
-            .enumerate()
-            .map(|(idx, &v)| {
-                let x = plot.x + plot.w * ((idx as f32 + 0.5) / total);
-                let y = plot.bottom() - 1.0 - v.clamp(0.0, 1.0) * max_h;
-                (x, y)
-            })
-            .collect();
-        let stroke_col = if bypassed {
-            theme.text.muted
-        } else {
-            theme.accent.focus.mix(env_col, 0.50)
-        };
-        dl.polyline(
-            &cpts,
-            1.6,
-            stroke_col,
-            if bypassed { 0.0 } else { 0.40 },
-            None,
+    dl.with_clip(plot, |dl| {
+        // Subtle baseline + half-height guide.
+        dl.fill(
+            Rect::new(plot.x, plot.bottom() - 1.0, plot.w, 1.0),
+            theme.grid_line(true),
         );
-    }
-    dl.pop_clip();
+        dl.fill(
+            Rect::new(plot.x, plot.y + plot.h * 0.5, plot.w, 1.0),
+            theme.dimmed(theme.grid_line(false), 0.70),
+        );
+
+        let n = steps.len();
+        let cell_w = plot.w / n as f32;
+        let gap = if cell_w >= 10.0 {
+            2.0
+        } else if cell_w >= 5.0 {
+            1.0
+        } else {
+            0.5
+        };
+        let bar_w = (cell_w - gap).max(1.5);
+        let max_h = (plot.h - 3.0).max(4.0);
+        let group = if resolution == 32 { 8 } else { 4 };
+
+        for (i, &val) in steps.iter().enumerate() {
+            let bx = plot.x + i as f32 * cell_w + gap * 0.5;
+            let is_active = active_step == Some(i);
+            if i > 0 && i % group == 0 {
+                dl.fill(
+                    Rect::new(plot.x + i as f32 * cell_w, plot.y, 1.0, plot.h - 1.0),
+                    theme.dimmed(theme.grid_line(false), 0.60),
+                );
+            }
+            if is_active && !bypassed {
+                dl.fill(
+                    Rect::new(bx - 0.5, plot.y, bar_w + 1.0, plot.h - 1.0),
+                    theme.translucent_tint(theme.accent.playhead, 0.55),
+                );
+            }
+            if val > 0.005 {
+                let bh = (val.clamp(0.0, 1.0) * max_h).max(3.0);
+                let by = plot.bottom() - 1.0 - bh;
+                let col = if bypassed {
+                    theme.text.muted
+                } else if is_active {
+                    theme.accent.playhead
+                } else if smooth_attack {
+                    theme.dimmed(theme.accent.focus, 0.55 + 0.40 * val)
+                } else {
+                    theme.dimmed(env_col, 0.50 + 0.45 * val)
+                };
+                let glow = if bypassed {
+                    0.0
+                } else if is_active {
+                    0.55
+                } else {
+                    0.15 * val
+                };
+                dl.rounded_glow(Rect::new(bx, by, bar_w, bh), col, 1.5, glow);
+            } else {
+                let col = if is_active && !bypassed {
+                    theme.dimmed(theme.accent.playhead, 0.85)
+                } else {
+                    theme.border.hairline
+                };
+                dl.fill(Rect::new(bx, plot.bottom() - 2.5, bar_w, 1.5), col);
+            }
+        }
+
+        // Smooth coupled ODE envelope contour (matching real-time RhythmicEnv decay & attack tau).
+        if env_curve.len() >= 2 {
+            let total = env_curve.len() as f32;
+            let cpts: Vec<(f32, f32)> = env_curve
+                .iter()
+                .enumerate()
+                .map(|(idx, &v)| {
+                    let x = plot.x + plot.w * ((idx as f32 + 0.5) / total);
+                    let y = plot.bottom() - 1.0 - v.clamp(0.0, 1.0) * max_h;
+                    (x, y)
+                })
+                .collect();
+            let stroke_col = if bypassed {
+                theme.text.muted
+            } else {
+                theme.accent.focus.mix(env_col, 0.50)
+            };
+            dl.polyline(
+                &cpts,
+                1.6,
+                stroke_col,
+                if bypassed { 0.0 } else { 0.40 },
+                None,
+            );
+        }
+    });
 }

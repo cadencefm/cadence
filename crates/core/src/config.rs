@@ -24,6 +24,19 @@ pub const MIN_DEFAULT_BPM: f64 = 20.0;
 pub const MAX_DEFAULT_BPM: f64 = 300.0;
 pub const MIN_DEFAULT_ROOT_MIDI: u8 = 24;
 pub const MAX_DEFAULT_ROOT_MIDI: u8 = 84;
+pub const UI_SCALE_MIN: f32 = 0.85;
+pub const UI_SCALE_MAX: f32 = 1.50;
+pub const UI_SCALE_DEFAULT: f32 = 1.0;
+
+crate::define_choice_enum! {
+    /// Embedded monospace font family rendered by the GPU Slug vector engine.
+    #[derive(Default)]
+    pub enum FontFamily {
+        #[default]
+        IntelOneMono => ("intel_one_mono", "Intel One Mono", ["intel", "one"]),
+        JetBrainsMono => ("jetbrains_mono", "JetBrains Mono", ["jetbrains", "jb"]),
+    }
+}
 
 crate::define_choice_enum! {
     /// Semantic GPU theme identifier. Actual RGBA palettes live exclusively in `cadence-gui::theme`.
@@ -53,6 +66,12 @@ crate::define_choice_enum! {
 pub struct UserConfig {
     /// Active semantic GPU theme.
     pub theme: ThemeId,
+    /// Active embedded monospace font family (`Intel One Mono` default, `JetBrains Mono`).
+    #[serde(default)]
+    pub font_family: FontFamily,
+    /// Continuous logical UI typography and chrome scale factor (`0.85..=1.50`).
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
     /// Startup deck layout preset (`1` Compose, `2` Perform, `3` Sound, `4` Mix).
     pub default_preset: u8,
     /// Default viewport follow behavior on startup.
@@ -162,10 +181,16 @@ fn default_true() -> bool {
     true
 }
 
+fn default_ui_scale() -> f32 {
+    UI_SCALE_DEFAULT
+}
+
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
             theme: ThemeId::CadenceDark,
+            font_family: FontFamily::default(),
+            ui_scale: UI_SCALE_DEFAULT,
             default_preset: 1,
             default_follow: FollowMode::Off,
             auto_record_takes: false,
@@ -256,6 +281,10 @@ impl UserConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.ui_scale.is_finite() && (UI_SCALE_MIN..=UI_SCALE_MAX).contains(&self.ui_scale),
+            "ui_scale must be {UI_SCALE_MIN}..={UI_SCALE_MAX}"
+        );
         ensure!(
             (1..=4).contains(&self.default_preset),
             "default_preset must be 1..=4"
@@ -432,6 +461,8 @@ mod tests {
         let path = dir.path().join("nested/config.json");
         let mut cfg = UserConfig {
             theme: ThemeId::MidnightNeon,
+            font_family: FontFamily::JetBrainsMono,
+            ui_scale: 1.15,
             default_preset: 2,
             default_follow: FollowMode::Active,
             auto_record_takes: true,

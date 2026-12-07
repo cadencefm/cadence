@@ -98,71 +98,27 @@ pub(super) fn draw_reverb_visual(
                 TextAlign::Right,
             );
 
-            dl.push_clip(plot);
-            dl.fill(Rect::new(plot.x, mid_y, plot.w, 1.0), theme.border.grid_bar);
+            dl.with_clip(plot, |dl| {
+                dl.fill(Rect::new(plot.x, mid_y, plot.w, 1.0), theme.grid_line(true));
 
-            // Predelay gap shading + onset marker.
-            let pre_x = plot.x + plot.w * predelay_norm.clamp(0.0, 0.35);
-            if pre_x > plot.x + 1.5 {
-                dl.fill(
-                    Rect::new(plot.x, plot.y, pre_x - plot.x, plot.h),
-                    theme
-                        .accent
-                        .warning_key
-                        .with_alpha(if bypassed { 0.04 } else { 0.14 }),
-                );
-                dl.fill(
-                    Rect::new(pre_x, plot.y, 1.2, plot.h),
-                    theme
-                        .accent
-                        .warning_key
-                        .with_alpha(if bypassed { 0.25 } else { 0.70 }),
-                );
-            }
+                // Predelay gap shading + onset marker.
+                let pre_x = plot.x + plot.w * predelay_norm.clamp(0.0, 0.35);
+                if pre_x > plot.x + 1.5 {
+                    dl.fill(
+                        Rect::new(plot.x, plot.y, pre_x - plot.x, plot.h),
+                        theme.translucent_tint(
+                            theme.accent.warning_key,
+                            if bypassed { 0.16 } else { 0.54 },
+                        ),
+                    );
+                    dl.fill(
+                        Rect::new(pre_x, plot.y, 1.2, plot.h),
+                        theme.dimmed(theme.accent.warning_key, if bypassed { 0.25 } else { 0.72 }),
+                    );
+                }
 
-            let n = decay_curve.len();
-            let upper_pts: Vec<(f32, f32)> = decay_curve
-                .iter()
-                .enumerate()
-                .map(|(i, &a)| {
-                    let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-                    (x, mid_y - a.clamp(0.0, 1.0) * lobe_h)
-                })
-                .collect();
-            let lower_pts: Vec<(f32, f32)> = decay_curve
-                .iter()
-                .enumerate()
-                .map(|(i, &a)| {
-                    let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-                    (x, mid_y + a.clamp(0.0, 1.0) * lobe_h)
-                })
-                .collect();
-            dl.polyline(
-                &upper_pts,
-                1.9,
-                tail_col,
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * 0.7
-                },
-                Some((mid_y, if bypassed { 0.04 } else { 0.16 })),
-            );
-            dl.polyline(
-                &lower_pts,
-                1.9,
-                tail_col.with_alpha(lower_alpha),
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * (0.7 - 0.1 * w)
-                },
-                Some((mid_y, if bypassed { 0.04 } else { 0.16 - 0.02 * w })),
-            );
-
-            // Inner HF-damped envelope overlay.
-            if hf_decay_curve.len() == n {
-                let hf_up: Vec<(f32, f32)> = hf_decay_curve
+                let n = decay_curve.len();
+                let upper_pts: Vec<(f32, f32)> = decay_curve
                     .iter()
                     .enumerate()
                     .map(|(i, &a)| {
@@ -170,7 +126,7 @@ pub(super) fn draw_reverb_visual(
                         (x, mid_y - a.clamp(0.0, 1.0) * lobe_h)
                     })
                     .collect();
-                let hf_dn: Vec<(f32, f32)> = hf_decay_curve
+                let lower_pts: Vec<(f32, f32)> = decay_curve
                     .iter()
                     .enumerate()
                     .map(|(i, &a)| {
@@ -179,21 +135,62 @@ pub(super) fn draw_reverb_visual(
                     })
                     .collect();
                 dl.polyline(
-                    &hf_up,
-                    1.4,
-                    hf_col,
-                    if bypassed { 0.0 } else { 0.35 },
-                    Some((mid_y, if bypassed { 0.02 } else { 0.10 })),
+                    &upper_pts,
+                    1.9,
+                    tail_col,
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * 0.7
+                    },
+                    Some((mid_y, if bypassed { 0.04 } else { 0.16 })),
                 );
                 dl.polyline(
-                    &hf_dn,
-                    1.4,
-                    hf_col.with_alpha(lower_alpha),
-                    if bypassed { 0.0 } else { 0.35 - 0.05 * w },
-                    Some((mid_y, if bypassed { 0.02 } else { 0.10 - 0.02 * w })),
+                    &lower_pts,
+                    1.9,
+                    theme.dimmed(tail_col, lower_alpha),
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * (0.7 - 0.1 * w)
+                    },
+                    Some((mid_y, if bypassed { 0.04 } else { 0.16 - 0.02 * w })),
                 );
-            }
-            dl.pop_clip();
+
+                // Inner HF-damped envelope overlay.
+                if hf_decay_curve.len() == n {
+                    let hf_up: Vec<(f32, f32)> = hf_decay_curve
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &a)| {
+                            let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
+                            (x, mid_y - a.clamp(0.0, 1.0) * lobe_h)
+                        })
+                        .collect();
+                    let hf_dn: Vec<(f32, f32)> = hf_decay_curve
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &a)| {
+                            let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
+                            (x, mid_y + a.clamp(0.0, 1.0) * lobe_h)
+                        })
+                        .collect();
+                    dl.polyline(
+                        &hf_up,
+                        1.4,
+                        hf_col,
+                        if bypassed { 0.0 } else { 0.35 },
+                        Some((mid_y, if bypassed { 0.02 } else { 0.10 })),
+                    );
+                    dl.polyline(
+                        &hf_dn,
+                        1.4,
+                        theme.dimmed(hf_col, lower_alpha),
+                        if bypassed { 0.0 } else { 0.35 - 0.05 * w },
+                        Some((mid_y, if bypassed { 0.02 } else { 0.10 - 0.02 * w })),
+                    );
+                }
+            });
         }
     }
 
@@ -215,7 +212,7 @@ pub(super) fn draw_reverb_visual(
                 curve_db: damping_curve_db,
                 cutoff_norm: damping_norm,
                 curve_col: hf_col,
-                marker_line_col: hf_col.with_alpha(0.65),
+                marker_line_col: theme.dimmed(hf_col, 0.65),
                 marker_dot_col: hf_col,
                 bypassed,
             },

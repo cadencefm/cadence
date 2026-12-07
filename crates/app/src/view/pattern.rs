@@ -296,10 +296,29 @@ impl App {
             focused,
         } = target;
         let project = self.project();
-        let root_pc = project.root_midi % 12;
+        let (key_root, key_scale) = match scope {
+            EditScope::Placement(pid) => self
+                .block(pid)
+                .and_then(|block| {
+                    let pl = block.as_play()?;
+                    let song_step = (i64::from(pl.start_step) + cursor as i64).max(0) as u64;
+                    let owner =
+                        project.conductor_owner(song_step, pl.context, block.home.instance());
+                    Some(project.key_for(song_step, owner))
+                })
+                .unwrap_or_else(|| {
+                    let step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+                    project.key_at(step)
+                }),
+            EditScope::Definition => {
+                let step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+                project.key_at(step)
+            }
+        };
+        let root_pc = key_root % 12;
         let mut scale_pcs = [false; 12];
-        for &interval in &project.scale {
-            let pc = (i16::from(project.root_midi) + i16::from(interval)).rem_euclid(12) as usize;
+        for &interval in key_scale {
+            let pc = (i16::from(key_root) + i16::from(interval)).rem_euclid(12) as usize;
             scale_pcs[pc] = true;
         }
         let meter = self.editing_time_signature();
@@ -329,8 +348,8 @@ impl App {
                 selected_voice: 0,
                 voice_readout: None,
                 focused,
-                root_note: note_name(project.root_midi),
-                scale_name: scale_label(&project.scale),
+                root_note: note_name(key_root),
+                scale_name: scale_label(key_scale),
                 root_pc,
                 scale_pcs,
                 playback_status: String::new(),
@@ -600,7 +619,7 @@ impl App {
                             }
                             (primary_midi, first.velocity, first.gate)
                         } else {
-                            (project.root_midi, 0.8, 1.0)
+                            (key_root, 0.8, 1.0)
                         };
 
                         let first_cond = events.iter().find(|e| !e.condition.is_always());
@@ -747,8 +766,8 @@ impl App {
                         kit.empty_pitch_range()
                     } else {
                         (
-                            project.root_midi.saturating_sub(5),
-                            project.root_midi.saturating_add(14).min(127),
+                            key_root.saturating_sub(5),
+                            key_root.saturating_add(14).min(127),
                         )
                     };
                     PatternContentView::Notes {
@@ -896,8 +915,8 @@ impl App {
             selected_voice,
             voice_readout,
             focused,
-            root_note: note_name(project.root_midi),
-            scale_name: scale_label(&project.scale),
+            root_note: note_name(key_root),
+            scale_name: scale_label(key_scale),
             root_pc,
             scale_pcs,
             playback_status,

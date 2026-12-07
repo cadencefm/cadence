@@ -2,8 +2,8 @@
 use crate::{App, ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
 use cadence_core::material::{
-    ConductorSlots, ContextMode, Id, Node, PhaseMode, PlayedKind, Project, Section,
-    SectionInstance, Sheet, VoiceSlots,
+    ConductorSlots, ContextMode, Id, Node, NodeType, PhaseMode, PlayedKind, Project, Section,
+    SectionInstance, Sheet, ValueUnit, VoiceSlots,
 };
 use cadence_core::mixer::ChannelRef;
 use cadence_core::music::note_name;
@@ -123,6 +123,8 @@ pub struct ArrangePlacementBlock {
     /// True for the same section block in the section's other instances, which change
     /// with the selected one.
     pub linked: bool,
+    /// Compact normalized `0..=255` micro-density preview bins across the placement's period.
+    pub density_bins: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -359,6 +361,11 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
+                                    density_bins: compute_placement_density_bins(
+                                        project,
+                                        p.node,
+                                        played.until - played.from,
+                                    ),
                                 },
                                 PlayedKind::Silence { id, .. } => ArrangePlacementBlock {
                                     id: *id,
@@ -375,6 +382,7 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
+                                    density_bins: Vec::new(),
                                 },
                             };
                             placements.push(block);
@@ -483,14 +491,14 @@ impl App {
                 .then_some(self.selected_lane)
                 .flatten();
             let selected_event = self.selected_arrangement_event().map(|n| n.key);
-            let mut root_pc = project.root_midi % 12;
+            let key_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+            let (key_root, key_scale) = project.key_at(key_step);
+            let root_pc = key_root % 12;
             let mut scale_pcs = [false; 12];
-            for &interval in &project.scale {
-                let pc =
-                    (i16::from(project.root_midi) + i16::from(interval)).rem_euclid(12) as usize;
+            for &interval in key_scale {
+                let pc = (i16::from(key_root) + i16::from(interval)).rem_euclid(12) as usize;
                 scale_pcs[pc] = true;
             }
-            root_pc %= 12;
 
             let mut notes = Vec::new();
             let mut min_midi = 127u8;
@@ -631,7 +639,7 @@ impl App {
                     max_midi.saturating_add(2).min(127),
                 )
             } else {
-                let center = self.arrange_ui.pitch_anchor.unwrap_or(project.root_midi);
+                let center = self.arrange_ui.pitch_anchor.unwrap_or(key_root);
                 (
                     center.saturating_sub(12),
                     center.saturating_add(12).min(127),
@@ -692,6 +700,112 @@ impl App {
         };
         (Some(m.output_peak), m.hot, m.clipped)
     }
+}
+
+/// Compact 16-bin micro-density resolution for Arrange placement blocks.
+pub const PLACEMENT_DENSITY_BINS: usize = 16;
+
+/// Compute a fast, allocation-light 16-bin normalized `0..=255` micro-density preview of
+/// notes, rhythm, or value activity across one placement period for Arrange rendering.
+pub fn compute_placement_density_bins(
+    project: &Project,
+    node_id: Id,
+    length_steps: u32,
+) -> Vec<u8> {
+    let mut bins = vec![0u8; PLACEMENT_DENSITY_BINS];
+    if length_steps == 0 || project.node(node_id).is_none() {
+        return bins;
+    }
+    let Ok(ntype) = project.node_type(node_id) else {
+        return bins;
+    };
+    let period = project
+        .node_period(node_id)
+        .ok()
+        .unwrap_or(u64::from(length_steps))
+        .clamp(1, 256) as u32;
+    let span = length_steps.min(period).max(1);
+
+    match ntype {
+        NodeType::Notes => {
+            let mut ev_buf = Vec::with_capacity(4);
+            for (b, slot) in bins.iter_mut().enumerate() {
+                let s0 = (b as u32 * span) / PLACEMENT_DENSITY_BINS as u32;
+                let s1 = (((b + 1) as u32 * span) / PLACEMENT_DENSITY_BINS as u32)
+                    .max(s0 + 1)
+                    .min(span);
+                let count = (s1 - s0).clamp(1, 4);
+                let mut peak = 0.0_f32;
+                for k in 0..count {
+                    let step = s0 + (k * (s1 - s0)) / count;
+                    ev_buf.clear();
+                    if cadence_core::evaluate::evaluate_notes_into(
+                        project,
+                        node_id,
+                        i64::from(step),
+                        &mut ev_buf,
+                    )
+                    .is_ok()
+                        && !ev_buf.is_empty()
+                    {
+                        let mut step_vel = 0.0_f32;
+                        let mut voices = 0usize;
+                        for ev in &ev_buf {
+                            step_vel = step_vel.max(ev.event.velocity);
+                            voices += 1 + ev.event.chord.len();
+                        }
+                        let density =
+                            (step_vel * (0.72 + 0.07 * voices.min(4) as f32)).clamp(0.0, 1.0);
+                        peak = peak.max(density);
+                    }
+                }
+                *slot = (peak * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        NodeType::Rhythm => {
+            for (b, slot) in bins.iter_mut().enumerate() {
+                let s0 = (b as u32 * span) / PLACEMENT_DENSITY_BINS as u32;
+                let s1 = (((b + 1) as u32 * span) / PLACEMENT_DENSITY_BINS as u32)
+                    .max(s0 + 1)
+                    .min(span);
+                let count = (s1 - s0).clamp(1, 4);
+                let mut hits = 0u32;
+                for k in 0..count {
+                    let step = s0 + (k * (s1 - s0)) / count;
+                    if project
+                        .evaluate_node(node_id, i64::from(step))
+                        .is_ok_and(|v| v.active())
+                    {
+                        hits += 1;
+                    }
+                }
+                let ratio = hits as f32 / count as f32;
+                *slot = (ratio * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        NodeType::Values(unit) => {
+            let mut raw = [0.0_f32; PLACEMENT_DENSITY_BINS];
+            for (b, slot) in raw.iter_mut().enumerate() {
+                let t = (b as f64 + 0.5) / PLACEMENT_DENSITY_BINS as f64 * f64::from(span);
+                let v = project.value_at(node_id, t).unwrap_or(0.0);
+                *slot = if v.is_finite() { v } else { 0.0 };
+            }
+            if unit == ValueUnit::Degrees {
+                let lo = raw.iter().copied().fold(f32::INFINITY, f32::min);
+                let hi = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let range = (hi - lo).max(1.0);
+                for (dst, &v) in bins.iter_mut().zip(&raw) {
+                    let norm = ((v - lo) / range).clamp(0.0, 1.0);
+                    *dst = (norm * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            } else {
+                for (dst, &v) in bins.iter_mut().zip(&raw) {
+                    *dst = (v.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    bins
 }
 
 /// Compact non-default summary of VoiceSlots (`+12st · 80% · swing 18%`).

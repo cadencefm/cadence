@@ -14,7 +14,7 @@ use cadence_core::sampler::{SampleData, SampleLibrary};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 /// Creation workflow suspended while the Sample Browser picks an audio file.
@@ -445,6 +445,43 @@ impl Default for MidiState {
     }
 }
 
+/// Cached per-bar take summary data (independent of `cursor_bar` and `mark_range`)
+/// so 60 Hz Take deck projections skip `Take::clone()` and `Take::states()` replays.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedTakeBar {
+    pub take_bar: usize,
+    pub song_bar: Option<usize>,
+    pub in_loop: bool,
+    pub overrides: Vec<(usize, String)>,
+    pub edited: bool,
+    pub muted_lanes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TakeSummaryCacheKey {
+    pub is_active: bool,
+    pub header_project_ptr: usize,
+    pub title: String,
+    pub start_step: u64,
+    pub total_bars: usize,
+    pub steps_per_bar: u64,
+    pub event_count: usize,
+    pub last_event_at: Option<u64>,
+    pub last_event_label: Option<String>,
+    pub initial_active_len: usize,
+    pub header_bpm_bits: u64,
+    pub header_bars: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TakeSummaryCache {
+    pub key: TakeSummaryCacheKey,
+    pub title: String,
+    pub total_bars: usize,
+    pub bars: Vec<CachedTakeBar>,
+    pub events: Vec<crate::view::TakeEventMarker>,
+}
+
 /// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
 pub struct TakeSession {
     pub cursor_bar: usize,
@@ -461,6 +498,7 @@ pub struct TakeSession {
     pub(crate) session_dir: Option<PathBuf>,
     pub(crate) growing_keeps: Vec<overrides::GrowingKeep>,
     pub(crate) growing_keep_revision: Option<u64>,
+    pub(crate) summary_cache: RefCell<Option<TakeSummaryCache>>,
 }
 
 impl TakeSession {
@@ -478,6 +516,7 @@ impl TakeSession {
             session_dir: None,
             growing_keeps: Vec::new(),
             growing_keep_revision: None,
+            summary_cache: RefCell::new(None),
         }
     }
 }
@@ -592,6 +631,22 @@ impl SampleToolbarField {
     }
 }
 
+/// Cached waveform peak + RMS envelopes for the Sample / Waveform deck (`gw`),
+/// avoiding redundant full-WAV PCM scans on 60 Hz redraws.
+#[derive(Clone, Debug)]
+pub(crate) struct SampleWaveformCache {
+    pub target: (Id, u16, u16),
+    /// Weak pointer to the decoded `SampleData` allocation so in-place offline edits
+    /// (normalize/fade/reverse/trim) or reloads with identical frame counts invalidate cleanly.
+    pub sample: Weak<SampleData>,
+    pub total_frames: usize,
+    pub view_start_frame: usize,
+    pub view_end_frame: usize,
+    pub detail_peaks: Arc<[(f32, f32)]>,
+    pub detail_rms: Arc<[f32]>,
+    pub overview_peaks: Arc<[(f32, f32)]>,
+}
+
 /// Dedicated Sample / Waveform deck (`gw`) viewport, slicing analysis parameters, and edit cursor.
 #[derive(Clone, Debug)]
 pub struct SampleDeckUiState {
@@ -612,6 +667,7 @@ pub struct SampleDeckUiState {
     pub toolbar_field: SampleToolbarField,
     /// Last projected `(instrument, zone, module)` target so switching targets resets zoom/cursor cleanly.
     pub last_target: Cell<Option<(Id, u16, u16)>>,
+    pub(crate) waveform_cache: RefCell<Option<SampleWaveformCache>>,
 }
 
 impl Default for SampleDeckUiState {
@@ -626,6 +682,7 @@ impl Default for SampleDeckUiState {
             snap_zero: true,
             toolbar_field: SampleToolbarField::Cursor,
             last_target: Cell::new(None),
+            waveform_cache: RefCell::new(None),
         }
     }
 }

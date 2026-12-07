@@ -1,4 +1,5 @@
 //! Semantic Instrument, Object, and Output deck views with pre-sampled GPU plot curves.
+use super::live_params::LiveParamCache;
 use super::output_observed;
 use crate::layout::DeckKind;
 use crate::rack::RackTab;
@@ -9,14 +10,13 @@ use cadence_core::material::{
     TransformOp, VoiceSlots,
 };
 use cadence_core::mixer::ChannelRef;
-use cadence_core::music::NoteEvent;
-use cadence_core::params::{
-    format_hz, format_pan, resolve_control_for_rack, InstrumentParam, ParamAddress, VoiceSlotParam,
-};
+use cadence_core::music::{NoteEvent, MAX_GATE_STEPS, MAX_RETRIGGER, MIN_GATE_STEPS};
+use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamAddress, VoiceSlotParam};
 use cadence_core::playback::{self, PlaybackUse};
-use cadence_core::rack::{InPort, ModuleKind, ModuleKindTag, PitchTracking, RackModule, RackPatch};
+use cadence_core::rack::{InPort, ModuleKind, ModuleKindTag, PitchTracking, RackModule};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLoopMode;
+use std::borrow::Cow;
 
 mod patchbay;
 mod visuals;
@@ -127,6 +127,7 @@ pub enum ModuleVisualView {
         module_id: u16,
         name: String,
         color_label: &'static str,
+        freq_high_hz: f32,
         highpass_hz: f32,
         lowpass_hz: f32,
         /// Log-frequency band-shaping curve in dB clamped to `[-48.0, 12.0]`.
@@ -161,6 +162,7 @@ pub enum ModuleVisualView {
         name: String,
         label: String,
         mode_label: &'static str,
+        freq_high_hz: f32,
         /// Log-frequency filter response in dB clamped to `[-48.0, 18.0]` via `filter_mix_magnitude_db`.
         curve: Vec<f32>,
         cutoff_norm: f32,
@@ -374,6 +376,9 @@ pub struct OutputDeckView {
     pub input_hold_right: Option<f32>,
     pub peak_left: f32,
     pub peak_right: f32,
+    pub rms_left: f32,
+    pub rms_right: f32,
+    pub stereo_correlation: f32,
     pub hold_left: Option<f32>,
     pub hold_right: Option<f32>,
     pub hot: bool,
@@ -389,6 +394,17 @@ pub(in crate::view) fn map_controls(
     controls: &[Control],
     cursor: usize,
     query_time: Option<f64>,
+) -> (Vec<ControlView>, usize) {
+    let mut cache = LiveParamCache::default();
+    map_controls_with_cache(app, controls, cursor, query_time, &mut cache)
+}
+
+pub(in crate::view) fn map_controls_with_cache(
+    app: &App,
+    controls: &[Control],
+    cursor: usize,
+    query_time: Option<f64>,
+    live_cache: &mut LiveParamCache,
 ) -> (Vec<ControlView>, usize) {
     let selected = if controls.is_empty() {
         0
@@ -409,9 +425,9 @@ pub(in crate::view) fn map_controls(
                     crate::ControlTarget::Param(addr) => {
                         let badge = app.midi_badge_for_param(addr);
                         let learning = app.is_param_learning(addr);
-                        let drivers = app.param_driver_pills(addr);
-                        if let Some(live_norm) =
-                            query_time.and_then(|qt| app.evaluate_live_param_at(addr, qt))
+                        let drivers = app.param_driver_pills_cached(addr, live_cache);
+                        if let Some(live_norm) = query_time
+                            .and_then(|qt| app.evaluate_live_param_cached(addr, qt, live_cache))
                         {
                             let live_str = app.format_param_normalized_value(addr, live_norm);
                             let disp = if live_str != c.display {
@@ -458,10 +474,10 @@ pub(in crate::view) fn map_controls(
                                 };
                                 badge = app.midi_badge_for_param(addr);
                                 learning = app.is_param_learning(addr);
-                                pills.extend(app.param_driver_pills(addr));
-                                if let Some(live_norm) =
-                                    query_time.and_then(|qt| app.evaluate_live_param_at(addr, qt))
-                                {
+                                pills.extend(app.param_driver_pills_cached(addr, live_cache));
+                                if let Some(live_norm) = query_time.and_then(|qt| {
+                                    app.evaluate_live_param_cached(addr, qt, live_cache)
+                                }) {
                                     let live_str =
                                         app.format_param_normalized_value(addr, live_norm);
                                     if !disp.contains(&live_str) {
@@ -584,15 +600,6 @@ fn preview_pitch_range(notes: &[ObjectPreviewNote], fallback_root: u8) -> (u8, u
 }
 
 #[derive(Clone, Copy)]
-struct RawPreviewNote {
-    offset: f32,
-    midi: u8,
-    velocity: f32,
-    gate: f32,
-    local_exception: bool,
-}
-
-#[derive(Clone, Copy)]
 struct PlacementPreviewWindow {
     owner: Option<InstanceAt>,
     audible_from: u32,
@@ -600,21 +607,66 @@ struct PlacementPreviewWindow {
     steps: u32,
 }
 
-fn push_interpreted_event(
-    ctx: &cadence_core::material::EvalContext<'_>,
-    total_transpose: i16,
-    total_dynamics: f32,
-    offset: f32,
-    event: &NoteEvent,
-    local_exception: bool,
-    out: &mut Vec<RawPreviewNote>,
-) {
+/// Evaluate placement-local exception events on one step using `cadence_core`'s exact
+/// `EvalContext`, `det_hash`, retrigger spacing, `MIN_GATE_STEPS..=MAX_GATE_STEPS` clamp,
+/// harmony shift, and Voice transpose/dynamics rules.
+#[allow(clippy::too_many_arguments)]
+fn eval_exception_notes(
+    project: &Project,
+    lane: &Lane,
+    placement: &Placement,
+    owner: Option<InstanceAt>,
+    inherits: cadence_core::material::Inheritance,
+    song_step: u32,
+    exc_events: &[NoteEvent],
+    live_values: &[(ParamAddress, f32)],
+    out: &mut Vec<cadence_core::material::SoundingNote>,
+) -> f64 {
+    out.clear();
+    let conductor_owner = project.conductor_owner(u64::from(song_step), placement.context, owner);
+    let ctx = project.context_for(u64::from(song_step), conductor_owner, inherits, live_values);
+    let feel = f64::from(project.feel_for(
+        u64::from(song_step),
+        conductor_owner,
+        lane,
+        &placement.voice,
+        inherits,
+        live_values,
+    ));
+    if exc_events.is_empty() {
+        return feel;
+    }
+
+    let lane_transpose = project
+        .resolve_param_native_at(
+            ParamAddress::Lane {
+                lane: lane.id,
+                slot: VoiceSlotParam::Transpose,
+            },
+            Some(u64::from(song_step)),
+            live_values,
+        )
+        .map_or(0, |v| v.round() as i16);
+    let total_transpose = lane_transpose.saturating_add(placement.voice.transpose.unwrap_or(0));
+    let lane_dynamics = project
+        .resolve_param_native_at(
+            ParamAddress::Lane {
+                lane: lane.id,
+                slot: VoiceSlotParam::Dynamics,
+            },
+            Some(u64::from(song_step)),
+            live_values,
+        )
+        .unwrap_or(1.0);
+    let total_dynamics = lane_dynamics * placement.voice.dynamics.unwrap_or(1.0);
+
+    let mut sorted: Vec<&NoteEvent> = exc_events.iter().collect();
+    if sorted.len() > 1 {
+        sorted.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    }
+    let time = placement.pattern_time(i64::from(song_step));
     let resolve_midi = |pitch: cadence_core::music::Pitch| {
-        let shifted = if local_exception {
-            pitch.shifted_degrees(ctx.harmony)
-        } else {
-            pitch
-        };
+        let shifted = pitch.shifted_degrees(ctx.harmony);
         let transposed = if total_transpose != 0 {
             shifted.transposed(i32::from(total_transpose), ctx.root_midi, ctx.scale)
         } else {
@@ -622,40 +674,56 @@ fn push_interpreted_event(
         };
         ctx.midi_of(transposed)
     };
-    let repeats = event.retrigger.max(1);
-    let base_off = offset.clamp(0.0, 0.9999);
-    let span = (1.0 - base_off).max(0.01);
-    let sub_gate = if repeats > 1 {
-        (event.gate / f32::from(repeats)).max(0.1)
-    } else {
-        event.gate
-    };
-    for r in 0..repeats {
-        let sub_off = (base_off + (f32::from(r) / f32::from(repeats)) * span).clamp(0.0, 0.9999);
-        out.push(RawPreviewNote {
-            offset: sub_off,
-            midi: resolve_midi(event.pitch),
-            velocity: (event.velocity * total_dynamics).clamp(0.0, 1.0),
-            gate: sub_gate,
-            local_exception,
-        });
-        for tone in &event.chord {
-            let tone_gate = if repeats > 1 {
-                (tone.gate / f32::from(repeats)).max(0.1)
+
+    for (idx, ev) in sorted.iter().enumerate() {
+        if ev.probability < 1.0
+            && (ev.probability <= 0.0
+                || cadence_core::evaluate::det_hash(0, placement.node, time, idx as u32)
+                    >= ev.probability)
+        {
+            continue;
+        }
+        let n = ev.retrigger.clamp(1, MAX_RETRIGGER);
+        let next_offset = sorted[idx + 1..]
+            .iter()
+            .find(|other| other.offset > ev.offset + 1e-6)
+            .map_or(1.0_f32, |other| other.offset);
+        let span = (next_offset - ev.offset).max(1e-4);
+        let step_span = span / f32::from(n);
+        let gate_div = f32::from(n);
+        for k in 0..n {
+            let offset = (ev.offset + f32::from(k) * step_span).clamp(0.0, 0.9999);
+            let gate = if n > 1 {
+                (ev.gate / gate_div).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS)
             } else {
-                tone.gate
+                ev.gate
             };
-            out.push(RawPreviewNote {
-                offset: sub_off,
-                midi: resolve_midi(tone.pitch),
-                velocity: (tone.velocity * total_dynamics).clamp(0.0, 1.0),
-                gate: tone_gate,
-                local_exception,
+            out.push(cadence_core::material::SoundingNote {
+                offset,
+                midi: resolve_midi(ev.pitch),
+                velocity: (ev.velocity * total_dynamics).clamp(0.0, 1.0),
+                gate,
             });
+            for tone in &ev.chord {
+                let tone_gate = if n > 1 {
+                    (tone.gate / gate_div).clamp(MIN_GATE_STEPS, MAX_GATE_STEPS)
+                } else {
+                    tone.gate
+                };
+                out.push(cadence_core::material::SoundingNote {
+                    offset,
+                    midi: resolve_midi(tone.pitch),
+                    velocity: (tone.velocity * total_dynamics).clamp(0.0, 1.0),
+                    gate: tone_gate,
+                });
+            }
         }
     }
+    feel
 }
 
+/// Evaluate a placement preview window using `cadence_core::material::Project::node_notes_at`
+/// as the authoritative compiler SPOT for chain evaluation, retrigger, harmony, voice, and feel.
 fn evaluate_placement_window(
     project: &Project,
     lane: &Lane,
@@ -665,111 +733,90 @@ fn evaluate_placement_window(
     out: &mut Vec<ObjectPreviewNote>,
 ) {
     let inherits = project.inheritance(placement.node);
-    let mut ev_buf = Vec::with_capacity(4);
-    let mut raw_buf = Vec::with_capacity(8);
-
-    let mut eval_raw_step = |song_step: u32, dst: &mut Vec<RawPreviewNote>| -> f64 {
-        dst.clear();
-        let local_step = (i64::from(song_step) - i64::from(placement.start_step)) as u32;
-        let conductor_owner =
-            project.conductor_owner(u64::from(song_step), placement.context, window.owner);
-        let ctx = project.context_for(u64::from(song_step), conductor_owner, inherits, live_values);
-        let feel = f64::from(project.feel_for(
-            u64::from(song_step),
-            conductor_owner,
-            lane,
-            &placement.voice,
-            inherits,
-            live_values,
-        ));
-        let lane_transpose = project
-            .resolve_param_native_at(
-                ParamAddress::Lane {
-                    lane: lane.id,
-                    slot: VoiceSlotParam::Transpose,
-                },
-                Some(u64::from(song_step)),
-                live_values,
-            )
-            .map_or(0, |v| v.round() as i16);
-        let total_transpose = lane_transpose.saturating_add(placement.voice.transpose.unwrap_or(0));
-        let lane_dynamics = project
-            .resolve_param_native_at(
-                ParamAddress::Lane {
-                    lane: lane.id,
-                    slot: VoiceSlotParam::Dynamics,
-                },
-                Some(u64::from(song_step)),
-                live_values,
-            )
-            .unwrap_or(1.0);
-        let total_dynamics = lane_dynamics * placement.voice.dynamics.unwrap_or(1.0);
-
-        if let Some(exc) = placement.exceptions.iter().find(|o| o.step == local_step) {
-            for ev in &exc.events {
-                if ev.probability <= 0.0 {
-                    continue;
-                }
-                push_interpreted_event(
-                    &ctx,
-                    total_transpose,
-                    total_dynamics,
-                    ev.offset,
-                    ev,
-                    true,
-                    dst,
-                );
-            }
-            return feel;
-        }
-        ev_buf.clear();
-        let time = placement.pattern_time(i64::from(song_step));
-        if cadence_core::evaluate::evaluate_notes_in(
-            project,
-            &ctx,
-            placement.node,
-            time,
-            &mut ev_buf,
-        )
-        .is_err()
-        {
-            return feel;
-        }
-        for ev in &ev_buf {
-            push_interpreted_event(
-                &ctx,
-                total_transpose,
-                total_dynamics,
-                ev.offset,
-                &ev.event,
-                false,
-                dst,
-            );
-        }
-        feel
-    };
+    let mut exc_buf = Vec::with_capacity(8);
 
     for rel in 0..window.steps {
         let song_step = window.start + rel;
-        if song_step % 2 == 1 {
-            let feel = eval_raw_step(song_step, &mut raw_buf);
-            for note in &raw_buf {
-                let late = f64::from(note.offset) + feel;
-                if late < 1.0 {
+        let local_step = (i64::from(song_step) - i64::from(placement.start_step)) as u32;
+        let cur_exc = placement.exceptions.iter().find(|o| o.step == local_step);
+        let prev_exc = if song_step.is_multiple_of(2) && song_step > window.audible_from {
+            placement
+                .exceptions
+                .iter()
+                .find(|o| o.step == local_step - 1)
+        } else {
+            None
+        };
+
+        if cur_exc.is_none() && prev_exc.is_none() {
+            let time = placement.pattern_time(i64::from(song_step));
+            let time_before = (song_step > window.audible_from)
+                .then(|| placement.pattern_time(i64::from(song_step - 1)));
+            if let Ok(sounding) = project.node_notes_at(
+                lane,
+                placement.node,
+                &placement.voice,
+                placement.context,
+                window.owner,
+                u64::from(song_step),
+                time,
+                time_before,
+                live_values,
+            ) {
+                for note in sounding {
                     out.push(ObjectPreviewNote {
-                        step: rel as f32 + (late as f32).clamp(0.0, 0.9999),
+                        step: rel as f32 + note.offset.clamp(0.0, 0.9999),
                         gate: note.gate,
                         midi: note.midi,
                         velocity: note.velocity,
-                        local_exception: note.local_exception,
+                        local_exception: false,
                     });
                 }
             }
+            continue;
+        }
+
+        if song_step % 2 == 1 {
+            if let Some(exc) = cur_exc {
+                let feel = eval_exception_notes(
+                    project,
+                    lane,
+                    placement,
+                    window.owner,
+                    inherits,
+                    song_step,
+                    &exc.events,
+                    live_values,
+                    &mut exc_buf,
+                );
+                for note in &exc_buf {
+                    let late = f64::from(note.offset) + feel;
+                    if late < 1.0 {
+                        out.push(ObjectPreviewNote {
+                            step: rel as f32 + (late as f32).clamp(0.0, 0.9999),
+                            gate: note.gate,
+                            midi: note.midi,
+                            velocity: note.velocity,
+                            local_exception: true,
+                        });
+                    }
+                }
+            }
         } else {
-            if song_step > window.audible_from {
-                let prev_feel = eval_raw_step(song_step - 1, &mut raw_buf);
+            if let Some(pe) = prev_exc {
+                let prev_feel = eval_exception_notes(
+                    project,
+                    lane,
+                    placement,
+                    window.owner,
+                    inherits,
+                    song_step - 1,
+                    &pe.events,
+                    live_values,
+                    &mut exc_buf,
+                );
                 if prev_feel > 0.0 {
-                    for note in &raw_buf {
+                    for note in &exc_buf {
                         let late = f64::from(note.offset) + prev_feel;
                         if late >= 1.0 {
                             out.push(ObjectPreviewNote {
@@ -777,21 +824,111 @@ fn evaluate_placement_window(
                                 gate: note.gate,
                                 midi: note.midi,
                                 velocity: note.velocity,
-                                local_exception: note.local_exception,
+                                local_exception: true,
                             });
                         }
                     }
                 }
+            } else if song_step > window.audible_from && cur_exc.is_some() {
+                // Previous odd step was non-exception: compute its carried-over notes via core `node_notes_at`
+                // by subtracting the unswung step's own notes (only needed when swing feel > 0).
+                let prev_step = u64::from(song_step - 1);
+                let prev_owner =
+                    project.conductor_owner(prev_step, placement.context, window.owner);
+                let prev_feel = f64::from(project.feel_for(
+                    prev_step,
+                    prev_owner,
+                    lane,
+                    &placement.voice,
+                    inherits,
+                    live_values,
+                ));
+                if prev_feel > 0.0 {
+                    let cur_time = placement.pattern_time(i64::from(song_step));
+                    let prev_time = placement.pattern_time(i64::from(song_step - 1));
+                    let carry_and_now = project
+                        .node_notes_at(
+                            lane,
+                            placement.node,
+                            &placement.voice,
+                            placement.context,
+                            window.owner,
+                            u64::from(song_step),
+                            cur_time,
+                            Some(prev_time),
+                            live_values,
+                        )
+                        .unwrap_or_default();
+                    let now_only_len = project
+                        .node_notes_at(
+                            lane,
+                            placement.node,
+                            &placement.voice,
+                            placement.context,
+                            window.owner,
+                            u64::from(song_step),
+                            cur_time,
+                            None,
+                            live_values,
+                        )
+                        .map_or(0, |v| v.len());
+                    let carry_len = carry_and_now.len().saturating_sub(now_only_len);
+                    for note in &carry_and_now[..carry_len] {
+                        out.push(ObjectPreviewNote {
+                            step: rel as f32 + note.offset.clamp(0.0, 0.9999),
+                            gate: note.gate,
+                            midi: note.midi,
+                            velocity: note.velocity,
+                            local_exception: false,
+                        });
+                    }
+                }
             }
-            let _ = eval_raw_step(song_step, &mut raw_buf);
-            for note in &raw_buf {
-                out.push(ObjectPreviewNote {
-                    step: rel as f32 + note.offset.clamp(0.0, 0.9999),
-                    gate: note.gate,
-                    midi: note.midi,
-                    velocity: note.velocity,
-                    local_exception: note.local_exception,
-                });
+
+            if let Some(exc) = cur_exc {
+                let _ = eval_exception_notes(
+                    project,
+                    lane,
+                    placement,
+                    window.owner,
+                    inherits,
+                    song_step,
+                    &exc.events,
+                    live_values,
+                    &mut exc_buf,
+                );
+                for note in &exc_buf {
+                    out.push(ObjectPreviewNote {
+                        step: rel as f32 + note.offset.clamp(0.0, 0.9999),
+                        gate: note.gate,
+                        midi: note.midi,
+                        velocity: note.velocity,
+                        local_exception: true,
+                    });
+                }
+            } else {
+                let time = placement.pattern_time(i64::from(song_step));
+                if let Ok(sounding) = project.node_notes_at(
+                    lane,
+                    placement.node,
+                    &placement.voice,
+                    placement.context,
+                    window.owner,
+                    u64::from(song_step),
+                    time,
+                    None,
+                    live_values,
+                ) {
+                    for note in sounding {
+                        out.push(ObjectPreviewNote {
+                            step: rel as f32 + note.offset.clamp(0.0, 0.9999),
+                            gate: note.gate,
+                            midi: note.midi,
+                            velocity: note.velocity,
+                            local_exception: false,
+                        });
+                    }
+                }
             }
         }
     }
@@ -845,44 +982,30 @@ fn first_note_after_node_window(
 
 impl App {
     /// Resolve live modulated/controlled normalized value for any Rack `InstrumentParam`
-    /// via `live_params.rs`, falling back to active `TransformOp::Control` curves on lanes
-    /// naming `inst_id`.
+    /// exclusively through `view/live_params.rs` (including active `TransformOp::Control` curves).
     pub(super) fn resolve_live_rack_param(
         &self,
         inst_id: Id,
         target: InstrumentParam,
         query_time: f64,
+        live_cache: &mut LiveParamCache,
     ) -> Option<f32> {
         let addr = ParamAddress::from_instrument(inst_id, target);
-        self.evaluate_live_param_at(addr, query_time).or_else(|| {
-            let project = self.project();
-            let rack = &project.instrument(inst_id)?.rack;
-            let curve_id = self
-                .instrument_control_stages(inst_id)
-                .into_iter()
-                .find_map(|(_, target_str, curve, bypassed)| {
-                    (!bypassed && resolve_control_for_rack(&target_str, rack) == Ok(target))
-                        .then_some(curve)
-                })?;
-            project
-                .value_at(curve_id, query_time)
-                .ok()
-                .filter(|v| v.is_finite())
-                .map(|v| v.clamp(0.0, 1.0))
-        })
+        self.evaluate_live_param_cached(addr, query_time, live_cache)
     }
 
-    /// Build a live-modulated copy of `module` (only evaluating params that are actively modulated/linked).
-    pub(super) fn live_effective_module(
+    /// Borrow `module` directly when unmodulated, or clone only that single `RackModule`
+    /// and apply live normalized values via `ModuleKind::write_normalized` (zero `RackPatch` clone).
+    pub(super) fn live_effective_module<'a>(
         &self,
         inst_id: Id,
-        rack: &RackPatch,
         zone_id: u16,
-        module: &RackModule,
+        module: &'a RackModule,
         query_time: f64,
-    ) -> (RackModule, bool) {
+        live_cache: &mut LiveParamCache,
+    ) -> (Cow<'a, RackModule>, bool) {
         let frames = self.module_sample_frames(inst_id, zone_id, module.id);
-        let mut eff_rack: Option<RackPatch> = None;
+        let mut eff_mod: Option<RackModule> = None;
         let mut any_mod = false;
         for &param in module.kind.tag().params() {
             let target = InstrumentParam::Module {
@@ -890,16 +1013,18 @@ impl App {
                 module: module.id,
                 param,
             };
-            if let Some(norm) = self.resolve_live_rack_param(inst_id, target, query_time) {
-                let r = eff_rack.get_or_insert_with(|| rack.clone());
-                let _ = r.write_param_normalized(target, norm, frames);
+            if let Some(norm) =
+                self.resolve_live_rack_param(inst_id, target, query_time, live_cache)
+            {
+                let m = eff_mod.get_or_insert_with(|| module.clone());
+                let _ = m.kind.write_normalized(param, norm, frames);
                 any_mod = true;
             }
         }
-        let eff_mod = eff_rack
-            .and_then(|r| r.zone(zone_id).and_then(|z| z.module(module.id)).cloned())
-            .unwrap_or_else(|| module.clone());
-        (eff_mod, any_mod)
+        match eff_mod {
+            Some(m) => (Cow::Owned(m), any_mod),
+            None => (Cow::Borrowed(module), false),
+        }
     }
 
     pub(in crate::view) fn build_instrument_view(
@@ -909,10 +1034,16 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> InstrumentDeckView {
         let query_time = self.live_query_time(snapshot);
+        let mut live_cache = LiveParamCache::default();
         let raw_controls = self.control_descriptors_for(Detail::Instrument(id));
-        let (mut controls, control_cursor) =
-            map_controls(self, &raw_controls, cursor, Some(query_time));
-        let live = snapshot.track_waveform(id);
+        let (mut controls, control_cursor) = map_controls_with_cache(
+            self,
+            &raw_controls,
+            cursor,
+            Some(query_time),
+            &mut live_cache,
+        );
+        let live_waveform = sanitize_wave(snapshot.track_waveform(id));
 
         let Some(inst) = self.instrument(id) else {
             return InstrumentDeckView {
@@ -929,28 +1060,54 @@ impl App {
             .channel_name(ChannelRef::Channel(inst.channel))
             .to_string();
         let rack = &inst.rack;
+        let active_tab = self.rack_ui.tab;
         let selected_zone = rack.clamp_zone_index(self.rack_ui.zone_cursor);
         let tabs: Vec<(&'static str, bool)> = RackTab::ALL
             .iter()
-            .map(|&t| (t.label(), t == self.rack_ui.tab))
+            .map(|&t| (t.label(), t == active_tab))
             .collect();
-        let zone_views = zones::build_rack_zone_views(rack, selected_zone);
+        let zone_views = if active_tab == RackTab::Zones {
+            zones::build_rack_zone_views(rack, selected_zone)
+        } else {
+            Vec::new()
+        };
 
         let (active_zone_id, active_zone_name, modules, visual, patchbay, selected_zone_summary) =
             if let Some(zone) = rack.zones.get(selected_zone) {
-                let (modules, active_module_id) =
-                    zones::build_rack_module_pills(rack, zone, self.rack_ui.panel_slot);
-                let visual = self.build_module_visual(
-                    id,
-                    rack,
-                    zone,
-                    active_module_id,
-                    snapshot,
-                    query_time,
-                );
-                let patchbay = self.build_patchbay_view(id, zone, live, snapshot, query_time);
-                let summary =
-                    zones::format_selected_zone_summary(zone, selected_zone, rack.zones.len());
+                let (modules, visual) = if active_tab == RackTab::Panel {
+                    let (modules, active_module_id) =
+                        zones::build_rack_module_pills(rack, zone, self.rack_ui.panel_slot);
+                    let visual = self.build_module_visual(
+                        id,
+                        rack,
+                        zone,
+                        active_module_id,
+                        snapshot,
+                        query_time,
+                        live_waveform.clone(),
+                        &mut live_cache,
+                    );
+                    (modules, visual)
+                } else {
+                    (Vec::new(), visuals::empty_pinned_overview(Vec::new()))
+                };
+                let patchbay = if active_tab == RackTab::Patchbay {
+                    self.build_patchbay_view(
+                        id,
+                        zone,
+                        live_waveform.clone(),
+                        snapshot,
+                        query_time,
+                        &mut live_cache,
+                    )
+                } else {
+                    patchbay::empty_patchbay_view(Vec::new())
+                };
+                let summary = if active_tab == RackTab::Zones {
+                    zones::format_selected_zone_summary(zone, selected_zone, rack.zones.len())
+                } else {
+                    String::new()
+                };
                 (
                     zone.id,
                     zone.name.clone(),
@@ -964,8 +1121,16 @@ impl App {
                     0,
                     String::new(),
                     Vec::new(),
-                    visuals::empty_pinned_overview(live),
-                    patchbay::empty_patchbay_view(live),
+                    visuals::empty_pinned_overview(if active_tab == RackTab::Panel {
+                        live_waveform.clone()
+                    } else {
+                        Vec::new()
+                    }),
+                    patchbay::empty_patchbay_view(if active_tab == RackTab::Patchbay {
+                        live_waveform.clone()
+                    } else {
+                        Vec::new()
+                    }),
                     "No zones · press a to add a zone".into(),
                 )
             };
@@ -993,7 +1158,7 @@ impl App {
             control_cursor,
             visual: InstrumentVisualView::Rack(Box::new(RackDeckView {
                 kit_name,
-                active_tab: self.rack_ui.tab,
+                active_tab,
                 tabs,
                 active_zone_id,
                 active_zone_name,
@@ -1003,7 +1168,7 @@ impl App {
                 patchbay,
                 zones: zone_views,
                 selected_zone_summary,
-                live_waveform: sanitize_wave(live),
+                live_waveform,
             })),
         }
     }
@@ -1188,7 +1353,8 @@ impl App {
 
         if audible_until <= audible_from {
             let total_steps = placement.length_steps.clamp(1, OBJECT_PREVIEW_MAX_STEPS);
-            let (min_midi, max_midi) = preview_pitch_range(&[], project.root_midi);
+            let fallback_root = project.key_at(u64::from(self.arrange_ui.step)).0;
+            let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
             return ObjectPreviewView {
                 header: format!("LIVE PREVIEW · {total_steps} steps · 0 notes"),
                 total_steps,
@@ -1344,7 +1510,8 @@ impl App {
     fn build_lane_preview(&self, lane: &Lane, snapshot: &AudioSnapshot) -> ObjectPreviewView {
         let project = self.project();
         let Some((_, node_id)) = self.lane_representative_chain(lane.id) else {
-            let (min_midi, max_midi) = preview_pitch_range(&[], project.root_midi);
+            let fallback_root = project.key_at(u64::from(self.arrange_ui.step)).0;
+            let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
             return ObjectPreviewView {
                 header: "LIVE PREVIEW · no material yet".into(),
                 total_steps: OBJECT_PREVIEW_MIN_STEPS,
@@ -1478,6 +1645,15 @@ impl App {
             input_hold_right: master.map(|m| m.input_peak_hold[1]),
             peak_left: snapshot.peak_left,
             peak_right: snapshot.peak_right,
+            rms_left: master.map_or(0.0, |m| sanitize_sample(m.output_rms[0]).max(0.0)),
+            rms_right: master.map_or(0.0, |m| sanitize_sample(m.output_rms[1]).max(0.0)),
+            stereo_correlation: master.map_or(1.0, |m| {
+                if m.stereo_correlation.is_finite() {
+                    m.stereo_correlation.clamp(-1.0, 1.0)
+                } else {
+                    1.0
+                }
+            }),
             hold_left: master.map(|m| m.output_peak_hold[0]),
             hold_right: master.map(|m| m.output_peak_hold[1]),
             hot: master.is_some_and(|m| m.hot),
@@ -1569,7 +1745,22 @@ mod tests {
             "PINS Quick DRY SCOPE must carry non-zero live_waveform samples, got peak={peak}"
         );
         assert_eq!(rack.live_waveform, *live_waveform);
-        assert_eq!(rack.patchbay.live_waveform, *live_waveform);
+
+        // Switching to Patchbay projects the same sanitized waveform onto `patchbay.live_waveform`.
+        app.set_rack_tab(RackTab::Patchbay);
+        let pb_frame = app.frame_view(&snap, "live");
+        let pb_inst = pb_frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Instrument(v) if v.id == inst_id => Some(v),
+                _ => None,
+            })
+            .expect("instrument deck open on Patchbay");
+        let InstrumentVisualView::Rack(pb_rack) = &pb_inst.visual else {
+            panic!("expected Rack visual on Patchbay");
+        };
+        assert_eq!(pb_rack.patchbay.live_waveform, *live_waveform);
     }
 
     #[test]

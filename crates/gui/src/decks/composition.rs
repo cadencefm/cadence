@@ -71,92 +71,90 @@ pub fn draw_composition(
     if inner.w < 240.0 || inner.h < 120.0 {
         return;
     }
-    dl.push_clip(inner);
+    dl.with_clip(inner, |dl| {
+        let (legend_row, canvas) = inner.split_top(22.0);
+        draw_cable_legend(
+            dl,
+            legend_row,
+            &[
+                ("MAIN INPUT", theme.accent.focus),
+                ("SIDE (DASH)", theme.accent.audition),
+                ("CTRL (DASH)", theme.accent.modulation),
+                ("ON LANE", theme.accent.playhead),
+                ("SOUND", theme.accent.routing),
+                ("INLINE", theme.badges.inline_chain),
+            ],
+            None,
+            theme,
+        );
 
-    let (legend_row, canvas) = inner.split_top(22.0);
-    draw_cable_legend(
-        dl,
-        legend_row,
-        &[
-            ("MAIN INPUT", theme.accent.focus),
-            ("SIDE (DASH)", theme.accent.audition),
-            ("CTRL (DASH)", theme.accent.modulation),
-            ("ON LANE", theme.accent.playhead),
-            ("SOUND", theme.accent.routing),
-            ("INLINE", theme.badges.inline_chain),
-        ],
-        None,
-        theme,
-    );
+        let card_pills: Vec<Vec<Vec<String>>> = view
+            .columns
+            .iter()
+            .map(|column| {
+                column
+                    .nodes
+                    .iter()
+                    .map(|node| collect_inline_pills(&node.inline_chain))
+                    .collect()
+            })
+            .collect();
 
-    let card_pills: Vec<Vec<Vec<String>>> = view
-        .columns
-        .iter()
-        .map(|column| {
-            column
-                .nodes
-                .iter()
-                .map(|node| collect_inline_pills(&node.inline_chain))
-                .collect()
-        })
-        .collect();
+        let columns: Vec<CableColumn<'_>> = view
+            .columns
+            .iter()
+            .zip(&card_pills)
+            .map(|(column, col_pills)| {
+                let nodes = column
+                    .nodes
+                    .iter()
+                    .zip(col_pills)
+                    .map(|(node, pills)| {
+                        let mut card = CableNode::new(
+                            &node.name,
+                            &node.badge,
+                            node.detail.as_str(),
+                            node_accent(node, theme),
+                        );
+                        card.activity = if node.sounding && !node.bypassed {
+                            0.85
+                        } else {
+                            0.0
+                        };
+                        card.bypassed = node.bypassed;
+                        card.dimmed = node.unused;
+                        card.inline_pills = pills.as_slice();
+                        card.selected = node.selected;
+                        card.in_path = node.in_path;
+                        card
+                    })
+                    .collect();
+                CableColumn::new(&column.title, nodes)
+            })
+            .collect();
 
-    let columns: Vec<CableColumn<'_>> = view
-        .columns
-        .iter()
-        .zip(&card_pills)
-        .map(|(column, col_pills)| {
-            let nodes = column
-                .nodes
-                .iter()
-                .zip(col_pills)
-                .map(|(node, pills)| {
-                    let mut card = CableNode::new(
-                        &node.name,
-                        &node.badge,
-                        node.detail.as_str(),
-                        node_accent(node, theme),
-                    );
-                    card.activity = if node.sounding && !node.bypassed {
-                        0.85
-                    } else {
-                        0.0
-                    };
-                    card.bypassed = node.bypassed;
-                    card.dimmed = node.unused;
-                    card.inline_pills = pills.as_slice();
-                    card.selected = node.selected;
-                    card.in_path = node.in_path;
-                    card
-                })
-                .collect();
-            CableColumn::new(&column.title, nodes)
-        })
-        .collect();
+        let edges: Vec<CableEdge<'_>> = view
+            .edges
+            .iter()
+            .map(|edge| {
+                CableEdge::new(
+                    edge.from_col,
+                    edge.from_row,
+                    edge.to_col,
+                    edge.to_row,
+                    edge_color(edge.kind, edge.color_index, theme),
+                    edge.highlighted,
+                )
+                .with_dashed(matches!(
+                    edge.kind,
+                    CompositionEdgeKind::Side | CompositionEdgeKind::Control
+                ))
+            })
+            .collect();
 
-    let edges: Vec<CableEdge<'_>> = view
-        .edges
-        .iter()
-        .map(|edge| {
-            CableEdge::new(
-                edge.from_col,
-                edge.from_row,
-                edge.to_col,
-                edge.to_row,
-                edge_color(edge.kind, edge.color_index, theme),
-                edge.highlighted,
-            )
-            .with_dashed(matches!(
-                edge.kind,
-                CompositionEdgeKind::Side | CompositionEdgeKind::Control
-            ))
-        })
-        .collect();
-
-    let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
-    draw_cable_graph(dl, canvas, &graph, theme);
-
-    dl.pop_clip();
+        let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
+        draw_cable_graph(dl, canvas, &graph, theme);
+    });
 }
 
 #[cfg(test)]

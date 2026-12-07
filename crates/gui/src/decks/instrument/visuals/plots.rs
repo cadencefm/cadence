@@ -1,15 +1,80 @@
 //! Pure GPU curve, envelope, sampler peak, modal resonator, and Out telemetry plot painters
 //! composed by `decks::instrument::visuals`.
 use super::super::{draw_badge_header, draw_card_panel};
-use crate::decks::vis::{draw_log_freq_grid as vis_log_freq_grid, draw_zero_db_line};
+use crate::decks::vis::{
+    draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid, draw_log_freq_grid,
+    draw_zero_db_line,
+};
 use crate::display::{build_curve_pts, sample_curve_y, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use cadence_core::params::format_pan;
 use cadence_core::sampler::SampleLoopMode;
 
-/// Subtle log-frequency vertical reference lines (100 Hz, 1 kHz, 10 kHz) via shared `decks::vis` SPOT.
-fn draw_log_freq_grid(dl: &mut DisplayList, plot: Rect, theme: &Theme) {
-    vis_log_freq_grid(dl, plot, 20_000.0, false, theme);
+/// Linearly interpolate `values` at normalized x in `[0.0, 1.0]`.
+#[inline]
+fn sample_scalar(values: &[f32], norm_x: f32) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    if values.len() == 1 {
+        return values[0];
+    }
+    let last = values.len() - 1;
+    let nx = if norm_x.is_finite() {
+        norm_x.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fidx = nx * last as f32;
+    let i0 = (fidx.floor() as usize).min(last);
+    let i1 = (i0 + 1).min(last);
+    let t = fidx - i0 as f32;
+    values[i0] * (1.0 - t) + values[i1] * t
+}
+
+/// Extract visual stage corner coordinates from envelope screen points so both sparse
+/// piecewise fixtures and dense `eval_modular_env_curve` curves render crisp glowing
+/// ADSR / HoldDecay / burst breakpoint nodes without crowding.
+fn extract_env_breakpoints(pts: &[(f32, f32)], min_dx_px: f32) -> Vec<(f32, f32)> {
+    if pts.len() <= 8 {
+        return pts.to_vec();
+    }
+    let n = pts.len();
+    let mut out = Vec::with_capacity(8);
+    out.push(pts[0]);
+    for i in 1..(n - 1) {
+        let (x0, y0) = pts[i - 1];
+        let (x1, y1) = pts[i];
+        let (x2, y2) = pts[i + 1];
+        let dx0 = x1 - x0;
+        let dy0 = y1 - y0;
+        let dx1 = x2 - x1;
+        let dy1 = y2 - y1;
+        let l0 = dx0.hypot(dy0);
+        let l1 = dx1.hypot(dy1);
+        if l0 < 1e-4 || l1 < 1e-4 {
+            continue;
+        }
+        let is_peak = (y1 <= y0 && y1 < y2) || (y1 < y0 && y1 <= y2);
+        let is_valley = (y1 >= y0 && y1 > y2) || (y1 > y0 && y1 >= y2);
+        let cos_ang = (dx0 * dx1 + dy0 * dy1) / (l0 * l1);
+        if is_peak || is_valley || cos_ang < 0.88 {
+            if let Some(&(lx, ly)) = out.last() {
+                if (x1 - lx).abs() < min_dx_px && (y1 - ly).abs() < 4.0 {
+                    continue;
+                }
+            }
+            out.push((x1, y1));
+        }
+    }
+    let last = pts[n - 1];
+    if out
+        .last()
+        .is_none_or(|&(lx, ly)| (last.0 - lx).abs() >= min_dx_px || (last.1 - ly).abs() >= 4.0)
+    {
+        out.push(last);
+    }
+    out
 }
 
 pub(super) fn draw_wave_plot(
@@ -24,92 +89,219 @@ pub(super) fn draw_wave_plot(
     if values.len() < 2 || plot.is_empty() {
         return;
     }
-    dl.push_clip(plot);
-    let span = (bounds[1] - bounds[0]).max(1e-4);
-    let zero_norm = ((0.0 - bounds[0]) / span).clamp(0.0, 1.0);
-    let zero_y = plot.bottom() - zero_norm * plot.h;
-    dl.fill(
-        Rect::new(plot.x, zero_y, plot.w, 1.0),
-        theme.border.grid_step,
-    );
+    dl.with_clip(plot, |dl| {
+        let span = (bounds[1] - bounds[0]).max(1e-4);
+        let map_y = |v: f32| {
+            let yn = ((v - bounds[0]) / span).clamp(0.0, 1.0);
+            plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0)
+        };
+        let zero_y = map_y(0.0);
+        if bounds[0] < -0.5 {
+            dl.fill(
+                Rect::new(plot.x, map_y(1.0), plot.w, 1.0),
+                theme.grid_line(false),
+            );
+            dl.fill(
+                Rect::new(plot.x, map_y(-1.0), plot.w, 1.0),
+                theme.grid_line(false),
+            );
+        } else {
+            dl.fill(
+                Rect::new(plot.x, map_y(0.5), plot.w, 1.0),
+                theme.grid_line(false),
+            );
+            dl.fill(
+                Rect::new(plot.x, map_y(1.0), plot.w, 1.0),
+                theme.grid_line(false),
+            );
+        }
+        dl.fill(
+            Rect::new(plot.x, zero_y, plot.w, 1.0),
+            theme.dimmed(theme.grid_line(true), 0.72),
+        );
 
-    let pts = build_curve_pts(values, bounds, plot);
-    dl.polyline(
-        &pts,
-        1.8,
-        color,
-        if active { theme.glow.scope * 0.75 } else { 0.0 },
-        Some((zero_y, if active { 0.16 } else { 0.04 })),
-    );
-    dl.pop_clip();
+        let pts = build_curve_pts(values, bounds, plot);
+        dl.polyline(
+            &pts,
+            1.85,
+            color,
+            if active { theme.glow.scope * 0.78 } else { 0.0 },
+            Some((zero_y, if active { 0.16 } else { 0.04 })),
+        );
+    });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_filter_plot(
     dl: &mut DisplayList,
-    plot: Rect,
+    area: Rect,
     values: &[f32],
+    freq_high_hz: f32,
     cutoff_norm: f32,
     mod_cutoff_norm: Option<f32>,
     show_grid: bool,
     theme: &Theme,
 ) {
-    if values.len() < 2 || plot.is_empty() {
+    if values.len() < 2 || area.is_empty() {
         return;
     }
     let bounds = [-48.0_f32, 18.0_f32];
-    dl.push_clip(plot);
-
-    if show_grid {
-        draw_log_freq_grid(dl, plot, theme);
+    let (plot, x_axis) = if show_grid && area.h >= 54.0 {
+        let (p, x) = area.split_bottom(13.0);
+        (p, Some(x))
+    } else {
+        (area, None)
+    };
+    if plot.is_empty() {
+        return;
     }
-    let _ = draw_zero_db_line(dl, plot, bounds, theme);
 
-    let pts = build_curve_pts(values, bounds, plot);
-    dl.polyline(
-        &pts,
-        1.85,
-        theme.accent.warning_key,
-        theme.glow.scope * 0.75,
-        Some((plot.bottom() - 2.0, 0.14)),
-    );
+    if let Some(xa) = x_axis {
+        draw_freq_ticks_and_grid(dl, plot, xa, freq_high_hz, theme);
+    } else if show_grid {
+        draw_log_freq_grid(dl, plot, freq_high_hz, false, theme);
+    }
 
-    let base_x = plot.x + plot.w * cutoff_norm.clamp(0.0, 1.0);
-    let base_y = sample_curve_y(values, cutoff_norm, bounds, plot);
+    dl.with_clip(plot, |dl| {
+        let _ = draw_zero_db_line(dl, plot, bounds, theme);
 
-    if let Some(mod_norm) = mod_cutoff_norm {
-        let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
-        let mod_y = sample_curve_y(values, mod_norm, bounds, plot);
-        let x0 = base_x.min(mod_x);
-        let x1 = base_x.max(mod_x);
-        if x1 - x0 >= 1.5 {
-            dl.fill(
-                Rect::new(x0, plot.y, x1 - x0, plot.h),
-                theme.accent.modulation.with_alpha(0.16),
-            );
+        let base_x = plot.x + plot.w * cutoff_norm.clamp(0.0, 1.0);
+
+        // `ModuleVisualView::Filter::curve` is evaluated at the effective (modulated) cutoff
+        // when modulated. Reconstruct the static base Bode silhouette by translating along the
+        // log-frequency axis by `mod_norm - cutoff_norm` so the static curve, modulated curve,
+        // shaded sweep corridor, and both 2D handle rings align 1:1 on their resonant peaks.
+        let base_shifted: Option<(f32, Vec<f32>)> = mod_cutoff_norm.and_then(|mod_norm| {
+            let mn = mod_norm.clamp(0.0, 1.0);
+            let delta = mn - cutoff_norm.clamp(0.0, 1.0);
+            if delta.abs() <= 0.002 {
+                return None;
+            }
+            let n = values.len();
+            let denom = (n - 1).max(1) as f32;
+            let base = (0..n)
+                .map(|i| {
+                    let nx = i as f32 / denom;
+                    sample_scalar(values, (nx + delta).clamp(0.0, 1.0))
+                })
+                .collect();
+            Some((mn, base))
+        });
+
+        if let Some(mod_norm) = mod_cutoff_norm {
+            let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
+            let x0 = base_x.min(mod_x);
+            let x1 = base_x.max(mod_x);
+            if x1 - x0 >= 1.5 {
+                dl.fill(
+                    Rect::new(x0, plot.y, x1 - x0, plot.h),
+                    theme.translucent_tint(theme.accent.modulation, 0.50),
+                );
+            }
+            if let Some((_, ref base_curve)) = base_shifted {
+                draw_curve_corridor(
+                    dl,
+                    plot,
+                    base_curve,
+                    values,
+                    bounds,
+                    theme.accent.modulation,
+                    theme,
+                );
+            }
         }
-        dl.fill(
-            Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
-            theme.accent.modulation.with_alpha(0.70),
-        );
-        dl.rounded_glow(
-            Rect::new(mod_x - 4.0, mod_y - 4.0, 8.0, 8.0),
-            theme.accent.modulation,
-            4.0,
-            0.55,
-        );
-    }
 
-    dl.fill(
-        Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
-        theme.accent.warning_key.with_alpha(0.45),
-    );
-    dl.rounded_glow(
-        Rect::new(base_x - 3.0, base_y - 3.0, 6.0, 6.0),
-        theme.accent.warning_key,
-        3.0,
-        0.35,
-    );
-    dl.pop_clip();
+        if let Some((mn, ref base_curve)) = base_shifted {
+            let base_pts = build_curve_pts(base_curve, bounds, plot);
+            dl.polyline(
+                &base_pts,
+                1.85,
+                theme.accent.warning_key,
+                theme.glow.scope * 0.65,
+                Some((plot.bottom() - 2.0, 0.12)),
+            );
+            let mod_pts = build_curve_pts(values, bounds, plot);
+            dl.polyline(
+                &mod_pts,
+                1.95,
+                theme.accent.modulation,
+                theme.glow.scope * 0.85,
+                Some((plot.bottom() - 2.0, 0.10)),
+            );
+
+            let base_y = sample_curve_y(base_curve, cutoff_norm, bounds, plot);
+            let mod_x = plot.x + plot.w * mn;
+            let mod_y = sample_curve_y(values, mn, bounds, plot);
+
+            dl.fill(
+                Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
+                theme.dimmed(theme.accent.warning_key, 0.48),
+            );
+            dl.fill(
+                Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
+                theme.dimmed(theme.accent.modulation, 0.72),
+            );
+            draw_control_handle(
+                dl,
+                base_x,
+                base_y,
+                theme.accent.warning_key,
+                false,
+                false,
+                0.35,
+                theme,
+            );
+            draw_control_handle(
+                dl,
+                mod_x,
+                mod_y,
+                theme.accent.modulation,
+                true,
+                false,
+                0.56,
+                theme,
+            );
+        } else {
+            let pts = build_curve_pts(values, bounds, plot);
+            dl.polyline(
+                &pts,
+                1.9,
+                theme.accent.warning_key,
+                theme.glow.scope * 0.75,
+                Some((plot.bottom() - 2.0, 0.14)),
+            );
+            let base_y = sample_curve_y(values, cutoff_norm, bounds, plot);
+            dl.fill(
+                Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
+                theme.dimmed(theme.accent.warning_key, 0.48),
+            );
+            if let Some(mod_norm) = mod_cutoff_norm {
+                let mod_x = plot.x + plot.w * mod_norm.clamp(0.0, 1.0);
+                let mod_y = sample_curve_y(values, mod_norm, bounds, plot);
+                draw_control_handle(
+                    dl,
+                    mod_x,
+                    mod_y,
+                    theme.accent.modulation,
+                    true,
+                    false,
+                    0.56,
+                    theme,
+                );
+            } else {
+                draw_control_handle(
+                    dl,
+                    base_x,
+                    base_y,
+                    theme.accent.warning_key,
+                    true,
+                    false,
+                    0.45,
+                    theme,
+                );
+            }
+        }
+    });
 }
 
 pub(super) fn draw_resonator_plot(
@@ -122,152 +314,187 @@ pub(super) fn draw_resonator_plot(
     if plot.is_empty() {
         return;
     }
-    dl.push_clip(plot);
-    draw_log_freq_grid(dl, plot, theme);
-    let baseline = plot.bottom() - 4.0;
-    let usable_h = (plot.h - 10.0).max(4.0);
-    dl.fill(
-        Rect::new(plot.x, baseline, plot.w, 1.0),
-        theme.border.grid_beat,
-    );
-
-    let mut env_pts: Vec<(f32, f32)> = Vec::with_capacity(modes.len());
-    for &(freq_norm, amp_norm, decay_norm) in modes {
-        let x = plot.x + plot.w * freq_norm.clamp(0.0, 1.0);
-        let h = (amp_norm.clamp(0.0, 1.0) * usable_h).max(2.0);
-        let top_y = baseline - h;
-        let stem_color = accent.mix(
-            theme.accent.warning_key,
-            (1.0 - decay_norm).clamp(0.0, 1.0) * 0.45,
+    dl.with_clip(plot, |dl| {
+        draw_log_freq_grid(dl, plot, 20_000.0, true, theme);
+        let baseline = plot.bottom() - 4.0;
+        let usable_h = (plot.h - 10.0).max(4.0);
+        dl.fill(
+            Rect::new(plot.x, baseline, plot.w, 1.0),
+            theme.grid_line(true),
         );
         dl.fill(
-            Rect::new(x - 1.0, top_y, 2.0, h),
-            stem_color.with_alpha(0.82),
+            Rect::new(plot.x, baseline - usable_h * 0.5, plot.w, 1.0),
+            theme.grid_line(false),
         );
-        dl.rounded_glow(
-            Rect::new(x - 2.2, top_y - 2.2, 4.4, 4.4),
-            stem_color,
-            2.2,
-            0.35,
-        );
-        env_pts.push((x, top_y));
-    }
-    if env_pts.len() >= 2 {
-        dl.polyline(
-            &env_pts,
-            1.1,
-            accent.with_alpha(0.45),
-            theme.glow.scope * 0.35,
-            Some((baseline, 0.08)),
-        );
-    }
-    dl.pop_clip();
+
+        let dense = modes.len() >= 20;
+        let stem_w = if dense { 1.6 } else { 2.0 };
+        let node_r = if dense { 1.9 } else { 2.4 };
+        let mut env_pts: Vec<(f32, f32)> = Vec::with_capacity(modes.len());
+        for &(freq_norm, amp_norm, decay_norm) in modes {
+            let x = plot.x + plot.w * freq_norm.clamp(0.0, 1.0);
+            let h = (amp_norm.clamp(0.0, 1.0) * usable_h).max(2.0);
+            let top_y = baseline - h;
+            let stem_color = accent.mix(
+                theme.accent.warning_key,
+                (1.0 - decay_norm).clamp(0.0, 1.0) * 0.45,
+            );
+            dl.gradient_v(
+                Rect::new(x - stem_w * 0.5, top_y, stem_w, h),
+                theme.dimmed(stem_color, 0.88),
+                theme.dimmed(stem_color, 0.22),
+                0.75,
+                0.0,
+            );
+            dl.rounded_glow(
+                Rect::new(x - node_r, top_y - node_r, node_r * 2.0, node_r * 2.0),
+                stem_color,
+                node_r,
+                0.38,
+            );
+            env_pts.push((x, top_y));
+        }
+        if env_pts.len() >= 2 {
+            dl.polyline(
+                &env_pts,
+                1.15,
+                theme.dimmed(accent, 0.52),
+                theme.glow.scope * 0.35,
+                Some((baseline, 0.09)),
+            );
+        }
+    });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_noise_band_plot(
     dl: &mut DisplayList,
-    plot: Rect,
+    area: Rect,
     band_curve: &[f32],
+    freq_high_hz: f32,
     highpass_norm: f32,
     lowpass_norm: f32,
     color: Color,
     theme: &Theme,
 ) {
-    if band_curve.len() < 2 || plot.is_empty() {
+    if band_curve.len() < 2 || area.is_empty() {
         return;
     }
     let bounds = [-48.0_f32, 12.0_f32];
-    dl.push_clip(plot);
-
-    draw_log_freq_grid(dl, plot, theme);
-    let hp_x = plot.x + plot.w * highpass_norm.clamp(0.0, 1.0);
-    let lp_x = plot.x + plot.w * lowpass_norm.clamp(0.0, 1.0);
-    if lp_x > hp_x + 1.0 {
-        dl.fill(
-            Rect::new(hp_x, plot.y, lp_x - hp_x, plot.h),
-            color.with_alpha(0.08),
-        );
+    let (plot, x_axis) = if area.h >= 54.0 {
+        let (p, x) = area.split_bottom(13.0);
+        (p, Some(x))
+    } else {
+        (area, None)
+    };
+    if plot.is_empty() {
+        return;
     }
 
-    let _ = draw_zero_db_line(dl, plot, bounds, theme);
+    if let Some(xa) = x_axis {
+        draw_freq_ticks_and_grid(dl, plot, xa, freq_high_hz, theme);
+    } else {
+        draw_log_freq_grid(dl, plot, freq_high_hz, true, theme);
+    }
 
-    let pts = build_curve_pts(band_curve, bounds, plot);
-    dl.polyline(
-        &pts,
-        1.85,
-        color,
-        theme.glow.scope * 0.65,
-        Some((plot.bottom() - 2.0, 0.14)),
-    );
+    dl.with_clip(plot, |dl| {
+        let hp_x = plot.x + plot.w * highpass_norm.clamp(0.0, 1.0);
+        let lp_x = plot.x + plot.w * lowpass_norm.clamp(0.0, 1.0);
+        if lp_x > hp_x + 1.0 {
+            dl.fill(
+                Rect::new(hp_x, plot.y, lp_x - hp_x, plot.h),
+                theme.translucent_tint(color, 0.34),
+            );
+        }
 
-    let hp_y = sample_curve_y(band_curve, highpass_norm, bounds, plot);
-    let lp_y = sample_curve_y(band_curve, lowpass_norm, bounds, plot);
-    dl.fill(
-        Rect::new(hp_x - 0.5, plot.y, 1.0, plot.h),
-        theme.accent.focus.with_alpha(0.65),
-    );
-    dl.rounded_glow(
-        Rect::new(hp_x - 3.0, hp_y - 3.0, 6.0, 6.0),
-        theme.accent.focus,
-        3.0,
-        0.35,
-    );
-    dl.fill(
-        Rect::new(lp_x - 0.5, plot.y, 1.0, plot.h),
-        theme.accent.warning_key.with_alpha(0.65),
-    );
-    dl.rounded_glow(
-        Rect::new(lp_x - 3.0, lp_y - 3.0, 6.0, 6.0),
-        theme.accent.warning_key,
-        3.0,
-        0.35,
-    );
-    dl.pop_clip();
+        let _ = draw_zero_db_line(dl, plot, bounds, theme);
+
+        let pts = build_curve_pts(band_curve, bounds, plot);
+        dl.polyline(
+            &pts,
+            1.85,
+            color,
+            theme.glow.scope * 0.65,
+            Some((plot.bottom() - 2.0, 0.14)),
+        );
+
+        let hp_y = sample_curve_y(band_curve, highpass_norm, bounds, plot);
+        let lp_y = sample_curve_y(band_curve, lowpass_norm, bounds, plot);
+        dl.fill(
+            Rect::new(hp_x - 0.5, plot.y, 1.0, plot.h),
+            theme.dimmed(theme.accent.focus, 0.65),
+        );
+        draw_control_handle(
+            dl,
+            hp_x,
+            hp_y,
+            theme.accent.focus,
+            false,
+            false,
+            0.42,
+            theme,
+        );
+        dl.fill(
+            Rect::new(lp_x - 0.5, plot.y, 1.0, plot.h),
+            theme.dimmed(theme.accent.warning_key, 0.65),
+        );
+        draw_control_handle(
+            dl,
+            lp_x,
+            lp_y,
+            theme.accent.warning_key,
+            false,
+            false,
+            0.42,
+            theme,
+        );
+    });
 }
 
 pub(super) fn draw_env_plot(dl: &mut DisplayList, plot: Rect, curve: &[(f32, f32)], theme: &Theme) {
     if curve.len() < 2 || plot.is_empty() {
         return;
     }
-    dl.push_clip(plot);
-    let base_y = plot.bottom() - 4.0;
-    let mid_y = plot.y + plot.h * 0.5;
-    dl.fill(
-        Rect::new(plot.x, mid_y, plot.w, 1.0),
-        theme.border.grid_step,
-    );
-    dl.fill(
-        Rect::new(plot.x, base_y, plot.w, 1.0),
-        theme.border.grid_beat,
-    );
+    dl.with_clip(plot, |dl| {
+        let base_y = plot.bottom() - 4.0;
+        let mid_y = plot.y + plot.h * 0.5;
+        dl.fill(
+            Rect::new(plot.x, mid_y, plot.w, 1.0),
+            theme.grid_line(false),
+        );
+        dl.fill(
+            Rect::new(plot.x, base_y, plot.w, 1.0),
+            theme.grid_line(true),
+        );
 
-    let pts: Vec<(f32, f32)> = curve
-        .iter()
-        .map(|&(nx, ny)| {
-            let x = plot.x + 4.0 + nx.clamp(0.0, 1.0) * (plot.w - 8.0).max(1.0);
-            let y = base_y - ny.clamp(0.0, 1.0) * (plot.h - 8.0).max(1.0);
-            (x, y)
-        })
-        .collect();
-    dl.polyline(
-        &pts,
-        1.9,
-        theme.accent.playhead,
-        theme.glow.scope * 0.72,
-        Some((base_y, 0.18)),
-    );
-    // Only highlight sparse piecewise breakpoints; dense exponential curves stay clean & silky.
-    if pts.len() <= 8 {
-        for &(px, py) in &pts {
-            dl.rounded_glow(
-                Rect::new(px - 2.5, py - 2.5, 5.0, 5.0),
-                theme.accent.playhead,
-                2.5,
-                0.35,
-            );
+        let pts: Vec<(f32, f32)> = curve
+            .iter()
+            .map(|&(nx, ny)| {
+                let x = plot.x + 4.0 + nx.clamp(0.0, 1.0) * (plot.w - 8.0).max(1.0);
+                let y = base_y - ny.clamp(0.0, 1.0) * (plot.h - 8.0).max(1.0);
+                (x, y)
+            })
+            .collect();
+        dl.polyline(
+            &pts,
+            1.95,
+            theme.accent.playhead,
+            theme.glow.scope * 0.75,
+            Some((base_y, 0.18)),
+        );
+
+        let min_dx = (plot.w * 0.035).clamp(6.0, 14.0);
+        let nodes = extract_env_breakpoints(&pts, min_dx);
+        for &(px, py) in &nodes {
+            if base_y - py > 3.0 {
+                dl.fill(
+                    Rect::new(px - 0.5, py, 1.0, (base_y - py).max(0.0)),
+                    theme.dimmed(theme.accent.playhead, 0.22),
+                );
+            }
+            draw_control_handle(dl, px, py, theme.accent.playhead, false, false, 0.42, theme);
         }
-    }
-    dl.pop_clip();
+    });
 }
 
 pub(super) struct SamplerPlotSpec<'a> {
@@ -297,63 +524,62 @@ pub(super) fn draw_sampler_plot(
         loop_end,
     } = *spec;
 
-    dl.push_clip(plot);
-    dl.fill(
-        Rect::new(plot.x, plot.y + plot.h * 0.5, plot.w, 1.0),
-        theme.border.grid_step,
-    );
-    if peaks.is_empty() {
-        dl.text(
-            plot,
-            "No audio loaded · press B to browse samples",
-            theme.font.small - 1.0,
-            false,
-            theme.text.muted,
-            TextAlign::Center,
+    dl.with_clip(plot, |dl| {
+        dl.fill(
+            Rect::new(plot.x, plot.y + plot.h * 0.5, plot.w, 1.0),
+            theme.grid_line(false),
         );
-        dl.pop_clip();
-        return;
-    }
+        if peaks.is_empty() {
+            dl.text(
+                plot,
+                "No audio loaded · press B to browse samples",
+                theme.font.small - 1.0,
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+            return;
+        }
 
-    dl.peak_envelope(plot, peaks, theme.accent.focus, theme.glow.scope * 0.55);
+        dl.peak_envelope(plot, peaks, theme.accent.focus, theme.glow.scope * 0.55);
 
-    let sx = plot.x + plot.w * sample_start.clamp(0.0, 1.0);
-    let ex = plot.x + plot.w * sample_end.clamp(0.0, 1.0);
-    if sx > plot.x {
-        dl.fill(
-            Rect::new(plot.x, plot.y, sx - plot.x, plot.h),
-            theme.surface.canvas.with_alpha(0.62),
-        );
-        dl.fill(
-            Rect::new(sx, plot.y, 1.2, plot.h),
-            theme.accent.warning_key.with_alpha(0.85),
-        );
-    }
-    if ex < plot.right() {
-        dl.fill(
-            Rect::new(ex, plot.y, plot.right() - ex, plot.h),
-            theme.surface.canvas.with_alpha(0.62),
-        );
-        dl.fill(
-            Rect::new(ex - 1.2, plot.y, 1.2, plot.h),
-            theme.accent.warning_key.with_alpha(0.85),
-        );
-    }
-    if loop_mode != SampleLoopMode::Off {
-        let lx0 = plot.x + plot.w * loop_start.clamp(0.0, 1.0);
-        let lx1 = plot.x + plot.w * loop_end.clamp(0.0, 1.0);
-        if lx1 > lx0 {
-            dl.panel(
-                Rect::new(lx0, plot.y, lx1 - lx0, plot.h),
-                theme.accent.playhead.with_alpha(0.12),
-                theme.accent.playhead.with_alpha(0.75),
-                0.0,
-                1.0,
-                0.18,
+        let sx = plot.x + plot.w * sample_start.clamp(0.0, 1.0);
+        let ex = plot.x + plot.w * sample_end.clamp(0.0, 1.0);
+        if sx > plot.x {
+            dl.fill(
+                Rect::new(plot.x, plot.y, sx - plot.x, plot.h),
+                theme.dimmed(theme.surface.canvas, 0.62),
+            );
+            dl.fill(
+                Rect::new(sx, plot.y, 1.2, plot.h),
+                theme.dimmed(theme.accent.warning_key, 0.85),
             );
         }
-    }
-    dl.pop_clip();
+        if ex < plot.right() {
+            dl.fill(
+                Rect::new(ex, plot.y, plot.right() - ex, plot.h),
+                theme.dimmed(theme.surface.canvas, 0.62),
+            );
+            dl.fill(
+                Rect::new(ex - 1.2, plot.y, 1.2, plot.h),
+                theme.dimmed(theme.accent.warning_key, 0.85),
+            );
+        }
+        if loop_mode != SampleLoopMode::Off {
+            let lx0 = plot.x + plot.w * loop_start.clamp(0.0, 1.0);
+            let lx1 = plot.x + plot.w * loop_end.clamp(0.0, 1.0);
+            if lx1 > lx0 {
+                dl.panel(
+                    Rect::new(lx0, plot.y, lx1 - lx0, plot.h),
+                    theme.translucent_tint(theme.accent.playhead, 0.48),
+                    theme.subtle_border(theme.accent.playhead),
+                    0.0,
+                    1.0,
+                    0.18,
+                );
+            }
+        }
+    });
 }
 
 pub(super) fn draw_bipolar_transfer_plot(
@@ -367,59 +593,59 @@ pub(super) fn draw_bipolar_transfer_plot(
     if transfer_curve.len() < 2 || plot.is_empty() {
         return;
     }
-    dl.push_clip(plot);
-    let span = (y_bounds[1] - y_bounds[0]).max(1e-4);
-    let px_of = |x: f32| {
-        let nx = ((x + 1.0) * 0.5).clamp(0.0, 1.0);
-        plot.x + 4.0 + nx * (plot.w - 8.0).max(1.0)
-    };
-    let py_of = |y: f32| {
-        let ny = ((y - y_bounds[0]) / span).clamp(0.0, 1.0);
-        plot.bottom() - 4.0 - ny * (plot.h - 8.0).max(1.0)
-    };
+    dl.with_clip(plot, |dl| {
+        let span = (y_bounds[1] - y_bounds[0]).max(1e-4);
+        let px_of = |x: f32| {
+            let nx = ((x + 1.0) * 0.5).clamp(0.0, 1.0);
+            plot.x + 4.0 + nx * (plot.w - 8.0).max(1.0)
+        };
+        let py_of = |y: f32| {
+            let ny = ((y - y_bounds[0]) / span).clamp(0.0, 1.0);
+            plot.bottom() - 4.0 - ny * (plot.h - 8.0).max(1.0)
+        };
 
-    // Grid axes at x=0, y=0, y=±1 and unity diagonal y = x.
-    dl.fill(
-        Rect::new(plot.x, py_of(1.0), plot.w, 1.0),
-        theme.border.grid_step,
-    );
-    dl.fill(
-        Rect::new(plot.x, py_of(-1.0), plot.w, 1.0),
-        theme.border.grid_step,
-    );
-    dl.fill(
-        Rect::new(plot.x, py_of(0.0), plot.w, 1.0),
-        theme.border.grid_beat,
-    );
-    dl.fill(
-        Rect::new(px_of(0.0), plot.y, 1.0, plot.h),
-        theme.border.grid_beat,
-    );
-    dl.polyline(
-        &[(px_of(-1.0), py_of(-1.0)), (px_of(1.0), py_of(1.0))],
-        1.1,
-        theme.border.grid_bar,
-        0.0,
-        None,
-    );
+        // Grid axes at x=0, y=0, y=±1 and unity diagonal y = x.
+        dl.fill(
+            Rect::new(plot.x, py_of(1.0), plot.w, 1.0),
+            theme.grid_line(false),
+        );
+        dl.fill(
+            Rect::new(plot.x, py_of(-1.0), plot.w, 1.0),
+            theme.grid_line(false),
+        );
+        dl.fill(
+            Rect::new(plot.x, py_of(0.0), plot.w, 1.0),
+            theme.dimmed(theme.grid_line(true), 0.72),
+        );
+        dl.fill(
+            Rect::new(px_of(0.0), plot.y, 1.0, plot.h),
+            theme.dimmed(theme.grid_line(true), 0.72),
+        );
+        dl.polyline(
+            &[(px_of(-1.0), py_of(-1.0)), (px_of(1.0), py_of(1.0))],
+            1.1,
+            theme.grid_line(true),
+            0.0,
+            None,
+        );
 
-    let n = transfer_curve.len();
-    let pts: Vec<(f32, f32)> = transfer_curve
-        .iter()
-        .enumerate()
-        .map(|(i, &y)| {
-            let x = (i as f32 / (n - 1) as f32) * 2.0 - 1.0;
-            (px_of(x), py_of(y))
-        })
-        .collect();
-    dl.polyline(
-        &pts,
-        2.0,
-        color,
-        theme.glow.scope * 0.80,
-        Some((py_of(0.0), 0.15)),
-    );
-    dl.pop_clip();
+        let n = transfer_curve.len();
+        let pts: Vec<(f32, f32)> = transfer_curve
+            .iter()
+            .enumerate()
+            .map(|(i, &y)| {
+                let x = (i as f32 / (n - 1) as f32) * 2.0 - 1.0;
+                (px_of(x), py_of(y))
+            })
+            .collect();
+        dl.polyline(
+            &pts,
+            2.0,
+            color,
+            theme.glow.scope * 0.80,
+            Some((py_of(0.0), 0.15)),
+        );
+    });
 }
 
 pub(super) fn draw_vca_transfer_plot(
@@ -439,45 +665,45 @@ pub(super) fn draw_vca_transfer_plot(
         let ny = ((y - bounds[0]) / span).clamp(0.0, 1.0);
         plot.bottom() - 4.0 - ny * (plot.h - 8.0).max(1.0)
     };
-    dl.push_clip(plot);
-    // Unity gain + zero reference lines.
-    dl.fill(
-        Rect::new(plot.x, py_of(1.0), plot.w, 1.0),
-        theme.border.grid_step,
-    );
-    if ring_mod {
+    dl.with_clip(plot, |dl| {
+        // Unity gain + zero reference lines.
         dl.fill(
-            Rect::new(plot.x, py_of(-1.0), plot.w, 1.0),
-            theme.border.grid_step,
+            Rect::new(plot.x, py_of(1.0), plot.w, 1.0),
+            theme.grid_line(false),
         );
+        if ring_mod {
+            dl.fill(
+                Rect::new(plot.x, py_of(-1.0), plot.w, 1.0),
+                theme.grid_line(false),
+            );
+            dl.fill(
+                Rect::new(plot.x + plot.w * 0.5, plot.y, 1.0, plot.h),
+                theme.dimmed(theme.grid_line(true), 0.72),
+            );
+        }
+        let zero_y = py_of(0.0);
         dl.fill(
-            Rect::new(plot.x + plot.w * 0.5, plot.y, 1.0, plot.h),
-            theme.border.grid_beat,
+            Rect::new(plot.x, zero_y, plot.w, 1.0),
+            theme.grid_line(true),
         );
-    }
-    let zero_y = py_of(0.0);
-    dl.fill(
-        Rect::new(plot.x, zero_y, plot.w, 1.0),
-        theme.border.grid_beat,
-    );
 
-    let n = transfer_curve.len();
-    let pts: Vec<(f32, f32)> = transfer_curve
-        .iter()
-        .enumerate()
-        .map(|(i, &y)| {
-            let x = plot.x + 4.0 + (i as f32 / (n - 1) as f32) * (plot.w - 8.0).max(1.0);
-            (x, py_of(y))
-        })
-        .collect();
-    dl.polyline(
-        &pts,
-        2.0,
-        color,
-        theme.glow.scope * 0.75,
-        Some((zero_y, 0.16)),
-    );
-    dl.pop_clip();
+        let n = transfer_curve.len();
+        let pts: Vec<(f32, f32)> = transfer_curve
+            .iter()
+            .enumerate()
+            .map(|(i, &y)| {
+                let x = plot.x + 4.0 + (i as f32 / (n - 1) as f32) * (plot.w - 8.0).max(1.0);
+                (x, py_of(y))
+            })
+            .collect();
+        dl.polyline(
+            &pts,
+            2.0,
+            color,
+            theme.glow.scope * 0.75,
+            Some((zero_y, 0.16)),
+        );
+    });
 }
 
 pub(super) struct OutSummarySpec<'a> {
@@ -516,77 +742,77 @@ pub(super) fn draw_out_summary_card(
     if body.h < 28.0 {
         return;
     }
-    dl.push_clip(body);
-    let font = theme.font.small - 1.5;
-    let bar_rows = if body.h >= 78.0 { 3 } else { 2 };
-    let (bars_area, voice_area) = if body.h >= 66.0 {
-        body.split_bottom(22.0)
-    } else {
-        (body, Rect::default())
-    };
-    let row_h = (bars_area.h / bar_rows as f32).clamp(15.0, 26.0);
-    let bars_total = row_h * bar_rows as f32;
-    let bars_y0 = bars_area.y + ((bars_area.h - bars_total) * 0.5).max(0.0);
+    dl.with_clip(body, |dl| {
+        let font = theme.font.small - 1.5;
+        let bar_rows = if body.h >= 78.0 { 3 } else { 2 };
+        let (bars_area, voice_area) = if body.h >= 66.0 {
+            body.split_bottom(22.0)
+        } else {
+            (body, Rect::default())
+        };
+        let row_h = (bars_area.h / bar_rows as f32).clamp(15.0, 26.0);
+        let bars_total = row_h * bar_rows as f32;
+        let bars_y0 = bars_area.y + ((bars_area.h - bars_total) * 0.5).max(0.0);
 
-    // Gain (-36..+12 dB)
-    let gain_norm = ((gain_db + 36.0) / 48.0).clamp(0.0, 1.0);
-    draw_mini_telemetry_bar(
-        dl,
-        Rect::new(bars_area.x, bars_y0, bars_area.w, row_h - 2.0),
-        "GAIN",
-        &format!("{gain_db:+.1} dB"),
-        gain_norm,
-        theme.accent.focus,
-        theme,
-    );
-    // Pan (-1..+1 centered)
-    draw_mini_pan_bar(
-        dl,
-        Rect::new(bars_area.x, bars_y0 + row_h, bars_area.w, row_h - 2.0),
-        &format_pan(pan),
-        pan,
-        theme,
-    );
-    // Stereo Spread (0..100%)
-    if bar_rows >= 3 {
+        // Gain (-36..+12 dB)
+        let gain_norm = ((gain_db + 36.0) / 48.0).clamp(0.0, 1.0);
         draw_mini_telemetry_bar(
             dl,
-            Rect::new(bars_area.x, bars_y0 + row_h * 2.0, bars_area.w, row_h - 2.0),
-            "SPREAD",
-            &format!("{:.0}%", spread * 100.0),
-            spread.clamp(0.0, 1.0),
-            theme.accent.routing,
+            Rect::new(bars_area.x, bars_y0, bars_area.w, row_h - 2.0),
+            "GAIN",
+            &format!("{gain_db:+.1} dB"),
+            gain_norm,
+            theme.accent.focus,
             theme,
         );
-    }
+        // Pan (-1..+1 centered)
+        draw_mini_pan_bar(
+            dl,
+            Rect::new(bars_area.x, bars_y0 + row_h, bars_area.w, row_h - 2.0),
+            &format_pan(pan),
+            pan,
+            theme,
+        );
+        // Stereo Spread (0..100%)
+        if bar_rows >= 3 {
+            draw_mini_telemetry_bar(
+                dl,
+                Rect::new(bars_area.x, bars_y0 + row_h * 2.0, bars_area.w, row_h - 2.0),
+                "SPREAD",
+                &format!("{:.0}%", spread * 100.0),
+                spread.clamp(0.0, 1.0),
+                theme.accent.routing,
+                theme,
+            );
+        }
 
-    if !voice_area.is_empty() && !voice_summary.is_empty() {
-        let vr = Rect::new(
-            voice_area.x,
-            voice_area.y + 3.0,
-            voice_area.w,
-            (voice_area.h - 3.0).max(14.0),
-        );
-        dl.panel(
-            vr,
-            theme.surface.elevated,
-            theme.border.subtle,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        let cw = theme.char_width(font);
-        let max_c = ((vr.w - 10.0) / cw).floor().max(4.0) as usize;
-        dl.text(
-            vr.inset(5.0, 0.0),
-            trim_label(voice_summary, max_c),
-            font,
-            false,
-            theme.text.secondary,
-            TextAlign::Left,
-        );
-    }
-    dl.pop_clip();
+        if !voice_area.is_empty() && !voice_summary.is_empty() {
+            let vr = Rect::new(
+                voice_area.x,
+                voice_area.y + 3.0,
+                voice_area.w,
+                (voice_area.h - 3.0).max(14.0),
+            );
+            dl.panel(
+                vr,
+                theme.surface.elevated,
+                theme.border.subtle,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            let cw = theme.char_width(font);
+            let max_c = ((vr.w - 10.0) / cw).floor().max(4.0) as usize;
+            dl.text(
+                vr.inset(5.0, 0.0),
+                trim_label(voice_summary, max_c),
+                font,
+                false,
+                theme.text.secondary,
+                TextAlign::Left,
+            );
+        }
+    });
 }
 
 fn draw_mini_telemetry_bar(
@@ -663,7 +889,7 @@ fn draw_mini_pan_bar(dl: &mut DisplayList, rect: Rect, value: &str, pan: f32, th
         let mid_x = track.x + track.w * 0.5;
         dl.fill(
             Rect::new(mid_x - 0.5, track.y - 1.5, 1.0, track.h + 3.0),
-            theme.border.grid_bar,
+            theme.grid_line(true),
         );
         let px = track.x + track.w * ((pan.clamp(-1.0, 1.0) + 1.0) * 0.5);
         let x0 = mid_x.min(px);

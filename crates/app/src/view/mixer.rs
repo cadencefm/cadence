@@ -129,6 +129,83 @@ pub fn mixer_detail_scroll_window(
     first
 }
 
+/// Fixed visible row count for the bottom channel detail stack from Mixer inner height.
+pub fn mixer_detail_visible_rows_for_height(inner_h: f32) -> usize {
+    if !inner_h.is_finite() || inner_h < 220.0 {
+        0
+    } else if inner_h < 300.0 {
+        2
+    } else if inner_h < 500.0 {
+        3
+    } else if inner_h < 680.0 {
+        4
+    } else if inner_h < 840.0 {
+        5
+    } else {
+        6
+    }
+}
+
+/// Number of scrollable bank strips visible in a Mixer pane of logical width `inner_w`.
+pub fn mixer_bank_capacity_for_width(
+    inner_w: f32,
+    total_channels: usize,
+    has_master: bool,
+) -> usize {
+    const MIN_STRIP_W: f32 = 88.0;
+    const STRIP_GAP: f32 = 4.0;
+    const MASTER_DIVIDER_W: f32 = 10.0;
+    const OVERFLOW_RAIL_W: f32 = 20.0;
+    const OVERFLOW_RAIL_NARROW_W: f32 = 16.0;
+    const OVERFLOW_RAIL_GAP: f32 = 4.0;
+    const MAX_CONSOLE_BANK_SLOTS: usize = 24;
+
+    let area_w = if inner_w.is_finite() {
+        inner_w.max(0.0)
+    } else {
+        0.0
+    };
+    let can_pin_master =
+        has_master && total_channels >= 2 && area_w >= 2.0 * MIN_STRIP_W + MASTER_DIVIDER_W;
+
+    if can_pin_master {
+        let bank_len = total_channels - 1;
+        let unscrolled_w = (area_w - MASTER_DIVIDER_W).max(0.0);
+        let max_unscrolled_bank = (((unscrolled_w - MIN_STRIP_W + STRIP_GAP)
+            / (MIN_STRIP_W + STRIP_GAP))
+            .floor() as usize)
+            .clamp(1, MAX_CONSOLE_BANK_SLOTS);
+        if bank_len <= max_unscrolled_bank {
+            return bank_len;
+        }
+        let rail_w = if area_w < 360.0 {
+            OVERFLOW_RAIL_NARROW_W
+        } else {
+            OVERFLOW_RAIL_W
+        };
+        let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP) + MASTER_DIVIDER_W;
+        let avail = (area_w - chrome_w).max(MIN_STRIP_W);
+        return (((avail - MIN_STRIP_W + STRIP_GAP) / (MIN_STRIP_W + STRIP_GAP)).floor() as usize)
+            .clamp(1, MAX_CONSOLE_BANK_SLOTS.min(bank_len));
+    }
+
+    let bank_len = total_channels.max(1);
+    let max_unscrolled = (((area_w + STRIP_GAP) / (MIN_STRIP_W + STRIP_GAP)).floor() as usize)
+        .clamp(1, MAX_CONSOLE_BANK_SLOTS);
+    if bank_len <= max_unscrolled {
+        return bank_len;
+    }
+    let rail_w = if area_w < 360.0 {
+        OVERFLOW_RAIL_NARROW_W
+    } else {
+        OVERFLOW_RAIL_W
+    };
+    let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP);
+    let avail = (area_w - chrome_w).max(64.0);
+    (((avail + STRIP_GAP) / (MIN_STRIP_W + STRIP_GAP)).floor() as usize)
+        .clamp(1, MAX_CONSOLE_BANK_SLOTS.min(bank_len))
+}
+
 #[derive(Clone, Debug)]
 pub struct MixerDeckView {
     pub channels: Vec<MixerChannelView>,
@@ -275,46 +352,17 @@ impl App {
                     channel: ch,
                     param: ChannelParam::Gain,
                 };
-                let mut level_modulators: Vec<String> = project
-                    .modulations
-                    .iter()
-                    .filter(|m| m.target == gain_addr)
-                    .map(|m| {
-                        self.node(m.node)
-                            .map_or_else(|| "missing".into(), |n| n.display_name())
-                    })
-                    .collect();
-                level_modulators.extend(self.macro_modulator_labels(gain_addr));
-                let macro_gain = self
-                    .evaluate_live_param_at(gain_addr, query_time)
-                    .map(|v| ChannelParam::Gain.denormalize(v));
-                let automated_gain_scale = self.evaluate_channel_gain_scale_at(ch, query_time);
-                let effective_gain = match (macro_gain, automated_gain_scale) {
-                    (Some(mg), Some(scale)) => {
-                        Some((mg * scale).clamp(0.0, cadence_core::dsp::MAX_CHANNEL_GAIN))
-                    }
-                    (Some(mg), None) => Some(mg.clamp(0.0, cadence_core::dsp::MAX_CHANNEL_GAIN)),
-                    (None, Some(scale)) => {
-                        Some((strip.gain * scale).clamp(0.0, cadence_core::dsp::MAX_CHANNEL_GAIN))
-                    }
-                    (None, None) => None,
-                };
+                let level_modulators = self.channel_modulator_labels(gain_addr, query_time);
+                let (eff_gain_val, automated_gain_scale, gain_dynamic) =
+                    self.evaluate_effective_channel_gain_at(ch, strip.gain, query_time);
+                let effective_gain = gain_dynamic.then_some(eff_gain_val);
                 let effective_gain_db = effective_gain.map(format_db);
 
                 let pan_addr = ParamAddress::Channel {
                     channel: ch,
                     param: ChannelParam::Pan,
                 };
-                let mut pan_modulators: Vec<String> = project
-                    .modulations
-                    .iter()
-                    .filter(|m| m.target == pan_addr)
-                    .map(|m| {
-                        self.node(m.node)
-                            .map_or_else(|| "missing".into(), |n| n.display_name())
-                    })
-                    .collect();
-                pan_modulators.extend(self.macro_modulator_labels(pan_addr));
+                let pan_modulators = self.channel_modulator_labels(pan_addr, query_time);
                 let effective_pan = self
                     .evaluate_live_param_at(pan_addr, query_time)
                     .map(|v| ChannelParam::Pan.denormalize(v));

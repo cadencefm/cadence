@@ -263,6 +263,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             module_id: 3,
             name: "Noise".into(),
             color_label: "Pink",
+            freq_high_hz: 20_000.0,
             highpass_hz: 200.0,
             lowpass_hz: 6000.0,
             band_curve: vec![-6.0; 32],
@@ -294,6 +295,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             name: "Filter".into(),
             label: "Filter · Acid · 840 Hz → 2.4 kHz".into(),
             mode_label: "Acid",
+            freq_high_hz: 20_000.0,
             curve: vec![0.0; 32],
             cutoff_norm: 0.45,
             mod_cutoff_norm: Some(0.72),
@@ -962,5 +964,161 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
     assert!(
         active_span > flat_span + 15.0,
         "non-zero live_waveform in PINS Quick DRY SCOPE must deflect vertically (active={active_span:.1}px vs flat={flat_span:.1}px)"
+    );
+}
+
+#[test]
+fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints() {
+    let theme = Theme::cadence_dark();
+    let area = Rect::new(0.0, 0.0, 1100.0, 560.0);
+    let wave = sample_wave();
+
+    // 1. Low sample-rate Filter (`freq_high_hz = 9_900.0 Hz` for 22.05 kHz SR) labels `"9.9k"`
+    //    and omits `"10k"`, while 48 kHz (`20_000.0 Hz`) labels both `"10k"` and `"20k"`.
+    let make_filter = |freq_high_hz: f32, mod_cutoff_norm: Option<f32>| {
+        let curve: Vec<f32> = (0..64)
+            .map(|i| {
+                let x = i as f32 / 63.0;
+                if x < 0.45 {
+                    0.0
+                } else {
+                    -((x - 0.45) * 72.0).clamp(0.0, 48.0)
+                }
+            })
+            .collect();
+        base_rack_view(
+            RackTab::Panel,
+            ModuleVisualView::Filter {
+                module_id: 6,
+                name: "Filter".into(),
+                label: "Filter · LP24 · 840 Hz".into(),
+                mode_label: "LP24",
+                freq_high_hz,
+                curve,
+                cutoff_norm: 0.45,
+                mod_cutoff_norm,
+                mix: 1.0,
+                live_waveform: wave.clone(),
+            },
+        )
+    };
+
+    let mut dl_22k = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_22k,
+        area,
+        &make_filter(9_900.0, None),
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert_eq!(dl_22k.clip_depth(), 1);
+    let texts_22k: Vec<&str> = dl_22k.base.texts.iter().map(|t| t.text.as_str()).collect();
+    assert!(
+        texts_22k.contains(&"9.9k"),
+        "22.05 kHz Filter must render 9.9k upper axis tick, got: {texts_22k:?}"
+    );
+    assert!(
+        !texts_22k.contains(&"10k"),
+        "22.05 kHz Filter must omit 10k tick above Nyquist, got: {texts_22k:?}"
+    );
+
+    let mut dl_48k_mod = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_48k_mod,
+        area,
+        &make_filter(20_000.0, Some(0.75)),
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert_eq!(dl_48k_mod.clip_depth(), 1);
+    let texts_48k: Vec<&str> = dl_48k_mod
+        .base
+        .texts
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(texts_48k.contains(&"20k") && texts_48k.contains(&"10k"));
+    // Modulated filter must emit extra corridor quads + modulated curve vertices compared to static.
+    assert!(
+        dl_48k_mod.base.quads.len() > dl_22k.base.quads.len() + 10,
+        "modulated Rack Filter must emit shaded sweep corridor quads"
+    );
+    assert!(
+        dl_48k_mod.base.curve_vertices.len() > dl_22k.base.curve_vertices.len(),
+        "modulated Rack Filter must emit live modulated Bode curve"
+    );
+
+    // 2. Low sample-rate Noise (`freq_high_hz = 9_900.0 Hz`) honors `freq_high_hz` on x-axis.
+    let noise_22k = base_rack_view(
+        RackTab::Panel,
+        ModuleVisualView::Noise {
+            module_id: 3,
+            name: "Noise".into(),
+            color_label: "Pink",
+            freq_high_hz: 9_900.0,
+            highpass_hz: 200.0,
+            lowpass_hz: 4_000.0,
+            band_curve: vec![-6.0; 64],
+            highpass_norm: 0.35,
+            lowpass_norm: 0.85,
+            live_waveform: wave.clone(),
+        },
+    );
+    let mut dl_noise = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_noise,
+        area,
+        &noise_22k,
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert_eq!(dl_noise.clip_depth(), 1);
+    let noise_texts: Vec<&str> = dl_noise
+        .base
+        .texts
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        noise_texts.contains(&"9.9k") && !noise_texts.contains(&"10k"),
+        "22.05 kHz Noise plot must use freq_high_hz (9.9k), got: {noise_texts:?}"
+    );
+
+    // 3. Dense 64-point ADSR envelope emits crisp glowing breakpoint nodes (radial glow quads).
+    let adsr_curve = cadence_core::dsp::eval_adsr_curve(18.0, 160.0, 0.55, 240.0, false, 64);
+    let env_view = base_rack_view(
+        RackTab::Panel,
+        ModuleVisualView::Env {
+            module_id: 4,
+            name: "Amp Env".into(),
+            label: "Amp Env · ADSR".into(),
+            mode_label: "ADSR",
+            curve: adsr_curve,
+            bursts: 1,
+            live_waveform: wave,
+        },
+    );
+    let mut dl_env = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_env,
+        area,
+        &env_view,
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert_eq!(dl_env.clip_depth(), 1);
+    let radial_halos = dl_env
+        .base
+        .quads
+        .iter()
+        .filter(|q| q.params[3] < -0.5)
+        .count();
+    assert!(
+        radial_halos >= 3,
+        "dense 64-point ADSR envelope must emit glowing breakpoint handle halos, got {radial_halos}"
     );
 }

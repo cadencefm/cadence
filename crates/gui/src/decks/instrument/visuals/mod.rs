@@ -8,7 +8,7 @@ use self::plots::{
     draw_wave_plot, OutSummarySpec, SamplerPlotSpec,
 };
 use super::{
-    draw_badge_header, draw_card_panel, draw_live_scope_card, draw_simple_card_header,
+    draw_badge_header, draw_card_panel, draw_dry_scope_card, draw_simple_card_header,
     module_tag_accent, split_main_and_scope,
 };
 use crate::display::{DisplayList, Rect};
@@ -56,7 +56,15 @@ fn draw_module_card_with_scope(
     let (hdr, plot) = inner.split_top(18.0);
     draw_main(dl, hdr, plot);
     if let Some(sc) = scope_card {
-        draw_live_scope_card(dl, sc, "DRY SCOPE", None, live_waveform, theme);
+        draw_dry_scope_card(
+            dl,
+            sc,
+            "DRY SCOPE",
+            None,
+            live_waveform,
+            theme.accent.focus,
+            theme,
+        );
     }
 }
 
@@ -145,6 +153,7 @@ fn draw_pinned_overview(
                     dl,
                     plot,
                     filter_curve,
+                    20_000.0,
                     *filter_cutoff_norm,
                     *filter_mod_cutoff_norm,
                     false,
@@ -165,12 +174,13 @@ fn draw_pinned_overview(
                 draw_env_plot(dl, plot, env_curve, theme);
             }
             Slot::Scope => {
-                draw_live_scope_card(
+                draw_dry_scope_card(
                     dl,
                     rect,
                     "DRY SCOPE",
                     pin_badge.as_deref(),
                     live_waveform,
+                    theme.accent.focus,
                     theme,
                 );
             }
@@ -284,6 +294,7 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
     let ModuleVisualView::Noise {
         name,
         color_label,
+        freq_high_hz,
         highpass_hz,
         lowpass_hz,
         band_curve,
@@ -309,6 +320,7 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
             dl,
             plot,
             band_curve,
+            *freq_high_hz,
             *highpass_norm,
             *lowpass_norm,
             accent,
@@ -389,6 +401,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
     let ModuleVisualView::Filter {
         label,
         mode_label,
+        freq_high_hz,
         curve,
         cutoff_norm,
         mod_cutoff_norm,
@@ -409,7 +422,16 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
             (mix_txt.as_str(), theme.accent.routing),
         ];
         draw_badge_header(dl, hdr, &badges, label, None, accent, theme);
-        draw_filter_plot(dl, plot, curve, *cutoff_norm, *mod_cutoff_norm, true, theme);
+        draw_filter_plot(
+            dl,
+            plot,
+            curve,
+            *freq_high_hz,
+            *cutoff_norm,
+            *mod_cutoff_norm,
+            true,
+            theme,
+        );
     });
 }
 
@@ -600,12 +622,13 @@ fn draw_out_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
             spread * 100.0
         )
     });
-    draw_live_scope_card(
+    draw_dry_scope_card(
         dl,
         scope_card,
         "STEREO DRY SCOPE",
         right_badge.as_deref(),
         live_waveform,
+        theme.accent.focus,
         theme,
     );
 }

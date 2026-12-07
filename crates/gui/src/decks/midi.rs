@@ -6,14 +6,26 @@
 //! - `MIDI` tab: 8 RGB performance pad tiles + 8 Focused/Project Smart Macros, unified
 //!   `DEVICE & PROFILE` + `MAPPINGS` inspector (with MIDI OUT error alert), and `LIVE MIDI MONITOR`.
 use crate::chrome::{draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec};
-use crate::decks::output::{db_norm, db_to_meter_norm, dsp_cpu_color, fmt_db_fixed};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::decks::output::{dsp_cpu_color, fmt_db_fixed};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::CardShell;
+use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::view::{
     AudioDeckRowView, AudioDeckView, AudioInputView, DevicesTab, MidiDeckView, MidiDeviceRowView,
     MidiMappingRowView, UiModeKind,
 };
 use cadence_core::runtime::{AudioInputStatus, AudioStreamStatus, CapturePhase};
+
+fn glass_panel_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
+    let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
+    shell.shadow_offset_y = 2.0;
+    shell.shadow_expand = 0.5;
+    shell.shadow_alpha = 0.16;
+    shell.sheen_inset_x = (radius + 4.0).max(8.0);
+    shell
+}
 
 pub fn draw_midi(
     dl: &mut DisplayList,
@@ -65,21 +77,19 @@ pub fn draw_midi(
     if inner.w < 160.0 || inner.h < 90.0 {
         return;
     }
-    dl.push_clip(inner);
+    dl.with_clip(inner, |dl| {
+        // Top mode tab bar (`Audio | MIDI`) matching Rack's `Panel | Patchbay | Zones` 1:1.
+        let (tab_bar, rest) = inner.split_top(26.0);
+        draw_devices_mode_bar(dl, tab_bar, view, accent, theme);
 
-    // Top mode tab bar (`Audio | MIDI`) matching Rack's `Panel | Patchbay | Zones` 1:1.
-    let (tab_bar, rest) = inner.split_top(26.0);
-    draw_devices_mode_bar(dl, tab_bar, view, accent, theme);
-
-    let content = Rect::new(rest.x, rest.y + 4.0, rest.w, (rest.h - 4.0).max(0.0));
-    if content.h >= 40.0 {
-        match view.active_tab {
-            DevicesTab::Audio => draw_audio_tab(dl, content, &view.audio, theme),
-            DevicesTab::Midi => draw_midi_tab(dl, content, view, theme),
+        let content = Rect::new(rest.x, rest.y + 4.0, rest.w, (rest.h - 4.0).max(0.0));
+        if content.h >= 40.0 {
+            match view.active_tab {
+                DevicesTab::Audio => draw_audio_tab(dl, content, &view.audio, theme),
+                DevicesTab::Midi => draw_midi_tab(dl, content, view, theme),
+            }
         }
-    }
-
-    dl.pop_clip();
+    });
 }
 
 fn draw_devices_mode_bar(
@@ -137,15 +147,7 @@ fn draw_audio_inspector_panel(
     audio: &AudioDeckView,
     theme: &Theme,
 ) {
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = area.inset(8.0, 6.0);
+    let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (body, footer) = inner.split_bottom(18.0);
     let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
 
@@ -213,43 +215,43 @@ fn draw_audio_inspector_panel(
     let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
     let cw = theme.char_width(theme.font.small);
 
-    dl.push_clip(body);
-    for (iy, ih, item) in items {
-        let y = body.y + iy - scroll_y;
-        if y + ih < body.y - 2.0 || y > body.bottom() + 2.0 {
-            continue;
-        }
-        let r = Rect::new(body.x, y, content_w, ih);
-        match item {
-            AudioInspectorItem::Header { title, accent } => {
-                dl.text(
-                    Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
-                    title,
-                    theme.font.small - 1.0,
-                    true,
-                    accent,
-                    TextAlign::Left,
-                );
+    dl.with_clip(body, |dl| {
+        for (iy, ih, item) in items {
+            let y = body.y + iy - scroll_y;
+            if y + ih < body.y - 2.0 || y > body.bottom() + 2.0 {
+                continue;
             }
-            AudioInspectorItem::Row(row) => {
-                draw_audio_row(dl, r, row, cw, theme);
+            let r = Rect::new(body.x, y, content_w, ih);
+            match item {
+                AudioInspectorItem::Header { title, accent } => {
+                    dl.text(
+                        Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
+                        title,
+                        theme.font.small - 1.0,
+                        true,
+                        accent,
+                        TextAlign::Left,
+                    );
+                }
+                AudioInspectorItem::Row(row) => {
+                    draw_audio_row(dl, r, row, cw, theme);
+                }
             }
         }
-    }
 
-    if max_scroll > 0.5 {
-        let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
-        dl.rounded(track, theme.meter.track_bg, 3.0);
-        let frac = (body.h / total_h).clamp(0.12, 1.0);
-        let thumb_h = (body.h * frac).max(18.0);
-        let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
-        dl.rounded(
-            Rect::new(track.x, thumb_y, track.w, thumb_h),
-            theme.accent.focus.with_alpha(0.65),
-            3.0,
-        );
-    }
-    dl.pop_clip();
+        if max_scroll > 0.5 {
+            let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
+            dl.rounded(track, theme.meter.track_bg, 3.0);
+            let frac = (body.h / total_h).clamp(0.12, 1.0);
+            let thumb_h = (body.h * frac).max(18.0);
+            let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
+            dl.rounded(
+                Rect::new(track.x, thumb_y, track.w, thumb_h),
+                theme.dimmed(theme.accent.focus, 0.70),
+                3.0,
+            );
+        }
+    });
 
     let pos_text = format!("{}/{}", audio.cursor + 1, audio.rows.len().max(1));
     let (hint_left, pos_right) = footer.split_right(48.0);
@@ -276,11 +278,12 @@ fn draw_audio_inspector_panel(
 }
 
 fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32, theme: &Theme) {
+    let (row_bg, _, _) = theme.row_colors(row.selected, false);
     if row.selected {
         dl.panel(
             r,
-            theme.surface.selection,
-            theme.accent.focus.with_alpha(0.85),
+            row_bg,
+            theme.focus_ring(theme.accent.focus),
             theme.radii.badge,
             1.1,
             0.12,
@@ -288,7 +291,7 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
     } else {
         dl.panel(
             r,
-            theme.surface.elevated.with_alpha(0.60),
+            theme.dimmed(theme.surface.elevated, 0.65),
             theme.border.hairline,
             theme.radii.badge,
             1.0,
@@ -330,31 +333,28 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
             theme.accent.routing
         };
         if row.selected || row.active {
+            let (bg, _, fg) = theme.pill_colors(action_accent, false);
             (
-                action_accent.with_alpha(0.20),
-                action_accent.with_alpha(0.90),
-                action_accent,
+                bg,
+                theme.focus_ring(action_accent),
+                fg,
                 if row.selected { 0.14 } else { 0.08 },
             )
         } else {
             (
-                action_accent.with_alpha(0.09),
-                action_accent.with_alpha(0.45),
+                theme.tint_surface(action_accent, 0.32),
+                theme.subtle_border(action_accent),
                 theme.text.primary,
                 0.0,
             )
         }
     } else if row.selected {
-        (
-            theme.accent.focus.with_alpha(0.18),
-            theme.accent.focus.with_alpha(0.85),
-            theme.accent.focus,
-            0.10,
-        )
+        let (bg, _, fg) = theme.pill_colors(theme.accent.focus, false);
+        (bg, theme.focus_ring(theme.accent.focus), fg, 0.10)
     } else if row.active {
         (
-            theme.accent.playhead.with_alpha(0.10),
-            theme.accent.playhead.with_alpha(0.42),
+            theme.tint_surface(theme.accent.playhead, 0.35),
+            theme.subtle_border(theme.accent.playhead),
             theme.text.primary,
             0.0,
         )
@@ -435,381 +435,381 @@ fn draw_engine_health_panel(
     theme: &Theme,
 ) {
     let (status_accent, panel_border, panel_glow) = match audio.status {
-        AudioStreamStatus::Running => (theme.accent.playhead, theme.border.subtle, 0.0),
-        AudioStreamStatus::Silent => (theme.text.muted, theme.border.subtle, 0.0),
+        AudioStreamStatus::Running => (theme.accent.playhead, None, 0.0),
+        AudioStreamStatus::Silent => (theme.text.muted, None, 0.0),
         AudioStreamStatus::Overloaded => (
             theme.accent.warning_key,
-            theme.accent.warning_key.with_alpha(0.75),
+            Some(theme.subtle_border(theme.accent.warning_key)),
             0.14,
         ),
         AudioStreamStatus::Failed => (
             theme.accent.alert,
-            theme.accent.alert.with_alpha(0.85),
+            Some(theme.focus_ring(theme.accent.alert)),
             0.18,
         ),
     };
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        panel_border,
-        theme.radii.panel,
-        if panel_glow > 0.0 { 1.2 } else { 1.0 },
-        panel_glow,
-    );
-    let inner = area.inset(10.0, 8.0);
+    let mut shell = glass_panel_shell(theme.radii.panel, 10.0, 8.0);
+    if let Some(bdr) = panel_border {
+        shell = shell.with_border(bdr);
+    }
+    let inner = shell.draw(dl, area, theme);
+    if panel_glow > 0.0 {
+        if let Some(bdr) = panel_border {
+            dl.panel(
+                area,
+                Color::TRANSPARENT,
+                bdr,
+                theme.radii.panel,
+                1.2,
+                panel_glow,
+            );
+        }
+    }
     if inner.w < 100.0 || inner.h < 60.0 {
         return;
     }
-    dl.push_clip(inner);
-
-    // 1. Header row: ENGINE HEALTH + semantic status badge pill.
-    let (hdr, rest) = inner.split_top(22.0);
-    let badge_label = audio.status.label();
-    let bfont = theme.font.small - 1.0;
-    let bw = (badge_label.chars().count() as f32 * theme.char_width(bfont) + 16.0)
-        .clamp(64.0, (hdr.w * 0.58).max(64.0));
-    let badge_rect = Rect::new(hdr.right() - bw, hdr.y + 1.0, bw, hdr.h - 2.0);
-    dl.text(
-        Rect::new(hdr.x, hdr.y, (hdr.w - bw - 8.0).max(0.0), hdr.h),
-        "ENGINE HEALTH",
-        theme.font.small - 0.5,
-        true,
-        theme.accent.focus,
-        TextAlign::Left,
-    );
-    dl.panel(
-        badge_rect,
-        status_accent.with_alpha(0.20),
-        status_accent.with_alpha(0.90),
-        theme.radii.badge,
-        1.0,
-        if matches!(
-            audio.status,
-            AudioStreamStatus::Overloaded | AudioStreamStatus::Failed
-        ) {
-            0.20
-        } else {
-            0.08
-        },
-    );
-    dl.text(
-        badge_rect.inset(4.0, 0.0),
-        trim_label(
-            badge_label,
-            ((badge_rect.w - 8.0) / theme.char_width(bfont)).max(6.0) as usize,
-        ),
-        bfont,
-        true,
-        status_accent,
-        TextAlign::Center,
-    );
-
-    let mut y = rest.y + 8.0;
-
-    // 2. Live Audio CPU Meter card.
-    let cpu_h = 58.0_f32;
-    if y + cpu_h <= inner.bottom() {
-        let cpu_rect = Rect::new(inner.x, y, inner.w, cpu_h);
-        dl.panel(
-            cpu_rect,
-            theme.surface.elevated,
-            theme.border.hairline,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        let ci = cpu_rect.inset(8.0, 6.0);
-        let cpu_pct = (audio.cpu_load.max(0.0) * 100.0).min(999.9);
-        let peak_pct = (audio.peak_cpu_load.max(0.0) * 100.0).min(999.9);
-        let cpu_color = dsp_cpu_color(audio.cpu_load, audio.overloaded, theme);
-        let top_row = Rect::new(ci.x, ci.y, ci.w, 15.0);
+    dl.with_clip(inner, |dl| {
+        // 1. Header row: ENGINE HEALTH + semantic status badge pill.
+        let (hdr, rest) = inner.split_top(22.0);
+        let badge_label = audio.status.label();
+        let bfont = theme.font.small - 1.0;
+        let bw = (badge_label.chars().count() as f32 * theme.char_width(bfont) + 16.0)
+            .clamp(64.0, (hdr.w * 0.58).max(64.0));
+        let badge_rect = Rect::new(hdr.right() - bw, hdr.y + 1.0, bw, hdr.h - 2.0);
         dl.text(
-            top_row,
-            "AUDIO CPU",
-            theme.font.small - 1.0,
+            Rect::new(hdr.x, hdr.y, (hdr.w - bw - 8.0).max(0.0), hdr.h),
+            "ENGINE HEALTH",
+            theme.font.small - 0.5,
             true,
-            theme.text.secondary,
+            theme.accent.focus,
             TextAlign::Left,
         );
-        dl.text(
-            top_row,
-            format!("{cpu_pct:.1}%  ·  peak {peak_pct:.1}%"),
-            theme.font.small - 1.0,
-            true,
-            cpu_color,
-            TextAlign::Right,
-        );
-
-        let bar = Rect::new(ci.x, ci.y + 20.0, ci.w, 11.0);
-        dl.rounded(bar, theme.meter.track_bg, 3.0);
-        // Subtle 80% caution threshold tick.
-        dl.fill(
-            Rect::new(bar.x + bar.w * 0.80, bar.y, 1.0, bar.h),
-            theme.border.hairline,
-        );
-        let fill_w = bar.w * audio.cpu_load.clamp(0.0, 1.0);
-        if fill_w > 0.5 {
-            dl.rounded_glow(
-                Rect::new(bar.x, bar.y, fill_w, bar.h),
-                cpu_color,
-                3.0,
-                if audio.cpu_load >= 0.70 { 0.30 } else { 0.16 },
-            );
-        }
-        if audio.peak_cpu_load > 0.005 {
-            let tick_x = (bar.x + bar.w * audio.peak_cpu_load.clamp(0.0, 1.0) - 1.0)
-                .clamp(bar.x, bar.right() - 2.0);
-            dl.fill(
-                Rect::new(tick_x, bar.y - 1.0, 2.0, bar.h + 2.0),
-                theme.meter.hold_tick,
-            );
-        }
-
-        let scale_row = Rect::new(ci.x, ci.y + 34.0, ci.w, 12.0);
-        let sfont = theme.font.small - 2.0;
-        dl.text(
-            scale_row,
-            "0%",
-            sfont,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-        dl.text(
-            scale_row,
-            "50%",
-            sfont,
-            false,
-            theme.text.muted,
-            TextAlign::Center,
-        );
-        dl.text(
-            scale_row,
-            "100%",
-            sfont,
-            false,
-            theme.text.muted,
-            TextAlign::Right,
-        );
-        y += cpu_h + 8.0;
-    }
-
-    // 3. Xruns & Active Stream telemetry summary card.
-    let stream_h = 134.0_f32;
-    if y + 72.0 <= inner.bottom() {
-        let card_h = stream_h.min(inner.bottom() - y);
-        let stream_rect = Rect::new(inner.x, y, inner.w, card_h);
+        let (sbg, _, sfg) = theme.pill_colors(status_accent, false);
         dl.panel(
-            stream_rect,
-            theme.surface.elevated,
-            theme.border.hairline,
+            badge_rect,
+            sbg,
+            theme.focus_ring(status_accent),
             theme.radii.badge,
             1.0,
-            0.0,
-        );
-        let si = stream_rect.inset(8.0, 6.0);
-        let (shdr, sbody) = si.split_top(18.0);
-        dl.text(
-            shdr,
-            "ACTIVE STREAM",
-            theme.font.small - 1.0,
-            true,
-            theme.accent.routing,
-            TextAlign::Left,
-        );
-        let xrun_accent = if audio.xrun_count > 0 {
-            theme.accent.alert
-        } else {
-            theme.accent.playhead
-        };
-        let xrun_text = format!("XRUNS {}", audio.xrun_count);
-        let xfont = theme.font.small - 1.5;
-        let xw = (xrun_text.chars().count() as f32 * theme.char_width(xfont) + 12.0).max(58.0);
-        let xrect = Rect::new(shdr.right() - xw, shdr.y, xw, 16.0);
-        dl.panel(
-            xrect,
-            xrun_accent.with_alpha(0.16),
-            xrun_accent.with_alpha(0.75),
-            theme.radii.badge,
-            1.0,
-            0.0,
+            if matches!(
+                audio.status,
+                AudioStreamStatus::Overloaded | AudioStreamStatus::Failed
+            ) {
+                0.20
+            } else {
+                0.08
+            },
         );
         dl.text(
-            xrect,
-            xrun_text,
-            xfont,
+            badge_rect.inset(4.0, 0.0),
+            trim_label(
+                badge_label,
+                ((badge_rect.w - 8.0) / theme.char_width(bfont)).max(6.0) as usize,
+            ),
+            bfont,
             true,
-            xrun_accent,
+            sfg,
             TextAlign::Center,
         );
 
-        let device_str = match &audio.active_output {
-            Some(name) => name.clone(),
-            None if audio.silent_mode => "Silent clock".into(),
-            None => "System Default".into(),
-        };
-        let buffer_str = cadence_app::format_buffer_latency(audio.buffer_frames, audio.sample_rate);
-        let channels_str = match audio.channels {
-            0 => "—".into(),
-            1 => "1 ch (Mono)".into(),
-            2 => "2 ch (Stereo)".into(),
-            n => format!("{n} ch"),
-        };
-        let fields = [
-            ("Device", device_str),
-            ("Rate", cadence_app::format_sample_rate(audio.sample_rate)),
-            ("Buffer", buffer_str),
-            ("Format", audio.format_label.clone()),
-            ("Channels", channels_str),
-        ];
-        let row_h = 20.0_f32;
-        let lbl_w = 68.0_f32;
-        let val_w = (sbody.w - lbl_w - 6.0).max(40.0);
-        let vcw = theme.char_width(theme.font.small - 0.5);
-        for (i, (lbl, val)) in fields.iter().enumerate() {
-            let ry = sbody.y + 3.0 + i as f32 * row_h;
-            if ry + row_h > sbody.bottom() + 1.0 {
-                break;
-            }
+        let mut y = rest.y + 8.0;
+
+        // 2. Live Audio CPU Meter card.
+        let cpu_h = 58.0_f32;
+        if y + cpu_h <= inner.bottom() {
+            let cpu_rect = Rect::new(inner.x, y, inner.w, cpu_h);
+            let (ctop, cbot, cbdr) = theme.card_surface(theme.accent.focus, false, false);
+            dl.quad_full(
+                cpu_rect,
+                QuadStyle::gradient(ctop, cbot)
+                    .with_radius(theme.radii.badge)
+                    .with_border(cbdr, 1.0),
+            );
+            draw_glass_top_sheen(dl, cpu_rect, theme.radii.badge + 2.0, theme.glass.highlight);
+            let ci = cpu_rect.inset(8.0, 6.0);
+            let cpu_pct = (audio.cpu_load.max(0.0) * 100.0).min(999.9);
+            let peak_pct = (audio.peak_cpu_load.max(0.0) * 100.0).min(999.9);
+            let cpu_color = dsp_cpu_color(audio.cpu_load, audio.overloaded, theme);
+            let top_row = Rect::new(ci.x, ci.y, ci.w, 15.0);
             dl.text(
-                Rect::new(sbody.x, ry, lbl_w, row_h),
-                *lbl,
+                top_row,
+                "AUDIO CPU",
                 theme.font.small - 1.0,
+                true,
+                theme.text.secondary,
+                TextAlign::Left,
+            );
+            dl.text(
+                top_row,
+                format!("{cpu_pct:.1}%  ·  peak {peak_pct:.1}%"),
+                theme.font.small - 1.0,
+                true,
+                cpu_color,
+                TextAlign::Right,
+            );
+
+            let bar = Rect::new(ci.x, ci.y + 20.0, ci.w, 11.0);
+            dl.rounded(bar, theme.meter.track_bg, 3.0);
+            // Subtle 80% caution threshold tick.
+            dl.fill(
+                Rect::new(bar.x + bar.w * 0.80, bar.y, 1.0, bar.h),
+                theme.border.hairline,
+            );
+            let fill_w = bar.w * audio.cpu_load.clamp(0.0, 1.0);
+            if fill_w > 0.5 {
+                dl.rounded_glow(
+                    Rect::new(bar.x, bar.y, fill_w, bar.h),
+                    cpu_color,
+                    3.0,
+                    if audio.cpu_load >= 0.70 { 0.30 } else { 0.16 },
+                );
+            }
+            if audio.peak_cpu_load > 0.005 {
+                let tick_x = (bar.x + bar.w * audio.peak_cpu_load.clamp(0.0, 1.0) - 1.0)
+                    .clamp(bar.x, bar.right() - 2.0);
+                dl.fill(
+                    Rect::new(tick_x, bar.y - 1.0, 2.0, bar.h + 2.0),
+                    theme.meter.hold_tick,
+                );
+            }
+
+            let scale_row = Rect::new(ci.x, ci.y + 34.0, ci.w, 12.0);
+            let sfont = theme.font.small - 2.0;
+            dl.text(
+                scale_row,
+                "0%",
+                sfont,
                 false,
                 theme.text.muted,
                 TextAlign::Left,
             );
             dl.text(
-                Rect::new(sbody.x + lbl_w + 6.0, ry, val_w, row_h),
-                trim_label(val, (val_w / vcw).max(6.0) as usize),
-                theme.font.small - 0.5,
-                i == 0,
-                theme.text.primary,
+                scale_row,
+                "50%",
+                sfont,
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+            dl.text(
+                scale_row,
+                "100%",
+                sfont,
+                false,
+                theme.text.muted,
                 TextAlign::Right,
             );
+            y += cpu_h + 8.0;
         }
-        y += card_h + 8.0;
-    }
 
-    // 4. Live Audio Input Metering & Capture Telemetry card.
-    let rem_h = inner.bottom() - y;
-    let has_out_alert = audio.last_error.is_some() || audio.overloaded || audio.failed;
-    let alert_reserve = if has_out_alert { 78.0 } else { 0.0 };
-    let input_avail = rem_h - alert_reserve;
-    if input_avail >= 78.0 {
-        let input_h = 116.0_f32.min(input_avail);
-        let input_rect = Rect::new(inner.x, y, inner.w, input_h);
-        draw_audio_input_card(dl, input_rect, &audio.input, theme);
-        y += input_h + 8.0;
-    }
-
-    // 5. Diagnostic Error / Overload Guidance Box (or quiet healthy summary when space permits).
-    let rem_h = inner.bottom() - y;
-    if has_out_alert {
-        if rem_h >= 52.0 {
-            let alert_col = if audio.failed {
-                theme.accent.alert
-            } else {
-                theme.accent.warning_key
-            };
-            let msg_font = theme.font.small - 1.0;
-            let text_w = (inner.w - 16.0).max(80.0);
-            let max_c = (text_w / theme.char_width(msg_font)).floor().max(14.0) as usize;
-            let body_text = audio.last_error.as_deref().unwrap_or(if audio.overloaded {
-                "Callback execution exceeded hardware buffer budget; transport paused safely."
-            } else {
-                "OS audio stream stopped unexpectedly."
-            });
-            let wrapped = wrap_lines(body_text, max_c, 4);
-            let ideal_h = 16.0 + 18.0 + wrapped.len() as f32 * 15.0 + 8.0 + 16.0;
-            let box_rect = Rect::new(inner.x, y, inner.w, ideal_h.min(rem_h).max(52.0));
-            dl.panel(
-                box_rect,
-                alert_col.with_alpha(0.14),
-                alert_col.with_alpha(0.85),
-                theme.radii.badge,
-                1.1,
-                0.15,
+        // 3. Xruns & Active Stream telemetry summary card.
+        let stream_h = 134.0_f32;
+        if y + 72.0 <= inner.bottom() {
+            let card_h = stream_h.min(inner.bottom() - y);
+            let stream_rect = Rect::new(inner.x, y, inner.w, card_h);
+            let (stop, sbot, sbdr) = theme.card_surface(theme.accent.routing, false, false);
+            dl.quad_full(
+                stream_rect,
+                QuadStyle::gradient(stop, sbot)
+                    .with_radius(theme.radii.badge)
+                    .with_border(sbdr, 1.0),
             );
-            let bi = box_rect.inset(8.0, 6.0);
-            let heading = if audio.failed {
-                "! STREAM ERROR"
-            } else if audio.overloaded {
-                "! OVERLOAD PAUSED"
-            } else {
-                "! AUDIO DIAGNOSTIC"
-            };
+            draw_glass_top_sheen(
+                dl,
+                stream_rect,
+                theme.radii.badge + 2.0,
+                theme.glass.highlight,
+            );
+            let si = stream_rect.inset(8.0, 6.0);
+            let (shdr, sbody) = si.split_top(18.0);
             dl.text(
-                Rect::new(bi.x, bi.y, bi.w, 16.0),
-                heading,
-                theme.font.small - 0.5,
+                shdr,
+                "ACTIVE STREAM",
+                theme.font.small - 1.0,
                 true,
-                alert_col,
+                theme.accent.routing,
                 TextAlign::Left,
             );
-            let mut ly = bi.y + 18.0;
-            for line in wrapped {
-                if ly + 14.0 > bi.bottom() - 16.0 {
+            let xrun_accent = if audio.xrun_count > 0 {
+                theme.accent.alert
+            } else {
+                theme.accent.playhead
+            };
+            let xrun_text = format!("XRUNS {}", audio.xrun_count);
+            let xfont = theme.font.small - 1.5;
+            let xw = (xrun_text.chars().count() as f32 * theme.char_width(xfont) + 12.0).max(58.0);
+            let xrect = Rect::new(shdr.right() - xw, shdr.y, xw, 16.0);
+            let (xbg, xbdr, xfg) = theme.pill_colors(xrun_accent, false);
+            dl.panel(xrect, xbg, xbdr, theme.radii.badge, 1.0, 0.0);
+            dl.text(xrect, xrun_text, xfont, true, xfg, TextAlign::Center);
+
+            let device_str = match &audio.active_output {
+                Some(name) => name.clone(),
+                None if audio.silent_mode => "Silent clock".into(),
+                None => "System Default".into(),
+            };
+            let buffer_str =
+                cadence_app::format_buffer_latency(audio.buffer_frames, audio.sample_rate);
+            let channels_str = match audio.channels {
+                0 => "—".into(),
+                1 => "1 ch (Mono)".into(),
+                2 => "2 ch (Stereo)".into(),
+                n => format!("{n} ch"),
+            };
+            let fields = [
+                ("Device", device_str),
+                ("Rate", cadence_app::format_sample_rate(audio.sample_rate)),
+                ("Buffer", buffer_str),
+                ("Format", audio.format_label.clone()),
+                ("Channels", channels_str),
+            ];
+            let row_h = 20.0_f32;
+            let lbl_w = 68.0_f32;
+            let val_w = (sbody.w - lbl_w - 6.0).max(40.0);
+            let vcw = theme.char_width(theme.font.small - 0.5);
+            for (i, (lbl, val)) in fields.iter().enumerate() {
+                let ry = sbody.y + 3.0 + i as f32 * row_h;
+                if ry + row_h > sbody.bottom() + 1.0 {
                     break;
                 }
                 dl.text(
-                    Rect::new(bi.x, ly, bi.w, 15.0),
-                    line,
-                    msg_font,
+                    Rect::new(sbody.x, ry, lbl_w, row_h),
+                    *lbl,
+                    theme.font.small - 1.0,
                     false,
-                    theme.text.primary,
+                    theme.text.muted,
                     TextAlign::Left,
                 );
-                ly += 15.0;
-            }
-            let tip_y = (ly + 6.0).min(bi.bottom() - 16.0);
-            if tip_y >= bi.y + 18.0 {
                 dl.text(
-                    Rect::new(bi.x, tip_y, bi.w, 16.0),
-                    trim_label("Press Enter on Restart Audio or raise Buffer Size", max_c),
-                    msg_font,
+                    Rect::new(sbody.x + lbl_w + 6.0, ry, val_w, row_h),
+                    trim_label(val, (val_w / vcw).max(6.0) as usize),
+                    theme.font.small - 0.5,
+                    i == 0,
+                    theme.text.primary,
+                    TextAlign::Right,
+                );
+            }
+            y += card_h + 8.0;
+        }
+
+        // 4. Live Audio Input Metering & Capture Telemetry card.
+        let rem_h = inner.bottom() - y;
+        let has_out_alert = audio.last_error.is_some() || audio.overloaded || audio.failed;
+        let alert_reserve = if has_out_alert { 78.0 } else { 0.0 };
+        let input_avail = rem_h - alert_reserve;
+        if input_avail >= 78.0 {
+            let input_h = 116.0_f32.min(input_avail);
+            let input_rect = Rect::new(inner.x, y, inner.w, input_h);
+            draw_audio_input_card(dl, input_rect, &audio.input, theme);
+            y += input_h + 8.0;
+        }
+
+        // 5. Diagnostic Error / Overload Guidance Box (or quiet healthy summary when space permits).
+        let rem_h = inner.bottom() - y;
+        if has_out_alert {
+            if rem_h >= 52.0 {
+                let alert_col = if audio.failed {
+                    theme.accent.alert
+                } else {
+                    theme.accent.warning_key
+                };
+                let msg_font = theme.font.small - 1.0;
+                let text_w = (inner.w - 16.0).max(80.0);
+                let max_c = (text_w / theme.char_width(msg_font)).floor().max(14.0) as usize;
+                let body_text = audio.last_error.as_deref().unwrap_or(if audio.overloaded {
+                    "Callback execution exceeded hardware buffer budget; transport paused safely."
+                } else {
+                    "OS audio stream stopped unexpectedly."
+                });
+                let wrapped = wrap_lines(body_text, max_c, 4);
+                let ideal_h = 16.0 + 18.0 + wrapped.len() as f32 * 15.0 + 8.0 + 16.0;
+                let box_rect = Rect::new(inner.x, y, inner.w, ideal_h.min(rem_h).max(52.0));
+                dl.panel(
+                    box_rect,
+                    theme.tint_surface(alert_col, 0.48),
+                    theme.focus_ring(alert_col),
+                    theme.radii.badge,
+                    1.1,
+                    0.15,
+                );
+                let bi = box_rect.inset(8.0, 6.0);
+                let heading = if audio.failed {
+                    "! STREAM ERROR"
+                } else if audio.overloaded {
+                    "! OVERLOAD PAUSED"
+                } else {
+                    "! AUDIO DIAGNOSTIC"
+                };
+                dl.text(
+                    Rect::new(bi.x, bi.y, bi.w, 16.0),
+                    heading,
+                    theme.font.small - 0.5,
                     true,
                     alert_col,
                     TextAlign::Left,
                 );
+                let mut ly = bi.y + 18.0;
+                for line in wrapped {
+                    if ly + 14.0 > bi.bottom() - 16.0 {
+                        break;
+                    }
+                    dl.text(
+                        Rect::new(bi.x, ly, bi.w, 15.0),
+                        line,
+                        msg_font,
+                        false,
+                        theme.text.primary,
+                        TextAlign::Left,
+                    );
+                    ly += 15.0;
+                }
+                let tip_y = (ly + 6.0).min(bi.bottom() - 16.0);
+                if tip_y >= bi.y + 18.0 {
+                    dl.text(
+                        Rect::new(bi.x, tip_y, bi.w, 16.0),
+                        trim_label("Press Enter on Restart Audio or raise Buffer Size", max_c),
+                        msg_font,
+                        true,
+                        alert_col,
+                        TextAlign::Left,
+                    );
+                }
+            }
+        } else if rem_h >= 36.0 {
+            let nfont = theme.font.small - 1.0;
+            let text_w = (inner.w - 16.0).max(80.0);
+            let max_c = (text_w / theme.char_width(nfont)).floor().max(14.0) as usize;
+            let line = if audio.silent_mode {
+                "Silent clock active · switch Output or Restart Audio to open hardware stream"
+            } else if audio.xrun_count == 0 {
+                "Stream healthy · 0 callback overruns · Audio Panic silences tails instantly"
+            } else {
+                "Stream recovered · raise Buffer Size if xruns continue under heavy voices"
+            };
+            let wrapped = wrap_lines(line, max_c, 2);
+            let ideal_h = 14.0 + wrapped.len() as f32 * 16.0;
+            let note_rect = Rect::new(inner.x, y, inner.w, ideal_h.min(rem_h).max(32.0));
+            dl.panel(
+                note_rect,
+                theme.dimmed(theme.surface.elevated, 0.55),
+                theme.border.hairline,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            let ni = note_rect.inset(8.0, 6.0);
+            for (idx, wrapped_line) in wrapped.into_iter().enumerate() {
+                dl.text(
+                    Rect::new(ni.x, ni.y + idx as f32 * 16.0, ni.w, 16.0),
+                    wrapped_line,
+                    nfont,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
             }
         }
-    } else if rem_h >= 36.0 {
-        let nfont = theme.font.small - 1.0;
-        let text_w = (inner.w - 16.0).max(80.0);
-        let max_c = (text_w / theme.char_width(nfont)).floor().max(14.0) as usize;
-        let line = if audio.silent_mode {
-            "Silent clock active · switch Output or Restart Audio to open hardware stream"
-        } else if audio.xrun_count == 0 {
-            "Stream healthy · 0 callback overruns · Audio Panic silences tails instantly"
-        } else {
-            "Stream recovered · raise Buffer Size if xruns continue under heavy voices"
-        };
-        let wrapped = wrap_lines(line, max_c, 2);
-        let ideal_h = 14.0 + wrapped.len() as f32 * 16.0;
-        let note_rect = Rect::new(inner.x, y, inner.w, ideal_h.min(rem_h).max(32.0));
-        dl.panel(
-            note_rect,
-            theme.surface.elevated.with_alpha(0.45),
-            theme.border.hairline,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        let ni = note_rect.inset(8.0, 6.0);
-        for (idx, wrapped_line) in wrapped.into_iter().enumerate() {
-            dl.text(
-                Rect::new(ni.x, ni.y + idx as f32 * 16.0, ni.w, 16.0),
-                wrapped_line,
-                nfont,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-        }
-    }
-
-    dl.pop_clip();
+    });
 }
 
 fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputView, theme: &Theme) {
@@ -833,269 +833,228 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
     let card_border = if input.capture_phase == CapturePhase::Recording
         || input.status == AudioInputStatus::Failed
     {
-        theme.accent.alert.with_alpha(0.75)
+        theme.subtle_border(theme.accent.alert)
     } else if input.capture_phase == CapturePhase::Armed || input.digital_silence {
-        theme.accent.warning_key.with_alpha(0.70)
+        theme.subtle_border(theme.accent.warning_key)
     } else {
         theme.border.hairline
     };
-    dl.panel(
+    let (itop, ibot, _) = theme.card_surface(theme.accent.playhead, false, false);
+    dl.quad_full(
         area,
-        theme.surface.elevated,
-        card_border,
-        theme.radii.badge,
-        1.0,
-        if input.capture_phase == CapturePhase::Recording {
-            0.10
-        } else {
-            0.0
-        },
+        QuadStyle::gradient(itop, ibot)
+            .with_radius(theme.radii.badge)
+            .with_border(card_border, 1.0)
+            .with_emissive(if input.capture_phase == CapturePhase::Recording {
+                0.10
+            } else {
+                0.0
+            }),
     );
+    draw_glass_top_sheen(dl, area, theme.radii.badge + 2.0, theme.glass.highlight);
     let inner = area.inset(8.0, 6.0);
     if inner.w < 80.0 || inner.h < 40.0 {
         return;
     }
-    dl.push_clip(inner);
-
-    // Header: AUDIO INPUT + optional MON pill + status pill.
-    let (hdr, body) = inner.split_top(18.0);
-    let bfont = theme.font.small - 1.5;
-    let bcw = theme.char_width(bfont);
-    let bw = (badge_label.chars().count() as f32 * bcw + 12.0).clamp(52.0, hdr.w * 0.50);
-    let brect = Rect::new(hdr.right() - bw, hdr.y, bw, 16.0);
-    dl.panel(
-        brect,
-        badge_accent.with_alpha(0.18),
-        badge_accent.with_alpha(0.85),
-        theme.radii.badge,
-        1.0,
-        glow,
-    );
-    dl.text(
-        brect,
-        trim_label(&badge_label, ((bw - 8.0) / bcw).max(5.0) as usize),
-        bfont,
-        true,
-        badge_accent,
-        TextAlign::Center,
-    );
-
-    let mut right_edge = brect.x - 4.0;
-    if input.monitoring && right_edge - hdr.x >= 110.0 {
-        let mw = 38.0_f32;
-        let mrect = Rect::new(right_edge - mw, hdr.y, mw, 16.0);
+    dl.with_clip(inner, |dl| {
+        // Header: AUDIO INPUT + optional MON pill + status pill.
+        let (hdr, body) = inner.split_top(18.0);
+        let bfont = theme.font.small - 1.5;
+        let bcw = theme.char_width(bfont);
+        let bw = (badge_label.chars().count() as f32 * bcw + 12.0).clamp(52.0, hdr.w * 0.50);
+        let brect = Rect::new(hdr.right() - bw, hdr.y, bw, 16.0);
+        let (bbg, _, bfg) = theme.pill_colors(badge_accent, false);
         dl.panel(
-            mrect,
-            theme.accent.playhead.with_alpha(0.16),
-            theme.accent.playhead.with_alpha(0.75),
+            brect,
+            bbg,
+            theme.focus_ring(badge_accent),
             theme.radii.badge,
             1.0,
-            0.06,
+            glow,
         );
         dl.text(
-            mrect,
-            "MON",
+            brect,
+            trim_label(&badge_label, ((bw - 8.0) / bcw).max(5.0) as usize),
             bfont,
             true,
-            theme.accent.playhead,
+            bfg,
             TextAlign::Center,
         );
-        right_edge = mrect.x - 4.0;
-    }
-    dl.text(
-        Rect::new(hdr.x, hdr.y, (right_edge - hdr.x).max(40.0), 16.0),
-        "AUDIO INPUT",
-        theme.font.small - 1.0,
-        true,
-        theme.accent.playhead,
-        TextAlign::Left,
-    );
 
-    let mut cy = body.y + 4.0;
-
-    // Live stereo L/R input peak + hold meter bars.
-    let zero_norm = db_to_meter_norm(0.0);
-    let readout_w = 50.0_f32;
-    let ch_lbl_w = 14.0_f32;
-    let bar_x = body.x + ch_lbl_w + 2.0;
-    let bar_w = (body.w - ch_lbl_w - readout_w - 8.0).max(40.0);
-    let bar_h = 8.0_f32;
-
-    for (ch, ch_lbl) in ["L", "R"].into_iter().enumerate() {
-        if cy + 12.0 > inner.bottom() {
-            break;
+        let mut right_edge = brect.x - 4.0;
+        if input.monitoring && right_edge - hdr.x >= 110.0 {
+            let mw = 38.0_f32;
+            let mrect = Rect::new(right_edge - mw, hdr.y, mw, 16.0);
+            let (mbg, mbdr, mfg) = theme.pill_colors(theme.accent.playhead, false);
+            dl.panel(mrect, mbg, mbdr, theme.radii.badge, 1.0, 0.06);
+            dl.text(mrect, "MON", bfont, true, mfg, TextAlign::Center);
+            right_edge = mrect.x - 4.0;
         }
-        let peak = input.peak[ch];
-        let hold = input.peak_hold[ch];
         dl.text(
-            Rect::new(body.x, cy - 1.0, ch_lbl_w, 11.0),
-            ch_lbl,
-            theme.font.small - 2.0,
+            Rect::new(hdr.x, hdr.y, (right_edge - hdr.x).max(40.0), 16.0),
+            "AUDIO INPUT",
+            theme.font.small - 1.0,
             true,
-            theme.text.muted,
+            theme.accent.playhead,
             TextAlign::Left,
         );
-        let track = Rect::new(bar_x, cy + 1.0, bar_w, bar_h);
-        dl.rounded(track, theme.meter.track_bg, 2.0);
-        // 0 dBFS reference tick.
-        dl.fill(
-            Rect::new(track.x + track.w * zero_norm, track.y, 1.0, track.h),
-            theme.border.hairline,
-        );
-        let norm = db_norm(peak);
-        let fw = track.w * norm;
-        if fw > 0.5 {
-            let col = if input.clipped || peak >= 0.999 {
-                theme.meter.clip
-            } else if peak >= 0.70 {
-                theme.meter.hot
-            } else if peak >= 0.25 {
-                theme.meter.mid
-            } else {
-                theme.meter.low
-            };
-            dl.rounded_glow(
-                Rect::new(track.x, track.y, fw, track.h),
-                col,
-                2.0,
-                if peak >= 0.70 { 0.22 } else { 0.10 },
-            );
-        }
-        if hold > 1e-4 {
-            let hx = (track.x + track.w * db_norm(hold) - 1.0).clamp(track.x, track.right() - 2.0);
-            dl.fill(
-                Rect::new(hx, track.y - 1.0, 2.0, track.h + 2.0),
-                theme.meter.hold_tick,
-            );
-        }
-        let db_str = if ch == 0 && input.clipped {
-            format!("{:>6}", "CLIP!")
-        } else {
-            fmt_db_fixed(hold.max(peak))
-        };
-        dl.text(
-            Rect::new(body.right() - readout_w, cy - 1.0, readout_w, 11.0),
-            db_str,
-            theme.font.small - 2.0,
-            ch == 0 && input.clipped,
-            if ch == 0 && input.clipped {
-                theme.meter.clip
-            } else {
-                theme.text.secondary
-            },
-            TextAlign::Right,
-        );
-        cy += 13.0;
-    }
 
-    // Active input summary / diagnostic guidance lines.
-    cy += 3.0;
-    let mfont = theme.font.small - 1.5;
-    let max_c = (body.w / theme.char_width(mfont)).floor().max(12.0) as usize;
-    if let Some(err) = &input.last_error {
-        for line in wrap_lines(err, max_c, 3) {
-            if cy + 13.0 > inner.bottom() {
-                break;
+        let mut cy = body.y + 4.0;
+
+        // Live stereo L/R input peak + hold studio meter (`StereoMeter`).
+        let meter_h = 22.0_f32;
+        if cy + meter_h <= inner.bottom() {
+            let readout_w = 50.0_f32;
+            let ch_lbl_w = 14.0_f32;
+            let bar_x = body.x + ch_lbl_w + 2.0;
+            let bar_w = (body.w - ch_lbl_w - readout_w - 8.0).max(40.0);
+            let meter_rect = Rect::new(bar_x, cy, bar_w, meter_h);
+            StereoMeter::new(input.peak)
+                .hold(input.peak_hold)
+                .clipped(input.clipped)
+                .orientation(MeterOrientation::Horizontal)
+                .channel_gap(2.0)
+                .show_graticules(true)
+                .draw(dl, meter_rect, theme);
+
+            let row_h = (meter_h - 2.0) * 0.5;
+            for (ch, ch_lbl) in ["L", "R"].into_iter().enumerate() {
+                let ry = cy + ch as f32 * (row_h + 2.0);
+                dl.text(
+                    Rect::new(body.x, ry, ch_lbl_w, row_h),
+                    ch_lbl,
+                    theme.font.small - 2.0,
+                    true,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+                let db_str = if ch == 0 && input.clipped {
+                    format!("{:>6}", "CLIP!")
+                } else {
+                    fmt_db_fixed(input.peak_hold[ch].max(input.peak[ch]))
+                };
+                dl.text(
+                    Rect::new(body.right() - readout_w, ry, readout_w, row_h),
+                    db_str,
+                    theme.font.small - 2.0,
+                    ch == 0 && input.clipped,
+                    if ch == 0 && input.clipped {
+                        theme.meter.clip
+                    } else {
+                        theme.text.secondary
+                    },
+                    TextAlign::Right,
+                );
             }
-            dl.text(
-                Rect::new(body.x, cy, body.w, 13.0),
-                line,
-                mfont,
-                false,
-                theme.accent.alert,
-                TextAlign::Left,
-            );
-            cy += 13.5;
+            cy += meter_h + 5.0;
         }
-    } else if let Some(dev) = &input.active_input {
-        let fmt_line = if input.sample_rate > 0 {
-            format!(
-                "{dev}  ·  {} · {} ch · {} fr",
-                cadence_app::format_sample_rate(input.sample_rate),
-                input.channels.max(1),
-                input.buffer_frames
-            )
-        } else {
-            format!("{dev}  ·  ready (select live audio stream)")
-        };
-        if cy + 14.0 <= inner.bottom() {
-            dl.text(
-                Rect::new(body.x, cy, body.w, 14.0),
-                trim_label(&fmt_line, max_c),
-                mfont,
-                true,
-                theme.text.primary,
-                TextAlign::Left,
-            );
-            cy += 15.0;
-        }
-        let rt_str = match input.round_trip_latency_ms {
-            Some(rt) => format!("RT ~{rt:.1} ms"),
-            None => format!("Trim {:+.1} ms", input.latency_trim_ms),
-        };
-        let route_line = format!(
-            "{}  ·  Mon: {}  ·  {rt_str}",
-            input.mode_label, input.monitor_label
-        );
-        if cy + 14.0 <= inner.bottom() {
-            dl.text(
-                Rect::new(body.x, cy, body.w, 14.0),
-                trim_label(&route_line, max_c),
-                mfont,
-                false,
-                theme.text.secondary,
-                TextAlign::Left,
-            );
-            cy += 15.0;
-        }
-        if input.digital_silence {
-            let silence_tip = if cfg!(target_os = "macos") {
-                "! Pure 0.0 silence · check macOS Privacy & Security → Microphone"
+
+        // Active input summary / diagnostic guidance lines.
+        let mfont = theme.font.small - 1.5;
+        let max_c = (body.w / theme.char_width(mfont)).floor().max(12.0) as usize;
+        if let Some(err) = &input.last_error {
+            for line in wrap_lines(err, max_c, 3) {
+                if cy + 13.0 > inner.bottom() {
+                    break;
+                }
+                dl.text(
+                    Rect::new(body.x, cy, body.w, 13.0),
+                    line,
+                    mfont,
+                    false,
+                    theme.accent.alert,
+                    TextAlign::Left,
+                );
+                cy += 13.5;
+            }
+        } else if let Some(dev) = &input.active_input {
+            let fmt_line = if input.sample_rate > 0 {
+                format!(
+                    "{dev}  ·  {} · {} ch · {} fr",
+                    cadence_app::format_sample_rate(input.sample_rate),
+                    input.channels.max(1),
+                    input.buffer_frames
+                )
             } else {
-                "! Pure 0.0 silence · check OS Microphone permission or input gain"
+                format!("{dev}  ·  ready (select live audio stream)")
             };
             if cy + 14.0 <= inner.bottom() {
                 dl.text(
                     Rect::new(body.x, cy, body.w, 14.0),
-                    trim_label(silence_tip, max_c),
+                    trim_label(&fmt_line, max_c),
                     mfont,
                     true,
-                    theme.accent.warning_key,
+                    theme.text.primary,
+                    TextAlign::Left,
+                );
+                cy += 15.0;
+            }
+            let rt_str = match input.round_trip_latency_ms {
+                Some(rt) => format!("RT ~{rt:.1} ms"),
+                None => format!("Trim {:+.1} ms", input.latency_trim_ms),
+            };
+            let route_line = format!(
+                "{}  ·  Mon: {}  ·  {rt_str}",
+                input.mode_label, input.monitor_label
+            );
+            if cy + 14.0 <= inner.bottom() {
+                dl.text(
+                    Rect::new(body.x, cy, body.w, 14.0),
+                    trim_label(&route_line, max_c),
+                    mfont,
+                    false,
+                    theme.text.secondary,
+                    TextAlign::Left,
+                );
+                cy += 15.0;
+            }
+            if input.digital_silence {
+                let silence_tip = if cfg!(target_os = "macos") {
+                    "! Pure 0.0 silence · check macOS Privacy & Security → Microphone"
+                } else {
+                    "! Pure 0.0 silence · check OS Microphone permission or input gain"
+                };
+                if cy + 14.0 <= inner.bottom() {
+                    dl.text(
+                        Rect::new(body.x, cy, body.w, 14.0),
+                        trim_label(silence_tip, max_c),
+                        mfont,
+                        true,
+                        theme.accent.warning_key,
+                        TextAlign::Left,
+                    );
+                }
+            } else if cy + 14.0 <= inner.bottom() {
+                dl.text(
+                    Rect::new(body.x, cy, body.w, 14.0),
+                    trim_label("t a record/stop · t A dialog · t i cycle monitor", max_c),
+                    mfont,
+                    false,
+                    theme.text.muted,
                     TextAlign::Left,
                 );
             }
-        } else if cy + 14.0 <= inner.bottom() {
-            dl.text(
-                Rect::new(body.x, cy, body.w, 14.0),
-                trim_label("t a record/stop · t A dialog · t i cycle monitor", max_c),
-                mfont,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-        }
-    } else {
-        for line in wrap_lines(
-            "Select an Input device on the left to enable live level metering, monitoring (t i), and 24-bit WAV recording (t a / t A).",
-            max_c,
-            3,
-        ) {
-            if cy + 13.0 > inner.bottom() {
-                break;
+        } else {
+            for line in wrap_lines(
+                "Select an Input device on the left to enable live level metering, monitoring (t i), and 24-bit WAV recording (t a / t A).",
+                max_c,
+                3,
+            ) {
+                if cy + 13.0 > inner.bottom() {
+                    break;
+                }
+                dl.text(
+                    Rect::new(body.x, cy, body.w, 13.0),
+                    line,
+                    mfont,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+                cy += 13.5;
             }
-            dl.text(
-                Rect::new(body.x, cy, body.w, 13.0),
-                line,
-                mfont,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-            cy += 13.5;
         }
-    }
-
-    dl.pop_clip();
+    });
 }
 
 fn draw_midi_tab(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
@@ -1175,10 +1134,11 @@ fn draw_banner_badge(
         return;
     }
     let rect = Rect::new(*x, row.y + 2.0, w, 24.0);
+    let (bg, _, fg) = theme.pill_colors(badge.accent, false);
     dl.panel(
         rect,
-        badge.accent.with_alpha(0.18),
-        badge.accent.with_alpha(0.85),
+        bg,
+        theme.focus_ring(badge.accent),
         theme.radii.pill,
         1.0,
         0.24,
@@ -1188,7 +1148,7 @@ fn draw_banner_badge(
         trim_label(&text, ((w - 12.0) / cw) as usize),
         theme.font.small,
         true,
-        badge.accent,
+        fg,
         TextAlign::Center,
     );
     *x += w + 6.0;
@@ -1240,15 +1200,7 @@ fn draw_live_status_banner(dl: &mut DisplayList, area: Rect, view: &MidiDeckView
 }
 
 fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = area.inset(8.0, 6.0);
+    let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (hdr, grid) = inner.split_top(18.0);
     dl.text(
         hdr,
@@ -1339,15 +1291,7 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
 }
 
 fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = area.inset(8.0, 6.0);
+    let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (hdr, grid) = inner.split_top(18.0);
     let hdr_text = if view.project_macro_count > 0 {
         format!(
@@ -1392,23 +1336,24 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
         } else {
             theme.accent.focus
         };
+        let (mtop, mbot, _) = theme.card_surface(mac_accent, mac.is_project_macro, false);
         let border = if mac.is_project_macro {
-            mac_accent.with_alpha(if mac.automated { 0.88 } else { 0.65 })
+            if mac.automated {
+                theme.focus_ring(mac_accent)
+            } else {
+                theme.subtle_border(mac_accent)
+            }
         } else {
             theme.border.subtle
         };
-        dl.panel(
+        dl.quad_full(
             rect,
-            if mac.is_project_macro {
-                mac_accent.with_alpha(0.08)
-            } else {
-                theme.surface.elevated
-            },
-            border,
-            theme.radii.badge,
-            if mac.is_project_macro { 1.2 } else { 1.0 },
-            if mac.automated { 0.18 } else { 0.0 },
+            QuadStyle::gradient(mtop, mbot)
+                .with_radius(theme.radii.badge)
+                .with_border(border, if mac.is_project_macro { 1.2 } else { 1.0 })
+                .with_emissive(if mac.automated { 0.18 } else { 0.0 }),
         );
+        draw_glass_top_sheen(dl, rect, theme.radii.badge + 1.0, theme.glass.highlight);
         let top = Rect::new(rect.x + 6.0, rect.y + 4.0, rect.w - 12.0, 14.0);
         let slot_tag = if mac.automated {
             format!("M{}·MOD", mac.slot + 1)
@@ -1498,15 +1443,7 @@ enum InspectorItem<'a> {
 }
 
 fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = area.inset(8.0, 6.0);
+    let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (body, footer) = inner.split_bottom(18.0);
     let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
 
@@ -1598,60 +1535,60 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
     let cw = theme.char_width(theme.font.small);
 
-    dl.push_clip(body);
-    for (iy, ih, item) in items {
-        let y = body.y + iy - scroll_y;
-        if y + ih < body.y - 2.0 || y > body.bottom() + 2.0 {
-            continue;
+    dl.with_clip(body, |dl| {
+        for (iy, ih, item) in items {
+            let y = body.y + iy - scroll_y;
+            if y + ih < body.y - 2.0 || y > body.bottom() + 2.0 {
+                continue;
+            }
+            let r = Rect::new(body.x, y, content_w, ih);
+            match item {
+                InspectorItem::Header { title, accent } => {
+                    dl.text(
+                        Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
+                        title,
+                        theme.font.small - 1.0,
+                        true,
+                        accent,
+                        TextAlign::Left,
+                    );
+                }
+                InspectorItem::Device(row) => {
+                    draw_device_row(dl, r, row, cw, theme);
+                }
+                InspectorItem::Mapping { idx, row } => {
+                    draw_mapping_row(dl, r, idx, row, cw, theme);
+                }
+                InspectorItem::EmptyMappings => {
+                    let max_c = ((r.w - 12.0) / cw).max(16.0) as usize;
+                    dl.text(
+                        Rect::new(r.x + 6.0, r.y, r.w - 12.0, r.h),
+                        trim_label(
+                            "No mappings · press a to add a MIDI mapping, M on any parameter to Learn, or switch Profile",
+                            max_c,
+                        ),
+                        theme.font.small,
+                        false,
+                        theme.text.muted,
+                        TextAlign::Left,
+                    );
+                }
+            }
         }
-        let r = Rect::new(body.x, y, content_w, ih);
-        match item {
-            InspectorItem::Header { title, accent } => {
-                dl.text(
-                    Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
-                    title,
-                    theme.font.small - 1.0,
-                    true,
-                    accent,
-                    TextAlign::Left,
-                );
-            }
-            InspectorItem::Device(row) => {
-                draw_device_row(dl, r, row, cw, theme);
-            }
-            InspectorItem::Mapping { idx, row } => {
-                draw_mapping_row(dl, r, idx, row, cw, theme);
-            }
-            InspectorItem::EmptyMappings => {
-                let max_c = ((r.w - 12.0) / cw).max(16.0) as usize;
-                dl.text(
-                    Rect::new(r.x + 6.0, r.y, r.w - 12.0, r.h),
-                    trim_label(
-                        "No mappings · press a to add a MIDI mapping, M on any parameter to Learn, or switch Profile",
-                        max_c,
-                    ),
-                    theme.font.small,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Left,
-                );
-            }
-        }
-    }
 
-    if max_scroll > 0.5 {
-        let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
-        dl.rounded(track, theme.meter.track_bg, 3.0);
-        let frac = (body.h / total_h).clamp(0.12, 1.0);
-        let thumb_h = (body.h * frac).max(18.0);
-        let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
-        dl.rounded(
-            Rect::new(track.x, thumb_y, track.w, thumb_h),
-            theme.accent.focus.with_alpha(0.65),
-            3.0,
-        );
-    }
-    dl.pop_clip();
+        if max_scroll > 0.5 {
+            let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
+            dl.rounded(track, theme.meter.track_bg, 3.0);
+            let frac = (body.h / total_h).clamp(0.12, 1.0);
+            let thumb_h = (body.h * frac).max(18.0);
+            let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
+            dl.rounded(
+                Rect::new(track.x, thumb_y, track.w, thumb_h),
+                theme.dimmed(theme.accent.focus, 0.70),
+                3.0,
+            );
+        }
+    });
 
     // Footer action cue bar aligned with modal Edit grammar.
     let total_rows = view.device_rows.len() + view.mappings.len();
@@ -1680,11 +1617,12 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
 }
 
 fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f32, theme: &Theme) {
+    let (row_bg, _, _) = theme.row_colors(row.selected, false);
     if row.selected {
         dl.panel(
             r,
-            theme.surface.selection,
-            theme.accent.focus.with_alpha(0.85),
+            row_bg,
+            theme.focus_ring(theme.accent.focus),
             theme.radii.badge,
             1.1,
             0.12,
@@ -1692,7 +1630,7 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
     } else {
         dl.panel(
             r,
-            theme.surface.elevated.with_alpha(0.60),
+            theme.dimmed(theme.surface.elevated, 0.65),
             theme.border.hairline,
             theme.radii.badge,
             1.0,
@@ -1721,31 +1659,29 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
     );
 
     let val_pill = Rect::new(r.x + lbl_w + 8.0, r.y + 3.0, val_w, (r.h - 6.0).max(16.0));
-    let val_accent = if row.alert {
-        theme.accent.alert
+    let (vbg, vbdr, vfg) = if row.alert {
+        let (bg, _, fg) = theme.pill_colors(theme.accent.alert, false);
+        (bg, theme.focus_ring(theme.accent.alert), fg)
     } else if row.selected {
-        theme.accent.focus
+        let (bg, _, fg) = theme.pill_colors(theme.accent.focus, false);
+        (bg, theme.focus_ring(theme.accent.focus), fg)
     } else if row.active {
-        theme.accent.playhead
+        (
+            theme.tint_surface(theme.accent.playhead, 0.35),
+            theme.subtle_border(theme.accent.playhead),
+            theme.text.primary,
+        )
     } else {
-        theme.text.muted
+        (
+            theme.surface.recessed,
+            theme.border.subtle,
+            theme.text.secondary,
+        )
     };
     dl.panel(
         val_pill,
-        if row.alert {
-            theme.accent.alert.with_alpha(0.18)
-        } else if row.selected {
-            theme.accent.focus.with_alpha(0.18)
-        } else if row.active {
-            theme.accent.playhead.with_alpha(0.10)
-        } else {
-            theme.surface.recessed
-        },
-        val_accent.with_alpha(if row.selected || row.alert {
-            0.90
-        } else {
-            0.40
-        }),
+        vbg,
+        vbdr,
         theme.radii.badge,
         1.0,
         if row.selected || row.alert { 0.14 } else { 0.0 },
@@ -1760,15 +1696,7 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
         trim_label(&val_display, ((val_pill.w - 12.0) / cw).max(6.0) as usize),
         theme.font.small - 0.5,
         row.selected || row.active || row.alert,
-        if row.alert {
-            theme.accent.alert
-        } else if row.selected {
-            theme.accent.focus
-        } else if row.active {
-            theme.text.primary
-        } else {
-            theme.text.secondary
-        },
+        vfg,
         TextAlign::Left,
     );
 
@@ -1798,19 +1726,21 @@ fn draw_mapping_row(
     theme: &Theme,
 ) {
     if row.learning {
+        let (lbg, _, _) = theme.pill_colors(theme.accent.warning_key, false);
         dl.panel(
             r,
-            theme.accent.warning_key.with_alpha(0.20),
-            theme.accent.warning_key,
+            lbg,
+            theme.focus_ring(theme.accent.warning_key),
             theme.radii.badge,
             1.2,
             0.25,
         );
     } else if row.selected {
+        let (sbg, _, _) = theme.row_colors(true, false);
         dl.panel(
             r,
-            theme.surface.selection,
-            theme.accent.focus.with_alpha(0.85),
+            sbg,
+            theme.focus_ring(theme.accent.focus),
             theme.radii.badge,
             1.1,
             0.12,
@@ -1818,7 +1748,7 @@ fn draw_mapping_row(
     } else if idx % 2 == 1 {
         dl.rounded(
             r,
-            theme.surface.elevated.with_alpha(0.45),
+            theme.dimmed(theme.surface.elevated, 0.50),
             theme.radii.badge,
         );
     }
@@ -1892,15 +1822,7 @@ fn draw_mapping_row(
 }
 
 fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = area.inset(8.0, 6.0);
+    let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (hdr, body) = inner.split_top(20.0);
     let hdr_text = if view.recording {
         match &view.cc_last_recorded {
@@ -1934,8 +1856,8 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
         if err_box.h >= 34.0 {
             dl.panel(
                 err_box,
-                theme.accent.alert.with_alpha(0.14),
-                theme.accent.alert.with_alpha(0.85),
+                theme.tint_surface(theme.accent.alert, 0.48),
+                theme.focus_ring(theme.accent.alert),
                 theme.radii.badge,
                 1.0,
                 0.12,
@@ -2011,7 +1933,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
             trim_label(&entry.source, (src_w / cw) as usize),
             theme.font.small - 0.5,
             idx == 0,
-            theme.accent.playhead.with_alpha(alpha),
+            theme.dimmed(theme.accent.playhead, alpha),
             TextAlign::Left,
         );
         dl.text(
@@ -2019,7 +1941,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
             trim_label(&entry.value, (val_w / cw) as usize),
             theme.font.small - 0.5,
             false,
-            theme.accent.warning_key.with_alpha(alpha),
+            theme.dimmed(theme.accent.warning_key, alpha),
             TextAlign::Left,
         );
         dl.text(
@@ -2027,7 +1949,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
             trim_label(&entry.action, (act_w / cw) as usize),
             theme.font.small - 0.5,
             false,
-            theme.text.secondary.with_alpha(alpha),
+            theme.dimmed(theme.text.secondary, alpha),
             TextAlign::Left,
         );
     }

@@ -3,8 +3,10 @@
 //! section launcher strip (⌥1..0 / 1..0), and searchable material library.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::arrange::draw_dashed_rect;
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::overlays::{draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::theme::Theme;
+use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::{
     BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankSectionItem, UiModeKind,
 };
@@ -57,345 +59,386 @@ pub fn draw_bank(
     if inner.w < 80.0 || inner.h < 60.0 {
         return;
     }
-    dl.push_clip(inner);
-    let mut y = inner.y;
+    dl.with_clip(inner, |dl| {
+        let mut y = inner.y;
 
-    // 1. Sections quick-jump strip (⌥1..0 in Normal, bright 1..0 in Jam), row-paginated so
-    // the active/queued/staged section stays visible even in large multi-section arrangements.
-    if !view.sections.is_empty() && inner.h >= 160.0 {
-        let cw = theme.char_width(theme.font.small);
-        let max_rows = if view.zoomed { 3 } else { 2 };
-        let section_window =
-            paginate_section_pills(&view.sections, view.jam_active, inner.w, cw, max_rows);
+        // 1. Sections quick-jump strip (⌥1..0 in Normal, bright 1..0 in Jam), row-paginated so
+        // the active/queued/staged section stays visible even in large multi-section arrangements.
+        if !view.sections.is_empty() && inner.h >= 160.0 {
+            let cw = theme.char_width(theme.font.small);
+            let max_rows = if view.zoomed { 3 } else { 2 };
+            let section_window =
+                paginate_section_pills(&view.sections, view.jam_active, inner.w, cw, max_rows);
 
-        let bank_count = view.section_bank_count.max(
-            view.sections
-                .len()
-                .div_ceil(cadence_app::SECTION_KEYS.len())
-                .max(1),
-        );
-        let bank_badge = (bank_count > 1).then(|| {
-            let bank_num = (view.section_bank + 1).min(bank_count);
-            format!("B{bank_num}/{bank_count}")
-        });
-        let range_font = theme.font.small - 1.0;
-        let range_w = section_window.range_label.as_ref().map_or(0.0, |txt| {
-            (txt.chars().count() as f32 * theme.char_width(range_font) + 8.0).min(inner.w * 0.55)
-        });
-        let badge_font = theme.font.small - 1.5;
-        let badge_w = bank_badge.as_ref().map_or(0.0, |txt| {
-            txt.chars().count() as f32 * theme.char_width(badge_font) + 10.0
-        });
-        let badge_gaps = match (bank_badge.is_some(), range_w > 0.0) {
-            (true, true) => 8.0,
-            (true, false) => 4.0,
-            (false, _) => 0.0,
-        };
-        let sec_hdr = if view.jam_active {
-            "SECTIONS  (1..0 JAM)"
+            let bank_count = view.section_bank_count.max(
+                view.sections
+                    .len()
+                    .div_ceil(cadence_app::SECTION_KEYS.len())
+                    .max(1),
+            );
+            let bank_badge = (bank_count > 1).then(|| {
+                let bank_num = (view.section_bank + 1).min(bank_count);
+                format!("B{bank_num}/{bank_count}")
+            });
+            let range_font = theme.font.small - 1.0;
+            let range_w = section_window.range_label.as_ref().map_or(0.0, |txt| {
+                (txt.chars().count() as f32 * theme.char_width(range_font) + 8.0)
+                    .min(inner.w * 0.55)
+            });
+            let badge_font = theme.font.small - 1.5;
+            let badge_w = bank_badge.as_ref().map_or(0.0, |txt| {
+                txt.chars().count() as f32 * theme.char_width(badge_font) + 10.0
+            });
+            let badge_gaps = match (bank_badge.is_some(), range_w > 0.0) {
+                (true, true) => 8.0,
+                (true, false) => 4.0,
+                (false, _) => 0.0,
+            };
+            let sec_hdr = if view.jam_active {
+                "SECTIONS  (1..0 JAM)"
+            } else {
+                "SECTIONS  (⌥1..0)"
+            };
+            let hdr_w = (inner.w - range_w - badge_w - badge_gaps).max(0.0);
+            let max_sec_hdr = (hdr_w / cw) as usize;
+            dl.text(
+                Rect::new(inner.x, y, hdr_w, 16.0),
+                trim_label(sec_hdr, max_sec_hdr),
+                theme.font.small,
+                true,
+                if view.jam_active {
+                    theme.accent.warning_key
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Left,
+            );
+            if let Some(badge_txt) = &bank_badge {
+                let bx = inner.right() - range_w - badge_w - if range_w > 0.0 { 4.0 } else { 0.0 };
+                let br = Rect::new(bx.max(inner.x), y + 1.0, badge_w, 14.0);
+                let b_accent = if view.jam_active {
+                    theme.accent.warning_key
+                } else {
+                    theme.accent.focus
+                };
+                let (bg, border, fg) = theme.pill_colors(b_accent, true);
+                dl.panel(br, bg, border, theme.radii.badge, 1.0, 0.0);
+                dl.text(
+                    br,
+                    badge_txt.as_str(),
+                    badge_font,
+                    true,
+                    fg,
+                    TextAlign::Center,
+                );
+            }
+            if let Some(range_txt) = &section_window.range_label {
+                dl.text(
+                    Rect::new(inner.right() - range_w, y, range_w, 16.0),
+                    range_txt.as_str(),
+                    range_font,
+                    view.jam_active || focused,
+                    if view.jam_active {
+                        theme.accent.warning_key
+                    } else if focused {
+                        theme.accent.focus
+                    } else {
+                        theme.text.secondary
+                    },
+                    TextAlign::Right,
+                );
+            }
+            y += 18.0;
+
+            let pill_h = 20.0;
+            let row_gap = 4.0;
+            for (row_idx, row) in section_window.rows.iter().enumerate() {
+                let ry = y + row_idx as f32 * (pill_h + row_gap);
+                for pill in row {
+                    let sec = &view.sections[pill.index];
+                    let r = Rect::new(inner.x + pill.x_offset, ry, pill.width, pill_h);
+                    let (fill_top, fill_bot, border, fg, glow, emph) = if sec.staged {
+                        let (bg, border, fg) = theme.pill_colors(theme.accent.modulation, true);
+                        (
+                            bg,
+                            theme.tint_surface(theme.accent.modulation, 0.30),
+                            border,
+                            fg,
+                            0.28,
+                            true,
+                        )
+                    } else if sec.queued {
+                        let (bg, border, fg) = theme.pill_colors(theme.accent.warning_key, true);
+                        (
+                            bg,
+                            theme.tint_surface(theme.accent.warning_key, 0.30),
+                            border,
+                            fg,
+                            0.35,
+                            true,
+                        )
+                    } else if sec.active {
+                        let (bg, border, fg) = theme.pill_colors(theme.accent.playhead, true);
+                        (
+                            bg,
+                            theme.tint_surface(theme.accent.playhead, 0.28),
+                            border,
+                            fg,
+                            0.25,
+                            true,
+                        )
+                    } else {
+                        (
+                            theme.surface.elevated,
+                            theme.surface.recessed,
+                            theme.border.subtle,
+                            theme.text.secondary,
+                            0.0,
+                            false,
+                        )
+                    };
+                    if sec.staged {
+                        dl.quad_full(
+                            r,
+                            QuadStyle::gradient(fill_top, fill_bot)
+                                .with_radius(theme.radii.badge)
+                                .with_emissive(glow),
+                        );
+                        draw_dashed_rect(dl, r, border, 4.0, 2.5, 1.2);
+                    } else {
+                        dl.quad_full(
+                            r,
+                            QuadStyle::gradient(fill_top, fill_bot)
+                                .with_radius(theme.radii.badge)
+                                .with_border(border, 1.0)
+                                .with_emissive(glow),
+                        );
+                    }
+                    if emph {
+                        draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
+                    }
+                    let max_pill_c = ((r.w - 10.0).max(0.0) / cw).floor().max(1.0) as usize;
+                    dl.text(
+                        r.inset(5.0, 0.0),
+                        trim_label(&pill.label, max_pill_c),
+                        theme.font.small,
+                        sec.active || sec.queued || sec.staged,
+                        fg,
+                        TextAlign::Left,
+                    );
+                }
+            }
+            if !section_window.rows.is_empty() {
+                y += section_window.rows.len() as f32 * pill_h
+                    + section_window.rows.len().saturating_sub(1) as f32 * row_gap
+                    + 8.0;
+            }
+        }
+
+        // 2. Zoomed (`zz`) full-screen row-oriented Launchpad Matrix (Lanes = rows, Parts = horizontal cards).
+        if view.zoomed && view.mode == BankMode::Launch && inner.w >= 480.0 {
+            let matrix = Rect::new(inner.x, y, inner.w, (inner.bottom() - y).max(0.0));
+            draw_bank_parts_rows(dl, matrix, view, focused, true, true, theme);
+            return;
+        }
+
+        // 3. Compact row-oriented Lane × Part launchpad strip (matching Arrange 1:1).
+        let parts_active = view.mode == BankMode::Launch;
+        if !view.lanes.is_empty() && inner.bottom() - y >= 92.0 {
+            let max_parts_y = if parts_active {
+                inner.y + inner.h * 0.70
+            } else {
+                inner.y + inner.h * 0.45
+            };
+            let parts_area = Rect::new(inner.x, y, inner.w, (max_parts_y - y).max(0.0));
+            let used_h =
+                draw_bank_parts_rows(dl, parts_area, view, focused, parts_active, false, theme);
+            y += used_h + 6.0;
+        }
+
+        // 4. Material pattern library below.
+        dl.fill(Rect::new(inner.x, y, inner.w, 1.0), theme.border.subtle);
+        y += 5.0;
+        let mat_active = view.mode == BankMode::Material;
+        let mat_hdr = if mat_active {
+            if inner.w < 340.0 {
+                "▸ MATERIAL  (Enter · / filter · v launch)"
+            } else {
+                "▸ MATERIAL  (Enter open · / filter · v launch)"
+            }
         } else {
-            "SECTIONS  (⌥1..0)"
+            "MATERIAL  (v focus · / filter)"
         };
-        let hdr_w = (inner.w - range_w - badge_w - badge_gaps).max(0.0);
-        let max_sec_hdr = (hdr_w / cw) as usize;
+        let max_mat_hdr = (inner.w / theme.char_width(theme.font.small)) as usize;
         dl.text(
-            Rect::new(inner.x, y, hdr_w, 16.0),
-            trim_label(sec_hdr, max_sec_hdr),
+            Rect::new(inner.x, y, inner.w, 16.0),
+            trim_label(mat_hdr, max_mat_hdr),
             theme.font.small,
-            true,
-            if view.jam_active {
-                theme.accent.warning_key
+            mat_active,
+            if mat_active {
+                theme.accent.focus
             } else {
                 theme.text.muted
             },
             TextAlign::Left,
         );
-        if let Some(badge_txt) = &bank_badge {
-            let bx = inner.right() - range_w - badge_w - if range_w > 0.0 { 4.0 } else { 0.0 };
-            let br = Rect::new(bx.max(inner.x), y + 1.0, badge_w, 14.0);
-            let b_accent = if view.jam_active {
-                theme.accent.warning_key
-            } else {
-                theme.accent.focus
-            };
-            dl.panel(
-                br,
-                theme.surface.recessed.mix(b_accent, 0.22),
-                b_accent.with_alpha(0.85),
-                theme.radii.badge,
-                1.0,
-                0.0,
-            );
+        y += 18.0;
+
+        if view.patterns.is_empty() {
             dl.text(
-                br,
-                badge_txt.as_str(),
-                badge_font,
-                true,
-                theme.text.primary,
-                TextAlign::Center,
+                Rect::new(inner.x, y + 6.0, inner.w, 40.0),
+                if view.total_patterns == 0 {
+                    "No material yet · press n to create"
+                } else {
+                    "No matching material · Esc clears"
+                },
+                theme.font.small,
+                false,
+                theme.text.muted,
+                TextAlign::Left,
             );
+            return;
         }
-        if let Some(range_txt) = &section_window.range_label {
+
+        let item_h = 34.0;
+        let list_top = y;
+        let list_h = (inner.bottom() - list_top).max(0.0);
+        let visible = (list_h / item_h).floor().max(1.0) as usize;
+        let total_pats = view.patterns.len();
+        let overflows = total_pats > visible;
+        let row_w = if overflows {
+            (inner.w - SCROLLBAR_RESERVE_PX).max(40.0)
+        } else {
+            inner.w
+        };
+        let sel_idx = view.patterns.iter().position(|p| p.selected).unwrap_or(0);
+        let first = centered_window_start(sel_idx, total_pats, visible);
+        let pill_font = (theme.font.small - 1.5).max(8.5);
+        let pill_cw = theme.char_width(pill_font);
+        for pat in view.patterns.iter().skip(first).take(visible) {
+            if y + item_h > inner.bottom() + 2.0 {
+                break;
+            }
+            let r = Rect::new(inner.x, y, row_w, item_h - 3.0);
+            let is_bypassed = pat.kind_label.contains("(bypassed)");
+            let col = if is_bypassed {
+                theme.badges.bypass
+            } else {
+                theme.track_color(pat.id as usize)
+            };
+            let (row_bg, row_border, _) =
+                theme.row_colors(pat.selected, pat.selected && mat_active);
+            if pat.selected && mat_active {
+                dl.panel(
+                    r,
+                    row_bg,
+                    theme.subtle_border(col),
+                    theme.radii.badge,
+                    1.0,
+                    0.12,
+                );
+                draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
+            } else if pat.selected {
+                dl.panel(r, row_bg, row_border, theme.radii.badge, 1.0, 0.0);
+            } else {
+                dl.rounded(
+                    r,
+                    theme.dimmed(theme.surface.recessed, 0.55),
+                    theme.radii.badge,
+                );
+            }
+            dl.fill(Rect::new(r.x + 1.0, r.y + 3.0, 3.0, r.h - 6.0), col);
+
+            // Right-aligned compact status/pointer pills (`×N`, `UNUSED`, `BYP`).
+            let mut right_pills: Vec<(&str, crate::theme::Color)> = Vec::with_capacity(2);
+            if pat.unused {
+                right_pills.push(("UNUSED", theme.badges.warning));
+            } else if let Some(pb) = pat.pointer_badge.as_deref() {
+                right_pills.push((pb, theme.badges.pointer));
+            }
+            if is_bypassed {
+                right_pills.push(("BYP", theme.badges.bypass));
+            }
+            let mut pill_right = r.right() - 5.0;
+            let pill_h = 14.0;
+            let pill_y = r.y + 2.0;
+            for (lbl, pcol) in right_pills.iter().rev() {
+                let pw = (lbl.chars().count() as f32 * pill_cw + 8.0).clamp(22.0, 56.0);
+                if pill_right - pw < r.x + 68.0 {
+                    break;
+                }
+                let pr = Rect::new(pill_right - pw, pill_y, pw, pill_h);
+                let (pbg, pborder, pfg) = theme.pill_colors(*pcol, false);
+                dl.panel(pr, pbg, pborder, theme.radii.badge, 0.9, 0.0);
+                dl.text(pr, *lbl, pill_font, true, pfg, TextAlign::Center);
+                pill_right -= pw + 4.0;
+            }
+
+            let name_w = (pill_right - (r.x + 10.0) - 2.0).max(20.0);
+            let max_c = (name_w / theme.char_width(theme.font.small)) as usize;
+            let display_name = if pat.named {
+                pat.name.clone()
+            } else {
+                format!("· {}", pat.name)
+            };
             dl.text(
-                Rect::new(inner.right() - range_w, y, range_w, 16.0),
-                range_txt.as_str(),
-                range_font,
-                view.jam_active || focused,
-                if view.jam_active {
+                Rect::new(r.x + 10.0, r.y + 1.0, name_w, 16.0),
+                trim_label(&display_name, max_c),
+                theme.font.small,
+                pat.selected,
+                if pat.selected {
+                    theme.text.primary
+                } else if !pat.named {
+                    theme.text.secondary
+                } else {
+                    theme.text.primary
+                },
+                TextAlign::Left,
+            );
+            let kind_clean = pat
+                .kind_label
+                .strip_suffix(" (bypassed)")
+                .unwrap_or(&pat.kind_label);
+            let sub_text = if pat.unused {
+                format!("{kind_clean} · {} steps · unused", pat.period)
+            } else if !pat.named && pat.pointer_count >= 2 {
+                format!("{kind_clean} · {} steps · shared", pat.period)
+            } else {
+                format!("{kind_clean} · {} steps", pat.period)
+            };
+            let sub_max = ((r.w - 14.0) / theme.char_width(theme.font.small - 1.0)) as usize;
+            dl.text(
+                Rect::new(r.x + 10.0, r.y + 16.0, r.w - 14.0, 14.0),
+                trim_label(&sub_text, sub_max),
+                theme.font.small - 1.0,
+                false,
+                if pat.unused {
                     theme.accent.warning_key
-                } else if focused {
+                } else if pat.selected {
+                    theme.text.secondary
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Left,
+            );
+            y += item_h;
+        }
+        if overflows {
+            draw_vertical_scrollbar(
+                dl,
+                Rect::new(inner.x, list_top, inner.w, list_h),
+                first as f32,
+                visible as f32,
+                total_pats as f32,
+                if mat_active && focused {
                     theme.accent.focus
                 } else {
                     theme.text.secondary
                 },
-                TextAlign::Right,
+                theme,
             );
         }
-        y += 18.0;
-
-        let pill_h = 20.0;
-        let row_gap = 4.0;
-        for (row_idx, row) in section_window.rows.iter().enumerate() {
-            let ry = y + row_idx as f32 * (pill_h + row_gap);
-            for pill in row {
-                let sec = &view.sections[pill.index];
-                let r = Rect::new(inner.x + pill.x_offset, ry, pill.width, pill_h);
-                let (bg, border, fg, glow) = if sec.staged {
-                    (
-                        theme.surface.recessed.mix(theme.accent.modulation, 0.22),
-                        theme.accent.modulation,
-                        theme.accent.modulation,
-                        0.28,
-                    )
-                } else if sec.queued {
-                    (
-                        theme.surface.recessed.mix(theme.accent.warning_key, 0.22),
-                        theme.accent.warning_key,
-                        theme.accent.warning_key,
-                        0.35,
-                    )
-                } else if sec.active {
-                    (
-                        theme.surface.recessed.mix(theme.accent.playhead, 0.20),
-                        theme.accent.playhead,
-                        theme.accent.playhead,
-                        0.25,
-                    )
-                } else {
-                    (
-                        theme.surface.recessed,
-                        theme.border.subtle,
-                        theme.text.secondary,
-                        0.0,
-                    )
-                };
-                if sec.staged {
-                    dl.rounded_glow(r, bg, theme.radii.badge, glow);
-                    draw_dashed_rect(dl, r, border, 4.0, 2.5, 1.2);
-                } else {
-                    dl.panel(r, bg, border, theme.radii.badge, 1.0, glow);
-                }
-                let max_pill_c = ((r.w - 10.0).max(0.0) / cw).floor().max(1.0) as usize;
-                dl.text(
-                    r.inset(5.0, 0.0),
-                    trim_label(&pill.label, max_pill_c),
-                    theme.font.small,
-                    sec.active || sec.queued || sec.staged,
-                    fg,
-                    TextAlign::Left,
-                );
-            }
-        }
-        if !section_window.rows.is_empty() {
-            y += section_window.rows.len() as f32 * pill_h
-                + section_window.rows.len().saturating_sub(1) as f32 * row_gap
-                + 8.0;
-        }
-    }
-
-    // 2. Zoomed (`zz`) full-screen row-oriented Launchpad Matrix (Lanes = rows, Parts = horizontal cards).
-    if view.zoomed && view.mode == BankMode::Launch && inner.w >= 480.0 {
-        let matrix = Rect::new(inner.x, y, inner.w, (inner.bottom() - y).max(0.0));
-        draw_bank_parts_rows(dl, matrix, view, focused, true, true, theme);
-        dl.pop_clip();
-        return;
-    }
-
-    // 3. Compact row-oriented Lane × Part launchpad strip (matching Arrange 1:1).
-    let parts_active = view.mode == BankMode::Launch;
-    if !view.lanes.is_empty() && inner.bottom() - y >= 92.0 {
-        let max_parts_y = if parts_active {
-            inner.y + inner.h * 0.70
-        } else {
-            inner.y + inner.h * 0.45
-        };
-        let parts_area = Rect::new(inner.x, y, inner.w, (max_parts_y - y).max(0.0));
-        let used_h =
-            draw_bank_parts_rows(dl, parts_area, view, focused, parts_active, false, theme);
-        y += used_h + 6.0;
-    }
-
-    // 4. Material pattern library below.
-    dl.fill(Rect::new(inner.x, y, inner.w, 1.0), theme.border.subtle);
-    y += 5.0;
-    let mat_active = view.mode == BankMode::Material;
-    let mat_hdr = if mat_active {
-        if inner.w < 340.0 {
-            "▸ MATERIAL  (Enter · / filter · v launch)"
-        } else {
-            "▸ MATERIAL  (Enter open · / filter · v launch)"
-        }
-    } else {
-        "MATERIAL  (v focus · / filter)"
-    };
-    let max_mat_hdr = (inner.w / theme.char_width(theme.font.small)) as usize;
-    dl.text(
-        Rect::new(inner.x, y, inner.w, 16.0),
-        trim_label(mat_hdr, max_mat_hdr),
-        theme.font.small,
-        mat_active,
-        if mat_active {
-            theme.accent.focus
-        } else {
-            theme.text.muted
-        },
-        TextAlign::Left,
-    );
-    y += 18.0;
-
-    if view.patterns.is_empty() {
-        dl.text(
-            Rect::new(inner.x, y + 6.0, inner.w, 40.0),
-            if view.total_patterns == 0 {
-                "No material yet · press n to create"
-            } else {
-                "No matching material · Esc clears"
-            },
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-        dl.pop_clip();
-        return;
-    }
-
-    let item_h = 34.0;
-    let visible = ((inner.bottom() - y) / item_h).floor().max(1.0) as usize;
-    let sel_idx = view.patterns.iter().position(|p| p.selected).unwrap_or(0);
-    let first = centered_window_start(sel_idx, view.patterns.len(), visible);
-    let pill_font = (theme.font.small - 1.5).max(8.5);
-    let pill_cw = theme.char_width(pill_font);
-    for pat in view.patterns.iter().skip(first).take(visible) {
-        if y + item_h > inner.bottom() + 2.0 {
-            break;
-        }
-        let r = Rect::new(inner.x, y, inner.w, item_h - 3.0);
-        let is_bypassed = pat.kind_label.contains("(bypassed)");
-        let col = if is_bypassed {
-            theme.badges.bypass
-        } else {
-            theme.track_color(pat.id as usize)
-        };
-        if pat.selected && mat_active {
-            dl.panel(
-                r,
-                theme.surface.selection,
-                col.with_alpha(0.75),
-                theme.radii.badge,
-                1.0,
-                0.12,
-            );
-        } else if pat.selected {
-            dl.rounded(r, theme.surface.active_row, theme.radii.badge);
-        } else {
-            dl.rounded(
-                r,
-                theme.surface.recessed.with_alpha(0.55),
-                theme.radii.badge,
-            );
-        }
-        dl.fill(Rect::new(r.x + 1.0, r.y + 3.0, 3.0, r.h - 6.0), col);
-
-        // Right-aligned compact status/pointer pills (`×N`, `UNUSED`, `BYP`).
-        let mut right_pills: Vec<(&str, crate::theme::Color)> = Vec::with_capacity(2);
-        if pat.unused {
-            right_pills.push(("UNUSED", theme.badges.warning));
-        } else if let Some(pb) = pat.pointer_badge.as_deref() {
-            right_pills.push((pb, theme.badges.pointer));
-        }
-        if is_bypassed {
-            right_pills.push(("BYP", theme.badges.bypass));
-        }
-        let mut pill_right = r.right() - 5.0;
-        let pill_h = 14.0;
-        let pill_y = r.y + 2.0;
-        for (lbl, pcol) in right_pills.iter().rev() {
-            let pw = (lbl.chars().count() as f32 * pill_cw + 8.0).clamp(22.0, 56.0);
-            if pill_right - pw < r.x + 68.0 {
-                break;
-            }
-            let pr = Rect::new(pill_right - pw, pill_y, pw, pill_h);
-            dl.panel(
-                pr,
-                theme.surface.recessed.mix(*pcol, 0.20),
-                pcol.with_alpha(0.75),
-                theme.radii.badge,
-                0.9,
-                0.0,
-            );
-            dl.text(pr, *lbl, pill_font, true, *pcol, TextAlign::Center);
-            pill_right -= pw + 4.0;
-        }
-
-        let name_w = (pill_right - (r.x + 10.0) - 2.0).max(20.0);
-        let max_c = (name_w / theme.char_width(theme.font.small)) as usize;
-        let display_name = if pat.named {
-            pat.name.clone()
-        } else {
-            format!("· {}", pat.name)
-        };
-        dl.text(
-            Rect::new(r.x + 10.0, r.y + 1.0, name_w, 16.0),
-            trim_label(&display_name, max_c),
-            theme.font.small,
-            pat.selected,
-            if pat.selected {
-                col
-            } else if !pat.named {
-                theme.text.secondary
-            } else {
-                theme.text.primary
-            },
-            TextAlign::Left,
-        );
-        let kind_clean = pat
-            .kind_label
-            .strip_suffix(" (bypassed)")
-            .unwrap_or(&pat.kind_label);
-        let sub_text = if pat.unused {
-            format!("{kind_clean} · {} steps · unused", pat.period)
-        } else if !pat.named && pat.pointer_count >= 2 {
-            format!("{kind_clean} · {} steps · shared", pat.period)
-        } else {
-            format!("{kind_clean} · {} steps", pat.period)
-        };
-        let sub_max = ((r.w - 14.0) / theme.char_width(theme.font.small - 1.0)) as usize;
-        dl.text(
-            Rect::new(r.x + 10.0, r.y + 16.0, r.w - 14.0, 14.0),
-            trim_label(&sub_text, sub_max),
-            theme.font.small - 1.0,
-            false,
-            if pat.unused {
-                theme.accent.warning_key
-            } else {
-                theme.text.muted
-            },
-            TextAlign::Left,
-        );
-        y += item_h;
-    }
-    dl.pop_clip();
+    });
 }
 
 /// Shared row-oriented Launchpad renderer for both compact and zoomed (`zz`) Bank Launch.
@@ -504,7 +547,8 @@ fn draw_bank_parts_rows(
         return (y + 30.0 - area.y).min(area.h);
     }
 
-    let body_h = (area.bottom() - y).max(0.0);
+    let body_top = y;
+    let body_h = (area.bottom() - body_top).max(0.0);
     let row_h: f32 = if zoomed {
         56.0
     } else if parts_active && body_h >= 120.0 {
@@ -517,6 +561,12 @@ fn draw_bank_parts_rows(
 
     let avail_lanes = (body_h / row_h).floor().max(1.0) as usize;
     let total_lanes = view.lanes.len();
+    let lanes_overflow = total_lanes > avail_lanes;
+    let strip_cards_w = if lanes_overflow {
+        (cards_w - SCROLLBAR_RESERVE_PX).max(0.0)
+    } else {
+        cards_w
+    };
     let first_lane = centered_window_start(view.selected_lane_idx, total_lanes, avail_lanes);
 
     for (li, lane) in view
@@ -544,7 +594,7 @@ fn draw_bank_parts_rows(
             theme,
         );
 
-        let strip = Rect::new(cards_x, y, cards_w, card_h);
+        let strip = Rect::new(cards_x, y, strip_cards_w, card_h);
         if strip.w >= 32.0 {
             draw_lane_part_cards(
                 dl,
@@ -561,6 +611,21 @@ fn draw_bank_parts_rows(
             );
         }
         y += row_h;
+    }
+    if lanes_overflow {
+        draw_vertical_scrollbar(
+            dl,
+            Rect::new(area.x, body_top, area.w, body_h),
+            first_lane as f32,
+            avail_lanes as f32,
+            total_lanes as f32,
+            if (parts_active || zoomed) && focused {
+                theme.accent.focus
+            } else {
+                theme.text.secondary
+            },
+            theme,
+        );
     }
     (y - area.y).min(area.h)
 }
@@ -579,32 +644,44 @@ fn draw_lane_row_header(
 ) {
     let hdr_staged =
         lane.staged_mute.is_some() || lane.staged_solo.is_some() || lane.staged_release;
-    let bg = if hdr_staged {
-        theme.surface.recessed.mix(theme.accent.modulation, 0.20)
+    let (fill_top, fill_bot, border) = if hdr_staged {
+        (
+            theme.tint_surface(theme.accent.modulation, 0.72),
+            theme.tint_surface(theme.accent.modulation, 0.28),
+            theme.focus_ring(theme.accent.modulation),
+        )
     } else if lane_sel {
-        theme.surface.recessed.mix(lane_col, 0.22)
+        (
+            theme.tint_surface(lane_col, 0.72),
+            theme.tint_surface(lane_col, 0.28),
+            theme.focus_ring(lane_col),
+        )
     } else {
-        theme.surface.recessed
-    };
-    let border = if hdr_staged {
-        theme.accent.modulation
-    } else if lane_sel {
-        lane_col
-    } else {
-        theme.border.subtle
+        (
+            theme.surface.elevated,
+            theme.surface.recessed,
+            theme.border.subtle,
+        )
     };
     if hdr_staged {
-        dl.rounded_glow(hdr, bg, theme.radii.badge, 0.16);
+        dl.quad_full(
+            hdr,
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(theme.radii.badge)
+                .with_emissive(0.16),
+        );
         draw_dashed_rect(dl, hdr, border, 5.0, 3.0, 1.2);
     } else {
-        dl.panel(
+        dl.quad_full(
             hdr,
-            bg,
-            border,
-            theme.radii.badge,
-            if lane_sel { 1.2 } else { 1.0 },
-            if lane_sel { 0.14 } else { 0.0 },
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(theme.radii.badge)
+                .with_border(border, if lane_sel { 1.2 } else { 1.0 })
+                .with_emissive(if lane_sel { 0.14 } else { 0.0 }),
         );
+    }
+    if hdr_staged || lane_sel {
+        draw_glass_top_sheen(dl, hdr, 4.0, theme.glass.highlight);
     }
     dl.fill(
         Rect::new(hdr.x + 1.0, hdr.y + 3.0, 3.0, (hdr.h - 6.0).max(0.0)),
@@ -629,20 +706,14 @@ fn draw_lane_row_header(
         } else {
             format!("⌥{k}")
         };
-        dl.rounded(
-            key_r,
-            theme
-                .surface
-                .recessed
-                .mix(lane_col, if jam_active { 0.26 } else { 0.18 }),
-            theme.radii.badge,
-        );
+        let (kbg, _, kfg) = theme.pill_colors(lane_col, jam_active);
+        dl.rounded(key_r, kbg, theme.radii.badge);
         dl.text(
             key_r,
             klbl,
             theme.font.small - if jam_active { 0.0 } else { 1.0 },
             jam_active || lane_sel,
-            lane_col,
+            kfg,
             TextAlign::Center,
         );
     } else {
@@ -868,19 +939,12 @@ fn draw_lane_flag_badge(
     zoomed: bool,
     theme: &Theme,
 ) {
-    let fill = theme.surface.recessed.mix(badge.accent, 0.22);
+    let (fill, border, text_col) = theme.pill_colors(badge.accent, false);
     if badge.staged {
         dl.rounded(rect, fill, theme.radii.badge);
         draw_dashed_rect(dl, rect, theme.accent.modulation, 3.0, 2.0, 1.0);
     } else {
-        dl.panel(
-            rect,
-            fill,
-            badge.accent.with_alpha(0.85),
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
+        dl.panel(rect, fill, border, theme.radii.badge, 1.0, 0.0);
     }
     dl.text(
         rect,
@@ -891,7 +955,7 @@ fn draw_lane_flag_badge(
             theme.font.small - 1.5
         },
         true,
-        badge.accent,
+        text_col,
         TextAlign::Center,
     );
 }
@@ -914,7 +978,7 @@ fn draw_lane_part_cards(
         let empty_r = Rect::new(strip.x, strip.y, strip.w.min(max_card_w * 1.4), strip.h);
         dl.rounded(
             empty_r,
-            theme.surface.recessed.with_alpha(0.5),
+            theme.dimmed(theme.surface.recessed, 0.50),
             theme.radii.badge,
         );
         draw_dashed_rect(
@@ -1013,66 +1077,79 @@ fn draw_part_card(
     zoomed: bool,
     theme: &Theme,
 ) {
-    let (bg, border, glow, st_long, st_short, is_staged) = if part.staged_launch {
+    let (fill_top, fill_bot, border, glow, st_long, st_short, is_staged, emphasized) = if part
+        .staged_launch
+    {
         (
-            theme.surface.recessed.mix(theme.accent.modulation, 0.22),
-            theme.accent.modulation,
+            theme.tint_surface(theme.accent.modulation, 0.78),
+            theme.tint_surface(theme.accent.modulation, 0.30),
+            theme.focus_ring(theme.accent.modulation),
             0.30,
             "◇ STAGED".to_string(),
             "◇STG".to_string(),
             true,
+            true,
         )
     } else if part.staged_release {
         (
-            theme.surface.recessed.mix(theme.accent.alert, 0.20),
-            theme.accent.alert,
+            theme.tint_surface(theme.accent.alert, 0.72),
+            theme.tint_surface(theme.accent.alert, 0.28),
+            theme.focus_ring(theme.accent.alert),
             0.26,
             "□ RELEASE".to_string(),
             "□REL".to_string(),
+            true,
             true,
         )
     } else {
         match part.status {
             BankLaunchStatus::Overriding => (
-                theme.surface.recessed.mix(theme.accent.override_bar, 0.22),
-                theme.accent.override_bar,
+                theme.tint_surface(theme.accent.override_bar, 0.78),
+                theme.tint_surface(theme.accent.override_bar, 0.30),
+                theme.focus_ring(theme.accent.override_bar),
                 0.32,
                 "▶ LIVE".to_string(),
                 "▶LIVE".to_string(),
                 false,
+                true,
             ),
             BankLaunchStatus::Arranged => (
-                theme.surface.recessed.mix(theme.accent.playhead, 0.18),
-                theme.accent.playhead,
+                theme.tint_surface(theme.accent.playhead, 0.65),
+                theme.tint_surface(theme.accent.playhead, 0.24),
+                theme.focus_ring(theme.accent.playhead),
                 0.18,
                 "▶ ARR".to_string(),
                 "▶ARR".to_string(),
                 false,
+                true,
             ),
             BankLaunchStatus::PendingLaunch { bar } => (
-                theme.surface.recessed.mix(theme.accent.warning_key, 0.22),
-                theme.accent.warning_key,
+                theme.tint_surface(theme.accent.warning_key, 0.78),
+                theme.tint_surface(theme.accent.warning_key, 0.30),
+                theme.focus_ring(theme.accent.warning_key),
                 0.28,
                 format!("◆ B{bar:02}"),
                 format!("◆{bar}"),
                 false,
+                true,
             ),
-            BankLaunchStatus::Idle => (
-                if is_cur {
-                    theme.surface.selection
-                } else {
-                    theme.surface.recessed
-                },
-                if is_cur {
-                    theme.accent.focus
-                } else {
-                    theme.border.subtle
-                },
-                if is_cur { 0.14 } else { 0.0 },
-                "ready".to_string(),
-                String::new(),
-                false,
-            ),
+            BankLaunchStatus::Idle => {
+                let (top, bot, idle_border) = theme.card_surface(theme.accent.focus, false, is_cur);
+                (
+                    top,
+                    bot,
+                    if is_cur {
+                        theme.focus_ring(theme.accent.focus)
+                    } else {
+                        idle_border
+                    },
+                    if is_cur { 0.14 } else { 0.0 },
+                    "ready".to_string(),
+                    String::new(),
+                    false,
+                    is_cur,
+                )
+            }
         }
     };
 
@@ -1081,25 +1158,37 @@ fn draw_part_card(
     } else {
         theme.radii.badge
     };
+    let active_border = if is_cur {
+        theme.focus_ring(theme.accent.focus)
+    } else {
+        border
+    };
     if is_staged {
-        dl.rounded_glow(cr, bg, radius, glow);
+        dl.quad_full(
+            cr,
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(radius)
+                .with_emissive(glow),
+        );
         draw_dashed_rect(
             dl,
             cr,
-            if is_cur { theme.accent.focus } else { border },
+            active_border,
             5.0,
             3.0,
             if is_cur { 1.6 } else { 1.2 },
         );
     } else {
-        dl.panel(
+        dl.quad_full(
             cr,
-            bg,
-            if is_cur { theme.accent.focus } else { border },
-            radius,
-            if is_cur { 1.6 } else { 1.0 },
-            glow,
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(radius)
+                .with_border(active_border, if is_cur { 1.6 } else { 1.0 })
+                .with_emissive(glow),
         );
+    }
+    if emphasized {
+        draw_glass_top_sheen(dl, cr, 4.0, theme.glass.highlight);
     }
 
     let phase_tag = format_phase_offset_badge(part.phase, part.offset_steps);
@@ -1994,5 +2083,88 @@ mod tests {
                 kick_m.rect
             );
         }
+    }
+
+    #[test]
+    fn bank_emits_vertical_scrollbars_when_lanes_or_material_overflow() {
+        let theme = Theme::cadence_dark();
+        let expected_track = theme.meter.track_bg.to_linear();
+        let expected_thumb = theme.dimmed(theme.accent.focus, 0.78).to_linear();
+
+        let many_lanes: Vec<BankLaneGroup> = (0..12)
+            .map(|i| {
+                sample_lane(
+                    i as u64 + 1,
+                    'q',
+                    &format!("Lane {}", i + 1),
+                    vec![sample_part(1, "Part", BankLaunchStatus::Idle)],
+                )
+            })
+            .collect();
+        let mut view = sample_bank_view(BankMode::Launch, true, many_lanes);
+        view.selected_lane_idx = 5;
+        let area = Rect::new(0.0, 0.0, 720.0, 260.0);
+        let mut dl_lanes = DisplayList::new(area.w, area.h, 1.0);
+        draw_bank(&mut dl_lanes, area, &view, true, UiModeKind::Normal, &theme);
+        assert_eq!(dl_lanes.current_clip(), dl_lanes.viewport);
+        assert!(
+            dl_lanes
+                .base
+                .quads
+                .iter()
+                .any(|q| (q.rect[2] - 3.5).abs() < 0.01 && q.color_top == expected_track),
+            "overflowing Launchpad lanes must emit vertical scrollbar track"
+        );
+        assert!(
+            dl_lanes
+                .base
+                .quads
+                .iter()
+                .any(|q| (q.rect[2] - 3.5).abs() < 0.01 && q.color_top == expected_thumb),
+            "overflowing Launchpad lanes must emit vertical scrollbar thumb"
+        );
+
+        let mut mat_view = sample_bank_view(BankMode::Material, false, Vec::new());
+        mat_view.patterns = (0..14)
+            .map(|i| BankPatternItem {
+                id: i as u64 + 1,
+                name: format!("Pattern {:02}", i + 1),
+                named: true,
+                kind_label: "Notes".into(),
+                period: 16,
+                pointer_count: 1,
+                pointer_badge: None,
+                selected: i == 6,
+                unused: false,
+            })
+            .collect();
+        mat_view.total_patterns = mat_view.patterns.len();
+        let mat_area = Rect::new(0.0, 0.0, 320.0, 280.0);
+        let mut dl_mat = DisplayList::new(mat_area.w, mat_area.h, 1.0);
+        draw_bank(
+            &mut dl_mat,
+            mat_area,
+            &mat_view,
+            true,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(dl_mat.current_clip(), dl_mat.viewport);
+        assert!(
+            dl_mat
+                .base
+                .quads
+                .iter()
+                .any(|q| (q.rect[2] - 3.5).abs() < 0.01 && q.color_top == expected_track),
+            "overflowing Material library must emit vertical scrollbar track"
+        );
+        assert!(
+            dl_mat
+                .base
+                .quads
+                .iter()
+                .any(|q| (q.rect[2] - 3.5).abs() < 0.01 && q.color_top == expected_thumb),
+            "overflowing Material library must emit vertical scrollbar thumb"
+        );
     }
 }

@@ -1511,6 +1511,7 @@ mod tests {
             amount: 0.5,
         })
         .unwrap();
+        app.rack_ui.tab = RackTab::Patchbay;
         let rv = instrument_rack_view(&app);
         assert!(rv.patchbay.has_feedback);
         assert_eq!(rv.patchbay.feedback_badge, "z-1");
@@ -1539,6 +1540,7 @@ mod tests {
             .cable(fb_id)
             .is_none());
         assert!(!instrument_rack_view(&app).patchbay.has_feedback);
+        app.rack_ui.tab = RackTab::Panel;
 
         // 4. Pin & unpin controls.
         let before_pins = app.instrument(lead_id).unwrap().rack.panel_pins.len();

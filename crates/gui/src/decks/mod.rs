@@ -19,6 +19,7 @@ pub(crate) mod vis;
 use crate::chrome::{draw_footer, draw_header, draw_trail};
 use crate::display::{DisplayList, Rect};
 use crate::layout::compute_layout;
+use crate::metrics::UiMetrics;
 use crate::overlays::{draw_jam_hud, draw_lane_layer_hud, draw_overlay};
 use crate::theme::Theme;
 use cadence_app::view::{DeckView, FrameView, UiModeKind};
@@ -35,6 +36,10 @@ pub fn populate_display_list(
 ) {
     dl.reset(logical_width, logical_height, scale_factor);
     let viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
+    let ui = UiMetrics::for_family(viewport, frame.chrome.ui_scale, frame.chrome.font_family);
+    let active_theme = theme.with_font_tokens(ui.font);
+    let theme = &active_theme;
+    dl.set_font_family(frame.chrome.font_family);
     let rects = compute_layout(frame, viewport);
 
     draw_header(dl, rects.header, &frame.chrome, theme);

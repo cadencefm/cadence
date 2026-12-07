@@ -473,6 +473,7 @@ impl App {
         }
 
         // Build columns with rich live metadata & meters.
+        let query_time = self.live_query_time(snapshot);
         let mut columns = Vec::with_capacity(raw_cols.len());
         for (c, targets) in raw_cols.iter().enumerate() {
             let mut nodes = Vec::with_capacity(targets.len());
@@ -562,7 +563,7 @@ impl App {
                             || format!("Macro {}", usize::from(index) + 1),
                             |m| m.name.clone(),
                         );
-                        let live = self.live_macro_modulation(index, snapshot);
+                        let live = self.live_macro_modulation_at(index, query_time);
                         let eff = live
                             .as_ref()
                             .map_or_else(|| mac.map_or(0.0, |m| m.value), |driven| driven.value);
@@ -639,8 +640,13 @@ impl App {
                         }
                         .to_string();
                         let send_cnt = ch.map_or(0, |x| x.sends.len());
-                        let gain_str =
-                            cadence_core::dsp::format_gain_db(ch.map_or(1.0, |x| x.strip.gain));
+                        let base_gain = ch.map_or(1.0, |x| x.strip.gain);
+                        let (eff_gain, _, _) = self.evaluate_effective_channel_gain_at(
+                            ChannelRef::Channel(id),
+                            base_gain,
+                            query_time,
+                        );
+                        let gain_str = cadence_core::dsp::format_gain_db(eff_gain);
                         let detail = if send_cnt > 0 {
                             format!("{gain_str} · {send_cnt}s")
                         } else {
@@ -676,8 +682,12 @@ impl App {
                         )
                     }
                     GraphTarget::Channel(ChannelRef::Master) => {
-                        let detail =
-                            cadence_core::dsp::format_gain_db(project.mixer.master.strip.gain);
+                        let (eff_gain, _, _) = self.evaluate_effective_channel_gain_at(
+                            ChannelRef::Master,
+                            project.mixer.master.strip.gain,
+                            query_time,
+                        );
+                        let detail = cadence_core::dsp::format_gain_db(eff_gain);
                         let meter = snapshot.channel_meter(ChannelRef::Master);
                         let meter_peak = meter.map_or(0.0, |m| {
                             let l = if m.output_peak[0].is_finite() {

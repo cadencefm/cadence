@@ -101,11 +101,7 @@ pub(super) fn draw_compressor_visual(
                 let y = tp.py_of(n);
                 let x = tp.px_of(n);
                 let is_zero = db == 0.0;
-                let line_col = if is_zero {
-                    theme.border.grid_bar
-                } else {
-                    theme.border.grid_step
-                };
+                let line_col = theme.grid_line(is_zero);
                 dl.fill(Rect::new(plot.x, y, plot.w, 1.0), line_col);
                 dl.fill(Rect::new(x, plot.y, 1.0, plot.h), line_col);
                 let show_y = is_zero
@@ -161,80 +157,71 @@ pub(super) fn draw_compressor_visual(
                 }
             }
 
-            dl.push_clip(plot);
-            // Subtle 32-bit float headroom zone above 0 dBFS (> 0 dB input or output lift).
-            let zero_n = db_norm(0.0);
-            let zero_x = tp.px_of(zero_n);
-            let zero_y = tp.py_of(zero_n);
-            let headroom_col =
-                theme
-                    .accent
-                    .warning_key
-                    .with_alpha(if bypassed { 0.02 } else { 0.045 });
-            if zero_y > plot.y {
+            dl.with_clip(plot, |dl| {
+                // Subtle 32-bit float headroom zone above 0 dBFS (> 0 dB input or output lift).
+                let zero_n = db_norm(0.0);
+                let zero_x = tp.px_of(zero_n);
+                let zero_y = tp.py_of(zero_n);
+                let headroom_col = theme
+                    .translucent_tint(theme.accent.warning_key, if bypassed { 0.08 } else { 0.18 });
+                if zero_y > plot.y {
+                    dl.fill(
+                        Rect::new(plot.x, plot.y, plot.w, (zero_y - plot.y).max(0.0)),
+                        headroom_col,
+                    );
+                }
+                if zero_x < plot.right() {
+                    dl.fill(
+                        Rect::new(
+                            zero_x,
+                            zero_y,
+                            (plot.right() - zero_x).max(0.0),
+                            (plot.bottom() - zero_y).max(0.0),
+                        ),
+                        headroom_col,
+                    );
+                }
+                // Soft-knee vertical band around threshold (±3 dB).
+                let kx0 = tp.px_of(knee_span.0);
+                let kx1 = tp.px_of(knee_span.1);
+                if kx1 > kx0 {
+                    dl.fill(
+                        Rect::new(kx0, plot.y, kx1 - kx0, plot.h),
+                        theme.translucent_tint(
+                            theme.accent.warning_key,
+                            if bypassed { 0.15 } else { 0.42 },
+                        ),
+                    );
+                }
+
+                // 1:1 unity reference diagonal.
+                tp.draw_unity_diagonal(dl, theme);
+
+                // Threshold crosshair.
+                let tx = tp.px_of(threshold_norm);
+                let ty_unity = tp.py_of(threshold_norm);
                 dl.fill(
-                    Rect::new(plot.x, plot.y, plot.w, (zero_y - plot.y).max(0.0)),
-                    headroom_col,
+                    Rect::new(tx, plot.y, 1.0, plot.h),
+                    theme.dimmed(theme.accent.warning_key, if bypassed { 0.25 } else { 0.52 }),
                 );
-            }
-            if zero_x < plot.right() {
                 dl.fill(
-                    Rect::new(
-                        zero_x,
-                        zero_y,
-                        (plot.right() - zero_x).max(0.0),
-                        (plot.bottom() - zero_y).max(0.0),
-                    ),
-                    headroom_col,
+                    Rect::new(plot.x, ty_unity, plot.w, 1.0),
+                    theme.dimmed(theme.accent.warning_key, if bypassed { 0.18 } else { 0.36 }),
                 );
-            }
-            // Soft-knee vertical band around threshold (±3 dB).
-            let kx0 = tp.px_of(knee_span.0);
-            let kx1 = tp.px_of(knee_span.1);
-            if kx1 > kx0 {
-                dl.fill(
-                    Rect::new(kx0, plot.y, kx1 - kx0, plot.h),
-                    theme
-                        .accent
-                        .warning_key
-                        .with_alpha(if bypassed { 0.04 } else { 0.11 }),
-                );
-            }
 
-            // 1:1 unity reference diagonal.
-            tp.draw_unity_diagonal(dl, theme);
+                // Faint pre-makeup compression curve when makeup gain lifts the output.
+                if makeup_db.abs() > 0.25 && compression_curve.len() >= 2 {
+                    let cpts: Vec<(f32, f32)> = compression_curve
+                        .iter()
+                        .map(|&(nx, ny)| (tp.px_of(nx), tp.py_of(ny)))
+                        .collect();
+                    dl.polyline(&cpts, 1.3, theme.dimmed(theme.text.muted, 0.72), 0.0, None);
+                }
 
-            // Threshold crosshair.
-            let tx = tp.px_of(threshold_norm);
-            let ty_unity = tp.py_of(threshold_norm);
-            dl.fill(
-                Rect::new(tx, plot.y, 1.0, plot.h),
-                theme
-                    .accent
-                    .warning_key
-                    .with_alpha(if bypassed { 0.25 } else { 0.50 }),
-            );
-            dl.fill(
-                Rect::new(plot.x, ty_unity, plot.w, 1.0),
-                theme
-                    .accent
-                    .warning_key
-                    .with_alpha(if bypassed { 0.18 } else { 0.35 }),
-            );
-
-            // Faint pre-makeup compression curve when makeup gain lifts the output.
-            if makeup_db.abs() > 0.25 && compression_curve.len() >= 2 {
-                let cpts: Vec<(f32, f32)> = compression_curve
-                    .iter()
-                    .map(|&(nx, ny)| (tp.px_of(nx), tp.py_of(ny)))
-                    .collect();
-                dl.polyline(&cpts, 1.3, theme.text.muted.with_alpha(0.70), 0.0, None);
-            }
-
-            // Active transfer curve with makeup + mix & glowing threshold knee dot.
-            tp.draw_active_curve(dl, transfer_curve, 2.1, curve_col, bypassed, theme);
-            tp.draw_knee_dot(dl, transfer_curve, threshold_norm, 0.48, bypassed, theme);
-            dl.pop_clip();
+                // Active transfer curve with makeup + mix & glowing threshold knee handle halo.
+                tp.draw_active_curve(dl, transfer_curve, 2.1, curve_col, bypassed, theme);
+                tp.draw_knee_dot(dl, transfer_curve, threshold_norm, 0.52, bypassed, theme);
+            });
         }
     }
 
@@ -248,7 +235,6 @@ pub(super) fn draw_compressor_visual(
                 gr_hold_db,
                 alert_gr_db: 9.0,
                 alert_hold_db: 12.0,
-                bar_glow: 0.42,
                 bypassed,
             },
             theme,
@@ -389,8 +375,9 @@ pub(super) fn draw_limiter_visual(
                 let n = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
                 let y = tp.py_of(n);
                 let x = tp.px_of(n);
-                dl.fill(Rect::new(plot.x, y, plot.w, 1.0), theme.border.grid_step);
-                dl.fill(Rect::new(x, plot.y, 1.0, plot.h), theme.border.grid_step);
+                let line_col = theme.grid_line(db == 0.0);
+                dl.fill(Rect::new(plot.x, y, plot.w, 1.0), line_col);
+                dl.fill(Rect::new(x, plot.y, 1.0, plot.h), line_col);
                 if dense_y || db == 0.0 || db == -24.0 || db == -48.0 {
                     dl.text(
                         Rect::new(y_axis.x, y - 6.0, y_axis.w - 4.0, 12.0),
@@ -417,67 +404,64 @@ pub(super) fn draw_limiter_visual(
                 dl.text(rx, label, font_sz, false, theme.text.muted, align);
             }
 
-            dl.push_clip(plot);
-            // Brickwall ceiling forbidden zone above `ceiling_db`.
-            let ceil_y = tp.py_of(ceiling_norm);
-            if ceil_y > plot.y {
+            dl.with_clip(plot, |dl| {
+                // Brickwall ceiling forbidden zone above `ceiling_db`.
+                let ceil_y = tp.py_of(ceiling_norm);
+                if ceil_y > plot.y {
+                    dl.fill(
+                        Rect::new(plot.x, plot.y, plot.w, (ceil_y - plot.y).max(0.0)),
+                        theme.translucent_tint(ceil_col, if bypassed { 0.16 } else { 0.54 }),
+                    );
+                }
+
+                // 1:1 unity reference diagonal.
+                tp.draw_unity_diagonal(dl, theme);
+
+                // Effective threshold where driven input meets ceiling.
+                let knee_in_db = (ceiling_db - input_drive_db).clamp(-48.0, 0.0);
+                let knee_norm = ((knee_in_db + 48.0) / 48.0).clamp(0.0, 1.0);
+                let knee_x = tp.px_of(knee_norm);
                 dl.fill(
-                    Rect::new(plot.x, plot.y, plot.w, (ceil_y - plot.y).max(0.0)),
-                    ceil_col.with_alpha(if bypassed { 0.04 } else { 0.14 }),
+                    Rect::new(knee_x, plot.y, 1.0, plot.h),
+                    theme.dimmed(theme.accent.warning_key, if bypassed { 0.20 } else { 0.48 }),
                 );
-            }
 
-            // 1:1 unity reference diagonal.
-            tp.draw_unity_diagonal(dl, theme);
-
-            // Effective threshold where driven input meets ceiling.
-            let knee_in_db = (ceiling_db - input_drive_db).clamp(-48.0, 0.0);
-            let knee_norm = ((knee_in_db + 48.0) / 48.0).clamp(0.0, 1.0);
-            let knee_x = tp.px_of(knee_norm);
-            dl.fill(
-                Rect::new(knee_x, plot.y, 1.0, plot.h),
-                theme
-                    .accent
-                    .warning_key
-                    .with_alpha(if bypassed { 0.20 } else { 0.48 }),
-            );
-
-            // Glowing horizontal brickwall ceiling line.
-            dl.polyline(
-                &[(plot.x, ceil_y), (plot.right(), ceil_y)],
-                1.7,
-                ceil_col,
-                if bypassed { 0.0 } else { 0.48 },
-                None,
-            );
-
-            // Active brickwall transfer curve & knee dot where input begins hitting the ceiling.
-            tp.draw_active_curve(dl, transfer_curve, 2.2, curve_col, bypassed, theme);
-            tp.draw_knee_dot(dl, transfer_curve, knee_norm, 0.50, bypassed, theme);
-
-            // Compact non-overlapping ceiling badge anchored neatly inside the plot.
-            if plot.w >= 130.0 && plot.h >= 38.0 {
-                let ctag = format!("CEIL {ceiling_db:.1} dB");
-                let c_w = (ctag.chars().count() as f32 * theme.char_width(font_sz) + 10.0)
-                    .min((plot.w - 8.0).max(40.0));
-                let c_h = 15.0;
-                let c_y = if ceil_y + 4.0 + c_h <= plot.bottom() - 3.0 {
-                    ceil_y + 4.0
-                } else {
-                    (ceil_y - c_h - 4.0).max(plot.y + 2.0)
-                };
-                let c_rect = Rect::new(plot.x + 5.0, c_y, c_w, c_h);
-                dl.panel(
-                    c_rect,
-                    theme.surface.elevated.with_alpha(0.92),
-                    ceil_col.with_alpha(0.75),
-                    theme.radii.badge,
-                    1.0,
-                    if bypassed { 0.0 } else { 0.15 },
+                // Glowing horizontal brickwall ceiling line.
+                dl.polyline(
+                    &[(plot.x, ceil_y), (plot.right(), ceil_y)],
+                    1.7,
+                    ceil_col,
+                    if bypassed { 0.0 } else { 0.48 },
+                    None,
                 );
-                dl.text(c_rect, &ctag, font_sz, true, ceil_col, TextAlign::Center);
-            }
-            dl.pop_clip();
+
+                // Active brickwall transfer curve & glowing knee handle where input meets ceiling.
+                tp.draw_active_curve(dl, transfer_curve, 2.2, curve_col, bypassed, theme);
+                tp.draw_knee_dot(dl, transfer_curve, knee_norm, 0.54, bypassed, theme);
+
+                // Compact non-overlapping ceiling badge anchored neatly inside the plot.
+                if plot.w >= 130.0 && plot.h >= 38.0 {
+                    let ctag = format!("CEIL {ceiling_db:.1} dB");
+                    let c_w = (ctag.chars().count() as f32 * theme.char_width(font_sz) + 10.0)
+                        .min((plot.w - 8.0).max(40.0));
+                    let c_h = 15.0;
+                    let c_y = if ceil_y + 4.0 + c_h <= plot.bottom() - 3.0 {
+                        ceil_y + 4.0
+                    } else {
+                        (ceil_y - c_h - 4.0).max(plot.y + 2.0)
+                    };
+                    let c_rect = Rect::new(plot.x + 5.0, c_y, c_w, c_h);
+                    dl.panel(
+                        c_rect,
+                        theme.translucent_overlay(0.94),
+                        theme.subtle_border(ceil_col),
+                        theme.radii.badge,
+                        1.0,
+                        if bypassed { 0.0 } else { 0.15 },
+                    );
+                    dl.text(c_rect, &ctag, font_sz, true, ceil_col, TextAlign::Center);
+                }
+            });
         }
     }
 
@@ -491,7 +475,6 @@ pub(super) fn draw_limiter_visual(
                 gr_hold_db,
                 alert_gr_db: 6.0,
                 alert_hold_db: 9.0,
-                bar_glow: 0.45,
                 bypassed,
             },
             theme,

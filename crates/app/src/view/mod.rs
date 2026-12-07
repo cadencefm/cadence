@@ -23,13 +23,15 @@ mod tests;
 
 pub use crate::{DevicesTab, MixerSlot, RackTab};
 pub use arrange::{
-    ArrangeBarView, ArrangeDeckView, ArrangeEvalNote, ArrangeEvaluatedView, ArrangeLaneRow,
-    ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock, SectionBand,
+    compute_placement_density_bins, ArrangeBarView, ArrangeDeckView, ArrangeEvalNote,
+    ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock,
+    SectionBand, PLACEMENT_DENSITY_BINS,
 };
 pub use bank::{
     BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
     BankSectionItem,
 };
+pub use cadence_core::config::{FontFamily, ThemeId, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
 pub use composition::{
     CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
     CompositionTarget,
@@ -50,8 +52,8 @@ pub use midi::{
     MidiMacroTileView, MidiMappingRowView, MidiPadTileView,
 };
 pub use mixer::{
-    mixer_bank_scroll_window, mixer_detail_scroll_window, MixerChannelView, MixerDeckView,
-    MixerRole,
+    mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
+    mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole,
 };
 pub use overlays::{
     FileHubRowView, FileHubView, HelpEntry, HelpTab, HelpView, OverlayView, SettingsRowView,
@@ -120,6 +122,8 @@ pub struct LaneLayerView {
 #[derive(Clone, Debug)]
 pub struct ChromeView {
     pub theme: cadence_core::config::ThemeId,
+    pub font_family: cadence_core::config::FontFamily,
+    pub ui_scale: f32,
     pub title: String,
     pub dirty: bool,
     pub audio_status: String,
@@ -484,6 +488,8 @@ impl App {
         let (bar, beat, substep) = bar_map.step_to_bar_beat_step(song_step);
         ChromeView {
             theme: self.config.theme,
+            font_family: self.config.font_family,
+            ui_scale: self.config.ui_scale,
             title: self.project().title.clone(),
             dirty: self.dirty(),
             audio_status: audio_status.into(),

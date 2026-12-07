@@ -6,9 +6,10 @@ mod placements;
 mod roll;
 
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::decks::output::{db_norm, METER_ZERO_DB_NORM};
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::view::{ArrangeDeckView, UiModeKind};
 use cadence_app::ArrangeView;
 
@@ -141,9 +142,9 @@ pub(super) fn draw_gutter_scrollbar(
     let max_first = scroll.total_rows.saturating_sub(scroll.visible_rows).max(1);
     let thumb_y = track.y + (scroll.first_row as f32 / max_first as f32) * (track.h - thumb_h);
     let thumb_col = if focused {
-        theme.accent.focus.with_alpha(0.75)
+        theme.dimmed(theme.accent.focus, 0.75)
     } else {
-        theme.text.secondary.with_alpha(0.45)
+        theme.dimmed(theme.text.secondary, 0.45)
     };
     dl.rounded(
         Rect::new(track.x, thumb_y, track.w, thumb_h),
@@ -327,17 +328,14 @@ pub(super) fn draw_lane_name_and_voice_hint(
                 pw,
                 ph,
             );
-            dl.rounded(
-                pr,
-                theme.badges.conductor.with_alpha(0.16),
-                theme.radii.badge,
-            );
+            let (hint_bg, hint_border, hint_fg) = theme.pill_colors(theme.badges.conductor, false);
+            dl.panel(pr, hint_bg, hint_border, theme.radii.badge, 0.8, 0.0);
             dl.text(
                 pr.inset(2.5, 0.0),
                 trimmed_h,
                 hint_font,
                 false,
-                theme.badges.conductor,
+                hint_fg,
                 TextAlign::Left,
             );
             return;
@@ -367,25 +365,19 @@ pub(super) fn draw_folded_badge(
     } else {
         theme.text.secondary
     };
-    dl.panel(
-        rect,
-        accent.with_alpha(0.16),
-        accent.with_alpha(0.65),
-        theme.radii.badge,
-        1.0,
-        0.0,
-    );
+    let (bg, border, fg) = theme.pill_colors(accent, selected);
+    dl.panel(rect, bg, border, theme.radii.badge, 1.0, 0.0);
     dl.text(
         rect,
         format!("×{count}"),
         theme.font.small - 1.5,
         true,
-        accent,
+        fg,
         TextAlign::Center,
     );
 }
 
-/// Draw a compact vertical dual-channel (L/R) peak meter pill inside an Arrange lane gutter.
+/// Draw a compact calibrated vertical stereo (`L`/`R`) meter inside an Arrange lane gutter.
 pub(super) fn draw_lane_meter_pill(
     dl: &mut DisplayList,
     rect: Rect,
@@ -398,43 +390,17 @@ pub(super) fn draw_lane_meter_pill(
     if rect.w < 6.0 || rect.h < 10.0 {
         return;
     }
-    let border = if clipped {
-        theme.meter.clip
-    } else if hot {
-        theme.meter.hot.with_alpha(0.75)
-    } else {
-        theme.border.subtle
-    };
-    dl.panel(rect, theme.meter.track_bg, border, 2.0, 0.75, 0.0);
-    let inner = rect.inset(1.5, 1.5);
-    if inner.w < 3.0 || inner.h < 4.0 {
-        return;
+    StereoMeter::new(peak.unwrap_or([0.0, 0.0]))
+        .orientation(MeterOrientation::Vertical)
+        .channel_gap(1.0)
+        .show_graticules(false)
+        .observed(peak.is_some())
+        .hot(hot)
+        .clipped(clipped)
+        .draw(dl, rect, theme);
+    if muted {
+        dl.rounded(rect, theme.dimmed(theme.surface.recessed, 0.45), 2.0);
     }
-    let bar_w = ((inner.w - 1.0) * 0.5).max(1.5);
-    let y_zero = inner.bottom() - inner.h * METER_ZERO_DB_NORM;
-    if let Some([pl, pr]) = peak {
-        for (i, lvl) in [pl, pr].into_iter().enumerate() {
-            let bx = inner.x + i as f32 * (bar_w + 1.0);
-            let h = (inner.h * db_norm(lvl)).clamp(0.0, inner.h);
-            if h > 0.5 {
-                let mut col = if clipped || lvl > 1.0 {
-                    theme.meter.clip
-                } else if lvl >= 0.5 {
-                    theme.meter.high
-                } else {
-                    theme.meter.mid
-                };
-                if muted {
-                    col = col.with_alpha(0.40);
-                }
-                dl.fill(Rect::new(bx, inner.bottom() - h, bar_w, h), col);
-            }
-        }
-    }
-    dl.fill(
-        Rect::new(inner.x, y_zero, inner.w, 1.0),
-        theme.meter.zero_db.with_alpha(0.45),
-    );
 }
 
 pub fn draw_arrange(
@@ -494,125 +460,123 @@ pub fn draw_arrange(
     if inner.w < 160.0 || inner.h < 48.0 {
         return;
     }
-    dl.push_clip(inner);
+    dl.with_clip(inner, |dl| {
+        let gutter_w = if view.mode == ArrangeView::Roll {
+            56.0
+        } else {
+            (inner.w * 0.18).clamp(124.0, 184.0)
+        };
+        let has_sections = !view.sections.is_empty() && inner.h >= 110.0;
+        let any_section_context = view.sections.iter().any(|s| s.context.is_some());
+        let sec_h = if !has_sections {
+            0.0
+        } else if any_section_context && inner.h >= 120.0 {
+            22.0
+        } else {
+            20.0
+        };
+        let ruler_h = 22.0;
 
-    let gutter_w = if view.mode == ArrangeView::Roll {
-        56.0
-    } else {
-        (inner.w * 0.18).clamp(124.0, 184.0)
-    };
-    let has_sections = !view.sections.is_empty() && inner.h >= 110.0;
-    let any_section_context = view.sections.iter().any(|s| s.context.is_some());
-    let sec_h = if !has_sections {
-        0.0
-    } else if any_section_context && inner.h >= 120.0 {
-        22.0
-    } else {
-        20.0
-    };
-    let ruler_h = 22.0;
+        let (sec_row, rest) = inner.split_top(sec_h);
+        let (ruler_row, body) = rest.split_top(ruler_h);
+        let timeline_x = inner.x + gutter_w + 4.0;
+        let timeline_w = (inner.right() - timeline_x).max(1.0);
+        let geom = TimelineGeom {
+            gutter_w,
+            timeline_x,
+            timeline_w,
+            start_step: view.page_start_step as f64,
+            span_steps: view.page_steps.max(1) as f64,
+        };
 
-    let (sec_row, rest) = inner.split_top(sec_h);
-    let (ruler_row, body) = rest.split_top(ruler_h);
-    let timeline_x = inner.x + gutter_w + 4.0;
-    let timeline_w = (inner.right() - timeline_x).max(1.0);
-    let geom = TimelineGeom {
-        gutter_w,
-        timeline_x,
-        timeline_w,
-        start_step: view.page_start_step as f64,
-        span_steps: view.page_steps.max(1) as f64,
-    };
+        let scroll = match view.mode {
+            ArrangeView::Placements => {
+                let rows = placement_rows(view);
+                Some(compute_placements_scroll(view, &rows, body))
+            }
+            ArrangeView::Overview => Some(compute_overview_scroll(view, body)),
+            ArrangeView::Roll => None,
+        };
 
-    let scroll = match view.mode {
-        ArrangeView::Placements => {
-            let rows = placement_rows(view);
-            Some(compute_placements_scroll(view, &rows, body))
+        // 1. Optional section bands strip.
+        if has_sections {
+            draw_section_strip(dl, sec_row, inner.right(), view, geom, theme);
         }
-        ArrangeView::Overview => Some(compute_overview_scroll(view, body)),
-        ArrangeView::Roll => None,
-    };
 
-    // 1. Optional section bands strip.
-    if has_sections {
-        draw_section_strip(dl, sec_row, inner.right(), view, geom, theme);
-    }
+        // 2. Bar ruler + active/pending loop bands + pending edit markers + lane scroll badge.
+        draw_bar_ruler(dl, ruler_row, inner, view, geom, scroll, theme);
 
-    // 2. Bar ruler + active/pending loop bands + pending edit markers + lane scroll badge.
-    draw_bar_ruler(dl, ruler_row, inner, view, geom, scroll, theme);
-
-    // 3. Body by mode (each view paints its row backgrounds, then vertical bar/beat/step grid,
-    //    then foreground blocks/notes so opaque row fills never cover the time grid).
-    match view.mode {
-        ArrangeView::Placements => {
-            placements::draw_placements(dl, body, view, geom, theme);
-        }
-        ArrangeView::Overview => {
-            if let Some(eval) = &view.evaluated {
-                overview::draw_overview(dl, body, view, eval, geom, theme);
+        // 3. Body by mode (each view paints its row backgrounds, then vertical bar/beat/step grid,
+        //    then foreground blocks/notes so opaque row fills never cover the time grid).
+        match view.mode {
+            ArrangeView::Placements => {
+                placements::draw_placements(dl, body, view, geom, theme);
+            }
+            ArrangeView::Overview => {
+                if let Some(eval) = &view.evaluated {
+                    overview::draw_overview(dl, body, view, eval, geom, theme);
+                }
+            }
+            ArrangeView::Roll => {
+                if let Some(eval) = &view.evaluated {
+                    roll::draw_roll(dl, body, view, eval, geom, theme);
+                }
             }
         }
-        ArrangeView::Roll => {
-            if let Some(eval) = &view.evaluated {
-                roll::draw_roll(dl, body, view, eval, geom, theme);
+
+        // 4. Full-height vertical user edit/cue cursor bar across ruler + body (consistent across
+        //    Placements, Overview, and Roll; painted before playhead so live playback rides cleanly on top).
+        draw_user_cursor_bar(dl, ruler_row, body, view, geom, theme);
+
+        // 5. Vertical dashed live staging boundary beacon when staging is active.
+        if view.staging_active {
+            if let Some(boundary) = view.staged_boundary_step {
+                let bpos = boundary as f64;
+                if bpos >= geom.start_step && bpos <= geom.start_step + geom.span_steps {
+                    let bx = geom.step_to_x(bpos);
+                    dl.rounded_glow(
+                        Rect::new(bx - 3.5, ruler_row.y + 1.0, 7.0, 5.0),
+                        theme.accent.modulation,
+                        2.0,
+                        0.35,
+                    );
+                    draw_dashed_vline(
+                        dl,
+                        bx,
+                        ruler_row.y + 6.0,
+                        body.bottom(),
+                        theme.dimmed(theme.accent.modulation, 0.78),
+                    );
+                }
             }
         }
-    }
 
-    // 4. Full-height vertical user edit/cue cursor bar across ruler + body (consistent across
-    //    Placements, Overview, and Roll; painted before playhead so live playback rides cleanly on top).
-    draw_user_cursor_bar(dl, ruler_row, body, view, geom, theme);
-
-    // 5. Vertical dashed live staging boundary beacon when staging is active.
-    if view.staging_active {
-        if let Some(boundary) = view.staged_boundary_step {
-            let bpos = boundary as f64;
-            if bpos >= geom.start_step && bpos <= geom.start_step + geom.span_steps {
-                let bx = geom.step_to_x(bpos);
+        // 6. Smooth 60/120fps phosphor laser playhead across ruler + body.
+        if let Some(pos) = view.playhead_step {
+            if pos >= geom.start_step && pos <= geom.start_step + geom.span_steps {
+                let px = geom.step_to_x(pos);
+                // Glowing cap beacon on ruler.
                 dl.rounded_glow(
-                    Rect::new(bx - 3.5, ruler_row.y + 1.0, 7.0, 5.0),
-                    theme.accent.modulation,
+                    Rect::new(px - 4.0, ruler_row.y + 1.0, 8.0, 6.0),
+                    theme.accent.playhead,
                     2.0,
-                    0.35,
+                    theme.glow.playhead,
                 );
-                draw_dashed_vline(
-                    dl,
-                    bx,
-                    ruler_row.y + 6.0,
-                    body.bottom(),
-                    theme.accent.modulation.with_alpha(0.78),
+                // Laser line spanning full height.
+                dl.rounded_glow(
+                    Rect::new(
+                        px - 1.0,
+                        ruler_row.y + 6.0,
+                        2.0,
+                        (body.bottom() - ruler_row.y - 6.0).max(0.0),
+                    ),
+                    theme.accent.playhead,
+                    0.0,
+                    theme.glow.playhead,
                 );
             }
         }
-    }
-
-    // 6. Smooth 60/120fps phosphor laser playhead across ruler + body!
-    if let Some(pos) = view.playhead_step {
-        if pos >= geom.start_step && pos <= geom.start_step + geom.span_steps {
-            let px = geom.step_to_x(pos);
-            // Glowing cap triangle-like beacon on ruler.
-            dl.rounded_glow(
-                Rect::new(px - 4.0, ruler_row.y + 1.0, 8.0, 6.0),
-                theme.accent.playhead,
-                2.0,
-                theme.glow.playhead,
-            );
-            // Laser line spanning full height.
-            dl.rounded_glow(
-                Rect::new(
-                    px - 1.0,
-                    ruler_row.y + 6.0,
-                    2.0,
-                    (body.bottom() - ruler_row.y - 6.0).max(0.0),
-                ),
-                theme.accent.playhead,
-                0.0,
-                theme.glow.playhead,
-            );
-        }
-    }
-
-    dl.pop_clip();
+    });
 }
 
 /// Full-height vertical user cursor bar spanning the Arrange bar ruler and lane/roll body.
@@ -647,39 +611,38 @@ fn draw_user_cursor_bar(
     };
     let cursor_col = theme.accent.edit_cursor;
 
-    dl.push_clip(Rect::new(
+    let clip = Rect::new(
         (geom.timeline_x - 2.0).max(ruler_row.x),
         ruler_row.y,
         (geom.timeline_w + 4.0).min(ruler_row.right() - (geom.timeline_x - 2.0).max(ruler_row.x)),
         (body.bottom() - ruler_row.y).max(0.0),
-    ));
-
-    // Subtle ruler tick from top to bottom of ruler_row + crisp bottom-anchored cap.
-    dl.fill(
-        Rect::new(cx - 0.5, ruler_row.y, 1.0, ruler_row.h),
-        cursor_col.with_alpha(line_alpha * 0.55),
     );
-    dl.rounded_glow(
-        Rect::new(cx - 3.5, ruler_row.bottom() - 4.5, 7.0, 4.5),
-        cursor_col.with_alpha(cap_alpha),
-        1.5,
-        glow,
-    );
+    dl.with_clip(clip, |dl| {
+        // Subtle ruler tick from top to bottom of ruler_row + crisp bottom-anchored cap.
+        dl.fill(
+            Rect::new(cx - 0.5, ruler_row.y, 1.0, ruler_row.h),
+            theme.dimmed(cursor_col, line_alpha * 0.55),
+        );
+        dl.rounded_glow(
+            Rect::new(cx - 3.5, ruler_row.bottom() - 4.5, 7.0, 4.5),
+            theme.dimmed(cursor_col, cap_alpha),
+            1.5,
+            glow,
+        );
 
-    // Full-height vertical cursor line through the entire Arrange body.
-    dl.rounded_glow(
-        Rect::new(
-            cx - line_w * 0.5,
-            ruler_row.bottom() - 1.0,
-            line_w,
-            (body.bottom() - ruler_row.bottom() + 1.0).max(0.0),
-        ),
-        cursor_col.with_alpha(line_alpha),
-        0.0,
-        glow,
-    );
-
-    dl.pop_clip();
+        // Full-height vertical cursor line through the entire Arrange body.
+        dl.rounded_glow(
+            Rect::new(
+                cx - line_w * 0.5,
+                ruler_row.bottom() - 1.0,
+                line_w,
+                (body.bottom() - ruler_row.bottom() + 1.0).max(0.0),
+            ),
+            theme.dimmed(cursor_col, line_alpha),
+            0.0,
+            glow,
+        );
+    });
 }
 
 fn draw_section_strip(
@@ -694,170 +657,167 @@ fn draw_section_strip(
         Rect::new(geom.timeline_x, sec_row.y, geom.timeline_w, sec_row.h - 2.0),
         theme.surface.recessed,
     );
-    dl.push_clip(Rect::new(
-        geom.timeline_x,
-        sec_row.y,
-        geom.timeline_w,
-        sec_row.h,
-    ));
-    for sec in &view.sections {
-        let x0 = geom.step_to_x(f64::from(sec.start_step));
-        let x1 = geom.step_to_x(f64::from(sec.start_step + sec.length_steps));
-        if x1 <= geom.timeline_x || x0 >= inner_right {
-            continue;
-        }
-        let r = Rect::new(
-            x0 + 1.0,
-            sec_row.y + 1.0,
-            (x1 - x0 - 2.0).max(2.0),
-            sec_row.h - 4.0,
-        );
-        let (bg, border, fg) = if sec.staged {
-            (
-                theme.accent.modulation.with_alpha(0.24),
-                theme.accent.modulation,
-                theme.accent.modulation,
-            )
-        } else if sec.queued {
-            (
-                theme.accent.warning_key.with_alpha(0.24),
-                theme.accent.warning_key,
-                theme.accent.warning_key,
-            )
-        } else if sec.active {
-            (
-                theme.accent.focus.with_alpha(0.18),
-                theme.accent.focus,
-                theme.accent.focus,
-            )
-        } else if sec.under_cursor {
-            // The instance the cursor is in, outlined whole: `r`, `X` and `tl` act on it.
-            (
-                theme.surface.elevated,
-                theme.accent.focus.with_alpha(0.85),
-                theme.text.primary,
-            )
-        } else {
-            (
-                theme.surface.elevated,
-                theme.border.subtle,
-                theme.text.secondary,
-            )
-        };
-        if sec.staged {
-            dl.rounded_glow(r, bg, theme.radii.badge, 0.24);
-            draw_dashed_rect(dl, r, border, 5.0, 3.0, 1.2);
-        } else {
-            dl.panel(
-                r,
-                bg,
-                border,
-                theme.radii.badge,
-                1.0,
-                if sec.queued { 0.28 } else { 0.0 },
+    let sec_clip = Rect::new(geom.timeline_x, sec_row.y, geom.timeline_w, sec_row.h);
+    dl.with_clip(sec_clip, |dl| {
+        for sec in &view.sections {
+            let x0 = geom.step_to_x(f64::from(sec.start_step));
+            let x1 = geom.step_to_x(f64::from(sec.start_step + sec.length_steps));
+            if x1 <= geom.timeline_x || x0 >= inner_right {
+                continue;
+            }
+            let r = Rect::new(
+                x0 + 1.0,
+                sec_row.y + 1.0,
+                (x1 - x0 - 2.0).max(2.0),
+                sec_row.h - 4.0,
             );
-        }
-        if let Some(lbl_rect) = geom.visible_label_rect(r, 4.0) {
-            let prefix = if sec.staged { "◇ " } else { "" };
-            let name_lbl = match sec.key_char {
-                Some(k) if view.jam_active => format!("{prefix}{k} {}", sec.name),
-                Some(k) => format!("{prefix}⌥{k} {}", sec.name),
-                None => format!("{prefix}{}", sec.name),
-            };
-            let title_font = theme.font.small - 0.5;
-            let title_cw = theme.char_width(title_font);
-            if let Some(context) = sec.context.as_deref().filter(|c| !c.is_empty()) {
-                let name_needed = name_lbl.chars().count() as f32 * title_cw + 6.0;
-                let max_name_w = if lbl_rect.w >= name_needed + 44.0 {
-                    name_needed
-                } else {
-                    lbl_rect.w
-                };
-                let max_name_c = (max_name_w / title_cw).floor().max(1.0) as usize;
-                dl.text(
-                    Rect::new(lbl_rect.x, lbl_rect.y, max_name_w, lbl_rect.h),
-                    trim_label(&name_lbl, max_name_c),
-                    title_font,
-                    sec.active || sec.queued || sec.staged,
+            let (fill_top, fill_bot, border, fg, emphasized) = if sec.staged {
+                let (bg, border, fg) = theme.pill_colors(theme.accent.modulation, true);
+                (
+                    bg,
+                    theme.tint_surface(theme.accent.modulation, 0.35),
+                    border,
                     fg,
-                    TextAlign::Left,
-                );
-                let mut px = lbl_rect.x + max_name_w + 4.0;
-                if px + 36.0 <= lbl_rect.right() {
-                    let pill_font = (theme.font.small - 2.0).max(8.5);
-                    let pill_cw = theme.char_width(pill_font);
-                    let pill_h = (lbl_rect.h - 3.0).clamp(11.0, 15.0);
-                    let pill_y = lbl_rect.y + (lbl_rect.h - pill_h) * 0.5;
-                    let parts: Vec<&str> = context
-                        .split(" · ")
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    for (idx, seg) in parts.iter().enumerate() {
-                        let rem_after = parts.len().saturating_sub(idx + 1);
-                        let reserve = if rem_after > 0 { 22.0 } else { 0.0 };
-                        let avail = lbl_rect.right() - px - reserve;
-                        if avail < 28.0 {
-                            let rem = parts.len() - idx;
-                            let more = format!("+{rem}");
-                            let mw = (more.len() as f32 * pill_cw + 8.0)
-                                .min((lbl_rect.right() - px).max(0.0));
-                            if mw >= 18.0 {
-                                let mr = Rect::new(px, pill_y, mw, pill_h);
-                                dl.rounded(
-                                    mr,
-                                    theme.badges.conductor.with_alpha(0.18),
-                                    theme.radii.badge,
-                                );
-                                dl.text(
-                                    mr,
-                                    more,
-                                    pill_font,
-                                    true,
-                                    theme.badges.conductor,
-                                    TextAlign::Center,
-                                );
-                            }
-                            break;
-                        }
-                        let pcol = conductor_badge_color(seg, theme);
-                        let max_c = ((avail - 8.0) / pill_cw).floor().max(3.0) as usize;
-                        let trimmed = trim_label(seg, max_c);
-                        let pw = (trimmed.chars().count() as f32 * pill_cw + 8.0).min(avail);
-                        let pr = Rect::new(px, pill_y, pw, pill_h);
-                        dl.panel(
-                            pr,
-                            pcol.with_alpha(0.18),
-                            pcol.with_alpha(0.72),
-                            theme.radii.badge,
-                            0.8,
-                            0.0,
-                        );
-                        dl.text(
-                            pr.inset(4.0, 0.0),
-                            trimmed,
-                            pill_font,
-                            true,
-                            pcol,
-                            TextAlign::Left,
-                        );
-                        px += pw + 4.0;
-                    }
-                }
+                    true,
+                )
+            } else if sec.queued {
+                let (bg, border, fg) = theme.pill_colors(theme.accent.warning_key, true);
+                (
+                    bg,
+                    theme.tint_surface(theme.accent.warning_key, 0.35),
+                    border,
+                    fg,
+                    true,
+                )
+            } else if sec.active {
+                let (bg, border, fg) = theme.pill_colors(theme.accent.focus, true);
+                (
+                    bg,
+                    theme.tint_surface(theme.accent.focus, 0.32),
+                    border,
+                    fg,
+                    true,
+                )
+            } else if sec.under_cursor {
+                // The instance the cursor is in, outlined whole: `r`, `X` and `tl` act on it.
+                let (top, bot, _) = theme.card_surface(theme.accent.focus, false, true);
+                (
+                    top,
+                    bot,
+                    theme.subtle_border(theme.accent.focus),
+                    theme.text.primary,
+                    true,
+                )
             } else {
-                let max_c = (lbl_rect.w / title_cw) as usize;
-                dl.text(
-                    lbl_rect,
-                    trim_label(&name_lbl, max_c),
-                    title_font,
-                    sec.active || sec.queued || sec.staged,
-                    fg,
-                    TextAlign::Left,
+                let (top, bot, border) = theme.card_surface(theme.border.subtle, false, false);
+                (top, bot, border, theme.text.secondary, false)
+            };
+            if sec.staged {
+                dl.quad_full(
+                    r,
+                    QuadStyle::gradient(fill_top, fill_bot)
+                        .with_radius(theme.radii.badge)
+                        .with_emissive(0.24),
+                );
+                draw_dashed_rect(dl, r, border, 5.0, 3.0, 1.2);
+            } else {
+                dl.quad_full(
+                    r,
+                    QuadStyle::gradient(fill_top, fill_bot)
+                        .with_radius(theme.radii.badge)
+                        .with_border(border, 1.0)
+                        .with_emissive(if sec.queued { 0.28 } else { 0.0 }),
                 );
             }
+            if emphasized {
+                draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
+            }
+            if let Some(lbl_rect) = geom.visible_label_rect(r, 4.0) {
+                let prefix = if sec.staged { "◇ " } else { "" };
+                let name_lbl = match sec.key_char {
+                    Some(k) if view.jam_active => format!("{prefix}{k} {}", sec.name),
+                    Some(k) => format!("{prefix}⌥{k} {}", sec.name),
+                    None => format!("{prefix}{}", sec.name),
+                };
+                let title_font = theme.font.small - 0.5;
+                let title_cw = theme.char_width(title_font);
+                if let Some(context) = sec.context.as_deref().filter(|c| !c.is_empty()) {
+                    let name_needed = name_lbl.chars().count() as f32 * title_cw + 6.0;
+                    let max_name_w = if lbl_rect.w >= name_needed + 44.0 {
+                        name_needed
+                    } else {
+                        lbl_rect.w
+                    };
+                    let max_name_c = (max_name_w / title_cw).floor().max(1.0) as usize;
+                    dl.text(
+                        Rect::new(lbl_rect.x, lbl_rect.y, max_name_w, lbl_rect.h),
+                        trim_label(&name_lbl, max_name_c),
+                        title_font,
+                        sec.active || sec.queued || sec.staged,
+                        fg,
+                        TextAlign::Left,
+                    );
+                    let mut px = lbl_rect.x + max_name_w + 4.0;
+                    if px + 36.0 <= lbl_rect.right() {
+                        let pill_font = (theme.font.small - 2.0).max(8.5);
+                        let pill_cw = theme.char_width(pill_font);
+                        let pill_h = (lbl_rect.h - 3.0).clamp(11.0, 15.0);
+                        let pill_y = lbl_rect.y + (lbl_rect.h - pill_h) * 0.5;
+                        let parts: Vec<&str> = context
+                            .split(" · ")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        for (idx, seg) in parts.iter().enumerate() {
+                            let rem_after = parts.len().saturating_sub(idx + 1);
+                            let reserve = if rem_after > 0 { 22.0 } else { 0.0 };
+                            let avail = lbl_rect.right() - px - reserve;
+                            if avail < 28.0 {
+                                let rem = parts.len() - idx;
+                                let more = format!("+{rem}");
+                                let mw = (more.len() as f32 * pill_cw + 8.0)
+                                    .min((lbl_rect.right() - px).max(0.0));
+                                if mw >= 18.0 {
+                                    let mr = Rect::new(px, pill_y, mw, pill_h);
+                                    let (mbg, mborder, mfg) =
+                                        theme.pill_colors(theme.badges.conductor, false);
+                                    dl.panel(mr, mbg, mborder, theme.radii.badge, 0.8, 0.0);
+                                    dl.text(mr, more, pill_font, true, mfg, TextAlign::Center);
+                                }
+                                break;
+                            }
+                            let pcol = conductor_badge_color(seg, theme);
+                            let (pbg, pborder, pfg) = theme.pill_colors(pcol, false);
+                            let max_c = ((avail - 8.0) / pill_cw).floor().max(3.0) as usize;
+                            let trimmed = trim_label(seg, max_c);
+                            let pw = (trimmed.chars().count() as f32 * pill_cw + 8.0).min(avail);
+                            let pr = Rect::new(px, pill_y, pw, pill_h);
+                            dl.panel(pr, pbg, pborder, theme.radii.badge, 0.8, 0.0);
+                            dl.text(
+                                pr.inset(4.0, 0.0),
+                                trimmed,
+                                pill_font,
+                                true,
+                                pfg,
+                                TextAlign::Left,
+                            );
+                            px += pw + 4.0;
+                        }
+                    }
+                } else {
+                    let max_c = (lbl_rect.w / title_cw) as usize;
+                    dl.text(
+                        lbl_rect,
+                        trim_label(&name_lbl, max_c),
+                        title_font,
+                        sec.active || sec.queued || sec.staged,
+                        fg,
+                        TextAlign::Left,
+                    );
+                }
+            }
         }
-    }
-    dl.pop_clip();
+    });
 }
 
 fn conductor_badge_color(segment: &str, theme: &Theme) -> Color {
@@ -891,9 +851,9 @@ pub(super) fn draw_vertical_time_grid(
         let x = geom.step_to_x(bar_start);
         if x >= geom.timeline_x - 1.0 && x <= right {
             let line_col = if bar.meter_change.is_some() {
-                theme.accent.routing.with_alpha(0.75)
+                theme.dimmed(theme.accent.routing, 0.75)
             } else {
-                theme.border.grid_bar.with_alpha(0.65)
+                theme.dimmed(theme.grid_line(true), 0.65)
             };
             dl.fill(Rect::new(x, area.y, 1.0, area.h), line_col);
         }
@@ -905,7 +865,7 @@ pub(super) fn draw_vertical_time_grid(
                 if bx >= geom.timeline_x && bx < right {
                     dl.fill(
                         Rect::new(bx, area.y, 1.0, area.h),
-                        theme.border.grid_beat.with_alpha(0.50),
+                        theme.dimmed(theme.border.grid_beat, 0.50),
                     );
                 }
                 beat_off += sp_beat;
@@ -920,7 +880,7 @@ pub(super) fn draw_vertical_time_grid(
                 if sx >= geom.timeline_x && sx < right {
                     dl.fill(
                         Rect::new(sx, area.y, 1.0, area.h),
-                        theme.border.grid_step.with_alpha(0.36),
+                        theme.dimmed(theme.grid_line(false), 0.36),
                     );
                 }
             }
@@ -984,15 +944,9 @@ fn draw_bar_ruler(
         } else {
             theme.text.secondary
         };
-        dl.panel(
-            pill,
-            accent.with_alpha(0.14),
-            accent.with_alpha(0.62),
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        dl.text(pill, badge, badge_font, true, accent, TextAlign::Center);
+        let (pbg, pborder, pfg) = theme.pill_colors(accent, false);
+        dl.panel(pill, pbg, pborder, theme.radii.badge, 1.0, 0.0);
+        dl.text(pill, badge, badge_font, true, pfg, TextAlign::Center);
     }
 
     // Loop bands on ruler.
@@ -1003,13 +957,18 @@ fn draw_bar_ruler(
             let active = view.playing_loop == Some((from, to));
             let r = Rect::new(x0, ruler_row.y + 1.0, x1 - x0, ruler_row.h - 2.0);
             if active {
-                dl.rounded_glow(r, theme.accent.routing.with_alpha(0.32), 2.0, 0.20);
+                dl.rounded_glow(
+                    r,
+                    theme.translucent_tint(theme.accent.routing, 1.0),
+                    2.0,
+                    0.20,
+                );
                 dl.fill(Rect::new(r.x, r.y, r.w, 2.0), theme.accent.routing);
             } else {
                 dl.hatched_band(
                     r,
-                    theme.accent.routing.with_alpha(0.18),
-                    theme.accent.routing.with_alpha(0.70),
+                    theme.translucent_tint(theme.accent.routing, 0.68),
+                    theme.subtle_border(theme.accent.routing),
                     2.0,
                     8.0,
                     0.0,
@@ -1086,22 +1045,9 @@ fn draw_bar_ruler(
                         pill_w,
                         (ruler_row.h - 6.0).max(12.0),
                     );
-                    dl.panel(
-                        pill,
-                        theme.accent.routing.with_alpha(0.18),
-                        theme.accent.routing.with_alpha(0.72),
-                        theme.radii.badge,
-                        1.0,
-                        0.0,
-                    );
-                    dl.text(
-                        pill,
-                        meter_lbl,
-                        meter_font,
-                        true,
-                        theme.accent.routing,
-                        TextAlign::Center,
-                    );
+                    let (mbg, mborder, mfg) = theme.pill_colors(theme.accent.routing, false);
+                    dl.panel(pill, mbg, mborder, theme.radii.badge, 1.0, 0.0);
+                    dl.text(pill, meter_lbl, meter_font, true, mfg, TextAlign::Center);
                 }
             }
         }

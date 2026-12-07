@@ -1,7 +1,14 @@
 // Separable 9-tap phosphor bloom blur and hardware-additive bloom composite shader.
-// Text is rendered via glyphon AFTER additive bloom so typography stays razor-sharp.
+// Selective emissive glow composites cleanly over opaque surfaces in painter's order.
 
 const EMISSIVE_DECODE_SCALE: f32 = 2.0;
+
+// 9-tap bilinear-sampled separable Gaussian kernel (sigma ~ 2.0 px).
+const GAUSS_W0: f32 = 0.22702703;
+const GAUSS_W1: f32 = 0.31621622;
+const GAUSS_W2: f32 = 0.07027027;
+const GAUSS_OFF1: f32 = 1.3846154;
+const GAUSS_OFF2: f32 = 3.2307692;
 
 struct BlurParams {
     texel_dir: vec2<f32>,  // (dx, 0) for horizontal or (0, dy) for vertical
@@ -35,11 +42,11 @@ fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> VsOut {
 @fragment
 fn fs_blur(in: VsOut) -> @location(0) vec4<f32> {
     let d = params.texel_dir;
-    var acc = textureSample(src_tex, src_sampler, in.uv) * 0.22702703;
-    acc += textureSample(src_tex, src_sampler, in.uv + d * 1.3846154) * 0.31621622;
-    acc += textureSample(src_tex, src_sampler, in.uv - d * 1.3846154) * 0.31621622;
-    acc += textureSample(src_tex, src_sampler, in.uv + d * 3.2307692) * 0.07027027;
-    acc += textureSample(src_tex, src_sampler, in.uv - d * 3.2307692) * 0.07027027;
+    var acc = textureSample(src_tex, src_sampler, in.uv) * GAUSS_W0;
+    acc += textureSample(src_tex, src_sampler, in.uv + d * GAUSS_OFF1) * GAUSS_W1;
+    acc += textureSample(src_tex, src_sampler, in.uv - d * GAUSS_OFF1) * GAUSS_W1;
+    acc += textureSample(src_tex, src_sampler, in.uv + d * GAUSS_OFF2) * GAUSS_W2;
+    acc += textureSample(src_tex, src_sampler, in.uv - d * GAUSS_OFF2) * GAUSS_W2;
     return acc;
 }
 

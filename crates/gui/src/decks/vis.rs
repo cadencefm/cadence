@@ -1,12 +1,14 @@
 //! Shared pure-theme GPU visualizer card, header, badge, log-frequency grid,
-//! and telemetry meter primitives (SPOT).
+//! oscilloscope, shaded modulation corridor, 2D control handle, and telemetry
+//! meter primitives (SPOT).
 //!
 //! Composed by both [`crate::decks::effect`] and [`crate::decks::instrument`] so
 //! studio visualizer chrome stays visually consistent across insert FX and
 //! Eurorack Rack modules with zero duplicated layout/grid code and zero hardcoded
 //! RGBA outside [`crate::theme`].
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{sample_curve_y, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use crate::widgets::{CardShell, Oscilloscope};
 use cadence_core::dsp::log_to_norm;
 
 /// Split a visualizer row into a primary left card and an optional right-side
@@ -24,19 +26,18 @@ pub(crate) fn split_side_card(area: Rect, min_total_w: f32, side_w: f32) -> (Rec
     }
 }
 
-/// Draw a standard recessed visualizer card container and return its padded inner rect.
+/// Draw a recessed stage-glass visualizer card container (`CardShell::stage_glass`:
+/// 2-stop vertical glass gradient + subtle top-edge specular sheen + crisp hairline rim)
+/// and return its padded inner content rect.
 #[inline]
 pub(crate) fn draw_card_panel(dl: &mut DisplayList, rect: Rect, theme: &Theme) -> Rect {
-    dl.panel(
-        rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.pill,
-        1.0,
-        0.0,
-    );
     let pad_y = if rect.h < 96.0 { 4.0 } else { 5.0 };
-    rect.inset(8.0, pad_y)
+    let mut shell = CardShell::stage_glass(theme.radii.pill, 8.0, pad_y);
+    shell.shadow_offset_y = 1.5;
+    shell.shadow_expand = 0.5;
+    shell.shadow_alpha = 0.12;
+    shell.sheen_inset_x = 8.0;
+    shell.draw(dl, rect, theme)
 }
 
 /// Draw a clip-safe visualizer card header with a left-aligned bold title and optional
@@ -53,43 +54,43 @@ pub(crate) fn draw_card_header(
     if hdr.is_empty() {
         return;
     }
-    dl.push_clip(hdr);
-    let font = theme.font.small - 1.0;
-    let cw = theme.char_width(font);
-    let natural_title_w = (title.chars().count() as f32 * cw + 6.0).min(hdr.w);
-    let right_w = right_summary
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let max_r = (hdr.w - natural_title_w.min(hdr.w * 0.52) - 6.0).max(0.0);
-            (s.chars().count() as f32 * cw + 6.0).min(max_r)
-        })
-        .unwrap_or(0.0);
-    let title_w = (hdr.w - right_w - if right_w > 0.0 { 6.0 } else { 0.0 }).max(0.0);
-    if title_w >= 8.0 {
-        let max_t = (title_w / cw).floor().max(1.0) as usize;
-        dl.text(
-            Rect::new(hdr.x, hdr.y, title_w, hdr.h),
-            trim_label(title, max_t),
-            font,
-            true,
-            title_col,
-            TextAlign::Left,
-        );
-    }
-    if let Some(summary) = right_summary.filter(|s| !s.is_empty()) {
-        if right_w >= 28.0 {
-            let max_r = (right_w / cw).floor().max(2.0) as usize;
+    dl.with_clip(hdr, |dl| {
+        let font = theme.font.small - 1.0;
+        let cw = theme.char_width(font);
+        let natural_title_w = (title.chars().count() as f32 * cw + 6.0).min(hdr.w);
+        let right_w = right_summary
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let max_r = (hdr.w - natural_title_w.min(hdr.w * 0.52) - 6.0).max(0.0);
+                (s.chars().count() as f32 * cw + 6.0).min(max_r)
+            })
+            .unwrap_or(0.0);
+        let title_w = (hdr.w - right_w - if right_w > 0.0 { 6.0 } else { 0.0 }).max(0.0);
+        if title_w >= 8.0 {
+            let max_t = (title_w / cw).floor().max(1.0) as usize;
             dl.text(
-                Rect::new(hdr.right() - right_w, hdr.y, right_w, hdr.h),
-                trim_label(summary, max_r),
+                Rect::new(hdr.x, hdr.y, title_w, hdr.h),
+                trim_label(title, max_t),
                 font,
-                right_bold,
-                theme.text.secondary,
-                TextAlign::Right,
+                true,
+                title_col,
+                TextAlign::Left,
             );
         }
-    }
-    dl.pop_clip();
+        if let Some(summary) = right_summary.filter(|s| !s.is_empty()) {
+            if right_w >= 28.0 {
+                let max_r = (right_w / cw).floor().max(2.0) as usize;
+                dl.text(
+                    Rect::new(hdr.right() - right_w, hdr.y, right_w, hdr.h),
+                    trim_label(summary, max_r),
+                    font,
+                    right_bold,
+                    theme.text.secondary,
+                    TextAlign::Right,
+                );
+            }
+        }
+    });
 }
 
 /// Draw a clip-safe visualizer card header featuring 1..N semantic badge pills on the left,
@@ -108,48 +109,185 @@ pub(crate) fn draw_badge_header(
     if hdr.is_empty() {
         return;
     }
-    dl.push_clip(hdr);
-    let bfont = theme.font.small - 1.5;
-    let bcw = theme.char_width(bfont);
-    let bh = (hdr.h - 2.0).clamp(12.0, 16.0);
-    let by = hdr.y + ((hdr.h - bh) * 0.5).max(0.0);
+    dl.with_clip(hdr, |dl| {
+        let bfont = theme.font.small - 1.5;
+        let bcw = theme.char_width(bfont);
+        let bh = (hdr.h - 2.0).clamp(12.0, 16.0);
+        let by = hdr.y + ((hdr.h - bh) * 0.5).max(0.0);
 
-    let mut x = hdr.x;
-    for &(text, col) in badges {
-        if text.is_empty() {
+        let mut x = hdr.x;
+        for &(text, col) in badges {
+            if text.is_empty() {
+                continue;
+            }
+            let bw = (text.chars().count() as f32 * bcw + 10.0).min((hdr.right() - x).max(0.0));
+            if bw < 20.0 || x + bw > hdr.right() - 28.0 {
+                break;
+            }
+            let br = Rect::new(x, by, bw, bh);
+            let (pill_bg, pill_border, pill_text) = theme.pill_colors(col, false);
+            let (bg, border, fg, glow) = if bypassed {
+                (
+                    theme.dimmed(pill_bg, 0.55),
+                    theme.dimmed(pill_border, 0.55),
+                    theme.dimmed(pill_text, 0.72),
+                    0.0,
+                )
+            } else {
+                (pill_bg, pill_border, pill_text, 0.12)
+            };
+            dl.panel(br, bg, border, theme.radii.badge, 1.0, glow);
+            dl.text(br, text, bfont, true, fg, TextAlign::Center);
+            x += bw + 6.0;
+        }
+
+        let rest_w = (hdr.right() - x).max(0.0);
+        if rest_w >= 24.0 {
+            let show_right = right_summary.filter(|s| !s.is_empty() && rest_w >= 96.0);
+            draw_card_header(
+                dl,
+                Rect::new(x, hdr.y, rest_w, hdr.h),
+                title,
+                show_right,
+                title_color,
+                false,
+                theme,
+            );
+        }
+    });
+}
+
+/// Draw a unified stage-glass live dry oscilloscope card composing [`Oscilloscope`]
+/// (trigger-locked rising-zero-crossing phosphor scope with silence floor and ±6 dB graticules).
+pub(crate) fn draw_dry_scope_card(
+    dl: &mut DisplayList,
+    rect: Rect,
+    title: &str,
+    right_badge: Option<&str>,
+    waveform: &[f32],
+    color: Color,
+    theme: &Theme,
+) {
+    let inner = draw_card_panel(dl, rect, theme);
+    if inner.is_empty() {
+        return;
+    }
+    let (hdr, body) = inner.split_top(16.0);
+    draw_card_header(dl, hdr, title, right_badge, color, true, theme);
+    let plot = Rect::new(body.x, body.y + 2.0, body.w, (body.h - 2.0).max(0.0));
+    if plot.is_empty() {
+        return;
+    }
+    dl.with_clip(plot, |dl| {
+        Oscilloscope::new(waveform, color)
+            .stroke_width(1.6)
+            .fill_alpha(Some(0.16))
+            .framed(true)
+            .show_graticules(true)
+            .trigger_lock(true)
+            .draw(dl, plot, theme);
+    });
+}
+
+/// Draw a crisp glowing 2D control handle ring (analytical radial optical halo +
+/// translucent outer ring + bright solid inner dot) for Bode plots, dynamics knees,
+/// and envelope breakpoints.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_control_handle(
+    dl: &mut DisplayList,
+    cx: f32,
+    cy: f32,
+    accent: Color,
+    primary: bool,
+    bypassed: bool,
+    emissive: f32,
+    theme: &Theme,
+) {
+    if !cx.is_finite() || !cy.is_finite() {
+        return;
+    }
+    let (glow_r, ring_r, dot_r, border_w) = if primary {
+        (11.5, 5.8, 2.8, 1.45)
+    } else {
+        (7.5, 4.2, 2.1, 1.15)
+    };
+    let ring_col = if bypassed {
+        theme.dimmed(accent, 0.55)
+    } else {
+        theme.focus_ring(accent)
+    };
+    if !bypassed && emissive > 0.01 {
+        dl.quad_full(
+            Rect::new(cx - glow_r, cy - glow_r, glow_r * 2.0, glow_r * 2.0),
+            QuadStyle::radial_glow(
+                theme.dimmed(accent, if primary { 0.36 } else { 0.26 }),
+                glow_r,
+                emissive * 0.48,
+            ),
+        );
+    }
+    dl.panel(
+        Rect::new(cx - ring_r, cy - ring_r, ring_r * 2.0, ring_r * 2.0),
+        theme.translucent_overlay(if primary { 0.88 } else { 0.82 }),
+        ring_col,
+        ring_r,
+        border_w,
+        if bypassed { 0.0 } else { emissive * 0.62 },
+    );
+    dl.rounded_glow(
+        Rect::new(cx - dot_r, cy - dot_r, dot_r * 2.0, dot_r * 2.0),
+        accent,
+        dot_r,
+        if bypassed { 0.0 } else { emissive },
+    );
+}
+
+/// Shade a directional translucent modulation sweep corridor between `static_curve`
+/// and `mod_curve` inside `plot` for vertical scalar `bounds = [min, max]`.
+///
+/// The vertical gradient runs brighter along the live modulated edge and softens
+/// smoothly toward the static baseline curve so positive boosts and negative cuts
+/// read clearly across both dark and light themes.
+pub(crate) fn draw_curve_corridor(
+    dl: &mut DisplayList,
+    plot: Rect,
+    static_curve: &[f32],
+    mod_curve: &[f32],
+    bounds: [f32; 2],
+    color: Color,
+    theme: &Theme,
+) {
+    if plot.is_empty() || static_curve.len() < 2 || mod_curve.len() < 2 {
+        return;
+    }
+    let bins = ((plot.w / 2.5).ceil() as usize).clamp(32, 160);
+    let bin_w = plot.w / bins as f32;
+    let hi_col = theme.translucent_tint(color, 0.92);
+    let lo_col = theme.translucent_tint(color, 0.18);
+
+    for i in 0..bins {
+        let nx = (i as f32 + 0.5) / bins as f32;
+        let y_stat = sample_curve_y(static_curve, nx, bounds, plot);
+        let y_mod = sample_curve_y(mod_curve, nx, bounds, plot);
+        let diff = (y_stat - y_mod).abs();
+        if diff < 0.75 {
             continue;
         }
-        let bw = (text.chars().count() as f32 * bcw + 10.0).min((hdr.right() - x).max(0.0));
-        if bw < 20.0 || x + bw > hdr.right() - 28.0 {
-            break;
-        }
-        let br = Rect::new(x, by, bw, bh);
-        dl.panel(
-            br,
-            col.with_alpha(if bypassed { 0.10 } else { 0.18 }),
-            col.with_alpha(if bypassed { 0.45 } else { 0.82 }),
-            theme.radii.badge,
-            1.0,
-            if bypassed { 0.0 } else { 0.12 },
-        );
-        dl.text(br, text, bfont, true, col, TextAlign::Center);
-        x += bw + 6.0;
-    }
-
-    let rest_w = (hdr.right() - x).max(0.0);
-    if rest_w >= 24.0 {
-        let show_right = right_summary.filter(|s| !s.is_empty() && rest_w >= 96.0);
-        draw_card_header(
-            dl,
-            Rect::new(x, hdr.y, rest_w, hdr.h),
-            title,
-            show_right,
-            title_color,
-            false,
-            theme,
+        let x0 = plot.x + i as f32 * bin_w;
+        let y_top = y_stat.min(y_mod);
+        let (top_col, bot_col) = if y_mod < y_stat {
+            (hi_col, lo_col)
+        } else {
+            (lo_col, hi_col)
+        };
+        dl.gradient_v(
+            Rect::new(x0, y_top, bin_w + 0.5, diff),
+            top_col,
+            bot_col,
+            0.0,
+            0.0,
         );
     }
-    dl.pop_clip();
 }
 
 /// Draw vertical logarithmic frequency reference lines across `[20 Hz .. freq_high_hz]`
@@ -173,14 +311,12 @@ pub(crate) fn draw_log_freq_grid(
         }
         let x = plot.x + plot.w * log_to_norm(hz, 20.0, high_hz);
         let major = include_minor && (hz == 100.0 || hz == 1_000.0 || hz == 10_000.0);
-        dl.fill(
-            Rect::new(x, plot.y, 1.0, plot.h),
-            if major {
-                theme.border.grid_beat
-            } else {
-                theme.border.grid_step
-            },
-        );
+        let line_col = if major {
+            theme.dimmed(theme.grid_line(true), 0.72)
+        } else {
+            theme.grid_line(false)
+        };
+        dl.fill(Rect::new(x, plot.y, 1.0, plot.h), line_col);
     }
 }
 
@@ -239,7 +375,7 @@ pub(crate) fn draw_zero_db_line(
     let zero_y = plot.bottom() - 3.0 - zero_norm * (plot.h - 6.0).max(1.0);
     dl.fill(
         Rect::new(plot.x, zero_y, plot.w, 1.0),
-        theme.border.grid_beat,
+        theme.grid_line(true),
     );
     zero_y
 }
@@ -287,5 +423,76 @@ pub(crate) fn draw_meter_bar_row(
             bar_h * 0.5,
             0.20,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vis_primitives_stage_glass_dry_scope_corridor_and_handle_balance_clips() {
+        let wave: Vec<f32> = (0..128)
+            .map(|i| ((i as f32 / 32.0 + 0.25) * std::f32::consts::TAU).sin() * 0.7)
+            .collect();
+        let stat_db: Vec<f32> = (0..64).map(|i| -(i as f32) * 0.4).collect();
+        let mod_db: Vec<f32> = (0..64).map(|i| -(i as f32) * 0.2 + 4.0).collect();
+
+        for theme in [Theme::cadence_dark(), Theme::studio_light()] {
+            let mut dl = DisplayList::new(640.0, 260.0, 1.0);
+            let left = Rect::new(10.0, 10.0, 380.0, 180.0);
+            let right = Rect::new(396.0, 10.0, 230.0, 180.0);
+
+            let inner = draw_card_panel(&mut dl, left, &theme);
+            let (hdr, plot) = inner.split_top(18.0);
+            draw_badge_header(
+                &mut dl,
+                hdr,
+                &[("FLT", theme.accent.warning_key)],
+                "Acid LP",
+                Some("1.2 kHz"),
+                theme.accent.warning_key,
+                false,
+                &theme,
+            );
+            dl.with_clip(plot, |dl| {
+                draw_log_freq_grid(dl, plot, 9_900.0, true, &theme);
+                draw_curve_corridor(
+                    dl,
+                    plot,
+                    &stat_db,
+                    &mod_db,
+                    [-48.0, 18.0],
+                    theme.accent.modulation,
+                    &theme,
+                );
+                draw_control_handle(
+                    dl,
+                    plot.x + plot.w * 0.5,
+                    plot.y + plot.h * 0.4,
+                    theme.accent.warning_key,
+                    true,
+                    false,
+                    0.5,
+                    &theme,
+                );
+            });
+
+            draw_dry_scope_card(
+                &mut dl,
+                right,
+                "DRY SCOPE",
+                Some("2 PINS"),
+                &wave,
+                theme.accent.focus,
+                &theme,
+            );
+
+            assert_eq!(dl.clip_depth(), 1);
+            assert_eq!(dl.current_clip(), dl.viewport);
+            assert!(!dl.base.quads.is_empty());
+            assert!(!dl.base.curve_vertices.is_empty());
+            assert!(dl.base.emissive_count > 0);
+        }
     }
 }

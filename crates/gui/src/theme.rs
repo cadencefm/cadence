@@ -1,10 +1,18 @@
 //! Semantic theme token system for `cadence-gui`.
 //!
-//! No deck, chrome bar, or overlay ever hardcodes raw hex or RGBA values:
+//! No deck, chrome bar, widget, or overlay ever hardcodes raw hex or RGBA values:
 //! every visual element queries named semantic tokens from `&Theme`, making
-//! future theme switching or user-defined themes a single struct swap.
+//! theme switching a single struct swap.
 
-/// Perceptual sRGB color with explicit conversion to linear GPU RGBA and `glyphon::Color`.
+use crate::font::global_slug_atlas;
+pub use crate::metrics::FontTokens;
+
+/// ITU-R BT.709 relative luminance channel weights `(R, G, B)`.
+pub const REC709_LUMA_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
+/// Perceptual canvas luma midpoint separating dark and light theme polarities.
+const LIGHT_THEME_LUMA_THRESHOLD: f32 = 0.5;
+
+/// Perceptual sRGB color with explicit conversion to linear GPU RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
     pub r: u8,
@@ -14,6 +22,13 @@ pub struct Color {
 }
 
 impl Color {
+    pub const TRANSPARENT: Self = Self {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0.0,
+    };
+
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 1.0 }
     }
@@ -30,6 +45,27 @@ impl Color {
     pub const fn with_alpha(mut self, a: f32) -> Self {
         self.a = a;
         self
+    }
+
+    /// Relative perceptual luma in `0.0..=1.0` (used to distinguish dark vs light themes).
+    #[inline]
+    pub fn luma(self) -> f32 {
+        (REC709_LUMA_WEIGHTS[0] * f32::from(self.r)
+            + REC709_LUMA_WEIGHTS[1] * f32::from(self.g)
+            + REC709_LUMA_WEIGHTS[2] * f32::from(self.b))
+            / 255.0
+    }
+
+    /// Gently brighten an RGB color toward white by `amount` (`0.0..=1.0`), preserving alpha.
+    #[inline]
+    pub fn brighten(self, amount: f32) -> Self {
+        let t = amount.clamp(0.0, 1.0);
+        Self {
+            r: (f32::from(self.r) + (255.0 - f32::from(self.r)) * t).round() as u8,
+            g: (f32::from(self.g) + (255.0 - f32::from(self.g)) * t).round() as u8,
+            b: (f32::from(self.b) + (255.0 - f32::from(self.b)) * t).round() as u8,
+            a: self.a,
+        }
     }
 
     pub fn scale_rgb(self, factor: f32) -> Self {
@@ -72,15 +108,6 @@ impl Color {
             a: f64::from(a),
         }
     }
-
-    pub fn to_glyphon(self) -> glyphon::Color {
-        glyphon::Color::rgba(
-            self.r,
-            self.g,
-            self.b,
-            (self.a.clamp(0.0, 1.0) * 255.0).round() as u8,
-        )
-    }
 }
 
 fn srgb_to_linear(channel: u8) -> f32 {
@@ -106,6 +133,18 @@ pub struct SurfaceTokens {
     pub key_black: Color,
     pub key_root: Color,
     pub key_scale: Color,
+}
+
+#[derive(Clone, Debug)]
+pub struct GlassTokens {
+    /// Floating glass surface top gradient stop (floating cards, modals, HUD capsules).
+    pub fill_top: Color,
+    /// Floating glass surface bottom gradient stop.
+    pub fill_bottom: Color,
+    /// Crisp rim stroke around floating glass cards and stages.
+    pub border: Color,
+    /// Subtle 1 px top edge glass specular highlight.
+    pub highlight: Color,
 }
 
 #[derive(Clone, Debug)]
@@ -204,19 +243,11 @@ pub struct GlowTokens {
     pub bloom_strength: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct FontTokens {
-    pub family: &'static str,
-    pub body: f32,
-    pub small: f32,
-    pub title: f32,
-    pub mono_advance_ratio: f32,
-}
-
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub name: &'static str,
     pub surface: SurfaceTokens,
+    pub glass: GlassTokens,
     pub border: BorderTokens,
     pub text: TextTokens,
     pub accent: AccentTokens,
@@ -252,6 +283,12 @@ impl Theme {
                 key_black: Color::hex(0x0B101A),
                 key_root: Color::hex(0x162839),
                 key_scale: Color::hex(0x142031),
+            },
+            glass: GlassTokens {
+                fill_top: Color::hex(0x0D1526).with_alpha(0.90),
+                fill_bottom: Color::hex(0x090F1D).with_alpha(0.92),
+                border: Color::hex(0x486898).with_alpha(0.42),
+                highlight: Color::hex(0x7A96BD).with_alpha(0.18),
             },
             border: BorderTokens {
                 hairline: Color::hex(0x263244),
@@ -332,21 +369,16 @@ impl Theme {
                 jam_border: 0.45,
                 bloom_strength: 0.42,
             },
-            font: FontTokens {
-                family: "JetBrains Mono",
-                body: 13.0,
-                small: 11.5,
-                title: 13.5,
-                mono_advance_ratio: 0.60,
-            },
+            font: FontTokens::from_metrics(global_slug_atlas().metrics(false), 1.0),
         }
     }
 
-    pub fn from_id(id: cadence_core::config::ThemeId) -> Self {
+    pub fn from_id(id: cadence_app::view::ThemeId) -> Self {
+        use cadence_app::view::ThemeId;
         match id {
-            cadence_core::config::ThemeId::CadenceDark => Self::cadence_dark(),
-            cadence_core::config::ThemeId::MidnightNeon => Self::midnight_neon(),
-            cadence_core::config::ThemeId::StudioLight => Self::studio_light(),
+            ThemeId::CadenceDark => Self::cadence_dark(),
+            ThemeId::MidnightNeon => Self::midnight_neon(),
+            ThemeId::StudioLight => Self::studio_light(),
         }
     }
 
@@ -367,6 +399,12 @@ impl Theme {
             key_black: Color::hex(0x080914),
             key_root: Color::hex(0x1B1A38),
             key_scale: Color::hex(0x13152A),
+        };
+        t.glass = GlassTokens {
+            fill_top: Color::hex(0x101228).with_alpha(0.92),
+            fill_bottom: Color::hex(0x090A18).with_alpha(0.94),
+            border: Color::hex(0x474185).with_alpha(0.55),
+            highlight: Color::hex(0x7E78C9).with_alpha(0.22),
         };
         t.border = BorderTokens {
             hairline: Color::hex(0x2B2748),
@@ -454,6 +492,12 @@ impl Theme {
             key_black: Color::hex(0xE2E6EE),
             key_root: Color::hex(0xD4EAE7),
             key_scale: Color::hex(0xE8F0F6),
+        };
+        t.glass = GlassTokens {
+            fill_top: Color::hex(0xFAFBFD).with_alpha(0.94),
+            fill_bottom: Color::hex(0xEFF2F7).with_alpha(0.96),
+            border: Color::hex(0xB6C0D0).with_alpha(0.88),
+            highlight: Color::hex(0xFFFFFF).with_alpha(0.72),
         };
         t.border = BorderTokens {
             hairline: Color::hex(0xBFC8D6),
@@ -559,15 +603,247 @@ impl Theme {
         Color::rgb(scale(r), scale(g), scale(b)).with_alpha(alpha)
     }
 
+    /// Return a frame-calibrated theme copy carrying updated `skrifa`-derived [`FontTokens`]
+    /// (reflecting the active [`cadence_app::view::FontFamily`] and `ui_scale`).
+    pub fn with_font_tokens(&self, font: FontTokens) -> Self {
+        let mut next = self.clone();
+        next.font = font;
+        next
+    }
+
     /// Estimate character advance width in logical pixels for layout truncation.
     pub fn char_width(&self, font_size: f32) -> f32 {
         font_size * self.font.mono_advance_ratio
+    }
+
+    /// True when the active theme is a daylight/light polarity palette (`StudioLight`).
+    #[inline]
+    pub fn is_light(&self) -> bool {
+        self.surface.canvas.luma() > LIGHT_THEME_LUMA_THRESHOLD
+    }
+
+    /// Floating glass surface `(fill_top, fill_bottom, border)` scaled cleanly by `alpha_scale`.
+    pub fn glass_surface(&self, alpha_scale: f32) -> (Color, Color, Color) {
+        let a = if alpha_scale.is_finite() {
+            alpha_scale.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        (
+            self.dimmed(self.glass.fill_top, a),
+            self.dimmed(self.glass.fill_bottom, a),
+            self.dimmed(self.glass.border, a),
+        )
+    }
+
+    /// Blend `accent` into the elevated surface with polarity-aware weight scaled by `emphasis` (`0.0..=1.0`).
+    pub fn tint_surface(&self, accent: Color, emphasis: f32) -> Color {
+        let e = if emphasis.is_finite() {
+            emphasis.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let max_mix = if self.is_light() { 0.24 } else { 0.30 };
+        self.surface.elevated.mix(accent, e * max_mix)
+    }
+
+    /// Polarity-aware `(background, border, text)` triplet for accented pills, badges, and tabs.
+    pub fn pill_colors(&self, accent: Color, active: bool) -> (Color, Color, Color) {
+        if active {
+            let bg = if self.is_light() {
+                self.surface.elevated.mix(accent, 0.18)
+            } else {
+                self.surface.elevated.mix(accent, 0.28)
+            };
+            (bg, self.focus_ring(accent), self.text.primary)
+        } else if self.is_light() {
+            let bg = self.surface.elevated.mix(accent, 0.11);
+            let border = self.surface.elevated.mix(accent, 0.56);
+            let text = accent.scale_rgb(0.84);
+            (bg, border, text)
+        } else {
+            let bg = self.surface.elevated.mix(accent, 0.15);
+            let border = self.surface.elevated.mix(accent, 0.62);
+            (bg, border, accent)
+        }
+    }
+
+    /// Polarity-aware `(background, border, text)` triplet for list and form rows.
+    pub fn row_colors(&self, selected: bool, focused: bool) -> (Color, Color, Color) {
+        match (selected, focused) {
+            (true, true) => (
+                self.surface.selection,
+                self.focus_ring(self.accent.edit),
+                self.text.primary,
+            ),
+            (true, false) => (
+                self.surface.selection.mix(
+                    self.surface.elevated,
+                    if self.is_light() { 0.32 } else { 0.26 },
+                ),
+                self.focus_ring(self.border.focused),
+                self.text.primary,
+            ),
+            (false, true) => (
+                self.surface.active_row,
+                self.focus_ring(self.border.focused),
+                self.text.primary,
+            ),
+            (false, false) => (
+                self.surface.active_row.mix(
+                    self.surface.elevated,
+                    if self.is_light() { 0.35 } else { 0.42 },
+                ),
+                self.border.subtle,
+                self.text.secondary,
+            ),
+        }
+    }
+
+    /// Polarity-aware `(fill_top, fill_bottom, border)` triplet for deck cards and studio modules.
+    pub fn card_surface(
+        &self,
+        accent: Color,
+        is_emphasized: bool,
+        is_focused: bool,
+    ) -> (Color, Color, Color) {
+        let fill_top = if is_emphasized {
+            self.tint_surface(accent, if is_focused { 0.48 } else { 0.32 })
+        } else if is_focused {
+            self.surface.selection.mix(
+                self.surface.elevated,
+                if self.is_light() { 0.35 } else { 0.48 },
+            )
+        } else {
+            self.surface.elevated
+        };
+        let grad_depth = if self.is_light() { 0.22 } else { 0.42 };
+        let fill_bottom = fill_top.mix(self.surface.recessed, grad_depth);
+        let border = if is_focused {
+            self.focus_ring(self.border.focused)
+        } else if is_emphasized {
+            self.subtle_border(accent)
+        } else {
+            self.border.hairline
+        };
+        (fill_top, fill_bottom, border)
+    }
+
+    /// High-contrast focus ring stroke color derived from `accent` for both dark and light themes.
+    pub fn focus_ring(&self, accent: Color) -> Color {
+        if self.is_light() {
+            accent.scale_rgb(0.90)
+        } else {
+            accent
+        }
+    }
+
+    /// Polarity-calibrated modal backdrop scrim scaled by `strength` (`0.0..=1.0`).
+    pub fn scrim(&self, strength: f32) -> Color {
+        let s = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.surface
+            .overlay_scrim
+            .with_alpha((self.surface.overlay_scrim.a * s).clamp(0.0, 0.96))
+    }
+
+    /// Studio plot/canvas grid line color (`major == true` for bar/zero-axis divisions,
+    /// `false` for minor subdivisions).
+    pub fn grid_line(&self, major: bool) -> Color {
+        if major {
+            self.border.grid_bar
+        } else {
+            self.border.grid_step
+        }
+    }
+
+    /// Secondary accented border blended toward the active surface polarity.
+    pub fn subtle_border(&self, accent: Color) -> Color {
+        let t = if self.is_light() { 0.64 } else { 0.72 };
+        self.surface.elevated.mix(accent, t)
+    }
+
+    /// Softened metadata/subtitle color combining an accent with `text.secondary`.
+    pub fn muted_accent(&self, accent: Color) -> Color {
+        let t = if self.is_light() { 0.38 } else { 0.46 };
+        accent.mix(self.text.secondary, t)
+    }
+
+    /// Translucent tinted accent wash (for hatched cue/loop bands, ghost cursor fills, and soft highlights).
+    pub fn translucent_tint(&self, accent: Color, emphasis: f32) -> Color {
+        let e = if emphasis.is_finite() {
+            emphasis.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let scale = if self.is_light() { 0.22 } else { 0.26 };
+        accent.with_alpha((e * scale).clamp(0.0, 0.85))
+    }
+
+    /// Translucent overlay surface backdrop (`opacity` in `0.0..=1.0`) for floating HUDs and modals.
+    pub fn translucent_overlay(&self, opacity: f32) -> Color {
+        let a = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.92
+        };
+        self.surface.overlay.with_alpha(a)
+    }
+
+    /// Scale a color's opacity cleanly when dimming unfocused or muted elements.
+    pub fn dimmed(&self, color: Color, factor: f32) -> Color {
+        let f = if factor.is_finite() {
+            factor.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        color.with_alpha((color.a * f).clamp(0.0, 1.0))
+    }
+
+    /// Polarity-aware `(fill_top, fill_bottom, border, bevel, text)` styling for mechanical keycaps.
+    pub fn keycap_colors(
+        &self,
+        accent: Color,
+        active: bool,
+    ) -> (Color, Color, Color, Color, Color) {
+        if active {
+            let (bg, border, text) = self.pill_colors(accent, true);
+            let fill_top = bg.mix(accent, if self.is_light() { 0.14 } else { 0.18 });
+            let fill_bot = bg;
+            let bevel = self.subtle_border(accent);
+            (fill_top, fill_bot, border, bevel, text)
+        } else {
+            let (_, border, text) = self.pill_colors(accent, false);
+            (
+                self.surface.elevated,
+                self.surface.recessed,
+                border,
+                self.border.hairline,
+                text,
+            )
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn relative_luminance(c: Color) -> f32 {
+        let [r, g, b, _] = c.to_linear();
+        REC709_LUMA_WEIGHTS[0] * r + REC709_LUMA_WEIGHTS[1] * g + REC709_LUMA_WEIGHTS[2] * b
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f32 {
+        const WCAG_LUMINANCE_OFFSET: f32 = 0.05;
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + WCAG_LUMINANCE_OFFSET) / (lo + WCAG_LUMINANCE_OFFSET)
+    }
 
     fn color_distance(a: Color, b: Color) -> f32 {
         let dr = (a.r as f32 - b.r as f32) / 255.0;
@@ -625,6 +901,81 @@ mod tests {
                 d_byp_bg > 0.25,
                 "{name}: bypass badge too close to recessed surface ({d_byp_bg:.3})"
             );
+        }
+    }
+
+    #[test]
+    fn semantic_theme_helpers_preserve_polarity_and_legible_contrast() {
+        let dark = Theme::cadence_dark();
+        let neon = Theme::midnight_neon();
+        let light = Theme::studio_light();
+
+        assert!(!dark.is_light());
+        assert!(!neon.is_light());
+        assert!(light.is_light());
+
+        for (name, theme) in [
+            ("Cadence Dark", dark),
+            ("Midnight Neon", neon),
+            ("Studio Light", light),
+        ] {
+            let accents = [
+                theme.accent.focus,
+                theme.accent.edit,
+                theme.accent.routing,
+                theme.accent.modulation,
+                theme.badges.target_section,
+            ];
+            for accent in accents {
+                let (abg, _aborder, atext) = theme.pill_colors(accent, true);
+                let c_active = contrast_ratio(atext, abg);
+                assert!(
+                    c_active >= 4.2,
+                    "{name}: active pill contrast too low ({c_active:.2})"
+                );
+
+                let (pbg, _pborder, ptext) = theme.pill_colors(accent, false);
+                let c_passive = contrast_ratio(ptext, pbg);
+                assert!(
+                    c_passive >= 3.0,
+                    "{name}: passive pill contrast too low ({c_passive:.2})"
+                );
+
+                for (is_emph, is_focused) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let (top, bot, _border) = theme.card_surface(accent, is_emph, is_focused);
+                    assert!(
+                        contrast_ratio(theme.text.primary, top) >= 4.5,
+                        "{name}: card top contrast too low (emph={is_emph}, focused={is_focused})"
+                    );
+                    assert!(
+                        contrast_ratio(theme.text.primary, bot) >= 4.5,
+                        "{name}: card bottom contrast too low (emph={is_emph}, focused={is_focused})"
+                    );
+                }
+
+                let tinted = theme.tint_surface(accent, 0.5);
+                assert!(contrast_ratio(theme.text.primary, tinted) >= 4.5);
+            }
+
+            for (sel, foc) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (bg, _border, text) = theme.row_colors(sel, foc);
+                assert!(
+                    contrast_ratio(text, bg) >= 4.0,
+                    "{name}: row_colors({sel}, {foc}) contrast too low"
+                );
+            }
+
+            assert_eq!(theme.scrim(0.0).a, 0.0);
+            assert!((theme.scrim(1.0).a - theme.surface.overlay_scrim.a).abs() < 1e-6);
+            assert!(theme.scrim(0.45).a < theme.scrim(1.0).a);
+            assert_ne!(theme.grid_line(true), theme.grid_line(false));
+
+            let (glass_top, glass_bot, glass_border) = theme.glass_surface(1.0);
+            assert!(contrast_ratio(theme.text.primary, glass_top) >= 4.5);
+            assert!(contrast_ratio(theme.text.primary, glass_bot) >= 4.5);
+            assert_ne!(glass_top, glass_border);
         }
     }
 }
