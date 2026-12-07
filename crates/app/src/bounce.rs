@@ -413,7 +413,11 @@ impl App {
                     let steps = u64::from(until - from).min(material::MAX_LITERAL_STEPS as u64);
                     isolated.end = EndRule::Stop;
                     isolated.lanes = vec![lane.clone()];
-                    let score = isolated.compile_with_flags(&LiveFlags::default())?;
+                    let score = isolated.compile_with_grooves(
+                        &LiveFlags::default(),
+                        &[],
+                        self.assets.filter_grooves.compiled_bank(),
+                    )?;
                     (
                         score,
                         u64::from(from),
@@ -452,7 +456,11 @@ impl App {
                             exceptions: Vec::new(),
                         }],
                     }];
-                    let score = isolated.compile_with_flags(&LiveFlags::default())?;
+                    let score = isolated.compile_with_grooves(
+                        &LiveFlags::default(),
+                        &[],
+                        self.assets.filter_grooves.compiled_bank(),
+                    )?;
                     (
                         score,
                         0u64,
@@ -544,7 +552,11 @@ impl App {
                         exceptions: Vec::new(),
                     }],
                 }];
-                let score = isolated.compile_with_flags(&LiveFlags::default())?;
+                let score = isolated.compile_with_grooves(
+                    &LiveFlags::default(),
+                    &[],
+                    self.assets.filter_grooves.compiled_bank(),
+                )?;
                 (
                     score,
                     0u64,
@@ -622,7 +634,7 @@ impl App {
             score,
             start_step,
             steps,
-            sample_rate: 48_000,
+            sample_rate: self.effective_audio_sample_rate(0),
             relative_path: relative_path.clone(),
             output_path,
             instrument_name: instrument_name.clone(),

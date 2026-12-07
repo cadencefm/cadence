@@ -193,7 +193,7 @@ fn setup_macro_showcase_app() -> App {
         name: "Groove & Feel".into(),
     })
     .unwrap();
-    bind_inst(&mut app, 3, "Kick", "attack", 0.40, 0.02);
+    bind_inst(&mut app, 3, "Kick", "Amp Env.attack", 0.40, 0.02);
     bind(
         &mut app,
         3,
@@ -501,9 +501,21 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             (instrument_param_addr(&app, "Saw", "cutoff"), 0.10, 0.90),
             (instrument_param_addr(&app, "Saw", "resonance"), 0.05, 0.70),
             (instrument_param_addr(&app, "Saw", "drive"), 0.00, 0.85),
-            (instrument_param_addr(&app, "Saw", "attack"), 0.05, 0.60),
-            (instrument_param_addr(&app, "Saw", "decay"), 0.20, 0.85),
-            (instrument_param_addr(&app, "Saw", "release"), 0.15, 0.80),
+            (
+                instrument_param_addr(&app, "Saw", "Amp Env.attack"),
+                0.05,
+                0.60,
+            ),
+            (
+                instrument_param_addr(&app, "Saw", "Amp Env.decay"),
+                0.20,
+                0.85,
+            ),
+            (
+                instrument_param_addr(&app, "Saw", "Amp Env.release"),
+                0.15,
+                0.80,
+            ),
             (
                 instrument_param_addr(&app, "Low voice", "cutoff"),
                 0.15,

@@ -446,7 +446,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert!(panic_out
         .transport
         .contains(&TransportIntent::Reset { step: 32 }));
-    assert!(panic_out.stop_audition);
+    assert!(panic_out.audition.as_ref().is_some_and(|c| c.is_stop()));
     assert!(!app.playing());
 
     // Row 9 (Restart Audio): Enter emits audio_restart.

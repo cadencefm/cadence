@@ -304,6 +304,19 @@ impl UserConfig {
                 "window_height must be 240..=16384"
             );
         }
+        ensure!(
+            self.midi_mappings.len() <= 256,
+            "At most 256 persisted MIDI mappings are supported"
+        );
+        let mut mapping_ids = std::collections::HashSet::with_capacity(self.midi_mappings.len());
+        for mapping in &self.midi_mappings {
+            mapping.validate()?;
+            ensure!(
+                mapping_ids.insert(mapping.id),
+                "Duplicate persisted MIDI mapping ID {}",
+                mapping.id
+            );
+        }
         Ok(())
     }
 
@@ -319,8 +332,7 @@ impl UserConfig {
                 return PathBuf::from(xdg).join("cadence/config.json");
             }
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let home = PathBuf::from(home);
+        if let Some(home) = crate::store::home_dir() {
             #[cfg(target_os = "macos")]
             {
                 return home.join("Library/Application Support/cadence/config.json");

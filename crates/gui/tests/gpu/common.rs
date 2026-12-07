@@ -360,6 +360,8 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
         input_peak_hold: [0.84, 0.80],
         output_peak: [0.76, 0.72],
         output_peak_hold: [0.84, 0.80],
+        output_rms: [0.54, 0.50],
+        stereo_correlation: 0.72,
         hot: false,
         clipped: false,
     }];
@@ -371,6 +373,8 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
             input_peak_hold: [(lvl + 0.05).min(0.88), (lvl + 0.04).min(0.86)],
             output_peak: [lvl, (lvl * 0.93).min(0.82)],
             output_peak_hold: [(lvl + 0.05).min(0.88), (lvl + 0.04).min(0.86)],
+            output_rms: [lvl * 0.7, (lvl * 0.65).min(0.60)],
+            stereo_correlation: 0.80,
             hot: false,
             clipped: false,
         });

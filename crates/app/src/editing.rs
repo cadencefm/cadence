@@ -600,12 +600,8 @@ impl App {
     }
 
     /// Audition a single MIDI note through the selected instrument (or preview rack).
-    pub(crate) fn attach_note_audition(&self, out: &mut Outcome, midi: u8, velocity: f32) {
-        if let Some(id) = self.selected_instrument {
-            out.audition_instrument = Some((id, midi, velocity));
-        } else {
-            out.rack_audition = Some((self.preview_patch.clone(), midi, velocity));
-        }
+    pub(crate) fn attach_note_audition(&mut self, out: &mut Outcome, midi: u8, velocity: f32) {
+        self.start_transient_note_audition(out, self.selected_instrument, midi, velocity);
     }
 
     fn selected_slot_in(&self, events: &[NoteEvent]) -> Option<StepVoiceSlot> {

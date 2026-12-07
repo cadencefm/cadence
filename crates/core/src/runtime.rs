@@ -4,13 +4,13 @@
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
 use crate::mixer::{ChannelRef, MAX_EFFECT_DEVICES};
-use crate::rack::{MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
+use crate::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
 use crate::score::MAX_INSTRUMENTS;
 use serde::Serialize;
 use std::sync::Arc;
 
-pub type SampleBank = Vec<(u64, Arc<SampleData>)>;
+pub type SampleBank = Vec<(ModuleSampleKey, Arc<SampleData>)>;
 
 /// Sort a [`SampleBank`] in ascending key order (deduplicating duplicate keys,
 /// preserving the first entry per key) so real-time audio lookups run in strict
@@ -27,8 +27,8 @@ pub fn sort_sample_bank(bank: &mut SampleBank) {
 /// returning `(slot_index, &Arc<SampleData>)`.
 #[inline]
 pub fn lookup_sample_in_bank(
-    bank: &[(u64, Arc<SampleData>)],
-    key: u64,
+    bank: &[(ModuleSampleKey, Arc<SampleData>)],
+    key: ModuleSampleKey,
 ) -> Option<(usize, &Arc<SampleData>)> {
     debug_assert!(
         bank.is_sorted_by_key(|(id, _)| *id),
@@ -424,6 +424,7 @@ impl AudioHealth {
     /// Compact human-readable sample format label (e.g. `"32-bit float"`, `"16-bit int"`).
     pub fn format_label(self) -> &'static str {
         match (self.bit_depth, self.sample_format_is_float) {
+            (0, _) => "—",
             (32, true) => "32-bit float",
             (64, true) => "64-bit float",
             (32, false) => "32-bit int",
@@ -491,6 +492,10 @@ pub struct ChannelMeter {
     pub input_peak_hold: [f32; 2],
     pub output_peak: [f32; 2],
     pub output_peak_hold: [f32; 2],
+    /// Smoothed post-fader stereo RMS (`[left, right]`, linear `0.0..`).
+    pub output_rms: [f32; 2],
+    /// Smoothed stereo phase correlation (`-1.0` inverted, `0.0` uncorrelated, `+1.0` mono/in-phase).
+    pub stereo_correlation: f32,
     /// Informational 32-bit float headroom flag: true when an internal float bus
     /// exceeds 0 dBFS (`> 1.0`) on input or output (does NOT mean audible clipping!).
     pub hot: bool,
@@ -507,6 +512,8 @@ impl Default for ChannelMeter {
             input_peak_hold: [0.0; 2],
             output_peak: [0.0; 2],
             output_peak_hold: [0.0; 2],
+            output_rms: [0.0; 2],
+            stereo_correlation: 1.0,
             hot: false,
             clipped: false,
         }
@@ -759,6 +766,11 @@ pub struct AudioSnapshot {
     pub input: AudioInputTelemetry,
     /// Live hardware audio input oscilloscope trace (populated when input stream is running).
     pub input_waveform: Vec<f32>,
+    /// True while any off-timeline preview/audition voice is active (including natural release tail).
+    pub audition_active: bool,
+    /// Monotonic generation echoed by the audio thread once an audition request is observed,
+    /// preventing async `observe_snapshot` races from prematurely clearing UI preview state.
+    pub audition_generation: u32,
 }
 
 impl Default for AudioSnapshot {
@@ -785,11 +797,93 @@ impl Default for AudioSnapshot {
             health: AudioHealth::default(),
             input: AudioInputTelemetry::default(),
             input_waveform: Vec::new(),
+            audition_active: false,
+            audition_generation: 0,
         }
     }
 }
 
 impl AudioSnapshot {
+    /// True when any live audio visual (transport, audition voice, master/dry/input scopes,
+    /// decaying channel peak/RMS/hold meters, effect gain-reduction holds, or watched
+    /// Rack Patchbay LEDs) is above silence and requires active UI refresh.
+    pub fn has_visual_activity(&self) -> bool {
+        const EPS: f32 = 1e-4;
+        if self.playing || self.audition_active {
+            return true;
+        }
+        if self.peak > EPS || self.peak_left > EPS || self.peak_right > EPS {
+            return true;
+        }
+        if self.input.status == AudioInputStatus::Running
+            && (self.input.peak[0] > EPS
+                || self.input.peak[1] > EPS
+                || self.input.peak_hold[0] > EPS
+                || self.input.peak_hold[1] > EPS
+                || self.input.capture_phase != CapturePhase::Idle)
+        {
+            return true;
+        }
+        if self
+            .waveform
+            .iter()
+            .any(|&s| s.is_finite() && s.abs() > EPS)
+        {
+            return true;
+        }
+        if self
+            .track_waveforms
+            .iter()
+            .any(|w| w.iter().any(|&s| s.is_finite() && s.abs() > EPS))
+        {
+            return true;
+        }
+        if self
+            .input_waveform
+            .iter()
+            .any(|&s| s.is_finite() && s.abs() > EPS)
+        {
+            return true;
+        }
+        if self.channel_meters.iter().any(|m| {
+            m.input_peak[0] > EPS
+                || m.input_peak[1] > EPS
+                || m.input_peak_hold[0] > EPS
+                || m.input_peak_hold[1] > EPS
+                || m.output_peak[0] > EPS
+                || m.output_peak[1] > EPS
+                || m.output_peak_hold[0] > EPS
+                || m.output_peak_hold[1] > EPS
+                || m.output_rms[0] > EPS
+                || m.output_rms[1] > EPS
+        }) {
+            return true;
+        }
+        let em_count = self.effect_meter_count.min(MAX_EFFECT_DEVICES);
+        if self.effect_meters[..em_count]
+            .iter()
+            .any(|m| m.gain_reduction_db > EPS || m.gr_hold_db > EPS)
+        {
+            return true;
+        }
+        if self.rack_activity.is_active() {
+            let mc = usize::from(self.rack_activity.module_count).min(MAX_MODULES_PER_ZONE);
+            if self.rack_activity.module_peaks[..mc]
+                .iter()
+                .any(|&p| p.is_finite() && p > EPS)
+            {
+                return true;
+            }
+            let cc = usize::from(self.rack_activity.cable_count).min(MAX_CABLES_PER_ZONE);
+            if self.rack_activity.cable_peaks[..cc]
+                .iter()
+                .any(|&p| p.is_finite() && p > EPS)
+            {
+                return true;
+            }
+        }
+        false
+    }
     pub fn channel_meter(&self, channel: ChannelRef) -> Option<&ChannelMeter> {
         self.channel_meters
             .iter()
@@ -931,7 +1025,9 @@ impl MidiMessage {
             // Standard MMC SysEx: F0 7F <device_id> 06 <command> F7
             if bytes.len() == 6
                 && bytes[1] == 0x7f
+                && bytes[2] < 0x80
                 && bytes[3] == 0x06
+                && bytes[4] < 0x80
                 && bytes[bytes.len() - 1] == 0xf7
             {
                 return Some(Self::Mmc { command: bytes[4] });
@@ -1135,25 +1231,58 @@ mod tests {
                 meta: crate::sampler::SampleMetadata::default(),
             })
         };
+        let k10 = crate::rack::module_sample_key(10, 1, 1);
+        let k15 = crate::rack::module_sample_key(15, 1, 1);
+        let k20 = crate::rack::module_sample_key(20, 1, 1);
+        let k30 = crate::rack::module_sample_key(30, 1, 1);
         let mut bank: SampleBank = vec![
-            (30, mk("thirty", 30)),
-            (10, mk("ten-first", 10)),
-            (20, mk("twenty", 20)),
-            (10, mk("ten-dup", 99)),
+            (k30, mk("thirty", 30)),
+            (k10, mk("ten-first", 10)),
+            (k20, mk("twenty", 20)),
+            (k10, mk("ten-dup", 99)),
         ];
         sort_sample_bank(&mut bank);
         assert_eq!(bank.len(), 3);
-        assert_eq!(bank[0].0, 10);
+        assert_eq!(bank[0].0, k10);
         assert_eq!(
             bank[0].1.frames, 10,
             "stable sort + dedup preserves first entry"
         );
-        assert_eq!(bank[1].0, 20);
-        assert_eq!(bank[2].0, 30);
+        assert_eq!(bank[1].0, k20);
+        assert_eq!(bank[2].0, k30);
 
-        let (idx, data) = lookup_sample_in_bank(&bank, 20).expect("present key");
+        let (idx, data) = lookup_sample_in_bank(&bank, k20).expect("present key");
         assert_eq!(idx, 1);
         assert_eq!(data.frames, 20);
-        assert!(lookup_sample_in_bank(&bank, 15).is_none());
+        assert!(lookup_sample_in_bank(&bank, k15).is_none());
+    }
+
+    #[test]
+    fn audio_snapshot_visual_activity_audition_generation_and_stereo_meter_defaults() {
+        let mut snap = AudioSnapshot::default();
+        assert_eq!(snap.audition_generation, 0);
+        assert!(!snap.audition_active);
+        assert!(!snap.has_visual_activity());
+
+        let meter = ChannelMeter::default();
+        assert_eq!(meter.output_rms, [0.0, 0.0]);
+        assert_eq!(meter.stereo_correlation, 1.0);
+
+        snap.audition_active = true;
+        assert!(snap.has_visual_activity());
+        snap.audition_active = false;
+        snap.peak = 0.05;
+        assert!(snap.has_visual_activity());
+        snap.peak = 0.0;
+        snap.playing = true;
+        assert!(snap.has_visual_activity());
+
+        assert_eq!(AudioHealth::default().format_label(), "—");
+        // MMC SysEx with invalid high-bit data byte must not parse as a transport command.
+        assert!(MidiMessage::parse(&[0xF0, 0x7F, 0x80, 0x06, 0x02, 0xF7]).is_none());
+        assert_eq!(
+            MidiMessage::parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x02, 0xF7]),
+            Some(MidiMessage::Mmc { command: 0x02 })
+        );
     }
 }

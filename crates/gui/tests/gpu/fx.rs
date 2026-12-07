@@ -181,6 +181,8 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
             input_peak_hold: [0.92, 0.88],
             output_peak: [0.76, 0.72],
             output_peak_hold: [0.88, 0.84],
+            output_rms: [0.54, 0.50],
+            stereo_correlation: 0.75,
             hot: false,
             clipped: false,
         }];
@@ -192,6 +194,8 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                 input_peak_hold: [(lvl + 0.06).min(0.92), (lvl + 0.04).min(0.90)],
                 output_peak: [lvl, (lvl * 0.92).min(0.86)],
                 output_peak_hold: [(lvl + 0.06).min(0.92), (lvl + 0.04).min(0.90)],
+                output_rms: [lvl * 0.7, (lvl * 0.64).min(0.62)],
+                stereo_correlation: 0.80,
                 hot: false,
                 clipped: false,
             });

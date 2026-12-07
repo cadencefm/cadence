@@ -30,7 +30,10 @@ fn settle(app: &mut App) {
     loop {
         let out = app.poll_browser_updates().unwrap();
         assert!(
-            out.preview_sample.is_none(),
+            out.audition
+                .as_ref()
+                .and_then(|a| a.sample_preview())
+                .is_none(),
             "failed intent must not resume"
         );
         if !app.browser_busy() {

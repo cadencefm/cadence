@@ -1,7 +1,7 @@
 //! Core musical primitives shared across material definitions, evaluation, and playback.
 //!
 //! Pure types only: notes, chord tones, step conditions, scales, pitch helpers, and end rules.
-use anyhow::{ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_STEPS_PER_BAR: usize = 64;
@@ -418,7 +418,7 @@ impl Pitch {
         match self {
             Self::Degree { degree, accidental } => Self::Degree {
                 degree,
-                accidental: (accidental + delta).clamp(-1, 1),
+                accidental: accidental.saturating_add(delta).clamp(-1, 1),
             },
             Self::Midi(_) => self.nudged(i16::from(delta), false),
         }
@@ -969,6 +969,69 @@ pub fn cycle_scale(scale: &[i8], direction: i8) -> &'static ScaleSpec {
     &NAMED_SCALES[next]
 }
 
+/// Default unit assumed when a musical duration string contains only a bare integer (e.g. `"4"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultUnit {
+    Bars,
+    Steps,
+}
+
+/// Parse a musical duration such as `"4"`, `"16s"`, `"16 steps"`, `"2b"`, `"2 bars"`,
+/// or `"3 beats"` into 16th-note steps using `steps_per_bar` (using 4 steps per beat
+/// when `beats` is specified; use [`parse_duration_in_meter`] for compound meters).
+pub fn parse_duration_in(text: &str, steps_per_bar: u32, default_unit: DefaultUnit) -> Result<u64> {
+    parse_duration_with_units(text, u64::from(steps_per_bar.max(1)), 4, default_unit)
+}
+
+/// Parse a musical duration against an explicit [`TimeSignature`] (supporting compound
+/// beat lengths such as 6/8 alongside `steps` and `bars`).
+pub fn parse_duration_in_meter(
+    text: &str,
+    meter: TimeSignature,
+    default_unit: DefaultUnit,
+) -> Result<u64> {
+    parse_duration_with_units(
+        text,
+        meter.steps_per_bar() as u64,
+        meter.steps_per_beat() as u64,
+        default_unit,
+    )
+}
+
+fn parse_duration_with_units(
+    text: &str,
+    steps_per_bar: u64,
+    steps_per_beat: u64,
+    default_unit: DefaultUnit,
+) -> Result<u64> {
+    let trimmed = text.trim().to_ascii_lowercase();
+    ensure!(
+        !trimmed.is_empty(),
+        "Duration cannot be empty; use N steps, beats, or bars"
+    );
+    let (number, unit) = match trimmed.split_once(char::is_whitespace) {
+        Some((n, u)) => (n, u.trim()),
+        None => match trimmed.find(|c: char| !c.is_ascii_digit()) {
+            Some(at) if at > 0 => (&trimmed[..at], &trimmed[at..]),
+            _ => (trimmed.as_str(), ""),
+        },
+    };
+    let count: u64 = number
+        .parse()
+        .with_context(|| format!("{text} is not a duration; use N steps, beats, or bars"))?;
+    let per = match unit {
+        "" => match default_unit {
+            DefaultUnit::Bars => steps_per_bar,
+            DefaultUnit::Steps => 1,
+        },
+        "s" | "step" | "steps" => 1,
+        "beat" | "beats" => steps_per_beat,
+        "b" | "bar" | "bars" => steps_per_bar,
+        other => bail!("Unknown duration unit '{other}'; use steps, beats, or bars"),
+    };
+    count.checked_mul(per).context("Duration overflow")
+}
+
 pub fn parse_root_midi(input: &str) -> Option<u8> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -1181,5 +1244,32 @@ mod tests {
         assert_eq!(hits, [true, false, false, true, false, false, true, false]);
         assert!(!euclidean_hit(0, 8, 0, 0));
         assert!(!euclidean_hit(3, 0, 0, 0));
+    }
+
+    #[test]
+    fn pitch_inflected_saturates_and_parse_duration_in_respects_default_unit_and_overflow() {
+        assert_eq!(
+            Pitch::degree(1).inflected(i8::MAX).inflected(10),
+            Pitch::Degree {
+                degree: 1,
+                accidental: 1
+            }
+        );
+        assert_eq!(
+            Pitch::degree(1).inflected(i8::MIN).inflected(-10),
+            Pitch::Degree {
+                degree: 1,
+                accidental: -1
+            }
+        );
+
+        assert_eq!(parse_duration_in("4", 16, DefaultUnit::Bars).unwrap(), 64);
+        assert_eq!(parse_duration_in("4", 16, DefaultUnit::Steps).unwrap(), 4);
+        assert_eq!(parse_duration_in("2b", 12, DefaultUnit::Steps).unwrap(), 24);
+        assert_eq!(parse_duration_in("8s", 16, DefaultUnit::Bars).unwrap(), 8);
+        assert_eq!(parse_duration_in("0", 16, DefaultUnit::Bars).unwrap(), 0);
+        assert!(parse_duration_in("", 16, DefaultUnit::Bars).is_err());
+        assert!(parse_duration_in("4widgets", 16, DefaultUnit::Bars).is_err());
+        assert!(parse_duration_in("18446744073709551615b", 16, DefaultUnit::Bars).is_err());
     }
 }

@@ -9,33 +9,53 @@ use super::controls::{
 };
 use super::model::{
     DrumPattern, MixerChannelInit, RbsHeaderPreview, RbsSong, RbsVersion, Tb303Pattern, Tb303Step,
-    TrackEvent,
+    TrackEvent, RBS_PATTERN_COUNT,
 };
 use super::{
     clamp_bpm, decode_zstring, read_u16_be, read_u32_be, sanitize_title, sanitize_title_opt,
     MAX_RBS_POS, POS_PER_BAR,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use cadence_core::material::MAX_BARS;
 
-pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPreview> {
+/// Validate the Standard MIDI File `MThd` header and extract every `MTrk` payload slice
+/// using overflow-safe arithmetic and bounded capacity preallocation.
+fn extract_smf_tracks(bytes: &[u8]) -> Result<Vec<&[u8]>> {
     ensure!(bytes.len() >= 14, "SMF header truncated");
     let hdr_len = read_u32_be(bytes, 4)? as usize;
+    ensure!(
+        hdr_len >= 6,
+        "SMF MThd header length ({hdr_len}) must be >= 6"
+    );
     let format = read_u16_be(bytes, 8)?;
     let ntrks = read_u16_be(bytes, 10)? as usize;
     ensure!(format == 1, "ReBirth 1.x songs must be MIDI format 1");
 
-    let mut off = 8 + hdr_len;
-    let mut midi_tracks: Vec<&[u8]> = Vec::with_capacity(ntrks);
+    let mut off = 8usize
+        .checked_add(hdr_len)
+        .filter(|&o| o <= bytes.len())
+        .context("SMF MThd header exceeds file bounds")?;
+    let mut midi_tracks: Vec<&[u8]> = Vec::with_capacity(ntrks.min(bytes.len() / 8));
     for _ in 0..ntrks {
-        ensure!(off + 8 <= bytes.len(), "Truncated MTrk header");
+        let hdr_end = off
+            .checked_add(8)
+            .filter(|&e| e <= bytes.len())
+            .context("Truncated MTrk header")?;
         ensure!(&bytes[off..off + 4] == b"MTrk", "Expected MTrk chunk");
         let len = read_u32_be(bytes, off + 4)? as usize;
-        off += 8;
-        ensure!(off + len <= bytes.len(), "Truncated MTrk payload");
-        midi_tracks.push(&bytes[off..off + len]);
-        off += len;
+        off = hdr_end;
+        let payload_end = off
+            .checked_add(len)
+            .filter(|&e| e <= bytes.len())
+            .context("Truncated MTrk payload")?;
+        midi_tracks.push(&bytes[off..payload_end]);
+        off = payload_end;
     }
+    Ok(midi_tracks)
+}
+
+pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPreview> {
+    let midi_tracks = extract_smf_tracks(bytes)?;
 
     let mut version = RbsVersion {
         major: 3,
@@ -202,23 +222,7 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
 }
 
 pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
-    ensure!(bytes.len() >= 14, "SMF header truncated");
-    let hdr_len = read_u32_be(bytes, 4)? as usize;
-    let format = read_u16_be(bytes, 8)?;
-    let ntrks = read_u16_be(bytes, 10)? as usize;
-    ensure!(format == 1, "ReBirth 1.x songs must be MIDI format 1");
-
-    let mut off = 8 + hdr_len;
-    let mut midi_tracks: Vec<&[u8]> = Vec::with_capacity(ntrks);
-    for _ in 0..ntrks {
-        ensure!(off + 8 <= bytes.len(), "Truncated MTrk header");
-        ensure!(&bytes[off..off + 4] == b"MTrk", "Expected MTrk chunk");
-        let len = read_u32_be(bytes, off + 4)? as usize;
-        off += 8;
-        ensure!(off + len <= bytes.len(), "Truncated MTrk payload");
-        midi_tracks.push(&bytes[off..off + len]);
-        off += len;
-    }
+    let midi_tracks = extract_smf_tracks(bytes)?;
 
     let mut song = RbsSong {
         version: RbsVersion {
@@ -239,7 +243,7 @@ pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
         let mut running_status: u8 = 0;
         while cursor < trk.len() {
             let delta = read_smf_vlq(trk, &mut cursor)?;
-            pos = pos.wrapping_add(delta);
+            pos = pos.saturating_add(delta);
             let Some(&first) = trk.get(cursor) else {
                 break;
             };
@@ -316,15 +320,18 @@ pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
 
 fn read_smf_vlq(buf: &[u8], cursor: &mut usize) -> Result<u32> {
     let mut val: u32 = 0;
-    for _ in 0..5 {
+    for i in 0..5 {
         let byte = *buf.get(*cursor).context("Truncated SMF VLQ")?;
         *cursor += 1;
+        if i == 4 && (val > (u32::MAX >> 7) || byte & 0x80 != 0) {
+            bail!("Malformed SMF VLQ (> 32-bit or > 5 bytes)");
+        }
         val = (val << 7) | u32::from(byte & 0x7F);
         if byte & 0x80 == 0 {
             return Ok(val);
         }
     }
-    Ok(val)
+    bail!("Malformed SMF VLQ (> 5 bytes)")
 }
 
 fn unpack_1x_sysex_block(packed: &[u8]) -> Result<Vec<u8>> {
@@ -415,8 +422,7 @@ fn decode_1x_sysex(packed: &[u8], song: &mut RbsSong) -> Result<()> {
         dev.params[0] = u8::from(block[r + 5] == 0);
         dev.params[1] = block[r + 1].min(31);
         dev.params[2..9].copy_from_slice(&block[p + 16..p + 23]);
-        dev.patterns.clear();
-        for q in 0..32 {
+        for q in 0..RBS_PATTERN_COUNT {
             let len_byte = block[r + 7 + (q / 2)];
             let len = if q % 2 == 0 {
                 (len_byte >> 4) + 1
@@ -447,7 +453,7 @@ fn decode_1x_sysex(packed: &[u8], song: &mut RbsSong) -> Result<()> {
                     rest: block[so + 3] != 0,
                 };
             }
-            dev.patterns.push(pat);
+            dev.patterns[q] = pat;
         }
     }
 
@@ -461,8 +467,7 @@ fn decode_1x_sysex(packed: &[u8], song: &mut RbsSong) -> Result<()> {
         let signed = song.tr808.params[idx] as i8;
         song.tr808.params[idx] = ((signed / 2) as i16 + 64).clamp(0, 127) as u8;
     }
-    song.tr808.patterns.clear();
-    for q in 0..32 {
+    for q in 0..RBS_PATTERN_COUNT {
         let len_byte = block[r + 7 + (q / 2)];
         let len = if q % 2 == 0 {
             (len_byte >> 4) + 1
@@ -485,7 +490,7 @@ fn decode_1x_sysex(packed: &[u8], song: &mut RbsSong) -> Result<()> {
                 *cell = u8::from(val != 0);
             }
         }
-        song.tr808.patterns.push(pat);
+        song.tr808.patterns[q] = pat;
     }
 
     song.title = sanitize_title_opt(&decode_zstring(&block[0x3160..0x3160 + 41]));

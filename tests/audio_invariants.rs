@@ -33,8 +33,12 @@ fn measure_example_window(
 ) -> RenderReport {
     let path = repo_root().join(rel);
     let project = load_project(&path).unwrap_or_else(|e| panic!("load {rel}: {e:#}"));
+    let grooves = cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(&[
+        repo_root().join("presets"),
+    ])
+    .compiled_bank();
     let compiled = project
-        .compile()
+        .compile_with_grooves(&cadence_core::material::LiveFlags::default(), &[], grooves)
         .unwrap_or_else(|e| panic!("compile {rel}: {e:#}"));
     let mut library = SampleLibrary::from_roots(&[], Some(&path));
     let samples = load_project_samples(&compiled, &mut library);
@@ -57,7 +61,13 @@ fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> Re
     let project_path = repo_root().join("examples/fivefold-live/project.json");
     let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
     let take = Take::load(&take_path).expect("load fivefold take");
-    let scores = take.compile(2).expect("compile fivefold take");
+    let grooves = cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(&[
+        repo_root().join("presets"),
+    ])
+    .compiled_bank();
+    let scores = take
+        .compile_with_grooves(2, grooves)
+        .expect("compile fivefold take");
     let mut library = SampleLibrary::from_roots(&[], Some(&project_path));
     let mut bank = Vec::new();
     for (_, compiled) in &scores {
@@ -687,7 +697,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
     use std::sync::Arc;
 
     let sr = 24_000u32;
-    let measure_power = |rack: RackPatch, bank: Vec<(u64, Arc<SampleData>)>| -> f64 {
+    let measure_power = |rack: RackPatch, bank: cadence_core::runtime::SampleBank| -> f64 {
         let mut p = Project::empty();
         p.bpm = 120.0;
         p.bars = 1;

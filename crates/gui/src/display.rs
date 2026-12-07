@@ -834,29 +834,58 @@ pub fn centered_window_start(selected: usize, total: usize, visible: usize) -> u
 
 /// Linearly interpolate `values` at normalized horizontal position `norm_x` and map into `plot` Y coordinates.
 pub(crate) fn sample_curve_y(values: &[f32], norm_x: f32, bounds: [f32; 2], plot: Rect) -> f32 {
-    let fidx = norm_x.clamp(0.0, 1.0) * (values.len() - 1) as f32;
-    let i0 = (fidx.floor() as usize).min(values.len() - 1);
-    let i1 = (i0 + 1).min(values.len() - 1);
-    let t = fidx - i0 as f32;
-    let v = values[i0] * (1.0 - t) + values[i1] * t;
+    let inner_h = (plot.h - 6.0).max(1.0);
+    if values.is_empty() {
+        return plot.bottom() - 3.0 - 0.5 * inner_h;
+    }
+    let v = if values.len() == 1 {
+        values[0]
+    } else {
+        let last = values.len() - 1;
+        let nx = if norm_x.is_finite() {
+            norm_x.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let fidx = nx * last as f32;
+        let i0 = (fidx.floor() as usize).min(last);
+        let i1 = (i0 + 1).min(last);
+        let t = fidx - i0 as f32;
+        values[i0] * (1.0 - t) + values[i1] * t
+    };
     let span = (bounds[1] - bounds[0]).max(1e-4);
-    let yn = ((v - bounds[0]) / span).clamp(0.0, 1.0);
-    plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0)
+    let yn = if v.is_finite() {
+        ((v - bounds[0]) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    plot.bottom() - 3.0 - yn * inner_h
 }
 
-/// Map a uniformly sampled scalar curve (`values.len() >= 2`) into polyline vertices inside `plot`.
+/// Map a uniformly sampled scalar curve into polyline vertices inside `plot`.
 pub(crate) fn build_curve_pts(values: &[f32], bounds: [f32; 2], plot: Rect) -> Vec<(f32, f32)> {
     let n = values.len();
+    if n == 0 {
+        return Vec::new();
+    }
     let span = (bounds[1] - bounds[0]).max(1e-4);
+    let inner_h = (plot.h - 6.0).max(1.0);
+    let map_y = |v: f32| {
+        let yn = if v.is_finite() {
+            ((v - bounds[0]) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        plot.bottom() - 3.0 - yn * inner_h
+    };
+    if n == 1 {
+        return vec![(plot.x, map_y(values[0]))];
+    }
+    let denom = (n - 1) as f32;
     values
         .iter()
         .enumerate()
-        .map(|(i, &v)| {
-            let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-            let yn = ((v - bounds[0]) / span).clamp(0.0, 1.0);
-            let y = plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0);
-            (x, y)
-        })
+        .map(|(i, &v)| (plot.x + plot.w * (i as f32 / denom), map_y(v)))
         .collect()
 }
 
@@ -1071,5 +1100,30 @@ mod tests {
         assert_eq!(centered_window_start(19, 20, 6), 14);
         assert_eq!(centered_window_start(99, 20, 6), 14);
         assert_eq!(centered_window_start(5, 10, 1), 5);
+    }
+
+    #[test]
+    fn curve_helpers_handle_empty_single_and_non_finite_slices_without_panic_or_nan() {
+        let plot = Rect::new(10.0, 20.0, 200.0, 100.0);
+        let bounds = [0.0, 1.0];
+
+        let empty_y = sample_curve_y(&[], 0.5, bounds, plot);
+        assert!(empty_y.is_finite());
+        assert!(empty_y >= plot.y && empty_y <= plot.bottom());
+        assert!(build_curve_pts(&[], bounds, plot).is_empty());
+
+        let single_y = sample_curve_y(&[0.5], 0.75, bounds, plot);
+        assert!(single_y.is_finite());
+        let single_pts = build_curve_pts(&[0.5], bounds, plot);
+        assert_eq!(single_pts.len(), 1);
+        assert!(single_pts[0].0.is_finite() && single_pts[0].1.is_finite());
+        assert!((single_pts[0].0 - plot.x).abs() < 1e-5);
+        assert!((single_pts[0].1 - single_y).abs() < 1e-5);
+
+        let nan_y = sample_curve_y(&[f32::NAN, 1.0], f32::NAN, bounds, plot);
+        assert!(nan_y.is_finite());
+        let nan_pts = build_curve_pts(&[f32::NAN, f32::INFINITY, 0.5], bounds, plot);
+        assert_eq!(nan_pts.len(), 3);
+        assert!(nan_pts.iter().all(|(x, y)| x.is_finite() && y.is_finite()));
     }
 }

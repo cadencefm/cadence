@@ -563,9 +563,7 @@ impl App {
                 self.open_file_hub_for_groove_bank_load();
                 Ok(out)
             }
-            KeyCode::Char(' ') if !repeat => self.apply(Action::Play {
-                playing: !self.transport.playing,
-            }),
+            KeyCode::Char(' ') if !repeat => self.toggle_play_or_stop_preview(),
             KeyCode::Enter if !repeat => self.commit_groove_browser(),
             _ => Ok(Outcome::default()),
         }

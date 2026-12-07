@@ -56,7 +56,7 @@ pub trait HostIo: Send + Sync {
         flags: &LiveFlags,
         asset_base: &Path,
         library: &SampleLibrary,
-        resolved: &HashMap<u64, PathBuf>,
+        resolved: &HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
         target_dir: &Path,
     ) -> Result<BundleReport>;
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf>;
@@ -154,7 +154,7 @@ impl HostIo for CoreHostIo {
         flags: &LiveFlags,
         asset_base: &Path,
         library: &SampleLibrary,
-        resolved: &HashMap<u64, PathBuf>,
+        resolved: &HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
         target_dir: &Path,
     ) -> Result<BundleReport> {
         bundle::save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
@@ -467,7 +467,7 @@ impl HostIo for MemoryHostIo {
         flags: &LiveFlags,
         _asset_base: &Path,
         _library: &SampleLibrary,
-        _resolved: &HashMap<u64, PathBuf>,
+        _resolved: &HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
         target_dir: &Path,
     ) -> Result<BundleReport> {
         project.validate()?;

@@ -5,7 +5,7 @@ use crate::modular_voice::ModularVoice;
 use cadence_core::dsp::{
     control_stride_mask, flush_denormal_f32, one_pole_coeff_ms, pan_stereo_balance_f64,
     sanitize_sample, sanitize_sample_rate, stereo_mid_f32, LogSmoother, Smoother, Svf, SvfCoeffs,
-    AUDIO_SUB_BLOCK_FRAMES,
+    AUDIO_SUB_BLOCK_FRAMES, SVF_BYPASS_CUTOFF_HZ, SVF_BYPASS_RESONANCE_EPS,
 };
 use cadence_core::rack::FilterMode;
 use cadence_core::runtime::RackActivityTelemetry;
@@ -16,6 +16,16 @@ use std::sync::Arc;
 /// `8` frames @ 44.1/48 kHz, `16` @ 96 kHz, `32` @ 192 kHz).
 const RACK_SVF_CTRL_TARGET_HZ: f64 = 6_000.0;
 
+/// Origin of an active voice slot, separating off-timeline audition/preview
+/// voices from timeline sequencer notes and live performance notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum VoiceOrigin {
+    #[default]
+    Sequencer,
+    Live,
+    Audition,
+}
+
 /// Unified polyphonic/monophonic Rack voice slot.
 ///
 /// Pre-allocates its `Box<ModularVoice>` once at `Engine::new` and reuses it
@@ -23,6 +33,8 @@ const RACK_SVF_CTRL_TARGET_HZ: f64 = 6_000.0;
 /// zero heap operations and keep debug stacks compact.
 pub(super) struct Voice {
     pub(super) active: bool,
+    pub(super) origin: VoiceOrigin,
+    pub(super) audition_stopped: bool,
     pub(super) track: u8,
     pub(super) track_id: u64,
     pub(super) zone_id: u16,
@@ -71,6 +83,8 @@ impl Voice {
         let sr = sanitize_sample_rate(sample_rate);
         Self {
             active: false,
+            origin: VoiceOrigin::Sequencer,
+            audition_stopped: false,
             track: u8::MAX,
             track_id: 0,
             zone_id: 0,
@@ -111,6 +125,8 @@ impl Voice {
     #[inline]
     pub(super) fn deactivate(&mut self) {
         self.active = false;
+        self.origin = VoiceOrigin::Sequencer;
+        self.audition_stopped = false;
         self.track = u8::MAX;
         self.track_id = 0;
         self.zone_id = 0;
@@ -167,7 +183,8 @@ impl Voice {
         self.rack_svf.reset();
         self.rack_svf_ctrl = 0;
         self.rack_svf_mask = control_stride_mask(sr, RACK_SVF_CTRL_TARGET_HZ);
-        self.rack_svf_was_active = fc < 19_900.0 || res > 0.001;
+        self.rack_svf_was_active =
+            fc < f64::from(SVF_BYPASS_CUTOFF_HZ) || res > SVF_BYPASS_RESONANCE_EPS;
         if self.rack_svf_was_active {
             self.cached_rack_svf_key = (fc.to_bits(), res.to_bits());
             self.rack_svf_coeffs = SvfCoeffs::new(sr, fc, res);
@@ -266,7 +283,8 @@ impl Voice {
             let [rpl, rpr] = self.cached_rack_pan_lr;
             let scale_l = rpl * gain_scale;
             let scale_r = rpr * gain_scale;
-            let filter_active = fc < 19_900.0 || res > 0.001;
+            let filter_active =
+                fc < f64::from(SVF_BYPASS_CUTOFF_HZ) || res > SVF_BYPASS_RESONANCE_EPS;
 
             if !filter_active {
                 if self.rack_svf_was_active {
@@ -340,7 +358,8 @@ impl Voice {
             let rack_pan = self.rack_pan_sm.next();
             let fc = self.rack_cutoff.step(self.rack_cutoff_coeff);
             let res = self.rack_res_sm.next() as f32;
-            let filter_active = fc < 19_900.0 || res > 0.001;
+            let filter_active =
+                fc < f64::from(SVF_BYPASS_CUTOFF_HZ) || res > SVF_BYPASS_RESONANCE_EPS;
 
             let mut stereo = [f64::from(raw[0]), f64::from(raw[1])];
             if filter_active {

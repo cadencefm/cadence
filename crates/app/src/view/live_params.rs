@@ -96,8 +96,11 @@ impl App {
             });
         }
         if let Some(native) = sec_value {
+            let frames = target.as_instrument().map_or(0, |(inst, ip)| {
+                self.total_frames_for_instrument_param(inst, ip)
+            });
             let value = project
-                .normalize_param_native(target, native)?
+                .normalize_param_native_with_frames(target, native, frames)?
                 .clamp(0.0, 1.0);
             return Some(Driven {
                 value,
@@ -156,8 +159,11 @@ impl App {
 
         if let Some(native) = project.section_value_at(address, step) {
             if direct_gain_scale {
+                let frames = address.as_instrument().map_or(0, |(inst, ip)| {
+                    self.total_frames_for_instrument_param(inst, ip)
+                });
                 return project
-                    .normalize_param_native(address, native)
+                    .normalize_param_native_with_frames(address, native, frames)
                     .map(|v| v.clamp(0.0, 1.0));
             }
             return project.resolve_param_at(address, Some(step), live_values);

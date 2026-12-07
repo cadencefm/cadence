@@ -640,6 +640,7 @@ impl Project {
             let mut ids = HashSet::with_capacity(self.nodes.len());
             let mut names = HashSet::new();
             for node in &self.nodes {
+                ensure!(node.id > 0, "Node ID must be nonzero");
                 ensure!(ids.insert(node.id), "Duplicate node ID {}", node.id);
                 if let Some(name) = &node.name {
                     valid_name(name)?;
@@ -797,6 +798,7 @@ impl Project {
         let mut instance_ids = HashSet::with_capacity(self.instances.len());
         let mut spans = Vec::with_capacity(self.instances.len());
         for instance in &self.instances {
+            ensure!(instance.id > 0, "Section instance ID must be nonzero");
             ensure!(
                 instance_ids.insert(instance.id),
                 "Duplicate section instance ID {}",
@@ -830,6 +832,7 @@ impl Project {
             validate_voice_slots(&lane.voice).with_context(|| format!("Lane '{}'", lane.name))?;
             let mut ranges = Vec::with_capacity(lane.placements.len());
             for place in &lane.placements {
+                ensure!(place.id > 0, "Placement ID must be nonzero");
                 ensure!(
                     placement_ids.insert(place.id),
                     "Duplicate placement ID {}",
@@ -900,11 +903,11 @@ impl Project {
         }
 
         // Validate section instances: conductor slots, pinned values, and item overrides.
+        let bar_map = self.bar_map();
         for instance in &self.instances {
             let Some(section) = self.section(instance.section) else {
                 continue;
             };
-            let bar_map = self.bar_map();
             let owner = format!(
                 "the instance of '{}' at bar {}",
                 section.name,
@@ -990,7 +993,8 @@ impl Project {
         }
 
         self.validate_live_setup()?;
-        let mixer = self.performance_mixer(&LiveFlags::default());
+        let mixer =
+            self.performance_mixer_with_grooves(&LiveFlags::default(), std::sync::Arc::from([]));
         mixer.validate(self.arrangement_steps() as u32)?;
         Ok(())
     }
@@ -1065,6 +1069,7 @@ impl Project {
             let lane = item.lane();
             let start = item.start_step();
             let length = item.length_steps();
+            ensure!(id > 0, "Placement ID must be nonzero");
             ensure!(placement_ids.insert(id), "Duplicate placement ID {id}");
             ensure!(
                 placement_ids.len() <= MAX_PLACEMENTS,
@@ -1268,6 +1273,7 @@ fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     for (id, name) in items {
+        ensure!(id > 0, "{kind} ID must be nonzero");
         valid_name(name)?;
         ensure!(ids.insert(id), "Duplicate {kind} ID {id}");
         ensure!(names.insert(name), "Duplicate {kind} name {name}");

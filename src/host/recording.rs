@@ -25,8 +25,8 @@ struct ActiveRecording {
     sample_rate: u32,
     seen_recording: bool,
     finishing_since: Option<Instant>,
-    actual_start_abs_step: u64,
-    actual_end_abs_step: u64,
+    actual_start_abs_step: Option<u64>,
+    actual_end_abs_step: Option<u64>,
 }
 
 /// Host-side session recorder draining the lock-free SPSC capture ring off-RT
@@ -58,9 +58,11 @@ impl HostRecorder {
                 };
                 audio.arm_capture(req.arm_spec)?;
                 let already_recording = !req.arm_spec.quantized;
+                let armed_tel = audio.input_telemetry();
                 self.active = Some(ActiveRecording {
-                    actual_start_abs_step: req.punch_in_abs_step,
-                    actual_end_abs_step: req.punch_out_abs_step.unwrap_or(0),
+                    actual_start_abs_step: already_recording
+                        .then_some(armed_tel.capture_start_step),
+                    actual_end_abs_step: None,
                     request: req,
                     frames: Vec::with_capacity(sr as usize * 8),
                     peak_tracker: LivePeakRecorder::new(
@@ -132,11 +134,9 @@ impl HostRecorder {
             || !rec.frames.is_empty()
         {
             rec.seen_recording = true;
-            if inp.capture_start_step > 0 {
-                rec.actual_start_abs_step = inp.capture_start_step;
-            }
-            if inp.capture_end_step > 0 {
-                rec.actual_end_abs_step = inp.capture_end_step;
+            rec.actual_start_abs_step = Some(inp.capture_start_step);
+            if inp.capture_phase == CapturePhase::Finishing {
+                rec.actual_end_abs_step = Some(inp.capture_end_step);
             }
         }
 
@@ -147,6 +147,7 @@ impl HostRecorder {
                 CapturePhase::Recording | CapturePhase::Finishing
             )
         {
+            rec.actual_end_abs_step.get_or_insert(snap.next_step);
             audio.force_seal_capture();
         }
 
@@ -181,16 +182,12 @@ impl HostRecorder {
         let final_snap = audio.snapshot();
         let final_inp = final_snap.input;
         let final_sr = finished.sample_rate.max(8_000);
-        let start_step = if final_inp.capture_start_step > 0 {
-            final_inp.capture_start_step
-        } else {
-            finished.actual_start_abs_step
-        };
-        let end_step = if final_inp.capture_end_step > 0 {
-            final_inp.capture_end_step
-        } else {
-            finished.actual_end_abs_step
-        };
+        let start_step = finished
+            .actual_start_abs_step
+            .unwrap_or(finished.request.punch_in_abs_step);
+        let end_step = finished
+            .actual_end_abs_step
+            .unwrap_or(final_inp.capture_end_step);
 
         if finished.frames.is_empty() {
             app.fail_recording("captured zero audio frames (check Audio Input in Ctrl+d)");

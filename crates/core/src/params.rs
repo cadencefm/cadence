@@ -9,8 +9,8 @@ use crate::material::{
 };
 use crate::mixer::{ChannelParam, ChannelRef, EffectParam};
 use crate::music::{note_name, parse_root_midi, MAX_GATE_STEPS, MIN_GATE_STEPS};
-use crate::rack::{compile_zone_graph, ModuleKindTag, RackModule};
 pub use crate::rack::{ModuleParam, RackParam, RackPatch, ZoneParam};
+use crate::rack::{RackModule, RackZone};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -276,189 +276,25 @@ impl InstrumentParam {
         matches!(self, Self::Module { param, .. } if param.is_frame_based())
     }
 
-    pub fn format_normalized(self, norm: f32, total_frames: usize) -> String {
-        match self {
-            Self::Rack { param } => param.format_normalized(norm),
-            Self::Zone { param, .. } => param.format_normalized(norm),
-            Self::Module { param, .. } => param.format_normalized(norm, total_frames),
-            Self::Cable { .. } => {
-                let amt = -2.0 + norm.clamp(0.0, 1.0) * 4.0;
-                format!("{:+.0}%", amt * 100.0)
-            }
-        }
+    /// Format a normalized `0.0..=1.0` value for this parameter in the context of `rack`
+    /// so cable targets use their destination port's physical unit and range.
+    pub fn format_normalized(self, rack: &RackPatch, norm: f32, total_frames: usize) -> String {
+        rack.format_param_normalized(self, norm, total_frames)
     }
 
     /// Unified parameter resolver for a [`RackPatch`].
     ///
-    /// Supports:
-    /// - `<zone>.<module>.<param>` (e.g. `z1.filter.cutoff`, `BD.body_vco.tune`)
-    /// - `<zone>.c<cable_id>` / `<zone>.cable.<cable_id>` (and `c<id>` / `cable.<id>` on 1-zone racks)
-    /// - `rack.<param>` / `bus.<param>` (e.g. `rack.cutoff`, `rack.gain`)
-    /// - `<zone>.<zone_param>` (e.g. `BD.gain`, `z1.glide`)
-    /// - `<module>.<param>` on single-zone racks (e.g. `filter.cutoff`, `amp_env.decay`, `out.pan`)
-    /// - Unambiguous shorthand (`cutoff`, `res`, `decay`, `env_mod`, `pan`, `glide`, `bits`, etc.)
-    ///   matching curated `panel_pins` first, then unique module parameters, then zone/rack params.
+    /// Delegates to [`RackPathResolver`] so shorthand, qualified paths, cables, panel pins,
+    /// zone parameters, and rack parameters share one canonical resolution order and syntax
+    /// (`'.'` or `':'` separators) across commands and `TransformOp::Control`.
     pub fn parse_for_rack(name: &str, rack: &RackPatch, require_automatable: bool) -> Option<Self> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let ok = |p: Self| (!require_automatable || p.is_automatable()).then_some(p);
-
-        let parts: Vec<&str> = trimmed
-            .split(['.', ':'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        // 1. 3-part explicit path: `<zone>.<module>.<param>` or `<zone>.cable.<id>`.
-        if parts.len() == 3 {
-            let zone_id = rack.resolve_zone_id(parts[0])?;
-            let zone = rack.zone(zone_id)?;
-            if parts[1].eq_ignore_ascii_case("cable") || parts[1].eq_ignore_ascii_case("c") {
-                if let Some(cable_id) = parse_cable_token(parts[2], zone) {
-                    return ok(Self::Cable {
-                        zone: zone_id,
-                        cable: cable_id,
-                    });
-                }
-                return None;
-            }
-            let mod_id = zone.resolve_module_id(parts[1])?;
-            let module = zone.module(mod_id)?;
-            let param = ModuleParam::parse_for_kind(parts[2], module.kind.tag())?;
-            return ok(Self::Module {
-                zone: zone_id,
-                module: mod_id,
-                param,
-            });
-        }
-
-        // 2. 2-part path: `rack.<param>`, `cable.<id>`, `<module>.<param>`, `<zone>.c<id>`, `<zone>.<zone_param>`.
-        if parts.len() == 2 {
-            let a = parts[0];
-            let b = parts[1];
-            if a.eq_ignore_ascii_case("rack") || a.eq_ignore_ascii_case("bus") {
-                return RackParam::parse(b).and_then(|param| ok(Self::Rack { param }));
-            }
-            if rack.zones.len() == 1 {
-                let z0 = &rack.zones[0];
-                if a.eq_ignore_ascii_case("cable") || a.eq_ignore_ascii_case("c") {
-                    if let Some(cable_id) = parse_cable_token(b, z0) {
-                        return ok(Self::Cable {
-                            zone: z0.id,
-                            cable: cable_id,
-                        });
-                    }
-                }
-                if let Some(mod_id) = z0.resolve_module_id(a) {
-                    let module = z0.module(mod_id)?;
-                    if let Some(param) = ModuleParam::parse_for_kind(b, module.kind.tag()) {
-                        return ok(Self::Module {
-                            zone: z0.id,
-                            module: mod_id,
-                            param,
-                        });
-                    }
-                }
-            }
-            if let Some(zone_id) = rack.resolve_zone_id(a) {
-                let zone = rack.zone(zone_id)?;
-                if let Some(cable_id) = parse_prefixed_cable_token(b, zone) {
-                    return ok(Self::Cable {
-                        zone: zone_id,
-                        cable: cable_id,
-                    });
-                }
-                if let Some(param) = ZoneParam::parse(b) {
-                    return ok(Self::Zone {
-                        zone: zone_id,
-                        param,
-                    });
-                }
-            }
-            return None;
-        }
-
-        // 3. 1-part shorthand.
-        let norm_key = normalize_choice_token(trimmed);
-
-        // 3a. Single-zone cable shorthand (`c5`, `cable5`).
-        if rack.zones.len() == 1 {
-            let z0 = &rack.zones[0];
-            if let Some(cable_id) = parse_prefixed_cable_token(trimmed, z0) {
-                return ok(Self::Cable {
-                    zone: z0.id,
-                    cable: cable_id,
-                });
-            }
-        }
-
-        // 3b. Matching curated PanelPin label (e.g. `env_mod` on Acid 303 -> cable #5!).
-        if let Some(pin) = rack.panel_pins.iter().find(|pin| {
-            normalize_choice_token(pin.display_label()) == norm_key
-                && rack.contains_param(pin.target)
-        }) {
-            if let Some(found) = ok(pin.target) {
-                return Some(found);
-            }
-        }
-
-        // 3c. Single-zone unambiguous module parameter shorthand.
-        if rack.zones.len() == 1 {
-            let z0 = &rack.zones[0];
-            let mut matches: Vec<(u16, ModuleParam)> = Vec::new();
-            for m in &z0.modules {
-                if let Some(p) = ModuleParam::parse_for_kind(trimmed, m.kind.tag()) {
-                    if !require_automatable || p.is_automatable() {
-                        matches.push((m.id, p));
-                    }
-                }
-            }
-            if matches.len() == 1 {
-                let (module, param) = matches[0];
-                return ok(Self::Module {
-                    zone: z0.id,
-                    module,
-                    param,
-                });
-            }
-            if matches.len() > 1 {
-                // Disambiguate multiple Env modules by preferring the primary amp lifetime envelope.
-                if matches.iter().all(|(mid, _)| {
-                    z0.module(*mid)
-                        .is_some_and(|m| m.kind.tag() == ModuleKindTag::Env)
-                }) {
-                    if let Ok(graph) = compile_zone_graph(z0) {
-                        if let Some(&amp_slot) = graph.lifetime_envs.first() {
-                            let amp_id = graph.ops[usize::from(amp_slot)].module_id;
-                            if let Some(&(_, param)) =
-                                matches.iter().find(|(mid, _)| *mid == amp_id)
-                            {
-                                return ok(Self::Module {
-                                    zone: z0.id,
-                                    module: amp_id,
-                                    param,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Some(param) = ZoneParam::parse(trimmed) {
-                return ok(Self::Zone { zone: z0.id, param });
-            }
-        }
-
-        // 3d. Rack-bus parameter fallback (`gain`, `pan`, `tune`, `cutoff`, `resonance`).
-        RackParam::parse(trimmed).and_then(|param| ok(Self::Rack { param }))
+        RackPathResolver::new(rack, require_automatable)
+            .resolve(name)
+            .ok()
     }
 
     /// Resolve a `TransformOp::Control { target }` name deterministically against `rack`
-    /// using the strict 4-tier precedence rule (panel pins → rack params → unique module param
-    /// → qualified `ModuleName.param`, `ZoneName.param` / `zN.param`, `rack.param` / `bus.param`,
-    /// or `zN.ModuleName.param`).
+    /// using [`RackPathResolver`] with automatable-only filtering and explicit ambiguity reporting.
     pub fn resolve_control_for_rack(
         name: &str,
         rack: &RackPatch,
@@ -491,276 +327,377 @@ impl fmt::Display for ControlResolveError {
 
 impl std::error::Error for ControlResolveError {}
 
-/// Deterministically resolve a `TransformOp::Control` target name against `rack` in strict
-/// 4-tier precedence order:
-/// 1. Matching `rack.panel_pins` label (case-insensitive, automatable only)
-/// 2. `RackParam::parse(name)`
-/// 3. Unique matching automatable `ModuleParam` across `rack.zones` modules (`Ambiguous` if >1)
-/// 4. Qualified `"ModuleName.param"`, `"ZoneName.param"` / `"zN.param"`, `"rack.param"` /
-///    `"bus.param"`, or `"zN.ModuleName.param"` (case-insensitive match across zones,
-///    automatable only; `Ambiguous` if >1).
-pub fn resolve_control_for_rack(
-    name: &str,
-    rack: &RackPatch,
-) -> std::result::Result<InstrumentParam, ControlResolveError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(ControlResolveError::NotFound);
-    }
-    let norm_key = normalize_choice_token(trimmed);
+/// Single authoritative path/control resolver over a [`RackPatch`].
+///
+/// Unifies [`InstrumentParam::parse_for_rack`] and [`resolve_control_for_rack`] across both
+/// `'.'` and `':'` path separators, delegating zone ID and module lookup to
+/// [`RackPatch::explicit_zone_id`] and [`RackZone::resolve_module_id`].
+pub struct RackPathResolver<'a> {
+    rack: &'a RackPatch,
+    require_automatable: bool,
+}
 
-    // 1. Matching curated `panel_pins` label (case-insensitive).
-    if let Some(pin) = rack.panel_pins.iter().find(|pin| {
-        (pin.display_label().eq_ignore_ascii_case(trimmed)
-            || normalize_choice_token(pin.display_label()) == norm_key)
-            && rack.supports_automatable_param(pin.target)
-    }) {
-        return Ok(pin.target);
+impl<'a> RackPathResolver<'a> {
+    pub fn new(rack: &'a RackPatch, require_automatable: bool) -> Self {
+        Self {
+            rack,
+            require_automatable,
+        }
     }
 
-    // 2. Rack-level parameter name.
-    if !trimmed.contains('.') {
-        if let Some(param) = RackParam::parse(trimmed) {
-            return Ok(InstrumentParam::Rack { param });
-        }
+    #[inline]
+    fn allows(&self, param: InstrumentParam) -> bool {
+        !self.require_automatable || param.is_automatable()
+    }
 
-        // 2b. Explicit non-pinned cable ID (`"cN"` / `"cableN"`).
-        {
-            let mut cable_matches: Vec<(InstrumentParam, String)> = Vec::new();
-            for zone in &rack.zones {
-                if let Some(cable_id) = parse_prefixed_cable_token(trimmed, zone) {
-                    let label = if rack.zones.len() == 1 {
-                        format!("c{cable_id}")
-                    } else {
-                        format!("z{}.c{cable_id}", zone.id)
-                    };
-                    cable_matches.push((
-                        InstrumentParam::Cable {
-                            zone: zone.id,
-                            cable: cable_id,
-                        },
-                        label,
-                    ));
-                }
-            }
-            if !cable_matches.is_empty() {
-                return match cable_matches.len() {
-                    1 => Ok(cable_matches[0].0),
-                    _ => Err(ControlResolveError::Ambiguous(
-                        cable_matches.into_iter().map(|(_, label)| label).collect(),
-                    )),
-                };
-            }
-        }
-
-        // 3. Unique matching automatable `ModuleParam` across all zones/modules.
-        let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
-        for zone in &rack.zones {
-            for module in &zone.modules {
-                if let Some(param) = ModuleParam::parse_for_kind(trimmed, module.kind.tag()) {
-                    if param.is_automatable() {
-                        let label = if rack.zones.len() == 1 {
-                            format!("{}.{}", module.name, param.name())
-                        } else {
-                            format!("z{}.{}.{}", zone.id, module.name, param.name())
-                        };
-                        matches.push((
-                            InstrumentParam::Module {
-                                zone: zone.id,
-                                module: module.id,
-                                param,
-                            },
-                            label,
-                        ));
-                    }
-                }
-            }
-        }
-        return match matches.len() {
+    fn finish(
+        matches: Vec<(InstrumentParam, String)>,
+    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
+        match matches.len() {
             0 => Err(ControlResolveError::NotFound),
             1 => Ok(matches[0].0),
             _ => Err(ControlResolveError::Ambiguous(
                 matches.into_iter().map(|(_, label)| label).collect(),
             )),
-        };
+        }
     }
 
-    // 4. Qualified `"ModuleName.param"`, `"Zone.param"`, `"rack.param"`, or `"zN.ModuleName.param"`.
-    let parts: Vec<&str> = trimmed
-        .split('.')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let module_matches = |module: &RackModule, query: &str| -> bool {
-        module.name.eq_ignore_ascii_case(query)
-            || normalize_choice_token(&module.name) == normalize_choice_token(query)
-    };
-    match parts.as_slice() {
-        [owner_tok, param_tok] => {
-            let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
-            for zone in &rack.zones {
-                for module in &zone.modules {
-                    if module_matches(module, owner_tok) {
-                        if let Some(param) =
-                            ModuleParam::parse_for_kind(param_tok, module.kind.tag())
-                        {
-                            if param.is_automatable() {
-                                let label = if rack.zones.len() == 1 {
-                                    format!("{}.{}", module.name, param.name())
-                                } else {
-                                    format!("z{}.{}.{}", zone.id, module.name, param.name())
-                                };
-                                matches.push((
-                                    InstrumentParam::Module {
-                                        zone: zone.id,
-                                        module: module.id,
-                                        param,
-                                    },
-                                    label,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            {
-                let exact_zones: Vec<&crate::rack::RackZone> =
-                    if let Some(explicit_id) = parse_explicit_zone_id(owner_tok, rack) {
-                        rack.zone(explicit_id).into_iter().collect()
-                    } else {
-                        let norm_owner = normalize_choice_token(owner_tok);
-                        rack.zones
-                            .iter()
-                            .filter(|z| {
-                                z.name.eq_ignore_ascii_case(owner_tok)
-                                    || normalize_choice_token(&z.name) == norm_owner
-                            })
-                            .collect()
-                    };
-                for zone in exact_zones {
-                    if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
-                        matches.push((
-                            InstrumentParam::Cable {
-                                zone: zone.id,
-                                cable: cable_id,
-                            },
-                            format!("z{}.c{cable_id}", zone.id),
-                        ));
-                    }
-                }
-            }
-            let zone_param = ZoneParam::parse(param_tok).filter(|p| p.is_automatable());
-            if let Some(param) = zone_param {
-                let exact_zones: Vec<&crate::rack::RackZone> =
-                    if let Some(explicit_id) = parse_explicit_zone_id(owner_tok, rack) {
-                        rack.zone(explicit_id).into_iter().collect()
-                    } else {
-                        let norm_owner = normalize_choice_token(owner_tok);
-                        rack.zones
-                            .iter()
-                            .filter(|z| {
-                                z.name.eq_ignore_ascii_case(owner_tok)
-                                    || normalize_choice_token(&z.name) == norm_owner
-                            })
-                            .collect()
-                    };
-                for zone in exact_zones {
-                    matches.push((
-                        InstrumentParam::Zone {
-                            zone: zone.id,
-                            param,
-                        },
-                        format!("z{}.{}", zone.id, param.name()),
-                    ));
-                }
-            }
-            if matches.is_empty()
-                && (owner_tok.eq_ignore_ascii_case("rack") || owner_tok.eq_ignore_ascii_case("bus"))
-            {
-                if let Some(param) = RackParam::parse(param_tok) {
-                    return Ok(InstrumentParam::Rack { param });
-                }
-            }
-            // Substring zone fallback when no module, exact zone, or rack/bus matched;
-            // collect all matches so ambiguous substrings report `Ambiguous`.
-            if matches.is_empty() {
-                if let Some(param) = zone_param {
-                    let lower = owner_tok.to_ascii_lowercase();
-                    for zone in rack
-                        .zones
-                        .iter()
-                        .filter(|z| z.name.to_ascii_lowercase().contains(&lower))
-                    {
-                        matches.push((
-                            InstrumentParam::Zone {
-                                zone: zone.id,
-                                param,
-                            },
-                            format!("z{}.{}", zone.id, param.name()),
-                        ));
-                    }
-                }
-            }
-            match matches.len() {
-                0 => Err(ControlResolveError::NotFound),
-                1 => Ok(matches[0].0),
-                _ => Err(ControlResolveError::Ambiguous(
-                    matches.into_iter().map(|(_, label)| label).collect(),
-                )),
+    fn matching_zones_exact(&self, tok: &str) -> Vec<&'a RackZone> {
+        let trimmed = tok.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        if let Some(explicit_id) = self.rack.explicit_zone_id(trimmed) {
+            return self.rack.zone(explicit_id).into_iter().collect();
+        }
+        let norm = normalize_choice_token(trimmed);
+        self.rack
+            .zones
+            .iter()
+            .filter(|z| {
+                z.name.eq_ignore_ascii_case(trimmed) || normalize_choice_token(&z.name) == norm
+            })
+            .collect()
+    }
+
+    fn matching_zones_substring(&self, tok: &str) -> Vec<&'a RackZone> {
+        let lower = tok.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return Vec::new();
+        }
+        self.rack
+            .zones
+            .iter()
+            .filter(|z| z.name.to_ascii_lowercase().contains(&lower))
+            .collect()
+    }
+
+    fn matching_modules_in_zone(&self, zone: &'a RackZone, tok: &str) -> Vec<&'a RackModule> {
+        let trimmed = tok.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let norm = normalize_choice_token(trimmed);
+        let exact: Vec<&'a RackModule> = zone
+            .modules
+            .iter()
+            .filter(|m| {
+                m.name.eq_ignore_ascii_case(trimmed) || normalize_choice_token(&m.name) == norm
+            })
+            .collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+        zone.resolve_module_id(trimmed)
+            .and_then(|id| zone.module(id))
+            .into_iter()
+            .collect()
+    }
+
+    fn module_label(&self, zone: &RackZone, module: &RackModule, param: ModuleParam) -> String {
+        if self.rack.zones.len() == 1 {
+            format!("{}.{}", module.name, param.name())
+        } else {
+            format!("z{}.{}.{}", zone.id, module.name, param.name())
+        }
+    }
+
+    fn cable_label(&self, zone: &RackZone, cable_id: u16) -> String {
+        if self.rack.zones.len() == 1 {
+            format!("c{cable_id}")
+        } else {
+            format!("z{}.c{cable_id}", zone.id)
+        }
+    }
+
+    fn resolve_single(
+        &self,
+        tok: &str,
+    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
+        let norm_key = normalize_choice_token(tok);
+
+        // Tier 1: curated `panel_pins` label (case/separator-insensitive).
+        if let Some(pin) = self.rack.panel_pins.iter().find(|pin| {
+            (pin.display_label().eq_ignore_ascii_case(tok)
+                || normalize_choice_token(pin.display_label()) == norm_key)
+                && self.rack.contains_param(pin.target)
+                && self.allows(pin.target)
+        }) {
+            return Ok(pin.target);
+        }
+
+        // Tier 2a: Rack-level parameter name.
+        if let Some(param) = RackParam::parse(tok) {
+            let target = InstrumentParam::Rack { param };
+            if self.allows(target) {
+                return Ok(target);
             }
         }
-        [zone_tok, mod_tok, param_tok] => {
-            let Some(zone_id) = rack.resolve_zone_id(zone_tok) else {
-                return Err(ControlResolveError::NotFound);
-            };
-            let Some(zone) = rack.zone(zone_id) else {
-                return Err(ControlResolveError::NotFound);
-            };
-            let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+
+        // Tier 2b: Prefixed cable ID (`cN` / `cableN`).
+        let mut cable_matches = Vec::new();
+        for zone in &self.rack.zones {
+            if let Some(cable_id) = parse_prefixed_cable_token(tok, zone) {
+                let target = InstrumentParam::Cable {
+                    zone: zone.id,
+                    cable: cable_id,
+                };
+                if self.allows(target) {
+                    cable_matches.push((target, self.cable_label(zone, cable_id)));
+                }
+            }
+        }
+        if !cable_matches.is_empty() {
+            return Self::finish(cable_matches);
+        }
+
+        // Tier 3a: Unique matching `ModuleParam` across all zones/modules.
+        let mut mod_matches = Vec::new();
+        for zone in &self.rack.zones {
             for module in &zone.modules {
-                if module_matches(module, mod_tok) {
-                    if let Some(param) = ModuleParam::parse_for_kind(param_tok, module.kind.tag()) {
-                        if param.is_automatable() {
-                            matches.push((
-                                InstrumentParam::Module {
-                                    zone: zone.id,
-                                    module: module.id,
-                                    param,
-                                },
-                                format!("z{}.{}.{}", zone.id, module.name, param.name()),
-                            ));
-                        }
+                if let Some(param) = ModuleParam::parse_for_kind(tok, module.kind.tag()) {
+                    let target = InstrumentParam::Module {
+                        zone: zone.id,
+                        module: module.id,
+                        param,
+                    };
+                    if self.allows(target) {
+                        mod_matches.push((target, self.module_label(zone, module, param)));
                     }
                 }
             }
-            match matches.len() {
-                0 => Err(ControlResolveError::NotFound),
-                1 => Ok(matches[0].0),
-                _ => Err(ControlResolveError::Ambiguous(
-                    matches.into_iter().map(|(_, label)| label).collect(),
-                )),
+        }
+        if !mod_matches.is_empty() {
+            return Self::finish(mod_matches);
+        }
+
+        // Tier 3b: Matching `ZoneParam` across zones (unambiguous on single-zone racks).
+        if let Some(param) = ZoneParam::parse(tok) {
+            let mut zone_matches = Vec::new();
+            for zone in &self.rack.zones {
+                let target = InstrumentParam::Zone {
+                    zone: zone.id,
+                    param,
+                };
+                if self.allows(target) {
+                    let label = if self.rack.zones.len() == 1 {
+                        param.name().to_string()
+                    } else {
+                        format!("z{}.{}", zone.id, param.name())
+                    };
+                    zone_matches.push((target, label));
+                }
+            }
+            if !zone_matches.is_empty() {
+                return Self::finish(zone_matches);
             }
         }
-        _ => Err(ControlResolveError::NotFound),
+
+        Err(ControlResolveError::NotFound)
+    }
+
+    fn resolve_pair(
+        &self,
+        owner_tok: &str,
+        param_tok: &str,
+    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
+        let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+
+        // Explicit 2-part cable (`cable.<id>` / `c.<id>`).
+        if owner_tok.eq_ignore_ascii_case("cable") || owner_tok.eq_ignore_ascii_case("c") {
+            for zone in &self.rack.zones {
+                if let Some(cable_id) = parse_cable_token(param_tok, zone) {
+                    let target = InstrumentParam::Cable {
+                        zone: zone.id,
+                        cable: cable_id,
+                    };
+                    if self.allows(target) {
+                        matches.push((target, self.cable_label(zone, cable_id)));
+                    }
+                }
+            }
+        }
+
+        // `<module>.<param>` across all zones.
+        for zone in &self.rack.zones {
+            for module in self.matching_modules_in_zone(zone, owner_tok) {
+                if let Some(param) = ModuleParam::parse_for_kind(param_tok, module.kind.tag()) {
+                    let target = InstrumentParam::Module {
+                        zone: zone.id,
+                        module: module.id,
+                        param,
+                    };
+                    if self.allows(target) {
+                        matches.push((target, self.module_label(zone, module, param)));
+                    }
+                }
+            }
+        }
+
+        // `<zone>.c<id>` and `<zone>.<zone_param>` on exact zone matches.
+        let exact_zones = self.matching_zones_exact(owner_tok);
+        let zone_param = ZoneParam::parse(param_tok);
+        for zone in &exact_zones {
+            if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
+                let target = InstrumentParam::Cable {
+                    zone: zone.id,
+                    cable: cable_id,
+                };
+                if self.allows(target) {
+                    matches.push((target, format!("z{}.c{cable_id}", zone.id)));
+                }
+            }
+            if let Some(param) = zone_param {
+                let target = InstrumentParam::Zone {
+                    zone: zone.id,
+                    param,
+                };
+                if self.allows(target) {
+                    matches.push((target, format!("z{}.{}", zone.id, param.name())));
+                }
+            }
+        }
+
+        // `rack.<param>` / `bus.<param>` fallback when no module/zone matched.
+        if matches.is_empty()
+            && (owner_tok.eq_ignore_ascii_case("rack") || owner_tok.eq_ignore_ascii_case("bus"))
+        {
+            if let Some(param) = RackParam::parse(param_tok) {
+                let target = InstrumentParam::Rack { param };
+                if self.allows(target) {
+                    return Ok(target);
+                }
+            }
+        }
+
+        // Substring zone fallback when no module, exact zone, or rack/bus matched;
+        // collect all matches so ambiguous substrings report `Ambiguous`.
+        if matches.is_empty() {
+            for zone in self.matching_zones_substring(owner_tok) {
+                if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
+                    let target = InstrumentParam::Cable {
+                        zone: zone.id,
+                        cable: cable_id,
+                    };
+                    if self.allows(target) {
+                        matches.push((target, format!("z{}.c{cable_id}", zone.id)));
+                    }
+                }
+                if let Some(param) = zone_param {
+                    let target = InstrumentParam::Zone {
+                        zone: zone.id,
+                        param,
+                    };
+                    if self.allows(target) {
+                        matches.push((target, format!("z{}.{}", zone.id, param.name())));
+                    }
+                }
+            }
+        }
+
+        Self::finish(matches)
+    }
+
+    fn resolve_triple(
+        &self,
+        zone_tok: &str,
+        mod_tok: &str,
+        param_tok: &str,
+    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
+        let mut zones = self.matching_zones_exact(zone_tok);
+        if zones.is_empty() {
+            zones = self.matching_zones_substring(zone_tok);
+        }
+        if zones.is_empty() {
+            return Err(ControlResolveError::NotFound);
+        }
+
+        let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+        for zone in zones {
+            if mod_tok.eq_ignore_ascii_case("cable") || mod_tok.eq_ignore_ascii_case("c") {
+                if let Some(cable_id) = parse_cable_token(param_tok, zone) {
+                    let target = InstrumentParam::Cable {
+                        zone: zone.id,
+                        cable: cable_id,
+                    };
+                    if self.allows(target) {
+                        matches.push((target, format!("z{}.c{cable_id}", zone.id)));
+                    }
+                }
+                continue;
+            }
+            for module in self.matching_modules_in_zone(zone, mod_tok) {
+                if let Some(param) = ModuleParam::parse_for_kind(param_tok, module.kind.tag()) {
+                    let target = InstrumentParam::Module {
+                        zone: zone.id,
+                        module: module.id,
+                        param,
+                    };
+                    if self.allows(target) {
+                        matches.push((
+                            target,
+                            format!("z{}.{}.{}", zone.id, module.name, param.name()),
+                        ));
+                    }
+                }
+            }
+        }
+
+        Self::finish(matches)
+    }
+
+    /// Resolve a parameter path or control shorthand against this rack.
+    pub fn resolve(&self, name: &str) -> std::result::Result<InstrumentParam, ControlResolveError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(ControlResolveError::NotFound);
+        }
+        let parts: Vec<&str> = trimmed
+            .split(['.', ':'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        match parts.as_slice() {
+            [single] => self.resolve_single(single),
+            [owner, param] => self.resolve_pair(owner, param),
+            [zone, module, param] => self.resolve_triple(zone, module, param),
+            _ => Err(ControlResolveError::NotFound),
+        }
     }
 }
 
-fn parse_explicit_zone_id(tok: &str, rack: &RackPatch) -> Option<u16> {
-    let trimmed = tok.trim();
-    if let Some(rest) = trimmed
-        .strip_prefix('z')
-        .or_else(|| trimmed.strip_prefix('Z'))
-    {
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-            let id = rest.parse::<u16>().ok()?;
-            return rack.zone(id).map(|_| id);
-        }
-    }
-    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        let id = trimmed.parse::<u16>().ok()?;
-        return rack.zone(id).map(|_| id);
-    }
-    None
+/// Deterministically resolve a `TransformOp::Control` target name against `rack` in strict
+/// 4-tier precedence order:
+/// 1. Matching `rack.panel_pins` label (case-insensitive, automatable only)
+/// 2. `RackParam::parse(name)` or prefixed cable ID (`cN`/`cableN`)
+/// 3. Unique matching automatable `ModuleParam` or `ZoneParam` across `rack.zones` (`Ambiguous` if >1)
+/// 4. Qualified `"ModuleName.param"`, `"ZoneName.param"` / `"zN.param"`, `"rack.param"` /
+///    `"bus.param"`, `"zN.cN"` / `"zN.cable.N"`, or `"zN.ModuleName.param"` (supports `'.'` and `':'`).
+pub fn resolve_control_for_rack(
+    name: &str,
+    rack: &RackPatch,
+) -> std::result::Result<InstrumentParam, ControlResolveError> {
+    RackPathResolver::new(rack, true).resolve(name)
 }
 
 fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<u16> {
@@ -1501,32 +1438,53 @@ pub fn format_ms(v: f32) -> String {
 
 pub fn parse_db(raw: &str) -> Result<f32> {
     let lower = raw.trim().to_ascii_lowercase();
-    lower
+    let val = lower
         .strip_suffix("db")
         .unwrap_or(&lower)
         .trim()
         .parse::<f32>()
-        .with_context(|| format!("Invalid dB value '{raw}'"))
+        .with_context(|| format!("Invalid dB value '{raw}'"))?;
+    ensure!(val.is_finite(), "Invalid dB value '{raw}'");
+    Ok(if val == 0.0 { 0.0 } else { val })
 }
 
 pub fn parse_hz(raw: &str) -> Result<f32> {
     let lower = raw.trim().to_ascii_lowercase();
-    if let Some(v) = lower.strip_suffix("khz") {
-        Ok(v.trim().parse::<f32>()? * 1000.0)
+    let val = if let Some(v) = lower.strip_suffix("khz") {
+        v.trim()
+            .parse::<f32>()
+            .with_context(|| format!("Invalid Hz value '{raw}'"))?
+            * 1000.0
     } else {
-        Ok(lower.strip_suffix("hz").unwrap_or(&lower).trim().parse()?)
-    }
+        lower
+            .strip_suffix("hz")
+            .unwrap_or(&lower)
+            .trim()
+            .parse::<f32>()
+            .with_context(|| format!("Invalid Hz value '{raw}'"))?
+    };
+    ensure!(val.is_finite(), "Invalid Hz value '{raw}'");
+    Ok(if val == 0.0 { 0.0 } else { val })
 }
 
 pub fn parse_ms(raw: &str) -> Result<f32> {
     let lower = raw.trim().to_ascii_lowercase();
-    if let Some(v) = lower.strip_suffix("ms") {
-        Ok(v.trim().parse::<f32>()?)
+    let val = if let Some(v) = lower.strip_suffix("ms") {
+        v.trim()
+            .parse::<f32>()
+            .with_context(|| format!("Invalid ms value '{raw}'"))?
     } else if let Some(v) = lower.strip_suffix('s') {
-        Ok(v.trim().parse::<f32>()? * 1000.0)
+        v.trim()
+            .parse::<f32>()
+            .with_context(|| format!("Invalid ms value '{raw}'"))?
+            * 1000.0
     } else {
-        Ok(lower.parse::<f32>()?)
-    }
+        lower
+            .parse::<f32>()
+            .with_context(|| format!("Invalid ms value '{raw}'"))?
+    };
+    ensure!(val.is_finite(), "Invalid ms value '{raw}'");
+    Ok(if val == 0.0 { 0.0 } else { val })
 }
 
 /// Parse a percentage or unit-decimal scalar for `0%..100%` fields (`40`, `40%`, or `0.4` → `0.40`).
@@ -2178,5 +2136,70 @@ mod tests {
                 param: ModuleParam::Pan,
             })
         );
+    }
+
+    #[test]
+    fn rack_path_resolver_parity_cable_formatting_and_non_finite_parser_guards() {
+        let synth = RackPatch::default_synth();
+        let acid = RackPatch::acid_303();
+
+        // Colon and dot separators resolve identically across parse_for_rack and resolve_control_for_rack.
+        assert_eq!(
+            resolve_control_for_rack("z1:filter:cutoff", &synth),
+            Ok(InstrumentParam::Module {
+                zone: 1,
+                module: 2,
+                param: ModuleParam::Cutoff,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("glide", &synth),
+            Ok(InstrumentParam::Zone {
+                zone: 1,
+                param: ZoneParam::Glide,
+            })
+        );
+        assert_eq!(
+            InstrumentParam::parse_for_rack("glide", &synth, true),
+            Some(InstrumentParam::Zone {
+                zone: 1,
+                param: ZoneParam::Glide,
+            })
+        );
+
+        // Cable formatting resolves destination port physical units (`±6.00 oct` for Acid Filter Cv).
+        let env_mod = InstrumentParam::Cable { zone: 1, cable: 5 };
+        assert_eq!(env_mod.format_normalized(&acid, 1.0, 0), "+6.00 oct");
+
+        // Numeric parsers reject non-finite inputs cleanly.
+        for bad in ["nan", "NaN", "inf", "-inf", "+inf", "1e38khz", "1e38s"] {
+            assert!(parse_db(bad).is_err(), "parse_db must reject {bad}");
+            assert!(parse_hz(bad).is_err(), "parse_hz must reject {bad}");
+            assert!(parse_ms(bad).is_err(), "parse_ms must reject {bad}");
+        }
+
+        // EffectParam and EffectDevice explicit-groove APIs work independently of process globals.
+        let groove = crate::filter_patterns::FilterEnvPreset {
+            id: 9,
+            name: "09 Acid Pulse".into(),
+            category: "Test".into(),
+            resolution: 16,
+            length: 4,
+            smooth_attack: false,
+            steps: vec![127, 0, 100, 0],
+        };
+        let cat = crate::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove]).unwrap();
+        assert_eq!(
+            EffectParam::EnvPattern.format_native_with(9.0, &cat),
+            "09 Acid Pulse"
+        );
+        assert_eq!(
+            EffectParam::EnvPattern
+                .parse_value_native_with("acid pulse", &cat)
+                .unwrap(),
+            9.0
+        );
+        assert!(EffectParam::Cutoff.normalize(f32::NAN).is_finite());
+        assert!(EffectParam::Cutoff.denormalize(f32::NAN).is_finite());
     }
 }

@@ -127,6 +127,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         cached_snapshot: None,
         snapshot_for_redraw: false,
         snapshot_from_redraw: false,
+        was_active_audio: false,
         error: None,
     };
     event_loop
@@ -339,10 +340,28 @@ struct GuiApp<'a> {
     snapshot_for_redraw: bool,
     /// True when `RedrawRequested` just captured `cached_snapshot` right before `about_to_wait`.
     snapshot_from_redraw: bool,
+    /// Tracks previous `about_to_wait` active-audio state so every `true -> false` falling edge
+    /// triggers one guaranteed settled redraw (clearing scopes, peak holds, and badges cleanly).
+    was_active_audio: bool,
     error: Option<anyhow::Error>,
 }
 
 impl GuiApp<'_> {
+    fn evaluate_audio_activity(&mut self, snap: &AudioSnapshot) -> (bool, bool) {
+        let active_audio = snap.has_visual_activity()
+            || self.app.has_pending_or_active_audition()
+            || (snap.input.status == cadence_core::runtime::AudioInputStatus::Running
+                && self.app.midi_focused())
+            || self.app.recording.is_active()
+            || self.app.browser_busy();
+        let falling_edge = self.was_active_audio && !active_audio;
+        self.was_active_audio = active_audio;
+        if falling_edge {
+            self.redraw_needed = true;
+        }
+        (active_audio, falling_edge)
+    }
+
     fn is_hidden(&self) -> bool {
         self.occluded
             || self.gpu.as_ref().is_some_and(|gpu| {
@@ -812,22 +831,10 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         if health_changed {
             self.redraw_needed = true;
         }
-        let active_input = snap.input.capture_phase != cadence_core::runtime::CapturePhase::Idle
-            || snap.input.peak[0] > 1e-4
-            || snap.input.peak[1] > 1e-4
-            || snap.input.peak_hold[0] > 1e-4
-            || snap.input.peak_hold[1] > 1e-4
-            || (snap.input.status == cadence_core::runtime::AudioInputStatus::Running
-                && self.app.midi_focused())
-            || self.app.recording.is_active();
-        let active_audio = snap.playing
-            || snap.peak > 1e-4
-            || active_input
-            || self.app.is_auditioning()
-            || self.app.browser_busy();
+        let (active_audio, falling_edge) = self.evaluate_audio_activity(&snap);
         if self.is_hidden() {
             // Avoid 100% CPU busy-spin while occluded or minimized.
-            if fetched_now && (active_audio || health_changed) {
+            if fetched_now && (active_audio || falling_edge || health_changed) {
                 self.observe_transport_and_midi(&snap);
             }
             self.cached_snapshot = Some(snap);
@@ -843,7 +850,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             return;
         }
         if self.surface_occluded {
-            if fetched_now && (active_audio || health_changed) {
+            if fetched_now && (active_audio || falling_edge || health_changed) {
                 self.observe_transport_and_midi(&snap);
             }
             let now = Instant::now();
@@ -962,6 +969,7 @@ mod tests {
             cached_snapshot: None,
             snapshot_for_redraw: false,
             snapshot_from_redraw: false,
+            was_active_audio: false,
             error: None,
         };
 
@@ -986,5 +994,73 @@ mod tests {
         assert!(!runner.snapshot_for_redraw);
         drop(runner);
         assert_eq!(bridge.snapshots.get(), 2);
+    }
+
+    #[test]
+    fn active_audio_tracks_visual_activity_audition_and_triggers_falling_edge_settling_redraw() {
+        let mut app =
+            App::new_in_memory(Project::demo(), PathBuf::from("gui-settling.json")).unwrap();
+        let mut bridge = CountingBridge {
+            snapshots: Cell::new(0),
+            playing: false,
+        };
+        let opts = GuiOptions::default();
+        let mut runner = GuiApp {
+            app: &mut app,
+            host: &mut bridge,
+            options: &opts,
+            modifiers: ModifiersState::empty(),
+            gpu: None,
+            last_normal_size: (1440, 900),
+            shutdown_done: false,
+            redraw_needed: false,
+            occluded: false,
+            surface_occluded: false,
+            next_surface_probe: None,
+            next_frame_at: None,
+            cached_snapshot: None,
+            snapshot_for_redraw: false,
+            snapshot_from_redraw: false,
+            was_active_audio: false,
+            error: None,
+        };
+
+        // Silent idle snapshot -> inactive, no falling-edge redraw.
+        let silent = AudioSnapshot::default();
+        assert_eq!(runner.evaluate_audio_activity(&silent), (false, false));
+        assert!(!runner.redraw_needed);
+
+        // Non-zero dry track_waveform (even when master peak == 0.0 and stopped) -> active!
+        let dry_scope_active = AudioSnapshot {
+            track_waveforms: vec![vec![0.0, 0.25, -0.25, 0.0]],
+            ..AudioSnapshot::default()
+        };
+        assert_eq!(
+            runner.evaluate_audio_activity(&dry_scope_active),
+            (true, false)
+        );
+        assert!(!runner.redraw_needed);
+
+        // Transition back to silence -> falling edge sets ONE guaranteed settled redraw!
+        assert_eq!(runner.evaluate_audio_activity(&silent), (false, true));
+        assert!(runner.redraw_needed);
+        runner.redraw_needed = false;
+
+        // Subsequent silent frame -> stays idle without re-triggering redraw.
+        assert_eq!(runner.evaluate_audio_activity(&silent), (false, false));
+        assert!(!runner.redraw_needed);
+
+        // Pending/active audition in App keeps active_audio true even while snapshot is silent.
+        let inst_id = runner.app.project().instruments[0].id;
+        runner.app.open_instrument(inst_id).unwrap();
+        runner.app.press_keys(["A"]).unwrap();
+        assert!(runner.app.has_pending_or_active_audition());
+        assert_eq!(runner.evaluate_audio_activity(&silent), (true, false));
+
+        // Stopping audition transitions true -> false and requests one settling redraw.
+        runner.app.press_keys(["Esc"]).unwrap();
+        assert!(!runner.app.has_pending_or_active_audition());
+        assert_eq!(runner.evaluate_audio_activity(&silent), (false, true));
+        assert!(runner.redraw_needed);
     }
 }

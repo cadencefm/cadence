@@ -3,10 +3,10 @@
 //! `<bundle_dir>/samples/`, rewriting all sample locators to portable `./samples/<filename>` paths.
 use crate::material::{write_document_json, Project};
 use crate::mixer::LiveFlags;
-use crate::rack::module_sample_key;
-use crate::sampler::SampleLibrary;
+use crate::rack::{module_sample_key, ModuleSampleKey};
+use crate::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
 use crate::store::write_atomic;
-use anyhow::{Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -36,30 +36,52 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
-fn unique_dest_name(source: &Path, used: &mut HashSet<String>) -> String {
+fn unique_dest_name(source: &Path, used_lower: &mut HashSet<String>) -> Result<String> {
     let raw_name = source
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("sample.wav");
+        .unwrap_or("sample");
     let clean = sanitize_filename(raw_name);
-    if used.insert(clean.clone()) {
-        return clean;
+    if used_lower.insert(clean.to_ascii_lowercase()) {
+        return Ok(clean);
     }
     let stem = Path::new(&clean)
         .file_stem()
         .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
         .unwrap_or("sample");
-    let ext = Path::new(&clean)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("wav");
+    let ext = Path::new(&clean).extension().and_then(|s| s.to_str());
     for n in 2..10_000 {
-        let candidate = format!("{stem}_{n}.{ext}");
-        if used.insert(candidate.clone()) {
-            return candidate;
+        let candidate = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem}_{n}.{ext}"),
+            _ => format!("{stem}_{n}"),
+        };
+        if used_lower.insert(candidate.to_ascii_lowercase()) {
+            return Ok(candidate);
         }
     }
-    clean
+    bail!(
+        "Could not allocate a unique bundle sample filename for {}",
+        source.display()
+    )
+}
+
+fn verify_bundle_sample_file(path: &Path) -> Result<()> {
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("Reading metadata for sample {}", path.display()))?;
+    ensure!(
+        meta.is_file(),
+        "Sample source {} is not a regular file",
+        path.display()
+    );
+    ensure!(
+        meta.len() <= MAX_SAMPLE_FILE_BYTES,
+        "Sample source {} exceeds maximum size ({} > {} bytes)",
+        path.display(),
+        meta.len(),
+        MAX_SAMPLE_FILE_BYTES
+    );
+    Ok(())
 }
 
 fn resolve_sample_source(
@@ -91,56 +113,84 @@ pub fn save_portable_bundle(
     flags: &LiveFlags,
     asset_base: &Path,
     library: &SampleLibrary,
-    resolved_samplers: &HashMap<u64, PathBuf>,
+    resolved_samplers: &HashMap<ModuleSampleKey, PathBuf>,
     target_dir: &Path,
 ) -> Result<BundleReport> {
     std::fs::create_dir_all(target_dir)
         .with_context(|| format!("Creating bundle directory {}", target_dir.display()))?;
     let samples_dir = target_dir.join("samples");
+    let existing_samples_dir = samples_dir.canonicalize().ok();
 
     let mut bundled = project.clone();
     let mut copied_by_canonical: HashMap<PathBuf, String> = HashMap::new();
-    let mut used_names: HashSet<String> = HashSet::new();
+    let mut used_names_lower: HashSet<String> = HashSet::new();
     let mut missing_samples: Vec<String> = Vec::new();
     let mut samples_copied = 0usize;
 
-    let mut copy_one = |locator: &str, hint: Option<&PathBuf>| -> Result<Option<String>> {
-        let Some(src) = resolve_sample_source(locator, asset_base, library, hint) else {
-            missing_samples.push(locator.to_string());
-            return Ok(None);
-        };
-        let canonical = src.canonicalize().unwrap_or_else(|_| src.clone());
-        if let Some(rel) = copied_by_canonical.get(&canonical) {
-            return Ok(Some(rel.clone()));
-        }
-        std::fs::create_dir_all(&samples_dir)
-            .with_context(|| format!("Creating bundle samples dir {}", samples_dir.display()))?;
-        let dest_name = unique_dest_name(&canonical, &mut used_names);
-        let dest_path = samples_dir.join(&dest_name);
-        if dest_path.canonicalize().ok().as_ref() != Some(&canonical) {
-            std::fs::copy(&canonical, &dest_path).with_context(|| {
-                format!(
-                    "Copying sample {} to {}",
-                    canonical.display(),
-                    dest_path.display()
-                )
-            })?;
-        }
-        let rel = format!("./samples/{dest_name}");
-        copied_by_canonical.insert(canonical, rel.clone());
-        samples_copied += 1;
-        Ok(Some(rel))
-    };
-
-    for inst in &mut bundled.instruments {
+    // Pass 1: resolve all sources and pre-reserve canonical files already inside `samples_dir`
+    // so an earlier instrument with a colliding basename cannot clobber a later in-place sample.
+    let mut resolved_plan: Vec<Option<PathBuf>> = Vec::new();
+    for inst in &bundled.instruments {
         let inst_id = inst.id;
-        for (zone_id, mod_id, smp) in inst.rack.sampler_modules_mut() {
-            if let Some(locator) = smp.path.clone() {
-                let hint = resolved_samplers.get(&module_sample_key(inst_id, zone_id, mod_id));
-                if let Some(rel) = copy_one(&locator, hint)? {
-                    smp.path = Some(rel);
+        for (zone_id, _, mod_id, smp) in inst.rack.sampler_modules() {
+            let Some(locator) = smp.path.as_deref() else {
+                continue;
+            };
+            let hint = resolved_samplers.get(&module_sample_key(inst_id, zone_id, mod_id));
+            let resolved = resolve_sample_source(locator, asset_base, library, hint)
+                .map(|src| src.canonicalize().unwrap_or(src));
+            if let (Some(canonical), Some(existing_dir)) = (&resolved, &existing_samples_dir) {
+                if canonical.parent() == Some(existing_dir.as_path()) {
+                    if let Some(fname) = canonical.file_name().and_then(|s| s.to_str()) {
+                        used_names_lower.insert(fname.to_ascii_lowercase());
+                        if sanitize_filename(fname) == fname {
+                            verify_bundle_sample_file(canonical)?;
+                            let rel = format!("./samples/{fname}");
+                            if copied_by_canonical.insert(canonical.clone(), rel).is_none() {
+                                samples_copied += 1;
+                            }
+                        }
+                    }
                 }
             }
+            resolved_plan.push(resolved);
+        }
+    }
+
+    // Pass 2: copy external (or unsanitized in-place) samples and rewrite paths.
+    let mut plan_iter = resolved_plan.into_iter();
+    for inst in &mut bundled.instruments {
+        for (_, _, smp) in inst.rack.sampler_modules_mut() {
+            let Some(locator) = smp.path.clone() else {
+                continue;
+            };
+            let Some(canonical) = plan_iter.next().flatten() else {
+                missing_samples.push(locator);
+                continue;
+            };
+            if let Some(rel) = copied_by_canonical.get(&canonical) {
+                smp.path = Some(rel.clone());
+                continue;
+            }
+            verify_bundle_sample_file(&canonical)?;
+            std::fs::create_dir_all(&samples_dir).with_context(|| {
+                format!("Creating bundle samples dir {}", samples_dir.display())
+            })?;
+            let dest_name = unique_dest_name(&canonical, &mut used_names_lower)?;
+            let dest_path = samples_dir.join(&dest_name);
+            if dest_path.canonicalize().ok().as_ref() != Some(&canonical) {
+                std::fs::copy(&canonical, &dest_path).with_context(|| {
+                    format!(
+                        "Copying sample {} to {}",
+                        canonical.display(),
+                        dest_path.display()
+                    )
+                })?;
+            }
+            let rel = format!("./samples/{dest_name}");
+            copied_by_canonical.insert(canonical, rel.clone());
+            samples_copied += 1;
+            smp.path = Some(rel);
         }
     }
 
@@ -575,5 +625,114 @@ mod tests {
             .strip_prefix("./samples/")
             .unwrap()
             .starts_with('.'));
+    }
+
+    #[test]
+    fn in_place_bundle_preserves_existing_samples_dir_files_without_clobber() {
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_kick = ext_dir.path().join("kick.wav");
+        std::fs::write(&ext_kick, b"EXTERNAL_KICK_BYTES").unwrap();
+
+        let bundle_root = tempfile::tempdir().unwrap();
+        let samples_dir = bundle_root.path().join("samples");
+        std::fs::create_dir_all(&samples_dir).unwrap();
+        let local_kick = samples_dir.join("kick.wav");
+        std::fs::write(&local_kick, b"IN_PLACE_KICK_BYTES").unwrap();
+
+        let mut project = Project::demo();
+        let ch_id = project.mixer.channels[0].id;
+        let id_ext = project.max_id() + 1;
+        let mut rack_ext = RackPatch::default_sampler();
+        rack_ext.sampler_modules_mut().next().unwrap().2.path =
+            Some(ext_kick.to_string_lossy().into_owned());
+        project.instruments.push(InstrumentInstance {
+            id: id_ext,
+            name: "ExtKick".into(),
+            channel: ch_id,
+            rack: rack_ext,
+        });
+
+        let id_local = id_ext + 1;
+        let mut rack_local = RackPatch::default_sampler();
+        rack_local.sampler_modules_mut().next().unwrap().2.path = Some("./samples/kick.wav".into());
+        project.instruments.push(InstrumentInstance {
+            id: id_local,
+            name: "LocalKick".into(),
+            channel: ch_id,
+            rack: rack_local,
+        });
+
+        let library = SampleLibrary::from_roots_only(&[], None);
+        let report = save_portable_bundle(
+            &project,
+            &LiveFlags::default(),
+            bundle_root.path(),
+            &library,
+            &HashMap::new(),
+            bundle_root.path(),
+        )
+        .unwrap();
+
+        assert_eq!(report.samples_copied, 2);
+        assert!(report.missing_samples.is_empty());
+        assert_eq!(std::fs::read(&local_kick).unwrap(), b"IN_PLACE_KICK_BYTES");
+        assert_eq!(
+            std::fs::read(samples_dir.join("kick_2.wav")).unwrap(),
+            b"EXTERNAL_KICK_BYTES"
+        );
+
+        let (reloaded, _) =
+            parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
+        let path_for = |id: u64| {
+            reloaded
+                .instruments
+                .iter()
+                .find(|i| i.id == id)
+                .unwrap()
+                .rack
+                .sampler_modules()
+                .next()
+                .unwrap()
+                .3
+                .path
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(path_for(id_local), "./samples/kick.wav");
+        assert_eq!(path_for(id_ext), "./samples/kick_2.wav");
+    }
+
+    #[test]
+    fn portable_bundle_preserves_extensionless_filename() {
+        let src_dir = tempfile::tempdir().unwrap();
+        std::fs::write(src_dir.path().join("rawkick"), b"RAW_SAMPLE").unwrap();
+
+        let mut project = Project::demo();
+        let ch_id = project.mixer.channels[0].id;
+        let inst_id = project.max_id() + 1;
+        let mut rack = RackPatch::default_sampler();
+        rack.sampler_modules_mut().next().unwrap().2.path = Some("./rawkick".into());
+        project.instruments.push(InstrumentInstance {
+            id: inst_id,
+            name: "Raw".into(),
+            channel: ch_id,
+            rack,
+        });
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let bundle_dir = out_dir.path().join("extless");
+        let library = SampleLibrary::from_roots_only(&[], None);
+        let report = save_portable_bundle(
+            &project,
+            &LiveFlags::default(),
+            src_dir.path(),
+            &library,
+            &HashMap::new(),
+            &bundle_dir,
+        )
+        .unwrap();
+        assert_eq!(report.samples_copied, 1);
+        assert!(bundle_dir.join("samples/rawkick").is_file());
+        assert!(!bundle_dir.join("samples/rawkick.wav").exists());
     }
 }

@@ -482,7 +482,8 @@ fn execute_listen_bars(
     );
 
     let flags = apply_temporary_solo_flags(app, solo)?;
-    let score = app.project().compile_with_flags(&flags)?;
+    let grooves = app.filter_grooves().compiled_bank();
+    let score = app.project().compile_with_grooves(&flags, &[], grooves)?;
     let bar_map = app.project().bar_map();
     let start_step = bar_map.bar_start((start_bar - 1) as usize);
     let end_step = bar_map.bar_start((end_bar - 1) as usize);
@@ -497,12 +498,25 @@ fn execute_listen_bars(
     let wav_stats = write_stereo_wav_16bit(&out_path, sample_rate, &f32_frames, true)?;
 
     let total_frames = f32_frames.len();
+    let score_len = score.step_ranges.len().max(1);
     let mut per_bar = Vec::with_capacity(bar_count as usize);
     let mut any_bar_clipped = false;
+    let mut elapsed_sec = 0.0_f64;
+    let mut from = 0usize;
     for idx in 0..bar_count as usize {
-        let from = (idx * total_frames) / bar_count as usize;
-        let to = ((idx + 1) * total_frames) / bar_count as usize;
+        let bar_start_step = bar_map.bar_start((start_bar - 1) as usize + idx);
+        let bar_end_step = bar_map.bar_start((start_bar - 1) as usize + idx + 1);
+        for s in bar_start_step..bar_end_step {
+            let slot = (s % score_len as u64) as usize;
+            elapsed_sec += cadence_core::dsp::step_seconds_at_bpm(score.bpm_at(slot));
+        }
+        let to = if idx + 1 == bar_count as usize {
+            total_frames
+        } else {
+            ((elapsed_sec * f64::from(sample_rate)).round() as usize).clamp(from, total_frames)
+        };
         let slice = &f32_frames[from..to];
+        from = to;
         let mut bar_peak = 0.0_f64;
         let mut bar_sq = 0.0_f64;
         let mut bar_clipped = false;
@@ -609,12 +623,31 @@ fn finish_state_response(
         let snap = audio.snapshot();
         let observed = app.observe_snapshot(&snap);
         had_fatal_side_effect |= has_fatal_side_effect(&observed);
-        if let Err(err) = apply_outcome_with_hooks(app, Some(audio), &observed, hooks) {
-            if host_error.is_none() {
-                host_error = Some(format!("{err:#}"));
+        let observed_needs_sync = observed.changed
+            || observed.samples_changed
+            || observed.project_boundary
+            || !observed.transport.is_empty()
+            || observed.audition.is_some()
+            || !observed.live_notes_on.is_empty()
+            || !observed.live_notes_off.is_empty()
+            || observed.clear_mixer_meters.is_some()
+            || observed.recording_command.is_some()
+            || observed.audio_reconfigure.is_some()
+            || observed.audio_input_reconfigure.is_some()
+            || observed.audio_restart
+            || observed.audio_rescan
+            || observed.export.is_some()
+            || observed.bounce.is_some();
+        if observed_needs_sync {
+            if let Err(err) = apply_outcome_with_hooks(app, Some(audio), &observed, hooks) {
+                if host_error.is_none() {
+                    host_error = Some(format!("{err:#}"));
+                }
             }
+            Some(audio.snapshot())
+        } else {
+            Some(snap)
         }
-        Some(audio.snapshot())
     } else {
         None
     };

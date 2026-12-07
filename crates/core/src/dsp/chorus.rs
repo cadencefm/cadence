@@ -10,7 +10,8 @@ use crate::dsp::math::{
     mix_stereo_f64, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate,
     BypassFader, BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
-use crate::mixer::ChorusPatch;
+use crate::dsp::osc::phase_wrap;
+use crate::mixer::{ChorusPatch, EffectParam};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 const MAX_CHORUS_SECONDS: f64 = 0.064;
@@ -55,12 +56,10 @@ impl QuadratureLfo {
     /// Advance by one sample and return `(voice1_lr, voice2_lr)` in `[-1.0, 1.0]`.
     #[inline]
     pub fn next(&mut self, rate_hz: f64, width: f64) -> ([f64; 2], [f64; 2]) {
-        let a = self.phase * TAU;
-        let spread = sanitize_sample_f64(width).clamp(0.0, 1.0) * FRAC_PI_2;
-        let v1 = [a.sin(), (a + spread).sin()];
+        let v1 = eval_quadrature(self.phase, width);
         let v2 = [-v1[0], -v1[1]];
         let inc = sanitize_sample_f64(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
-        self.phase = (self.phase + inc).rem_euclid(1.0);
+        self.phase = phase_wrap(self.phase + inc);
         (v1, v2)
     }
 
@@ -68,7 +67,7 @@ impl QuadratureLfo {
     #[inline]
     pub fn advance_frames(&mut self, frames: usize, rate_hz: f64) {
         let inc = sanitize_sample_f64(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
-        self.phase = (self.phase + inc * frames as f64).rem_euclid(1.0);
+        self.phase = phase_wrap(self.phase + inc * frames as f64);
     }
 }
 
@@ -139,10 +138,34 @@ impl Chorus {
 
     pub fn set_parameters(&mut self, patch: ChorusPatch) {
         let def = ChorusPatch::default();
-        let rate = sanitize_clamp_f64(f64::from(patch.rate_hz), 0.05, 6.0, f64::from(def.rate_hz));
-        let depth = sanitize_clamp_f64(f64::from(patch.depth), 0.0, 1.0, f64::from(def.depth));
-        let width = sanitize_clamp_f64(f64::from(patch.width), 0.0, 1.0, f64::from(def.width));
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let (rate_lo, rate_hi) = EffectParam::Rate.range();
+        let (depth_lo, depth_hi) = EffectParam::Depth.range();
+        let (width_lo, width_hi) = EffectParam::Width.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
+        let rate = sanitize_clamp_f64(
+            f64::from(patch.rate_hz),
+            f64::from(rate_lo),
+            f64::from(rate_hi),
+            f64::from(def.rate_hz),
+        );
+        let depth = sanitize_clamp_f64(
+            f64::from(patch.depth),
+            f64::from(depth_lo),
+            f64::from(depth_hi),
+            f64::from(def.depth),
+        );
+        let width = sanitize_clamp_f64(
+            f64::from(patch.width),
+            f64::from(width_lo),
+            f64::from(width_hi),
+            f64::from(def.width),
+        );
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let sanitized = ChorusPatch {
             rate_hz: rate as f32,
             depth: depth as f32,
@@ -281,21 +304,9 @@ impl crate::dsp::StereoEffect for Chorus {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Chorus::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]

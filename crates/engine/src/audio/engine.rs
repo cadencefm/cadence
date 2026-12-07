@@ -3,9 +3,7 @@
 use super::input::InputMonitorDrain;
 use super::scheduler::{StepAction, StepScheduler};
 use super::shared::*;
-use super::voice_pool::{
-    automation_position, LiveNote, TriggerRequest, VoiceBlockOut, VoicePool, ZoneTriggerCtx,
-};
+use super::voice_pool::{automation_position, LiveNote, VoiceBlockOut, VoicePool, ZoneTriggerCtx};
 #[cfg(test)]
 use super::voices::Voice;
 use super::*;
@@ -71,6 +69,7 @@ pub(super) struct Engine {
     meter_counter: u32,
     meter_mask: u32,
     audition_serial: u32,
+    poll_events: Box<[LiveEvent]>,
     monitor_drain: InputMonitorDrain,
     rack_activity: Box<RackActivityTelemetry>,
     rack_activity_decay: f32,
@@ -152,6 +151,8 @@ impl Engine {
             meter_counter: 0,
             meter_mask: control_stride_mask(sr, METER_PUBLISH_TARGET_HZ),
             audition_serial: 0,
+            poll_events: vec![LiveEvent::default(); MAILBOXES + TRANSPORT_MAILBOXES + 1]
+                .into_boxed_slice(),
             monitor_drain: InputMonitorDrain::new(),
             rack_activity: Box::new(RackActivityTelemetry::default()),
             rack_activity_decay: one_pole_decay_ms(RACK_ACTIVITY_DECAY_MS, sr) as f32,
@@ -250,6 +251,8 @@ impl Engine {
                     .into(),
                 input_peak_hold: meter.input_peak_hold,
                 output_peak_hold: meter.output_peak_hold,
+                output_rms: meter.output_rms,
+                stereo_correlation: meter.stereo_correlation,
                 hot: meter.hot,
                 clipped: meter.clipped,
             })
@@ -298,6 +301,7 @@ impl Engine {
                 self.voice_pool.clear_all();
                 self.voice_pool.clear_held_notes();
                 self.scheduler.clear_pending();
+                self.shared.audition_active.store(false, Ordering::Release);
             }
             self.voice_pool.remap_tracks(&self.project);
             self.set_active_bpm(bpm_for_step(&self.project, self.current_tempo_step()));
@@ -373,16 +377,32 @@ impl Engine {
     }
 
     /// Strictly RT-safe, zero-allocation emergency silence: clears active voices,
-    /// steal fades, held notes, pending sub-step events, and mixer FX tails/meters
-    /// so ringing voices and reverbs/delays stop burning CPU immediately.
+    /// steal fades, held notes, pending sub-step events, oscilloscope rings, audition
+    /// state, and mixer FX tails/meters so ringing voices and reverbs/delays stop
+    /// burning CPU immediately and scopes drop cleanly to zero.
     pub(super) fn silence_in_place(&mut self) {
         self.voice_pool.clear_all();
         self.voice_pool.clear_held_notes();
         self.scheduler.clear_pending();
         self.mixer.reset();
         self.monitor_drain.reset();
+        self.audition_pending = false;
+        self.shared.clear_audition_state();
         self.wave_peak = 0.0;
         self.track_wave_peak.fill(0.0);
+        for sample in self.shared.waveform.iter() {
+            sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        }
+        self.shared.wave_write.store(0, Ordering::Release);
+        self.shared.scope_generation.fetch_add(1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        for track in self.shared.track_waveform.iter() {
+            for sample in track {
+                sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
+            }
+        }
+        self.shared.track_wave_write.store(0, Ordering::Relaxed);
+        self.shared.scope_generation.fetch_add(1, Ordering::Release);
         self.shared.peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.shared
             .peak_left
@@ -470,7 +490,6 @@ impl Engine {
         // Snapshot a producer sequence boundary before reading mailboxes. Events
         // posted during this poll wait until the next poll instead of overtaking
         // older events in a previously visited slot.
-        let mut events = [LiveEvent::default(); MAILBOXES + TRANSPORT_MAILBOXES + 1];
         let mut count = 0;
         for index in 0..MAILBOXES {
             let packed = self.shared.events[index].load(Ordering::Acquire);
@@ -483,16 +502,19 @@ impl Engine {
             }
             let track_id = self.shared.event_track_ids[index].load(Ordering::Relaxed);
             let project_generation = self.shared.event_generations[index].load(Ordering::Relaxed);
+            let audition_generation =
+                self.shared.event_audition_generations[index].load(Ordering::Relaxed);
             let source_lane = (packed & EVENT_HAS_BINDING != 0)
                 .then(|| self.shared.event_bindings[index].load(Ordering::Relaxed));
             // Read metadata before freeing the slot for the producer.
             self.shared.events[index].store(0, Ordering::Release);
-            events[count] = LiveEvent {
+            self.poll_events[count] = LiveEvent {
                 packed,
                 track_id,
                 sequence,
                 project_generation,
                 source_lane,
+                audition_generation,
             };
             count += 1;
         }
@@ -509,7 +531,7 @@ impl Engine {
             let project_generation =
                 self.shared.transport_generations[index].load(Ordering::Relaxed);
             self.shared.transport_events[index].store(0, Ordering::Release);
-            events[count] = LiveEvent {
+            self.poll_events[count] = LiveEvent {
                 packed,
                 sequence,
                 project_generation,
@@ -529,19 +551,21 @@ impl Engine {
                 .as_ref()
                 .filter(|request| request.sequence <= cutoff)
             {
-                events[count] = LiveEvent {
+                self.poll_events[count] = LiveEvent {
                     packed: 6,
                     sequence: request.sequence,
                     project_generation: request.project_generation,
+                    audition_generation: request.audition_generation,
                     ..LiveEvent::default()
                 };
                 count += 1;
                 self.audition_pending = false;
             }
         }
-        events[..count].sort_unstable_by_key(|event| event.sequence);
-        for event in &events[..count] {
-            self.handle_live_event(*event);
+        self.poll_events[..count].sort_unstable_by_key(|event| event.sequence);
+        for idx in 0..count {
+            let event = self.poll_events[idx];
+            self.handle_live_event(event);
             if event.packed & 7 == 5 {
                 self.shared.transport_pending.fetch_sub(1, Ordering::AcqRel);
             }
@@ -553,13 +577,19 @@ impl Engine {
         {
             self.voice_pool.release_all_live();
         }
+        self.shared
+            .audition_active
+            .store(self.voice_pool.has_active_audition(), Ordering::Release);
     }
 
     fn trigger_audition(&mut self) {
         let Some(request) = self.audition.as_ref().as_ref() else {
-            self.voice_pool.clear_preview_voices();
+            self.voice_pool.stop_audition_voices();
             return;
         };
+        if !matches!(request.kind, AuditionKind::Stop) {
+            self.shared.clear_overload_latch();
+        }
         self.audition_serial = self.audition_serial.wrapping_add(1);
         let ctx = trigger_ctx!(self);
         self.voice_pool
@@ -568,11 +598,18 @@ impl Engine {
 
     fn handle_live_event(&mut self, event: LiveEvent) {
         if event.project_generation != self.project_generation {
+            self.shared
+                .clear_audition_pending_for(event.audition_generation);
             return;
         }
         let tag = event.packed & 0b111;
         if tag == 6 {
             self.trigger_audition();
+            self.shared
+                .audition_active
+                .store(self.voice_pool.has_active_audition(), Ordering::Release);
+            self.shared
+                .clear_audition_pending_for(event.audition_generation);
             return;
         }
         if tag == 5 {
@@ -599,9 +636,12 @@ impl Engine {
             .iter()
             .position(|t| t.id == event.track_id)
         else {
+            self.shared
+                .clear_audition_pending_for(event.audition_generation);
             return;
         };
-        if matches!(tag, 1 | 2) {
+        if matches!(tag, 1 | 2 | 7) {
+            self.shared.clear_overload_latch();
             if let Some(binding) = event.source_lane {
                 self.mixer.trigger_lane(binding);
             }
@@ -617,19 +657,13 @@ impl Engine {
                 self.audition_serial = self.audition_serial.wrapping_add(1);
                 let seed = self.audition_serial;
                 let ctx = trigger_ctx!(self);
-                self.voice_pool.trigger_on_track(
-                    &ctx,
-                    &TriggerRequest {
-                        inst_index: track_idx,
-                        live_key: None,
-                        midi,
-                        velocity: velocity * 0.85,
-                        gate_seconds: 0.22,
-                        seed,
-                        mod_pos: None,
-                        locks: &[],
-                    },
-                );
+                self.voice_pool
+                    .trigger_instrument_audition(&ctx, track_idx, midi, velocity, seed);
+                self.shared
+                    .audition_active
+                    .store(self.voice_pool.has_active_audition(), Ordering::Release);
+                self.shared
+                    .clear_audition_pending_for(event.audition_generation);
             }
             2 => {
                 self.audition_serial = self.audition_serial.wrapping_add(1);
@@ -638,9 +672,19 @@ impl Engine {
                 self.voice_pool.handle_live_note_on(&ctx, note, seed);
             }
             3 => {
+                if self.shared.overload_tripped.load(Ordering::Acquire) {
+                    return;
+                }
                 let ctx = trigger_ctx!(self);
                 self.voice_pool
                     .handle_live_note_off(&ctx, note, &mut self.audition_serial);
+            }
+            7 => {
+                self.audition_serial = self.audition_serial.wrapping_add(1);
+                let seed = self.audition_serial;
+                let ctx = trigger_ctx!(self);
+                self.voice_pool
+                    .trigger_live_oneshot(&ctx, track_idx, midi, velocity, seed);
             }
             _ => {}
         }
@@ -846,13 +890,24 @@ impl Engine {
             }
             None
         };
+        let inst_count = self.project.instruments.len().min(MAX_INSTRUMENTS);
+        let mut audible_mask = 0u32;
+        for track_idx in 0..inst_count {
+            if self.mixer.is_instrument_audible(track_idx) {
+                audible_mask |= 1u32 << track_idx;
+            }
+        }
         self.voice_pool.render_block(
             &self.samples,
             preview_ref,
             n,
+            audible_mask,
             &mut self.voice_block,
             rack_tel,
         );
+        self.shared
+            .audition_active
+            .store(self.voice_pool.has_active_audition(), Ordering::Release);
         let mut mon_buf = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
         let monitor_active =
             self.monitor_drain
@@ -897,8 +952,7 @@ impl Engine {
 
         // Peak-preserving signed-max waveform downsample at ~1_500 Hz across sample rates
         // for both Master (`waveform`) and per-instrument dry scopes (`track_waveform`).
-        let inst_count = self.project.instruments.len().min(MAX_INSTRUMENTS);
-        let active_mask = self.voice_block.source_active_mask;
+        let scope_mask = self.voice_block.scope_active_mask;
         let mut wave_write = self.shared.wave_write.load(Ordering::Relaxed);
         let mut track_wave_write = self.shared.track_wave_write.load(Ordering::Relaxed);
         let mut wave_dirty = false;
@@ -907,7 +961,7 @@ impl Engine {
             if mono_sample.abs() >= self.wave_peak.abs() {
                 self.wave_peak = mono_sample;
             }
-            let mut mask = active_mask;
+            let mut mask = scope_mask;
             while mask != 0 {
                 let track = mask.trailing_zeros() as usize;
                 mask &= mask - 1;

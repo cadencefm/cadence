@@ -1455,7 +1455,7 @@ impl App {
             ValueInputTarget::PlacementLength { placement, .. } => {
                 let block = self.block(*placement).context("Placement missing")?;
                 let meter = self.block_time_signature(&block);
-                let length = drafts::form::parse_duration_in(trimmed, meter)?;
+                let length = drafts::form::parse_bar_duration_steps(trimmed, meter)?;
                 ensure!(length >= 4, "A placement is at least 4 steps long");
                 if let Some(pl) = block.as_play() {
                     ensure!(
@@ -1910,7 +1910,7 @@ impl App {
                 }
                 let block = self.block(*placement).context("Placement missing")?;
                 let meter = self.block_time_signature(&block);
-                let length = drafts::form::parse_duration_in(trimmed, meter)?;
+                let length = drafts::form::parse_bar_duration_steps(trimmed, meter)?;
                 let current_length = block.length_steps();
                 let resize = i64::from(length) - i64::from(current_length);
                 if resize == 0 {

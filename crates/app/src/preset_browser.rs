@@ -1,6 +1,6 @@
 //! Unified Instrument Preset Browser (`P` on Instrument deck) with live non-destructive preview,
 //! category filtering (`All` / `Synth` / `Sampler` / `Drums` / `Kit` / `Modular`), universal `/` search,
-//! live audition (`a`), and single-transaction undoable commit on `Enter` / zero-trace restore on `Esc`.
+//! live audition (`A`), and single-transaction undoable commit on `Enter` / zero-trace restore on `Esc`.
 use super::*;
 use cadence_core::music::note_name;
 use cadence_core::params::format_hz;
@@ -407,51 +407,56 @@ impl App {
     }
 
     /// Audition a musical note or focused zone on `instrument_id`.
-    /// Shared SPOT used by Instrument deck (`A`/`v`/Edit `a`) and Preset Browser (`a`).
+    /// Shared SPOT used by Instrument deck (`A` / Edit `A`) and Preset Browser (`A`).
     pub(crate) fn audition_instrument_preview(&mut self, instrument_id: Id) -> Result<Outcome> {
-        let Some(inst) = self.instrument(instrument_id) else {
+        let Some((inst_name, zone_count, zone_info)) = self.instrument(instrument_id).map(|inst| {
+            let info = inst.rack.zones.first().map(|zone| {
+                let has_synth_src = zone
+                    .modules
+                    .iter()
+                    .any(|m| matches!(m.kind, ModuleKind::Vco(_) | ModuleKind::Noise(_)));
+                let samplers: Vec<u16> = zone
+                    .modules
+                    .iter()
+                    .filter_map(|m| matches!(m.kind, ModuleKind::Sampler(_)).then_some(m.id))
+                    .collect();
+                (zone.id, zone.root_midi, has_synth_src, samplers)
+            });
+            (inst.name.clone(), inst.rack.zones.len(), info)
+        }) else {
             return Ok(Outcome::default());
         };
-        if inst.rack.zones.len() > 1 {
+        if zone_count > 1 {
             return self.audition_focused_zone(instrument_id);
         }
-        let Some(zone) = inst.rack.zones.first() else {
-            self.status = format!("{} has no zones to audition", inst.name);
+        let Some((zone_id, zone_root_midi, has_synth_src, samplers)) = zone_info else {
+            self.status = format!("{inst_name} has no zones to audition");
             return Ok(Outcome::default());
         };
-        let has_synth_src = zone
-            .modules
-            .iter()
-            .any(|m| matches!(m.kind, ModuleKind::Vco(_) | ModuleKind::Noise(_)));
-        let samplers: Vec<u16> = zone
-            .modules
-            .iter()
-            .filter_map(|m| matches!(m.kind, ModuleKind::Sampler(_)).then_some(m.id))
-            .collect();
         if !samplers.is_empty() && !has_synth_src {
             let any_loaded = samplers.iter().any(|&mid| {
                 self.assets
                     .samples
-                    .contains_key(&module_sample_key(instrument_id, zone.id, mid))
+                    .contains_key(&module_sample_key(instrument_id, zone_id, mid))
             });
             if !any_loaded {
-                self.status = format!(
-                    "{} has no loaded sample · press B to open Sample Browser",
-                    inst.name
-                );
+                self.status =
+                    format!("{inst_name} has no loaded sample · press B to open Sample Browser");
                 return Ok(Outcome::default());
             }
         }
         let midi = if !samplers.is_empty() && !has_synth_src {
-            zone.root_midi
+            zone_root_midi
         } else {
             self.doc.project().root_midi.clamp(36, 72)
         };
-        self.status = format!("Audition {} ({})", inst.name, note_name(midi));
-        Ok(Outcome {
-            audition_instrument: Some((instrument_id, midi, 0.88)),
-            ..Outcome::default()
-        })
+        let preset_id = self
+            .modal
+            .preset_browser()
+            .and_then(|pb| pb.selected_item())
+            .map(|item| item.id.clone());
+        let label = format!("{inst_name} ({})", note_name(midi));
+        self.toggle_instrument_preview(instrument_id, Some(zone_id), preset_id, midi, 0.88, label)
     }
 
     /// Apply the currently highlighted preset non-destructively to the live audio engine,
@@ -519,11 +524,15 @@ impl App {
                     self.status =
                         format!("Previewing '{name}' · A audition · Enter load · Esc restore");
                 }
-                Ok(Outcome {
+                let mut out = Outcome {
                     changed: true,
                     samples_changed,
                     ..Outcome::default()
-                })
+                };
+                if self.has_preview_audition() {
+                    out.merge(self.stop_preview_audition_silent());
+                }
+                Ok(out)
             }
             Err(err) => {
                 let msg = format!("{err:#}");
@@ -557,11 +566,15 @@ impl App {
         self.refresh_audio()?;
         self.input.mode = Mode::Normal;
         self.status = format!("Preset preview cancelled · restored {}", pb.instrument_name);
-        Ok(Outcome {
+        let mut out = Outcome {
             changed: true,
             samples_changed,
             ..Outcome::default()
-        })
+        };
+        if self.has_preview_audition() {
+            out.merge(self.stop_preview_audition_silent());
+        }
+        Ok(out)
     }
 
     /// Commit the highlighted preset as ONE single clean undoable transaction.
@@ -593,16 +606,23 @@ impl App {
             }
             self.refresh_audio()?;
             self.status = format!("Kept current patch on {}", pb.instrument_name);
-            return Ok(Outcome {
+            let mut out = Outcome {
                 changed: true,
                 samples_changed,
                 ..Outcome::default()
-            });
+            };
+            if self.has_preview_audition() {
+                out.merge(self.stop_preview_audition_silent());
+            }
+            return Ok(out);
         }
 
         let mut out = self.apply_loaded_instrument_preset(pb.instrument_id, selected.preset)?;
         if document::sample_bindings_changed(&prev_preview, self.doc.project()) {
             out.samples_changed = true;
+        }
+        if self.has_preview_audition() {
+            out.merge(self.stop_preview_audition_silent());
         }
         Ok(out)
     }
@@ -799,9 +819,7 @@ impl App {
                 };
                 self.audition_instrument_preview(inst_id)
             }
-            KeyCode::Char(' ') if !repeat => self.apply(Action::Play {
-                playing: !self.transport.playing,
-            }),
+            KeyCode::Char(' ') if !repeat => self.toggle_play_or_stop_preview(),
             KeyCode::Enter if !repeat => self.commit_preset_browser(),
             _ => Ok(Outcome::default()),
         }

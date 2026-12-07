@@ -6603,3 +6603,404 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     let sec_live = [(chorus_tempo, ConductorSlotParam::Tempo.normalize(172.0))];
     assert!((sec_dyn.tempo_at(16, &sec_live) - 172.0).abs() < 0.05);
 }
+
+#[test]
+fn eval_value_points_handles_non_finite_time_and_unsorted_points() {
+    let points = vec![
+        ValuePoint {
+            step: 8,
+            value: 0.8,
+        },
+        ValuePoint {
+            step: 2,
+            value: 0.2,
+        },
+        ValuePoint {
+            step: 20,
+            value: 0.9,
+        },
+    ];
+    for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(eval_value_points(16, ValueMode::Ramp, &points, t), None);
+        assert_eq!(eval_value_points(16, ValueMode::Hold, &points, t), None);
+    }
+    for t in [0.0, 5.0, 15.5, -3.5] {
+        let ramp = eval_value_points(16, ValueMode::Ramp, &points, t).unwrap();
+        let hold = eval_value_points(16, ValueMode::Hold, &points, t).unwrap();
+        assert!(ramp.is_finite(), "ramp at {t} must be finite");
+        assert!(hold.is_finite(), "hold at {t} must be finite");
+    }
+}
+
+#[test]
+fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compatibility() {
+    let mut base = Project::demo();
+    base.sections.clear();
+    base.instances.clear();
+    let inst_id = base.instruments[0].id;
+    let cutoff = ParamAddress::Rack {
+        instrument: inst_id,
+        param: RackParam::Cutoff,
+    };
+    base.sections.push(Section {
+        id: 200,
+        name: "B".into(),
+        length_steps: 16,
+        conductor: ConductorSlots::default(),
+        items: Vec::new(),
+        values: vec![(cutoff, 800.0)],
+    });
+    base.instances.push(SectionInstance {
+        id: 201,
+        section: 200,
+        start_step: 16,
+        conductor: ConductorSlots::default(),
+        overrides: Vec::new(),
+        values: Vec::new(),
+    });
+    let compiled = base.compile().unwrap();
+    // Base edit on a section-pinned param must update step 0..16 in the recomputed ModLane.
+    let mut edited = base.clone();
+    edited.instruments[0].rack.cutoff_hz = 2_400.0;
+    assert!(base.sound_patch_compatible(&edited));
+    let patched = edited
+        .patch_score_sound(&compiled, &LiveFlags::default())
+        .unwrap();
+    let fresh = edited.compile().unwrap();
+    assert_eq!(patched.mod_lanes, fresh.mod_lanes);
+
+    // Renaming a zone or editing a cable invalidates sound_patch_compatible.
+    let mut renamed_zone = base.clone();
+    renamed_zone.instruments[0].rack.zones[0].name = "Renamed".into();
+    assert!(!base.sound_patch_compatible(&renamed_zone));
+
+    let mut rewired = base.clone();
+    if let Some(c) = rewired.instruments[0].rack.zones[0].cables.first_mut() {
+        c.id += 50;
+    }
+    assert!(!base.sound_patch_compatible(&rewired));
+
+    // Changing a Modulation's node or a FilterPatch's env_node_id invalidates timeline_compatible.
+    let mut mod_a = Project::demo();
+    mod_a.nodes.push(Node::named(
+        900,
+        "CurveA",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.2,
+            }],
+        },
+    ));
+    mod_a.nodes.push(Node::named(
+        901,
+        "CurveB",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.8,
+            }],
+        },
+    ));
+    mod_a.modulations.push(Modulation {
+        id: 902,
+        name: "CutMod".into(),
+        target: cutoff,
+        node: 900,
+    });
+    let mut mod_b = mod_a.clone();
+    mod_b.modulations[0].node = 901;
+    assert!(!mod_a.timeline_compatible(&mod_b));
+
+    let mut flt_a = Project::demo();
+    flt_a.nodes.push(Node::named(
+        910,
+        "TrigA",
+        NodeBody::Rhythm {
+            steps: vec![true, false, false, false],
+        },
+    ));
+    flt_a.nodes.push(Node::named(
+        911,
+        "TrigB",
+        NodeBody::Rhythm {
+            steps: vec![false, true, false, false],
+        },
+    ));
+    let mut dev = EffectDevice::filter(920);
+    if let EffectKind::Filter(ref mut patch) = dev.kind {
+        patch.env_node_id = Some(910);
+    }
+    flt_a.mixer.master.inserts.push(dev);
+    let mut flt_b = flt_a.clone();
+    if let EffectKind::Filter(ref mut patch) = flt_b.mixer.master.inserts.last_mut().unwrap().kind {
+        patch.env_node_id = Some(911);
+    }
+    assert!(!flt_a.timeline_compatible(&flt_b));
+}
+
+#[test]
+fn swing_and_ratchet_at_step_zero_never_wrap_and_use_previous_step_harmony() {
+    let mut p = Project::empty();
+    p.bars = 1;
+    p.mixer.channels.push(crate::mixer::Channel::new(
+        1,
+        crate::mixer::ChannelKind::Audio,
+        "Lead",
+    ));
+    p.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Lead".into(),
+        rack: RackPatch::default_synth(),
+        channel: 1,
+    });
+    // Event ONLY on step 15 (last step of 16-step bar), NEVER on step 0.
+    p.nodes.push(Node::named(
+        10,
+        "LateHit",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![note_ev(15, 1, 0.5)],
+        },
+    ));
+    p.nodes.push(Node::named(
+        11,
+        "Swung",
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.45 },
+            bypassed: false,
+            main: 10,
+            side: Vec::new(),
+        },
+    ));
+    p.nodes.push(Node::named(
+        12,
+        "Ratcheted",
+        NodeBody::Apply {
+            op: TransformOp::Ratchet { count: 2 },
+            bypassed: false,
+            main: 10,
+            side: Vec::new(),
+        },
+    ));
+    p.lanes.push(Lane {
+        id: 20,
+        name: "SwungLane".into(),
+        instrument: 1,
+        voice: VoiceSlots::default(),
+        placements: vec![Placement::new(30, 11, 0, 16)],
+        launch: Vec::new(),
+    });
+    let score = p.compile().unwrap();
+    // Step 0 must NOT pull step 15 across the start boundary!
+    assert!(score.step_events(0).is_empty());
+
+    p.lanes[0].placements[0].node = 12;
+    let ratchet_score = p.compile().unwrap();
+    assert!(ratchet_score.step_events(0).is_empty());
+}
+
+#[test]
+fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids() {
+    let mut p = Project::demo();
+    let ch_id = p.mixer.channels[0].id;
+    let ret_id = p.max_id() + 1;
+    let mut ret = crate::mixer::Channel::new(ret_id, crate::mixer::ChannelKind::Return, "Verb");
+    let eff_id = ret_id + 1;
+    ret.inserts.push(EffectDevice::reverb(eff_id));
+    p.mixer.channels.push(ret);
+    p.mixer.channels[0].sends.push(crate::mixer::ChannelSend {
+        target: ret_id,
+        amount: 0.5,
+    });
+    p.ducks.push(crate::mixer::Duck {
+        id: eff_id + 1,
+        name: "DuckRet".into(),
+        source_lane: p.lanes[0].id,
+        target: crate::mixer::ChannelRef::Channel(ret_id),
+        depth: 0.5,
+        recovery_ms: 120.0,
+    });
+    let send_addr = ParamAddress::Send {
+        channel: crate::mixer::ChannelRef::Channel(ch_id),
+        target: ret_id,
+    };
+    let eff_addr = ParamAddress::Effect {
+        device: eff_id,
+        param: crate::mixer::EffectParam::Mix,
+    };
+    let mut mac = MacroControl::new(0, "M1");
+    mac.bindings.push(MacroBinding::new(send_addr, 0.0, 1.0));
+    mac.bindings.push(MacroBinding::new(eff_addr, 0.0, 1.0));
+    p.macros.push(mac);
+    p.validate().unwrap();
+
+    // Removing the return channel prunes sends, ducks, effect refs, and macro bindings cleanly.
+    p.apply(Edit::RemoveChannel { id: ret_id }).unwrap();
+    assert!(p.mixer.channels[0].sends.is_empty());
+    assert!(!p
+        .ducks
+        .iter()
+        .any(|d| d.target == crate::mixer::ChannelRef::Channel(ret_id)));
+    assert!(p.macros[0].bindings.is_empty());
+
+    // ResizeNode works on SeededValues and preserves step-0 point when truncating Values.
+    let sv_id = p.max_id() + 1;
+    p.apply(Edit::PutNode {
+        node: Node::named(
+            sv_id,
+            "SeedCurve",
+            NodeBody::SeededValues {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                seed: 7,
+                min: 0.0,
+                max: 1.0,
+            },
+        ),
+    })
+    .unwrap();
+    p.apply(Edit::ResizeNode {
+        node: sv_id,
+        length: 8,
+    })
+    .unwrap();
+    assert!(matches!(
+        p.node(sv_id).unwrap().body,
+        NodeBody::SeededValues { period: 8, .. }
+    ));
+
+    let v_id = p.max_id() + 1;
+    p.apply(Edit::PutNode {
+        node: Node::named(
+            v_id,
+            "LatePoints",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 10,
+                    value: 0.65,
+                }],
+            },
+        ),
+    })
+    .unwrap();
+    p.apply(Edit::ResizeNode {
+        node: v_id,
+        length: 4,
+    })
+    .unwrap();
+    let NodeBody::Values {
+        period, ref points, ..
+    } = p.node(v_id).unwrap().body
+    else {
+        panic!("expected Values");
+    };
+    assert_eq!(period, 4);
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].step, 0);
+
+    // Zero IDs are rejected by Project::validate().
+    let mut bad_zero = Project::demo();
+    bad_zero.nodes[0].id = 0;
+    assert!(bad_zero.validate().is_err());
+
+    let mut bad_ch = Project::demo();
+    bad_ch.mixer.channels[0].id = 0;
+    assert!(bad_ch.validate().is_err());
+}
+
+#[test]
+fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() {
+    let mut p = Project::empty();
+    p.bars = 1;
+    p.mixer.channels.push(crate::mixer::Channel::new(
+        1,
+        crate::mixer::ChannelKind::Audio,
+        "Lead",
+    ));
+    p.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Lead".into(),
+        rack: RackPatch::default_synth(),
+        channel: 1,
+    });
+    // Unnamed node with 1 pointer is inline; 0 or 2 pointers is not.
+    p.nodes.push(Node::new(
+        10,
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                note_ev(0, 1, 0.4),
+                note_ev(0, 3, 0.4).with_offset(0.5),
+                note_ev(1, 5, 0.4),
+            ],
+        },
+    ));
+    assert!(p.is_inline_node(10));
+    p.lanes.push(Lane {
+        id: 20,
+        name: "L".into(),
+        instrument: 1,
+        voice: VoiceSlots {
+            feel: Some(0.25),
+            ..VoiceSlots::default()
+        },
+        placements: vec![Placement::new(30, 10, 0, 16)],
+        launch: Vec::new(),
+    });
+    assert!(p.is_inline_node(10));
+    // Once a second consumer points to node 10, it is no longer inline.
+    p.lanes[0].placements.push(Placement::new(31, 10, 16, 16));
+    assert!(!p.is_inline_node(10));
+    p.lanes[0].placements.pop();
+    assert!(p.is_inline_node(10));
+
+    // resolve_placement matches compiled step events (including swing offset on odd steps).
+    let flags = LiveFlags::default();
+    let score = p.compile().unwrap();
+    let sampled_odd = p.resolve_placement(30, 1).unwrap();
+    let compiled_odd = score.step_events(1);
+    assert_eq!(sampled_odd.events.len(), compiled_odd.len());
+    assert!((sampled_odd.events[0].offset - compiled_odd[0].offset).abs() < 1e-4);
+
+    // adjacent_event forward from (step 0, sub_step = None, tone = Some(0)) visits sub_step 1 at step 0!
+    let cursor = crate::arrangement_view::EventCursor {
+        lane: 20,
+        song_step: 0,
+        sub_step: None,
+        tone: Some(0),
+    };
+    let next = crate::arrangement_view::adjacent_event(&p, &score, &flags, cursor, true)
+        .unwrap()
+        .expect("second sub-step occurrence at step 0");
+    assert_eq!(next.key.song_step, 0);
+    assert_eq!(next.key.sub_step, 1);
+
+    // Live Override with timeline == None or past EndRule::Continue still preserves song_step and compiles cleanly.
+    p.end = EndRule::Continue;
+    let ov = Override {
+        lane: 20,
+        entry: Launchable::new(10),
+        anchor: 0,
+    };
+    let seg_none = LiveSegment {
+        from: 0,
+        song: &p,
+        flags: &flags,
+        active: &[ov],
+        timeline: None,
+        audition: None,
+        live_values: &[],
+    };
+    let live_score = p.compile_live(&flags, 0, &[seg_none]).unwrap();
+    assert!(!live_score.events.is_empty());
+}

@@ -28,6 +28,7 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
             output_peak_hold: [0.6, 0.3],
             hot: false,
             clipped: false,
+            ..ChannelMeter::default()
         }],
         ..AudioSnapshot::default()
     };
@@ -1030,6 +1031,7 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
                 output_peak_hold: [0.96, 0.94],
                 hot: true,
                 clipped: false,
+                ..ChannelMeter::default()
             },
             ChannelMeter {
                 channel: ChannelRef::Channel(ch0_id),
@@ -1039,6 +1041,7 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
                 output_peak_hold: [0.81, 0.77],
                 hot: true,
                 clipped: false,
+                ..ChannelMeter::default()
             },
         ],
         ..AudioSnapshot::default()
@@ -2218,6 +2221,7 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
             output_peak_hold: [0.82, 0.68],
             hot: false,
             clipped: false,
+            ..ChannelMeter::default()
         }],
         ..AudioSnapshot::default()
     };

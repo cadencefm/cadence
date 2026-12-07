@@ -1236,8 +1236,8 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 4. Alt-c (Keep) during Groove Browser preview must also cancel preview cleanly so an
-    //    uncommitted preview slot cannot leak into the document.
+    // 4. Alt+* chords (`Alt+c`, `Alt+Enter`) are gated out while Groove Browser is open so they
+    //    cannot preempt the modal or strand uncommitted previews; `Esc` restores slot 15 cleanly.
     app.press_keys(["P", "j"]).unwrap();
     assert!(app.groove_browser_view().is_some());
     assert_eq!(
@@ -1247,20 +1247,26 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
         },
         16
     );
-    // Alt-c may return an error when no lane is focused to keep, OR succeed if a lane is focused;
-    // either way Groove Browser must already have cancelled & restored slot 15 before keep runs!
-    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT));
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT))
+        .unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+        .unwrap();
+    assert!(
+        app.groove_browser_view().is_some(),
+        "Alt chords must not preempt an open Groove Browser modal"
+    );
+    app.press_keys(["Esc"]).unwrap();
     assert!(
         app.groove_browser_view().is_none(),
-        "Alt-c must close Groove Browser"
+        "Esc must close Groove Browser cleanly"
     );
-    let after_alt_c = match app.effect(filter_id).unwrap().1.kind {
+    let after_cancel = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => unreachable!(),
     };
     assert_eq!(
-        after_alt_c, 15,
-        "Alt-c must restore pre-preview slot 15 without leaking slot 16"
+        after_cancel, 15,
+        "Esc must restore pre-preview slot 15 without leaking slot 16"
     );
 }
 

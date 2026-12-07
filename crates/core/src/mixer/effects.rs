@@ -2,7 +2,9 @@
 
 use super::validate::validate_name;
 use super::{EffectParam, EffectParamDescriptor, ParameterUnit};
-use crate::filter_patterns::{step_filter_groove_id, FILTER_ENV_PATTERN_COUNT};
+use crate::filter_patterns::{
+    step_filter_groove_id, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT,
+};
 use crate::params::{nudge_log, nudge_quantized};
 use crate::rack::FilterMode;
 use anyhow::{ensure, Context, Result};
@@ -610,7 +612,40 @@ impl EffectDevice {
         self.write_native(param, next)
     }
 
+    pub fn nudge_with(
+        &mut self,
+        param: EffectParam,
+        direction: i8,
+        coarse: bool,
+        grooves: &FilterGrooveCatalog,
+    ) -> Result<()> {
+        let next = self.nudge_native_with(param, direction, coarse, grooves)?;
+        self.write_native(param, next)
+    }
+
     pub fn nudge_native(&self, param: EffectParam, direction: i8, coarse: bool) -> Result<f32> {
+        self.nudge_native_inner(param, direction, coarse, step_filter_groove_id)
+    }
+
+    pub fn nudge_native_with(
+        &self,
+        param: EffectParam,
+        direction: i8,
+        coarse: bool,
+        grooves: &FilterGrooveCatalog,
+    ) -> Result<f32> {
+        self.nudge_native_inner(param, direction, coarse, |cur, step| {
+            grooves.step_id(cur, step)
+        })
+    }
+
+    fn nudge_native_inner(
+        &self,
+        param: EffectParam,
+        direction: i8,
+        coarse: bool,
+        step_groove: impl FnOnce(u8, isize) -> u8,
+    ) -> Result<f32> {
         let current = self
             .native_value(param)
             .context("Parameter is unsupported")?;
@@ -652,7 +687,7 @@ impl EffectDevice {
                     .round()
                     .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32)
                     as u8;
-                f32::from(step_filter_groove_id(cur, step))
+                f32::from(step_groove(cur, step))
             }
             ParameterUnit::QFactor => nudge_log(current, direction, 1.10, 1.45, coarse),
         };
@@ -660,6 +695,22 @@ impl EffectDevice {
     }
 
     pub fn parameter_descriptors(&self) -> Vec<EffectParamDescriptor> {
+        self.parameter_descriptors_inner(|param, normalized| param.format_normalized(normalized))
+    }
+
+    pub fn parameter_descriptors_with(
+        &self,
+        grooves: &FilterGrooveCatalog,
+    ) -> Vec<EffectParamDescriptor> {
+        self.parameter_descriptors_inner(|param, normalized| {
+            param.format_normalized_with(normalized, grooves)
+        })
+    }
+
+    fn parameter_descriptors_inner(
+        &self,
+        format_norm: impl Fn(EffectParam, f32) -> String,
+    ) -> Vec<EffectParamDescriptor> {
         let defaults = self.kind.tag().default_device(0);
         self.params()
             .iter()
@@ -677,7 +728,7 @@ impl EffectDevice {
                     native_default,
                     native_value,
                     normalized,
-                    formatted: param.format_normalized(normalized),
+                    formatted: format_norm(param, normalized),
                     automatable: true,
                     per_note_automation: false,
                 })

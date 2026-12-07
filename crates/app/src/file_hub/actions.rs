@@ -12,7 +12,7 @@ use std::collections::HashMap;
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
     pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
-        let resolved: HashMap<u64, PathBuf> = self
+        let resolved: HashMap<cadence_core::rack::ModuleSampleKey, PathBuf> = self
             .assets
             .samples
             .iter()

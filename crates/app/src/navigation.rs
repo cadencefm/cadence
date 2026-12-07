@@ -888,7 +888,7 @@ impl App {
         self.follow_deck();
     }
     pub(super) fn back(&mut self) -> Result<Outcome> {
-        if self.is_auditioning() {
+        if self.is_any_auditioning() {
             return self.stop_audition();
         }
         if self.deck_focused()

@@ -143,7 +143,9 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     assert_eq!(sv2.active_slice_idx, Some(2));
     let audition = app.press_keys(["A"]).unwrap().pop().unwrap();
     let preview = audition
-        .preview_sample
+        .audition
+        .as_ref()
+        .and_then(|c| c.sample_preview())
         .expect("A on Sample deck must emit SamplePreview");
     assert_eq!(preview.sample_start, sv2.slices[2].frame);
     assert_eq!(preview.sample_end, sv2.slices[2].end_frame);

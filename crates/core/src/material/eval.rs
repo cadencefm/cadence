@@ -72,10 +72,11 @@ pub fn eval_value_points(
     points: &[ValuePoint],
     time: f64,
 ) -> Option<f32> {
-    if period == 0 || points.is_empty() {
+    if period == 0 || points.is_empty() || !time.is_finite() {
         return None;
     }
-    let at = time.rem_euclid(f64::from(period));
+    let period_f = f64::from(period);
+    let at = time.rem_euclid(period_f);
     let prior = points
         .iter()
         .rposition(|p| f64::from(p.step) <= at)
@@ -86,13 +87,14 @@ pub fn eval_value_points(
     let next = (prior + 1) % points.len();
     let a = points[prior];
     let b = points[next];
-    let span = if next > prior {
-        f64::from(b.step - a.step)
+    let span_steps = if next > prior {
+        i64::from(b.step) - i64::from(a.step)
     } else {
-        f64::from(period - a.step + b.step)
+        i64::from(period) - i64::from(a.step) + i64::from(b.step)
     };
-    let elapsed = (at - f64::from(a.step)).rem_euclid(f64::from(period));
-    Some(a.value + (b.value - a.value) * (elapsed / span.max(1.0)) as f32)
+    let span = span_steps.max(1) as f64;
+    let elapsed = (at - f64::from(a.step)).rem_euclid(period_f);
+    Some(a.value + (b.value - a.value) * (elapsed / span).clamp(0.0, 1.0) as f32)
 }
 
 impl Project {
@@ -313,11 +315,18 @@ impl Project {
                 section: sec.id,
                 slot: ConductorSlotParam::Tempo,
             };
-            if let Some(v) = self.resolve_dynamic_native_at(sec_addr, Some(song_step), live_values)
+            if let Some(v) = self
+                .resolve_dynamic_native_at(sec_addr, Some(song_step), live_values)
+                .filter(|v| v.is_finite())
             {
                 return f64::from(v).clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end());
             }
-            if let Some(written) = inst.conductor.tempo.or(sec.conductor.tempo) {
+            if let Some(written) = inst
+                .conductor
+                .tempo
+                .or(sec.conductor.tempo)
+                .filter(|v| v.is_finite())
+            {
                 return written.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end());
             }
         }
@@ -326,9 +335,14 @@ impl Project {
         };
         let bpm = self
             .resolve_dynamic_native_at(song_addr, Some(song_step), live_values)
+            .filter(|v| v.is_finite())
             .map(f64::from)
             .unwrap_or(self.bpm);
-        bpm.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end())
+        if bpm.is_finite() {
+            bpm.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end())
+        } else {
+            120.0
+        }
     }
 
     /// Effective swing feel (`0.0..=0.45`) for an event at `song_step`.
@@ -348,14 +362,17 @@ impl Project {
         if !inherits.feel {
             return 0.0;
         }
-        if let Some(feel) = placement_voice.feel {
+        if let Some(feel) = placement_voice.feel.filter(|v| v.is_finite()) {
             return feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
         }
         let lane_addr = ParamAddress::Lane {
             lane: lane.id,
             slot: VoiceSlotParam::Feel,
         };
-        if let Some(feel) = self.resolve_param_native_at(lane_addr, Some(song_step), live_values) {
+        if let Some(feel) = self
+            .resolve_param_native_at(lane_addr, Some(song_step), live_values)
+            .filter(|v| v.is_finite())
+        {
             return feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
         }
         self.conductor_feel_at(song_step, anchor, live_values)
@@ -374,11 +391,17 @@ impl Project {
                 section: sec.id,
                 slot: ConductorSlotParam::Feel,
             };
-            if let Some(v) = self.resolve_dynamic_native_at(sec_addr, Some(song_step), live_values)
+            if let Some(v) = self
+                .resolve_dynamic_native_at(sec_addr, Some(song_step), live_values)
+                .filter(|v| v.is_finite())
             {
                 return v.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
             }
-            if let Some(written) = inst.and_then(|i| i.conductor.feel).or(sec.conductor.feel) {
+            if let Some(written) = inst
+                .and_then(|i| i.conductor.feel)
+                .or(sec.conductor.feel)
+                .filter(|v| v.is_finite())
+            {
                 return written.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
             }
         }
@@ -387,6 +410,7 @@ impl Project {
         };
         let feel = self
             .resolve_param_native_at(song_addr, Some(song_step), live_values)
+            .filter(|v| v.is_finite())
             .unwrap_or(0.0);
         feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end())
     }
@@ -587,7 +611,7 @@ impl Project {
                     .rack
                     .zone(zone)?
                     .module(module)?;
-                Some(param.normalize(native))
+                param.normalize_with_frames(native, 0)
             }
             ParamAddress::Cable {
                 instrument,
@@ -616,8 +640,43 @@ impl Project {
         }
     }
 
+    /// Normalize a native-unit value into `0.0..=1.0` for `address`, supplying `total_frames`
+    /// for frame-based `Sampler` parameters.
+    pub fn normalize_param_native_with_frames(
+        &self,
+        address: ParamAddress,
+        native: f32,
+        total_frames: usize,
+    ) -> Option<f32> {
+        if let ParamAddress::Module {
+            instrument,
+            zone,
+            module,
+            param,
+        } = address
+        {
+            self.instrument(instrument)?
+                .rack
+                .zone(zone)?
+                .module(module)?;
+            return param.normalize_with_frames(native, total_frames);
+        }
+        self.normalize_param_native(address, native)
+    }
+
     /// Denormalize a normalized `0.0..=1.0` value into native units for `address`.
     pub fn denormalize_param(&self, address: ParamAddress, norm: f32) -> Option<f32> {
+        self.denormalize_param_with_frames(address, norm, 0)
+    }
+
+    /// Denormalize a normalized `0.0..=1.0` value into native units for `address`, supplying
+    /// `total_frames` for frame-based `Sampler` parameters.
+    pub fn denormalize_param_with_frames(
+        &self,
+        address: ParamAddress,
+        norm: f32,
+        total_frames: usize,
+    ) -> Option<f32> {
         match address {
             ParamAddress::Rack { instrument, param } => {
                 self.instrument(instrument)?;
@@ -641,7 +700,7 @@ impl Project {
                     .rack
                     .zone(zone)?
                     .module(module)?;
-                Some(param.denormalize(norm, 0))
+                param.denormalize_with_frames(norm, total_frames)
             }
             ParamAddress::Cable {
                 instrument,
@@ -674,6 +733,7 @@ impl Project {
         let m = self.driver(address)?;
         self.value_inner(m.node, song_step as f64)
             .ok()
+            .filter(|v| v.is_finite())
             .map(|v| v.clamp(0.0, 1.0))
     }
 
@@ -1176,42 +1236,41 @@ impl Project {
             .context("Placement step falls outside song clock")?;
         let pattern_time = place.pattern_time(song_step_i64);
         let inherits = self.inheritance(place.node);
-        let resolved_owner = self.conductor_owner(u64::from(song_step), place.context, sheet_owner);
-        let ctx = self.context_for(u64::from(song_step), resolved_owner, inherits, &[]);
-        let local = place.exceptions.iter().find(|o| o.step == local_step);
-        let mut events: Vec<NoteEvent> = if let Some(change) = local {
-            let mut buf = Vec::with_capacity(change.events.len());
-            self.expand_slot_events(
-                &ctx,
-                place.id,
-                pattern_time,
-                i64::from(place.length_steps.max(1)),
-                &change.events,
-                None,
-                false,
-                &mut buf,
-            );
-            buf.into_iter()
-                .map(|e| {
-                    let mut ev = e.event;
-                    ev.offset = e.offset;
-                    ev
-                })
-                .collect()
-        } else {
-            let mut buf = Vec::with_capacity(4);
-            crate::evaluate::evaluate_notes_in(self, &ctx, place.node, pattern_time, &mut buf)?;
-            buf.into_iter()
-                .map(|e| {
-                    let mut ev = e.event;
-                    ev.offset = e.offset;
-                    ev
-                })
-                .collect()
+        let source = |ls: u32| {
+            let at_step = i64::from(place.start_step) + i64::from(ls);
+            super::compile::StepSource {
+                time: place.pattern_time(at_step),
+                song_step: u64::try_from(at_step).ok(),
+                owner: sheet_owner,
+                exception: place
+                    .exceptions
+                    .iter()
+                    .find(|o| o.step == ls)
+                    .map(|o| o.events.as_slice()),
+            }
         };
-        for ev in &mut events {
-            self.apply_voice(&ctx, lane, &place.voice, ev);
-        }
+        let mut sounding = Vec::with_capacity(4);
+        self.sounding_events(
+            lane,
+            place.node,
+            place.context,
+            &place.voice,
+            inherits,
+            song_step % 2 == 1,
+            source(local_step),
+            (local_step > 0 && song_step > 0).then(|| source(local_step - 1)),
+            &[],
+            &mut sounding,
+        )?;
+        let local_exception = place.exceptions.iter().any(|o| o.step == local_step);
+        let events: Vec<NoteEvent> = sounding
+            .into_iter()
+            .map(|s| {
+                let mut ev = s.event;
+                ev.offset = s.offset;
+                ev
+            })
+            .collect();
         let eligible = !events.is_empty() && flags.lane_enabled(lane.id);
         Ok(PlacementSample {
             lane: lane.id,
@@ -1222,7 +1281,7 @@ impl Project {
             pattern_time,
             events,
             eligible,
-            local_exception: local.is_some(),
+            local_exception,
         })
     }
 
@@ -1298,22 +1357,39 @@ impl Project {
     /// Visit every incoming pointer to a node across placements (Song/Section/Instance),
     /// launch slots, other nodes (`main`/`side`/`base`), conductor harmony (Song/Section/Instance),
     /// modulations, filter envelope sources, and cycle launch boundaries.
-    fn for_each_pointer(&self, mut visit: impl FnMut(Id, &'static str, Id, &str)) {
+    fn for_each_pointer_until(
+        &self,
+        mut visit: impl FnMut(Id, &'static str, Id, &str) -> std::ops::ControlFlow<()>,
+    ) {
+        use std::ops::ControlFlow;
         for lane in &self.lanes {
             for placement in &lane.placements {
-                visit(placement.node, "placement", placement.id, &lane.name);
+                if let ControlFlow::Break(()) =
+                    visit(placement.node, "placement", placement.id, &lane.name)
+                {
+                    return;
+                }
             }
             for entry in &lane.launch {
-                visit(entry.node, "launch", lane.id, &lane.name);
+                if let ControlFlow::Break(()) = visit(entry.node, "launch", lane.id, &lane.name) {
+                    return;
+                }
             }
         }
         for section in &self.sections {
             if let Some(harmony) = section.conductor.harmony {
-                visit(harmony, "section", section.id, &section.name);
+                if let ControlFlow::Break(()) = visit(harmony, "section", section.id, &section.name)
+                {
+                    return;
+                }
             }
             for item in &section.items {
                 if let Some(placement) = item.as_play() {
-                    visit(placement.node, "placement", placement.id, &section.name);
+                    if let ControlFlow::Break(()) =
+                        visit(placement.node, "placement", placement.id, &section.name)
+                    {
+                        return;
+                    }
                 }
             }
         }
@@ -1322,41 +1398,62 @@ impl Project {
                 .section(instance.section)
                 .map_or("Instance", |s| s.name.as_str());
             if let Some(harmony) = instance.conductor.harmony {
-                visit(harmony, "instance", instance.id, sec_name);
+                if let ControlFlow::Break(()) = visit(harmony, "instance", instance.id, sec_name) {
+                    return;
+                }
             }
             for item in &instance.overrides {
                 if let Some(placement) = item.as_play() {
-                    visit(placement.node, "placement", placement.id, sec_name);
+                    if let ControlFlow::Break(()) =
+                        visit(placement.node, "placement", placement.id, sec_name)
+                    {
+                        return;
+                    }
                 }
             }
         }
         for node in &self.nodes {
             let label = node.display_name();
             for source in node.body.sources() {
-                visit(source, "node", node.id, &label);
+                if let ControlFlow::Break(()) = visit(source, "node", node.id, &label) {
+                    return;
+                }
             }
         }
         if let Some(harmony) = self.harmony {
-            visit(harmony, "song", 0, "Song harmony");
+            if let ControlFlow::Break(()) = visit(harmony, "song", 0, "Song harmony") {
+                return;
+            }
         }
         for modulation in &self.modulations {
-            visit(
+            if let ControlFlow::Break(()) = visit(
                 modulation.node,
                 "modulation",
                 modulation.id,
                 &modulation.name,
-            );
+            ) {
+                return;
+            }
         }
         for dev in self.all_inserts() {
             if let EffectKind::Filter(patch) = dev.kind {
                 if let Some(node) = patch.env_node_id {
-                    visit(node, "effect", dev.id, &dev.name);
+                    if let ControlFlow::Break(()) = visit(node, "effect", dev.id, &dev.name) {
+                        return;
+                    }
                 }
             }
         }
         if let Boundary::Cycle { node } = self.timing.launch {
-            visit(node, "timing", 0, "Launch cycle");
+            let _ = visit(node, "timing", 0, "Launch cycle");
         }
+    }
+
+    fn for_each_pointer(&self, mut visit: impl FnMut(Id, &'static str, Id, &str)) {
+        self.for_each_pointer_until(|node, kind, id, name| {
+            visit(node, kind, id, name);
+            std::ops::ControlFlow::Continue(())
+        });
     }
 
     /// Live incoming pointer count for every referenced node (nodes with 0 pointers are absent).
@@ -1369,8 +1466,20 @@ impl Project {
     /// True when `id` is unnamed and has at most one incoming pointer, so it renders inline
     /// inside its single consumer rather than appearing in the Bank or top-level Graph columns.
     pub fn is_inline_node(&self, id: Id) -> bool {
-        self.node(id).is_some_and(|n| !n.is_named())
-            && self.pointer_counts().get(&id).copied().unwrap_or(0) <= 1
+        if !self.node(id).is_some_and(|n| !n.is_named()) {
+            return false;
+        }
+        let mut count = 0usize;
+        self.for_each_pointer_until(|node, _, _, _| {
+            if node == id {
+                count += 1;
+                if count > 1 {
+                    return std::ops::ControlFlow::Break(());
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+        count <= 1
     }
 
     /// Every consumer pointing at `id`.
@@ -1744,7 +1853,7 @@ pub(super) fn lookup_live_value(
     live_values
         .iter()
         .rev()
-        .find(|(target, _)| *target == address)
+        .find(|(target, value)| *target == address && value.is_finite())
         .map(|(_, value)| value.clamp(0.0, 1.0))
 }
 

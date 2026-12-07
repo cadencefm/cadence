@@ -1015,11 +1015,18 @@ impl App {
         };
         let dur_ms =
             (a_end.saturating_sub(a_start) as f64 / f64::from(sample.sample_rate.max(1))) * 1000.0;
-        self.status = format!("Auditioning {label} ({dur_ms:.0}ms)");
-        Ok(Outcome {
-            preview_sample: Some(SamplePreview::region(sample, a_start, a_end)),
-            ..Outcome::default()
-        })
+        let target = preview::PreviewAuditionTarget::SampleSlice {
+            instrument_id: inst,
+            zone_id: zone,
+            module_id: module,
+            start_frame: a_start,
+            end_frame: a_end,
+        };
+        self.toggle_sample_preview(
+            target,
+            SamplePreview::region(sample, a_start, a_end),
+            format!("{label} ({dur_ms:.0}ms)"),
+        )
     }
 
     pub(crate) fn handle_sample_deck_enter(

@@ -142,9 +142,9 @@ pub(super) fn compress_points(
     }
 
     let mut anchored: Vec<ValuePoint> = Vec::with_capacity(raw.len() + 4);
-    anchored.push(raw[0]);
-    for pt in &raw[1..] {
-        let prev = *anchored.last().unwrap();
+    let mut prev = raw[0];
+    anchored.push(prev);
+    for &pt in &raw[1..] {
         let dt = pt.step.saturating_sub(prev.step);
         let dv = (pt.value - prev.value).abs();
         let is_forced = forced_steps.is_some_and(|set| set.contains(&pt.step));
@@ -154,7 +154,8 @@ pub(super) fn compress_points(
                 value: prev.value,
             });
         }
-        anchored.push(*pt);
+        anchored.push(pt);
+        prev = pt;
     }
     if let Some(&last) = anchored.last() {
         if last.step + 1 < total_steps {
@@ -383,39 +384,51 @@ impl RbsSong {
                 return;
             }
             let is_sample = zone_is_sample(&kit.zones[zone_idx]);
-            let Some(param) = spec.resolve_automation_target(&mut kit.zones[zone_idx], is_sample)
-            else {
+            let targets =
+                spec.resolve_automation_targets(&mut kit.zones[zone_idx], is_sample, init);
+            if targets.is_empty() {
                 return;
-            };
-            let mapped: BTreeMap<u32, f32> = series
-                .iter()
-                .map(|(&s, &v)| {
-                    let native = spec.native_value(is_sample, v);
-                    (s, DrumZoneControlSpec::normalize_param(kit, param, native))
-                })
-                .collect();
-            let pts = compress_points(&mapped, ValueMode::Ramp, total_steps, None);
-            if push_mod(
-                format!("{prefix} {voice_label} {}", spec.param_tag),
-                ParamAddress::from_instrument(inst_id, param),
-                ValueMode::Ramp,
-                pts,
-                false,
-            ) {
-                if let InstrumentParam::Module {
-                    module,
-                    param: ModuleParam::CoarseTune,
-                    ..
-                } = param
-                {
-                    // Clear static fine_cents so automated coarse pitch stays centered.
-                    if let Some(ModuleKind::Sampler(smp)) = kit.zones[zone_idx]
-                        .modules
-                        .iter_mut()
-                        .find(|m| m.id == module)
-                        .map(|m| &mut m.kind)
+            }
+            for (target_idx, (param, base_offset)) in targets.into_iter().enumerate() {
+                let mapped: BTreeMap<u32, f32> = series
+                    .iter()
+                    .map(|(&s, &v)| {
+                        let native = spec.native_value(is_sample, v) + base_offset;
+                        (s, DrumZoneControlSpec::normalize_param(kit, param, native))
+                    })
+                    .collect();
+                let pts = compress_points(&mapped, ValueMode::Ramp, total_steps, None);
+                let label = if target_idx == 0 {
+                    format!("{prefix} {voice_label} {}", spec.param_tag)
+                } else {
+                    format!(
+                        "{prefix} {voice_label} {} {}",
+                        spec.param_tag,
+                        target_idx + 1
+                    )
+                };
+                if push_mod(
+                    label,
+                    ParamAddress::from_instrument(inst_id, param),
+                    ValueMode::Ramp,
+                    pts,
+                    false,
+                ) {
+                    if let InstrumentParam::Module {
+                        module,
+                        param: ModuleParam::CoarseTune,
+                        ..
+                    } = param
                     {
-                        smp.fine_cents = 0.0;
+                        // Clear static fine_cents so automated coarse pitch stays centered.
+                        if let Some(ModuleKind::Sampler(smp)) = kit.zones[zone_idx]
+                            .modules
+                            .iter_mut()
+                            .find(|m| m.id == module)
+                            .map(|m| &mut m.kind)
+                        {
+                            smp.fine_cents = 0.0;
+                        }
                     }
                 }
             }
@@ -731,7 +744,7 @@ impl RbsSong {
             .iter()
             .map(|(&s, &v)| (s, ChannelParam::Pan.normalize(rbs_pan(v))))
             .collect();
-        push_mod(
+        if push_mod(
             "Echo Pan".into(),
             ParamAddress::Channel {
                 channel: ChannelRef::Channel(echo_id),
@@ -740,7 +753,9 @@ impl RbsSong {
             ValueMode::Ramp,
             compress_points(&del_pan_map, ValueMode::Ramp, total_steps, None),
             true,
-        );
+        ) {
+            channels[echo_vec_idx].strip.pan = 0.0;
+        }
 
         // 3. TB-303 A & B live knob automation driven directly from `TB303_CONTROLS`.
         for idx in 0..2 {

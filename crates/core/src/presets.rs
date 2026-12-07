@@ -139,9 +139,7 @@ pub struct PresetCatalog {
     warnings: Vec<String>,
 }
 
-/// Pure lookup key normalization (lowercase, spaces/underscores -> hyphen, collapsed).
-/// Never hardcodes any patch data; maps only common short aliases onto external preset slugs.
-pub fn normalize_preset_key(input: &str) -> String {
+fn slugify_preset_id(input: &str) -> String {
     let mut slug = String::with_capacity(input.len());
     let mut last_dash = true;
     for ch in input.trim().chars() {
@@ -153,8 +151,14 @@ pub fn normalize_preset_key(input: &str) -> String {
             last_dash = true;
         }
     }
-    let trimmed = slug.trim_end_matches('-');
-    match trimmed {
+    slug.trim_end_matches('-').to_string()
+}
+
+/// Pure lookup key normalization (lowercase, spaces/underscores -> hyphen, collapsed).
+/// Never hardcodes any patch data; maps only common short aliases onto external preset slugs.
+pub fn normalize_preset_key(input: &str) -> String {
+    let trimmed = slugify_preset_id(input);
+    match trimmed.as_str() {
         "808" | "tr808" => "tr-808".into(),
         "909" | "tr909" => "tr-909".into(),
         "edm" | "edmkit" | "kit" => "edm-kit".into(),
@@ -184,22 +188,11 @@ fn preset_id_from_path(path: &Path) -> String {
         .strip_suffix(".preset.json")
         .or_else(|| file_name.strip_suffix(".json"))
         .unwrap_or(file_name);
-    let mut out = String::with_capacity(stem.len());
-    let mut last_dash = true;
-    for ch in stem.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if (ch.is_whitespace() || matches!(ch, '-' | '_')) && !last_dash {
-            out.push('-');
-            last_dash = true;
-        }
-    }
-    let clean = out.trim_end_matches('-');
+    let clean = slugify_preset_id(stem);
     if clean.is_empty() {
         "preset".into()
     } else {
-        clean.to_string()
+        clean
     }
 }
 
@@ -353,8 +346,7 @@ impl PresetCatalog {
                     match InstrumentPreset::load(&child) {
                         Ok(preset) => {
                             let id = preset_id_from_path(&child);
-                            let key = normalize_preset_key(&id);
-                            if seen_ids.insert(key) {
+                            if seen_ids.insert(id.clone()) {
                                 self.entries.push(PresetEntry {
                                     id,
                                     name: preset.name,
@@ -435,6 +427,7 @@ impl PresetCatalog {
         if trimmed.is_empty() {
             return None;
         }
+        let raw_slug = slugify_preset_id(trimmed);
         let norm = normalize_preset_key(trimmed);
         let compact = compact_alnum(&norm);
         let raw_compact = compact_alnum(trimmed);
@@ -446,24 +439,34 @@ impl PresetCatalog {
             })
         };
 
-        // 1. Exact normalized ID match (including alias normalization).
+        // 1. Exact slugified ID match (takes precedence over short aliases so `bass.json`
+        //    and `sub-bass.json` remain independently addressable).
         if let Some(hit) = self
             .entries
             .iter()
             .filter(matches_cat)
-            .find(|e| normalize_preset_key(&e.id) == norm || e.id.eq_ignore_ascii_case(trimmed))
+            .find(|e| e.id == raw_slug || e.id.eq_ignore_ascii_case(trimmed))
         {
             return Some(hit);
         }
-        // 2. Exact normalized display name match.
-        if let Some(hit) =
-            self.entries.iter().filter(matches_cat).find(|e| {
-                normalize_preset_key(&e.name) == norm || e.name.eq_ignore_ascii_case(trimmed)
-            })
+        // 2. Alias-folded ID match (`bass` -> `sub-bass` when no literal `bass.json` exists).
+        if let Some(hit) = self
+            .entries
+            .iter()
+            .filter(matches_cat)
+            .find(|e| normalize_preset_key(&e.id) == norm)
         {
             return Some(hit);
         }
-        // 3. Punctuation-stripped match (`pulselead` -> `pulse-lead`, `tr808` -> `tr-808`).
+        // 3. Exact normalized display name match.
+        if let Some(hit) = self.entries.iter().filter(matches_cat).find(|e| {
+            slugify_preset_id(&e.name) == raw_slug
+                || normalize_preset_key(&e.name) == norm
+                || e.name.eq_ignore_ascii_case(trimmed)
+        }) {
+            return Some(hit);
+        }
+        // 4. Punctuation-stripped match (`pulselead` -> `pulse-lead`, `tr808` -> `tr-808`).
         self.entries.iter().filter(matches_cat).find(|e| {
             let cid = compact_alnum(&e.id);
             let cname = compact_alnum(&e.name);
@@ -721,5 +724,32 @@ mod tests {
         let synth_preset =
             InstrumentPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303());
         assert!(!synth_preset.is_kit());
+    }
+
+    #[test]
+    fn preset_catalog_keeps_distinct_slug_ids_while_preserving_alias_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let bass_path = dir.path().join("bass.json");
+        let sub_bass_path = dir.path().join("sub-bass.json");
+        InstrumentPreset::new("Bass", Some("Bass".into()), RackPatch::default_synth())
+            .save(&bass_path)
+            .unwrap();
+        InstrumentPreset::new("Sub Bass", Some("Bass".into()), RackPatch::acid_303())
+            .save(&sub_bass_path)
+            .unwrap();
+
+        let catalog = PresetCatalog::from_roots(&[dir.path().to_path_buf()]);
+        assert_eq!(catalog.entries.len(), 2);
+        assert_eq!(catalog.find("bass").unwrap().id, "bass");
+        assert_eq!(catalog.find("sub-bass").unwrap().id, "sub-bass");
+
+        // When only `sub-bass.json` exists, short alias `"bass"` still resolves to `sub-bass`.
+        let alias_dir = tempfile::tempdir().unwrap();
+        InstrumentPreset::new("Sub Bass", Some("Bass".into()), RackPatch::acid_303())
+            .save(&alias_dir.path().join("sub-bass.json"))
+            .unwrap();
+        let alias_catalog = PresetCatalog::from_roots(&[alias_dir.path().to_path_buf()]);
+        assert_eq!(alias_catalog.entries.len(), 1);
+        assert_eq!(alias_catalog.find("bass").unwrap().id, "sub-bass");
     }
 }

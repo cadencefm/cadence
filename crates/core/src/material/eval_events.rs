@@ -673,35 +673,44 @@ impl Project {
                                 }
                             }
                         } else {
-                            let prev_ctx = EvalContext {
-                                song_step: ctx.song_step.map(|s| s.saturating_sub(1)),
-                                ..*ctx
+                            let prev_ctx_opt = match ctx.song_step {
+                                Some(s) => s.checked_sub(1).map(|prev_step| {
+                                    self.context_for(
+                                        prev_step,
+                                        self.conductor_at(prev_step),
+                                        self.inheritance(*main),
+                                        ctx.live_values,
+                                    )
+                                }),
+                                None => (time > 0).then_some(*ctx),
                             };
-                            let prev_shift = self
-                                .effective_node_param(
-                                    &prev_ctx,
-                                    id,
-                                    NodeParam::SwingAmount,
-                                    *amount,
-                                )
-                                .clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
-                            if prev_shift > 0.0 {
-                                let mut prev = Vec::with_capacity(4);
-                                self.evaluate_notes_events_memoized(
-                                    &prev_ctx,
-                                    *main,
-                                    time - 1,
-                                    depth + 1,
-                                    memo,
-                                    &mut prev,
-                                )?;
-                                for mut ev in prev {
-                                    let shifted = f64::from(ev.offset) + f64::from(prev_shift);
-                                    if shifted >= 1.0 {
-                                        let off = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
-                                        ev.offset = off;
-                                        ev.event.offset = off;
-                                        out.push(ev);
+                            if let Some(prev_ctx) = prev_ctx_opt {
+                                let prev_shift = self
+                                    .effective_node_param(
+                                        &prev_ctx,
+                                        id,
+                                        NodeParam::SwingAmount,
+                                        *amount,
+                                    )
+                                    .clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+                                if prev_shift > 0.0 {
+                                    let mut prev = Vec::with_capacity(4);
+                                    self.evaluate_notes_events_memoized(
+                                        &prev_ctx,
+                                        *main,
+                                        time - 1,
+                                        depth + 1,
+                                        memo,
+                                        &mut prev,
+                                    )?;
+                                    for mut ev in prev {
+                                        let shifted = f64::from(ev.offset) + f64::from(prev_shift);
+                                        if shifted >= 1.0 {
+                                            let off = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
+                                            ev.offset = off;
+                                            ev.event.offset = off;
+                                            out.push(ev);
+                                        }
                                     }
                                 }
                             }
@@ -768,22 +777,31 @@ impl Project {
                                 }
                             };
                         let mut tmp = Vec::with_capacity(4);
-                        let prev_ctx = EvalContext {
-                            song_step: ctx.song_step.map(|s| s.saturating_sub(1)),
-                            ..*ctx
+                        let prev_ctx_opt = match ctx.song_step {
+                            Some(s) => s.checked_sub(1).map(|prev_step| {
+                                self.context_for(
+                                    prev_step,
+                                    self.conductor_at(prev_step),
+                                    self.inheritance(*main),
+                                    ctx.live_values,
+                                )
+                            }),
+                            None => (time > 0).then_some(*ctx),
                         };
-                        let prev_n = resolve_count(&prev_ctx);
-                        if prev_n > 1 {
-                            self.evaluate_notes_events_memoized(
-                                &prev_ctx,
-                                *main,
-                                time - 1,
-                                depth + 1,
-                                memo,
-                                &mut tmp,
-                            )?;
-                            for ev in tmp.drain(..) {
-                                emit_ratchet(ev, prev_n, true, out);
+                        if let Some(prev_ctx) = prev_ctx_opt {
+                            let prev_n = resolve_count(&prev_ctx);
+                            if prev_n > 1 {
+                                self.evaluate_notes_events_memoized(
+                                    &prev_ctx,
+                                    *main,
+                                    time - 1,
+                                    depth + 1,
+                                    memo,
+                                    &mut tmp,
+                                )?;
+                                for ev in tmp.drain(..) {
+                                    emit_ratchet(ev, prev_n, true, out);
+                                }
                             }
                         }
                         let cur_n = resolve_count(ctx);
@@ -977,7 +995,7 @@ impl Project {
                                 }
                             };
                             let tone = &pitches[idx];
-                            let off = (f32::from(k) * sub_span).clamp(0.0, 0.999);
+                            let off = (f32::from(k) * sub_span).clamp(0.0, 0.9999);
                             out.push(EvaluatedEvent {
                                 offset: off,
                                 event: NoteEvent::note(0, tone.pitch)

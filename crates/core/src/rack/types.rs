@@ -101,14 +101,22 @@ pub mod drum_midi {
 
 /// Collision-free `SampleBank` lookup key for a `Rack` zone's `Sampler` module.
 ///
-/// Uses bit 63 as sentinel, bits `62..32` for the instrument ID's low 31 bits,
-/// bits `31..16` for stable `zone_id`, and bits `15..0` for stable `module_id`.
+/// Preserves the full 64-bit instrument ID alongside 16-bit `zone_id` and `module_id`
+/// with zero bit truncation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModuleSampleKey {
+    pub inst_id: u64,
+    pub zone_id: u16,
+    pub module_id: u16,
+}
+
 #[inline]
-pub fn module_sample_key(inst_id: u64, zone_id: u16, module_id: u16) -> u64 {
-    (1_u64 << 63)
-        | ((inst_id & 0x7FFF_FFFF) << 32)
-        | (u64::from(zone_id) << 16)
-        | u64::from(module_id)
+pub const fn module_sample_key(inst_id: u64, zone_id: u16, module_id: u16) -> ModuleSampleKey {
+    ModuleSampleKey {
+        inst_id,
+        zone_id,
+        module_id,
+    }
 }
 
 crate::define_choice_enum! {
@@ -654,21 +662,21 @@ impl RackZone {
     }
 
     pub fn next_module_id(&self) -> u16 {
-        self.modules
-            .iter()
-            .map(|m| m.id)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1)
+        let max = self.modules.iter().map(|m| m.id).max().unwrap_or(0);
+        max.checked_add(1).unwrap_or_else(|| {
+            (1..=u16::MAX)
+                .find(|&id| self.module(id).is_none())
+                .unwrap_or(u16::MAX)
+        })
     }
 
     pub fn next_cable_id(&self) -> u16 {
-        self.cables
-            .iter()
-            .map(|c| c.id)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1)
+        let max = self.cables.iter().map(|c| c.id).max().unwrap_or(0);
+        max.checked_add(1).unwrap_or_else(|| {
+            (1..=u16::MAX)
+                .find(|&id| self.cable(id).is_none())
+                .unwrap_or(u16::MAX)
+        })
     }
 
     /// Resolve a module token (`m3`, `3`, module name, or unique kind tag like `filter`/`vca`/`out`)
@@ -1077,12 +1085,12 @@ impl RackPatch {
     }
 
     pub fn next_zone_id(&self) -> u16 {
-        self.zones
-            .iter()
-            .map(|z| z.id)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1)
+        let max = self.zones.iter().map(|z| z.id).max().unwrap_or(0);
+        max.checked_add(1).unwrap_or_else(|| {
+            (1..=u16::MAX)
+                .find(|&id| self.zone(id).is_none())
+                .unwrap_or(u16::MAX)
+        })
     }
 
     pub fn clamp_zone_index(&self, index: usize) -> usize {
@@ -1122,21 +1130,26 @@ impl RackPatch {
             .position(|z| z.name.to_ascii_lowercase().contains(&lower))
     }
 
+    /// Parse an explicit numeric zone identifier (`z<id>` or bare `<id>`) that exists on this Rack.
+    pub(crate) fn explicit_zone_id(&self, trimmed: &str) -> Option<u16> {
+        if let Some(id) = self.parse_z_prefixed_zone_id(trimmed) {
+            return Some(id);
+        }
+        if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            let id = trimmed.parse::<u16>().ok()?;
+            return self.zone(id).map(|_| id);
+        }
+        None
+    }
+
     /// Resolve a zone token (`z1`, `1`, or case-insensitive zone name) into its stable `zone_id`.
     pub fn resolve_zone_id(&self, token: &str) -> Option<u16> {
         let trimmed = token.trim();
         if trimmed.is_empty() {
             return None;
         }
-        if let Some(id) = self.parse_z_prefixed_zone_id(trimmed) {
+        if let Some(id) = self.explicit_zone_id(trimmed) {
             return Some(id);
-        }
-        if trimmed.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(id) = trimmed.parse::<u16>() {
-                if self.zone(id).is_some() {
-                    return Some(id);
-                }
-            }
         }
         self.find_zone_index_by_name(trimmed)
             .map(|idx| self.zones[idx].id)
@@ -1474,8 +1487,12 @@ impl RackPatch {
                         }
                     }
                 }
-                let amt = -2.0 + norm.clamp(0.0, 1.0) * 4.0;
-                format!("{:+.0}%", amt * 100.0)
+                let amt = crate::rack::modules::denormalize_cable_amount(
+                    ModuleKindTag::Vca,
+                    InPort::In,
+                    norm,
+                );
+                format_cable_amount(ModuleKindTag::Vca, InPort::In, amt)
             }
         }
     }
@@ -1688,25 +1705,8 @@ impl RackPatch {
         let mut zones = Vec::with_capacity(selected.len());
         for (i, entry) in selected.into_iter().enumerate() {
             let zone_id = (i + 1) as u16;
-            let trimmed = entry.name.trim();
-            let base: String = if trimmed.is_empty() {
-                format!("Zone {zone_id}")
-            } else {
-                trimmed.chars().take(32).collect()
-            };
-            let mut zone_name = base.clone();
-            let mut suffix = 2usize;
-            while used_names
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&zone_name))
-            {
-                let tag = format!(" {suffix}");
-                let max_base = 32usize.saturating_sub(tag.len());
-                let prefix: String = base.chars().take(max_base).collect();
-                zone_name = format!("{}{tag}", prefix.trim_end());
-                suffix += 1;
-            }
-            used_names.push(zone_name.clone());
+            let zone_name =
+                unique_zone_name(entry.name, format!("Zone {zone_id}"), &mut used_names);
 
             let mut zone = RackZone::from_sample_metadata(
                 zone_id,
@@ -1738,7 +1738,7 @@ impl RackPatch {
         }
 
         let patch = Self {
-            kit_name: "Multisample".into(),
+            kit_name: String::new(),
             zones,
             gain_db: 0.0,
             pan: 0.0,
@@ -1783,24 +1783,11 @@ impl RackPatch {
         for (i, &(r_start, r_end, label)) in regions.iter().take(pad_count).enumerate() {
             let zone_id = (i + 1) as u16;
             let midi = (36usize + i).min(127) as u8;
-            let raw_name = label
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(32).collect::<String>())
-                .unwrap_or_else(|| format!("Slice {:02}", i + 1));
-            let mut zone_name = raw_name.clone();
-            let mut suffix = 2usize;
-            while used_names
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&zone_name))
-            {
-                let tag = format!(" {suffix}");
-                let max_base = 32usize.saturating_sub(tag.len());
-                let prefix: String = raw_name.chars().take(max_base).collect();
-                zone_name = format!("{}{tag}", prefix.trim_end());
-                suffix += 1;
-            }
-            used_names.push(zone_name.clone());
+            let zone_name = unique_zone_name(
+                label.unwrap_or(""),
+                format!("Slice {:02}", i + 1),
+                &mut used_names,
+            );
 
             let mut zone = RackZone::blank_sample(zone_id, zone_name);
             zone.low_midi = midi;
@@ -1825,17 +1812,14 @@ impl RackPatch {
             zones.push(zone);
         }
 
-        let kit_name: String = format!("{} Kit", source_name.trim())
-            .trim()
-            .chars()
-            .take(64)
-            .collect();
+        let clean_source = crate::sampler::sanitize_printable_label(source_name, 60);
+        let kit_name = if clean_source.is_empty() {
+            "Sliced Kit".into()
+        } else {
+            format!("{clean_source} Kit")
+        };
         let patch = Self {
-            kit_name: if kit_name.is_empty() {
-                "Sliced Kit".into()
-            } else {
-                kit_name
-            },
+            kit_name,
             zones,
             gain_db: 0.0,
             pan: 0.0,
@@ -1896,6 +1880,29 @@ impl RackPatch {
         }
         Ok(())
     }
+}
+
+fn unique_zone_name(raw: &str, fallback: String, used: &mut Vec<String>) -> String {
+    let cleaned = crate::sampler::sanitize_printable_label(raw, 32);
+    let base = if cleaned.is_empty() {
+        fallback
+    } else {
+        cleaned
+    };
+    let mut zone_name = base.clone();
+    let mut suffix = 2usize;
+    while used
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&zone_name))
+    {
+        let tag = format!(" {suffix}");
+        let max_base = 32usize.saturating_sub(tag.len());
+        let prefix: String = base.chars().take(max_base).collect();
+        zone_name = format!("{}{tag}", prefix.trim_end());
+        suffix += 1;
+    }
+    used.push(zone_name.clone());
+    zone_name
 }
 
 #[cfg(test)]

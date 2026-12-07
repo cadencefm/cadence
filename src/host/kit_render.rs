@@ -5,7 +5,8 @@
 use anyhow::{bail, ensure, Context, Result};
 use cadence_app::load_document;
 use cadence_core::assets::load_project_samples;
-use cadence_core::dsp::{hann_fade_out, lin_to_db};
+use cadence_core::dsp::{db_to_lin, hann_fade_out, lin_to_db, pan_mono_equal_power};
+use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::material::{InstrumentInstance, Project};
 use cadence_core::mixer::{Channel, ChannelKind, LiveFlags};
 use cadence_core::params::InstrumentParam;
@@ -18,8 +19,8 @@ use cadence_engine::audio;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-/// -72 dBFS linear threshold for trailing silence trimming (`10^(-72/20)`).
-const TAIL_THRESHOLD: f32 = 0.000_251_188_64;
+/// -72 dBFS threshold for trailing silence trimming (computed via `cadence_core::dsp::db_to_lin`).
+const TAIL_THRESHOLD_DB: f32 = -72.0;
 /// Sample-accurate onset threshold for leading silence trimming.
 const ONSET_THRESHOLD: f32 = 1e-6;
 /// Smooth half-cosine fade-out duration at the trimmed tail end (milliseconds).
@@ -41,6 +42,7 @@ pub struct KitRenderOptions<'a> {
     pub kit_name_override: Option<&'a str>,
     pub sample_rate: u32,
     pub extra_sample_dirs: &'a [PathBuf],
+    pub sample_roots_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -154,7 +156,7 @@ fn voice_reference_velocity(score: &cadence_core::score::ScoreWindow, instrument
 ///
 /// Reference bake velocity is folded into `Out.gain_db` so playback at velocity `1.0`
 /// drives `OutNode`'s soft safety guard identically to the baked WAV render; the remaining
-/// post-`Out` gain (including `FRAC_1_SQRT_2` center-pan parity with baked sample playback)
+/// post-`Out` gain (including center-pan parity from `cadence_core::dsp::pan_mono_equal_power(0.0)`)
 /// is returned in dB for the caller to lift onto `RackPatch.gain_db` + relative `zone.gain_db`.
 fn fold_channel_into_zone(
     zone: &mut RackZone,
@@ -174,10 +176,11 @@ fn fold_channel_into_zone(
             rem_ref_db = target - clamped;
         }
     }
+    let center_pan_gain = pan_mono_equal_power(0.0)[0];
     let post_db = zone.gain_db
         + inst_rack.gain_db
         + rem_ref_db
-        + lin_to_db((ch.strip.gain * master_gain * std::f32::consts::FRAC_1_SQRT_2).max(1e-6));
+        + lin_to_db((ch.strip.gain * master_gain * center_pan_gain).max(1e-6));
     zone.gain_db = 0.0;
     zone.pan = (zone.pan + inst_rack.pan + ch.strip.pan).clamp(-1.0, 1.0);
     post_db
@@ -397,9 +400,19 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             })?;
         }
 
-        let mut library =
-            SampleLibrary::discover(opts.extra_sample_dirs, Some(opts.source_project));
-        let full_score = project.compile_with_flags(&base_flags)?;
+        let mut library = if opts.sample_roots_only {
+            SampleLibrary::from_roots_only(opts.extra_sample_dirs, Some(opts.source_project))
+        } else {
+            SampleLibrary::discover(opts.extra_sample_dirs, Some(opts.source_project))
+        };
+        let groove_roots: Vec<PathBuf> = opts
+            .source_project
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| vec![p.to_path_buf(), p.join("presets")])
+            .unwrap_or_default();
+        let grooves = FilterGrooveCatalog::load_from_roots(&groove_roots).compiled_bank();
+        let full_score = project.compile_with_grooves(&base_flags, &[], grooves.clone())?;
         let loaded_samples = load_project_samples(&full_score, &mut library);
         if !loaded_samples.issues.is_empty() {
             let first = &loaded_samples.issues[0];
@@ -414,6 +427,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         let steps = project.arrangement_steps().max(1) as u64;
         let fade_frames =
             ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize).max(16);
+        let tail_threshold = db_to_lin(TAIL_THRESHOLD_DB);
 
         let mut zones = Vec::with_capacity(audio_channels.len());
         voices.reserve(audio_channels.len());
@@ -423,7 +437,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         {
             let mut solo_flags = LiveFlags::default();
             solo_flags.solo_channels.insert(ch.id);
-            let score = project.compile_with_flags(&solo_flags)?;
+            let score = project.compile_with_grooves(&solo_flags, &[], grooves.clone())?;
             let (report, frames) = audio::render_schedule_f32(
                 &[(0, &score)],
                 0,
@@ -449,7 +463,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 })?;
             let last_audible = frames
                 .iter()
-                .rposition(|f| f[0].abs().max(f[1].abs()) > TAIL_THRESHOLD)
+                .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
                 .unwrap_or(onset);
             let end = (last_audible + 1 + fade_frames).min(frames.len());
             ensure!(
@@ -520,7 +534,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 opts.sample_rate,
                 &meta,
             )?;
-            let bytes = std::fs::metadata(&wav_path).map(|m| m.len()).unwrap_or(0);
+            let bytes = std::fs::metadata(&wav_path)
+                .with_context(|| format!("Reading written WAV metadata {}", wav_path.display()))?
+                .len();
             total_bytes += bytes;
 
             let mut zone =
@@ -569,7 +585,14 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     let mut voice_presets = Vec::new();
 
     if opts.out_synth_preset.is_some() || opts.out_voices_dir.is_some() {
-        let reference_score = project.compile()?;
+        let groove_roots: Vec<PathBuf> = opts
+            .source_project
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| vec![p.to_path_buf(), p.join("presets")])
+            .unwrap_or_default();
+        let grooves = FilterGrooveCatalog::load_from_roots(&groove_roots).compiled_bank();
+        let reference_score = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
         let mut resolved_voices = Vec::with_capacity(audio_channels.len());
         for (ch, &(midi, choke_group)) in audio_channels.iter().zip(mappings.iter()) {
             let inst = resolve_channel_voice(&project, ch)?;
@@ -693,6 +716,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             })?;
             let kit_slug = slugify_voice(&kit_name);
             voice_presets.reserve(resolved_voices.len());
+            let mut used_voice_slugs: HashSet<String> = HashSet::new();
 
             for (idx, (ch, inst, midi, _choke_group)) in resolved_voices.iter().enumerate() {
                 let mut voice_rack = inst.rack.clone();
@@ -730,7 +754,14 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 voice_rack.validate()?;
 
                 let preset_name = format!("{kit_name} {}", ch.name);
-                let filename = format!("{kit_slug}-{}.json", slugify_voice(&ch.name));
+                let base_slug = slugify_voice(&ch.name);
+                let mut voice_slug = base_slug.clone();
+                let mut suffix = 2usize;
+                while !used_voice_slugs.insert(voice_slug.clone()) {
+                    voice_slug = format!("{base_slug}-{suffix}");
+                    suffix += 1;
+                }
+                let filename = format!("{kit_slug}-{voice_slug}.json");
                 let voice_path = out_voices_dir.join(filename);
                 let modules = voice_rack.zones[0].modules.len();
                 let cables = voice_rack.zones[0].cables.len();

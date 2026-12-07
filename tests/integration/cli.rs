@@ -23,7 +23,12 @@ fn save(project: &Project, path: &Path) {
 
 fn cadence(directory: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    command.current_dir(directory).stdin(Stdio::null());
+    command
+        .current_dir(directory)
+        .env("HOME", directory)
+        .env("XDG_CONFIG_HOME", directory.join(".config"))
+        .env_remove("CADENCE_CTL_SOCK")
+        .stdin(Stdio::null());
     command
 }
 

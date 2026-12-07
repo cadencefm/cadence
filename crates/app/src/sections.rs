@@ -444,9 +444,7 @@ impl App {
         let mut out = Outcome::default();
         if self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
-            out.transport.extend(stopped.transport);
-            out.live_notes_off.extend(stopped.live_notes_off);
-            out.changed |= stopped.changed;
+            out.merge(stopped);
         }
         let looping = self.playing_loop().is_some();
         let start = u64::from(target.start_step);

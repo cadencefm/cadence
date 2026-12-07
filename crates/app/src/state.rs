@@ -488,7 +488,7 @@ pub struct AssetCatalogs {
     pub(crate) presets: PresetCatalog,
     pub(crate) filter_grooves: FilterGrooveCatalog,
     pub(crate) custom_presets: bool,
-    pub(crate) samples: HashMap<Id, Arc<SampleData>>,
+    pub(crate) samples: HashMap<cadence_core::rack::ModuleSampleKey, Arc<SampleData>>,
     pub(crate) issues: Vec<SampleIssue>,
     pub(crate) browser_loader: Option<browser::BrowserLoader>,
     pub(crate) browser_generation: u64,

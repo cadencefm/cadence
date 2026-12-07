@@ -6,6 +6,11 @@
 pub const DB_FLOOR_F32: f32 = -120.0;
 pub const DB_FLOOR_F64: f64 = -120.0;
 
+/// Upper decibel cap applied by `db_to_lin` / `db_to_lin_f64` so huge finite dB values
+/// never overflow `10^(db / 20)` to `+Inf`.
+pub const DB_CEILING_F32: f32 = 300.0;
+pub const DB_CEILING_F64: f64 = 300.0;
+
 /// Linear amplitude corresponding to `-120.0 dB` (`10^(-120/20) == 1e-6`).
 pub const LIN_FLOOR_F32: f32 = 1e-6;
 pub const LIN_FLOOR_F64: f64 = 1e-6;
@@ -58,22 +63,24 @@ pub fn sanitize_sample_rate(sample_rate: f64) -> f64 {
     }
 }
 
-/// Convert decibels to linear amplitude (`10^(db / 20)`). Non-finite values map to `0.0`.
+/// Convert decibels to linear amplitude (`10^(db / 20)`). Non-finite values map to `0.0`,
+/// and huge finite values clamp at [`DB_CEILING_F32`] (`+300 dB`) so output stays strictly finite.
 #[inline]
 pub fn db_to_lin(db: f32) -> f32 {
     if !db.is_finite() || db <= -300.0 {
         return 0.0;
     }
-    10.0_f32.powf(db / 20.0)
+    10.0_f32.powf(db.min(DB_CEILING_F32) / 20.0)
 }
 
-/// Convert decibels to linear amplitude in `f64` (`10^(db / 20)`). Non-finite values map to `0.0`.
+/// Convert decibels to linear amplitude in `f64` (`10^(db / 20)`). Non-finite values map to `0.0`,
+/// and huge finite values clamp at [`DB_CEILING_F64`] (`+300 dB`) so output stays strictly finite.
 #[inline]
 pub fn db_to_lin_f64(db: f64) -> f64 {
     if !db.is_finite() || db <= -300.0 {
         return 0.0;
     }
-    10.0_f64.powf(db / 20.0)
+    10.0_f64.powf(db.min(DB_CEILING_F64) / 20.0)
 }
 
 /// Convert linear amplitude to decibels with a `-120.0 dB` floor.
@@ -884,11 +891,20 @@ impl PeakHold {
         hold_decay: f32,
         zero_floor: f32,
     ) -> f32 {
+        if !self.value.is_finite() || self.value < 0.0 {
+            self.value = 0.0;
+        }
         let peak = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
         let floor = if floor.is_finite() {
             floor.max(0.0)
         } else {
             0.0
+        };
+        let hold_decay = sanitize_clamp_f32(hold_decay, 0.0, 1.0, 0.0);
+        let zero_floor = if zero_floor.is_finite() {
+            zero_floor.max(0.0)
+        } else {
+            Self::DEFAULT_ZERO_FLOOR
         };
         if peak >= self.value && peak > 0.0 {
             self.value = peak;
@@ -897,10 +913,37 @@ impl PeakHold {
             self.timer -= 1;
         } else {
             let decayed = (self.value * hold_decay).max(floor);
-            self.value = if decayed < zero_floor { 0.0 } else { decayed };
+            self.value = if !decayed.is_finite() || decayed < zero_floor {
+                0.0
+            } else {
+                decayed
+            };
         }
         self.value
     }
+}
+
+/// Quantize a single 32-bit float sample at the final DAC / 16-bit WAV boundary.
+///
+/// Sanitizes non-finite values to `0.0`, hard-clamps to `[-1.0, 1.0]`, and rounds
+/// symmetrically against `i16::MAX` (`32767`).
+#[inline]
+pub fn quantize_pcm_i16(sample: f32) -> i16 {
+    (sanitize_sample(sample).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+}
+
+/// Duration in seconds of one 16th-note step (`15.0 / bpm`) for `bpm` clamped to `20..=300 BPM`.
+#[inline]
+pub fn step_seconds_at_bpm(bpm: f64) -> f64 {
+    let clamped = sanitize_clamp_f64(bpm, 20.0, 300.0, 120.0);
+    15.0 / clamped
+}
+
+/// Cubic Hermite smoothstep (`3t² - 2t³`) over `[0.0, 1.0]`, sanitizing non-finite inputs to `0.0`.
+#[inline]
+pub fn smoothstep_f32(t: f32) -> f32 {
+    let u = sanitize_clamp_f32(t, 0.0, 1.0, 0.0);
+    u * u * (3.0 - 2.0 * u)
 }
 
 #[cfg(test)]
@@ -921,8 +964,44 @@ mod tests {
         assert_eq!(lin_to_db_f64(0.0), DB_FLOOR_F64);
         assert_eq!(db_to_lin(f32::NAN), 0.0);
         assert_eq!(db_to_lin(f32::INFINITY), 0.0);
+        assert!(db_to_lin(10_000.0).is_finite());
+        assert_eq!(db_to_lin(10_000.0), db_to_lin(DB_CEILING_F32));
+        assert!(db_to_lin_f64(10_000.0).is_finite());
+        assert_eq!(db_to_lin_f64(10_000.0), db_to_lin_f64(DB_CEILING_F64));
         assert!((db_to_lin(0.0) - 1.0).abs() < 1e-7);
         assert!((db_to_lin(-6.0206) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn peak_hold_sanitizes_bad_decay_and_zero_floor() {
+        let mut hold = PeakHold::new();
+        assert_eq!(hold.observe(0.8, 0.0, 0, 0.99, 1e-6), 0.8);
+        // Oversized or non-finite hold_decay must never grow peak above 1x or latch Inf/NaN.
+        let v_hi = hold.observe(0.0, 0.0, 0, 5.0, 1e-6);
+        assert!(v_hi.is_finite() && v_hi <= 0.8);
+        let v_inf = hold.observe(0.0, 0.0, 0, f32::INFINITY, 1e-6);
+        assert_eq!(v_inf, 0.0);
+        assert_eq!(hold.observe(0.5, 0.0, 0, 0.9, 1e-6), 0.5);
+        // NaN zero_floor falls back to DEFAULT_ZERO_FLOOR and still decays cleanly.
+        let v_nan_floor = hold.observe(0.0, 0.0, 0, 0.5, f32::NAN);
+        assert!((v_nan_floor - 0.25).abs() < 1e-6);
+        let v_neg_decay = hold.observe(0.0, 0.0, 0, -2.0, 1e-6);
+        assert_eq!(v_neg_decay, 0.0);
+    }
+
+    #[test]
+    fn quantize_pcm_i16_and_timing_helpers_guard_edges() {
+        assert_eq!(quantize_pcm_i16(0.0), 0);
+        assert_eq!(quantize_pcm_i16(1.0), i16::MAX);
+        assert_eq!(quantize_pcm_i16(-1.0), -i16::MAX);
+        assert_eq!(quantize_pcm_i16(2.5), i16::MAX);
+        assert_eq!(quantize_pcm_i16(f32::NAN), 0);
+        assert!((step_seconds_at_bpm(120.0) - 0.125).abs() < 1e-12);
+        assert!((step_seconds_at_bpm(f64::NAN) - 0.125).abs() < 1e-12);
+        assert_eq!(smoothstep_f32(0.0), 0.0);
+        assert_eq!(smoothstep_f32(0.5), 0.5);
+        assert_eq!(smoothstep_f32(1.0), 1.0);
+        assert_eq!(smoothstep_f32(f32::NAN), 0.0);
     }
 
     #[test]

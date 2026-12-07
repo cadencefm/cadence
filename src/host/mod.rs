@@ -156,11 +156,14 @@ pub fn execute_export_request(
             let take = app
                 .current_take()
                 .ok_or_else(|| anyhow!("No recorded take available to export"))?;
-            let scores = take.compile(2)?;
+            let grooves = app.filter_grooves().compiled_bank();
+            let scores = take.compile_with_grooves(2, grooves)?;
+            let bar_steps = take.steps_per_bar();
+            let tail_steps = 2u64.saturating_mul(bar_steps);
             let steps = take
                 .steps()
-                .max(16)
-                .checked_add(32)
+                .max(bar_steps)
+                .checked_add(tail_steps)
                 .context("Take export length overflowed")?;
             (scores, take.header.start_step, steps)
         };
@@ -189,9 +192,11 @@ pub fn execute_export_request(
                 (report, 1usize, export.path.display().to_string())
             }
             cadence_app::ExportMode::MasterAndStems => {
-                let stems = cadence_engine::audio::render_stems_with_samples_report(
+                let grooves = app.filter_grooves().compiled_bank();
+                let stems = cadence_engine::audio::render_stems_with_grooves_and_samples_report(
                     app.project(),
                     app.flags(),
+                    &grooves,
                     app.sample_bank(),
                     &export.path,
                     export.start_step,
@@ -254,7 +259,11 @@ pub trait OutcomeHooks {
         cmd: &RecordingHostCommand,
     ) -> Result<()> {
         match cmd {
-            RecordingHostCommand::Arm { request } => audio.arm_capture(request.arm_spec),
+            RecordingHostCommand::Arm { .. } => {
+                anyhow::bail!(
+                    "Live audio input recording requires an interactive host recorder (unavailable in headless/--stdio mode)"
+                )
+            }
             RecordingHostCommand::Stop => {
                 let _ = audio.stop_capture();
                 Ok(())
@@ -288,6 +297,13 @@ fn sync_audio_runtime(
     out: &Outcome,
     hooks: &mut dyn OutcomeHooks,
 ) -> Result<()> {
+    let mut first_error: Option<anyhow::Error> = None;
+    fn record_err(slot: &mut Option<anyhow::Error>, err: anyhow::Error) {
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+    }
+
     let mut reconfigured = false;
     if let Some(req) = &out.audio_reconfigure {
         let res =
@@ -300,7 +316,7 @@ fn sync_audio_runtime(
             }
             Err(err) => {
                 app.status = format!("Audio switch failed: {err:#}");
-                return Err(err);
+                record_err(&mut first_error, err);
             }
         }
     } else if out.audio_restart {
@@ -316,7 +332,7 @@ fn sync_audio_runtime(
             }
             Err(err) => {
                 app.status = format!("Audio restart failed: {err:#}");
-                return Err(err);
+                record_err(&mut first_error, err);
             }
         }
     }
@@ -326,7 +342,7 @@ fn sync_audio_runtime(
         app.set_audio_inventory(engine.enumerate_inventory());
         if let Err(err) = res {
             app.status = format!("Audio input error: {err:#}");
-            return Err(err);
+            record_err(&mut first_error, err);
         }
     }
 
@@ -347,19 +363,23 @@ fn sync_audio_runtime(
 
     if !reconfigured && (out.changed || out.samples_changed) {
         let bank = (out.samples_changed || out.project_boundary).then(|| app.sample_bank());
-        engine.replace_project_with_assets(
+        if let Err(err) = engine.replace_project_with_assets(
             app.audio_project().clone(),
             bank,
             out.project_boundary,
-        )?;
+        ) {
+            record_err(&mut first_error, err);
+        }
     }
     engine.set_rack_activity_watch(app.active_patchbay_target());
     // Arm audio capture BEFORE dispatching TransportIntent::Play so step 0 is never missed
     // when starting transport from a stopped state.
     if let Some(cmd @ RecordingHostCommand::Arm { .. }) = &out.recording_command {
-        if let Err(err) = hooks.handle_recording(engine, cmd) {
-            app.fail_recording(format!("{err:#}"));
-            return Err(err);
+        if first_error.is_none() {
+            if let Err(err) = hooks.handle_recording(engine, cmd) {
+                app.fail_recording(format!("{err:#}"));
+                record_err(&mut first_error, err);
+            }
         }
     }
     for &intent in &out.transport {
@@ -367,47 +387,95 @@ fn sync_audio_runtime(
             if !engine.transport(intent) {
                 engine.panic_silence();
             }
-        } else {
-            anyhow::ensure!(
-                engine.transport(intent),
-                "Transport queue is full or engine unavailable; retry the action"
+        } else if !engine.transport(intent) {
+            record_err(
+                &mut first_error,
+                anyhow!("Transport queue is full or engine unavailable; retry the action"),
             );
         }
     }
     if let Some(channel) = out.clear_mixer_meters {
         engine.clear_mixer_meters(channel);
     }
-    if out.stop_audition {
-        engine.stop_audition();
-    }
-    if let Some((patch, midi, velocity)) = &out.rack_audition {
-        engine.preview_rack(patch.clone(), *midi, *velocity)?;
-    }
-    if let Some(spec) = &out.preview_sample {
-        engine.preview_sample_spec(spec.clone());
-    }
-    if let Some((instrument, midi, velocity)) = out.audition_instrument {
-        engine.audition_instrument(instrument, midi, velocity);
+    if let Some(cmd) = &out.audition {
+        match cmd {
+            cadence_app::AuditionCommand::Stop => {
+                engine.stop_audition();
+            }
+            cadence_app::AuditionCommand::InstrumentNote {
+                instrument_id,
+                midi,
+                velocity,
+            } => {
+                if engine.audition_instrument(*instrument_id, *midi, *velocity) {
+                    app.note_audition_generation(engine.audition_generation());
+                } else {
+                    app.clear_failed_preview_audition();
+                    record_err(
+                        &mut first_error,
+                        anyhow!(
+                            "Audition queue is full or instrument #{instrument_id} is unavailable"
+                        ),
+                    );
+                }
+            }
+            cadence_app::AuditionCommand::Sample(spec) => {
+                engine.preview_sample_spec(spec.clone());
+                app.note_audition_generation(engine.audition_generation());
+            }
+            cadence_app::AuditionCommand::Rack {
+                patch,
+                midi,
+                velocity,
+            } => match engine.preview_rack(patch.clone(), *midi, *velocity) {
+                Ok(()) => {
+                    app.note_audition_generation(engine.audition_generation());
+                }
+                Err(err) => {
+                    app.clear_failed_preview_audition();
+                    record_err(&mut first_error, err);
+                }
+            },
+        }
     }
     for note in &out.live_notes_on {
-        engine.live_note_on_instrument(
+        if !engine.live_note_on_instrument(
             note.instrument_id,
             note.midi,
             note.velocity,
             note.sustain,
             note.lane_id,
-        );
+        ) {
+            record_err(
+                &mut first_error,
+                anyhow!(
+                    "Live note queue is full or instrument #{} is unavailable",
+                    note.instrument_id
+                ),
+            );
+        }
     }
     for note in &out.live_notes_off {
-        engine.live_note_off_instrument(note.instrument_id, note.midi);
+        if !engine.live_note_off_instrument(note.instrument_id, note.midi) {
+            record_err(
+                &mut first_error,
+                anyhow!(
+                    "Live note-off queue is full or instrument #{} is unavailable",
+                    note.instrument_id
+                ),
+            );
+        }
     }
     if let Some(cmd) = &out.recording_command {
         if !matches!(cmd, RecordingHostCommand::Arm { .. }) {
             if let Err(err) = hooks.handle_recording(engine, cmd) {
                 app.fail_recording(format!("{err:#}"));
-                return Err(err);
+                record_err(&mut first_error, err);
             }
         }
+    }
+    if let Some(err) = first_error {
+        return Err(err);
     }
     Ok(())
 }
@@ -667,6 +735,190 @@ mod tests {
         assert!(
             peak > 1000,
             "GUI exported take must render audible samples from earlier segment (peak={peak})"
+        );
+    }
+
+    #[test]
+    fn headless_hooks_reject_recording_arm_and_sync_runs_cleanup_after_error() {
+        use cadence_app::{AuditionCommand, InstrumentNoteOff, RecordingMode, RecordingRequest};
+        use cadence_core::material::Project;
+        use cadence_core::runtime::CaptureArmSpec;
+        use cadence_engine::audio::AudioRuntime;
+        use std::path::PathBuf;
+
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("sync-err.json")).unwrap();
+        let mut rt = AudioRuntime::start_with_config(
+            app.audio_project().clone(),
+            app.sample_bank(),
+            true,
+            AudioStreamRequest::default(),
+        )
+        .unwrap();
+
+        // 1. HeadlessOutcomeHooks rejects RecordingHostCommand::Arm cleanly (never overflowing capture ring).
+        let mut hooks = HeadlessOutcomeHooks;
+        let arm_cmd = RecordingHostCommand::Arm {
+            request: Box::new(RecordingRequest {
+                mode: RecordingMode::Free,
+                arm_spec: CaptureArmSpec {
+                    quantized: false,
+                    punch_in_step: 0,
+                    punch_out_step: None,
+                    tail_frames: 0,
+                },
+                target: cadence_app::BounceTarget::NewSampler,
+                place_in_arrange: false,
+                bars: None,
+                instrument_name: "Rec".into(),
+                relative_path: "./samples/rec.wav".into(),
+                output_path: PathBuf::from("/tmp/rec.wav"),
+                punch_in_abs_step: 0,
+                punch_in_song_step: 0,
+                punch_out_abs_step: None,
+                latency_trim_ms: 0.0,
+            }),
+        };
+        assert!(hooks.handle_recording(&mut rt, &arm_cmd).is_err());
+
+        // 2. sync_audio_runtime executes StopAudition, live_notes_off, and Recording Stop even
+        //    when an earlier audio_input_reconfigure error occurs!
+        struct RecordingStopSpy {
+            stopped: bool,
+        }
+        impl OutcomeHooks for RecordingStopSpy {
+            fn handle_recording(
+                &mut self,
+                _audio: &mut AudioRuntime,
+                cmd: &RecordingHostCommand,
+            ) -> Result<()> {
+                if matches!(cmd, RecordingHostCommand::Stop) {
+                    self.stopped = true;
+                }
+                Ok(())
+            }
+        }
+
+        let inst_id = app.project().instruments[0].id;
+        let mut spy = RecordingStopSpy { stopped: false };
+        let out = Outcome {
+            audio_reconfigure: Some(AudioStreamRequest {
+                output_device: Some("__nonexistent_cadence_audio_output_device__".into()),
+                sample_rate: Some(1),
+                buffer_frames: None,
+            }),
+            audition: Some(AuditionCommand::Stop),
+            live_notes_off: vec![InstrumentNoteOff {
+                instrument_id: inst_id,
+                midi: 60,
+            }],
+            recording_command: Some(RecordingHostCommand::Stop),
+            ..Outcome::default()
+        };
+        let res = sync_audio_runtime(&mut app, &mut rt, &out, &mut spy);
+        assert!(
+            res.is_err(),
+            "earlier audio_reconfigure error must still be returned"
+        );
+        assert!(
+            spy.stopped,
+            "RecordingHostCommand::Stop must still execute after an earlier sync error"
+        );
+        rt.shutdown();
+    }
+
+    #[test]
+    fn listen_bars_slices_mixed_meter_and_tempo_change_bars_accurately() {
+        use cadence_core::material::{
+            ConductorSlots, InstrumentInstance, Lane, Node, NodeBody, Placement, Project, Section,
+            SectionInstance,
+        };
+        use cadence_core::mixer::{Channel, ChannelKind};
+        use cadence_core::music::{NoteEvent, TimeSignature};
+        use cadence_core::rack::RackPatch;
+
+        // Bar 1: 4/4 (16 steps) @ 120 BPM (2.0s) with an audible synth hit on beat 1.
+        // Bar 2: 3/4 (12 steps) @ 60 BPM (3.0s) completely silent.
+        // Uniform frame slicing would give Bar 1 2.5s and Bar 2 2.5s; exact slicing gives 2.0s / 3.0s!
+        let mut proj = Project::empty();
+        proj.bpm = 120.0;
+        proj.bars = 2;
+        proj.time_signature = TimeSignature::new(4, 4).unwrap();
+        proj.mixer.master.strip.gain = 1.0;
+        proj.mixer
+            .channels
+            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+        proj.instruments.push(InstrumentInstance {
+            id: 1,
+            name: "Lead".into(),
+            channel: 1,
+            rack: RackPatch::default_synth(),
+        });
+        proj.nodes.push(Node::named(
+            1,
+            "Hit",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::midi(0, 60).with_velocity(0.9).with_gate(1.0)],
+            },
+        ));
+        let mut lane = Lane::new(1, "Lead", 1);
+        lane.placements.push(Placement::new(1, 1, 0, 16));
+        proj.lanes.push(lane);
+        proj.sections.push(Section {
+            id: 10,
+            name: "Slow34".into(),
+            length_steps: 12,
+            conductor: ConductorSlots {
+                tempo: Some(60.0),
+                time_signature: Some(TimeSignature::new(3, 4).unwrap()),
+                ..ConductorSlots::default()
+            },
+            values: Vec::new(),
+            items: Vec::new(),
+        });
+        proj.instances.push(SectionInstance::new(11, 10, 16));
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav_path = dir.path().join("mixed.wav");
+        let mut app = App::new_in_memory(proj, dir.path().join("mixed.json")).unwrap();
+        let req = protocol::HostRequest {
+            listen: Some(protocol::ListenRequest::Bars {
+                start_bar: 1,
+                end_bar: 3,
+                solo: Vec::new(),
+                sample_rate: 8_000,
+                out_path: Some(wav_path),
+            }),
+            ..protocol::HostRequest::default()
+        };
+        let bytes = serde_json::to_vec(&req).unwrap();
+        let mut ctx = protocol::HostRequestContext {
+            audio: None,
+            default_ear_path: dir.path().join("ear.wav"),
+            default_eye_path: dir.path().join("eye.png"),
+            live_tap_busy: None,
+            capture_screenshot: None,
+        };
+        let mut hooks = HeadlessOutcomeHooks;
+        let protocol::HostRequestOutcome::Immediate { response, .. } =
+            protocol::execute_host_request_bytes(&mut app, &bytes, &mut ctx, &mut hooks)
+        else {
+            panic!("expected immediate bars listen response");
+        };
+        assert_eq!(response["ok"], true, "listen failed: {response}");
+        // Total duration must be 2.0s (Bar 1) + 3.0s (Bar 2) = 5.0s = 40_000 frames @ 8 kHz.
+        assert_eq!(response["listen"]["frames"], 40_000);
+        let bars = response["listen"]["bars"].as_array().unwrap();
+        assert_eq!(bars.len(), 2);
+        let bar1_peak_db = bars[0]["peak_db"].as_f64().unwrap();
+        let bar2_peak_db = bars[1]["peak_db"].as_f64().unwrap();
+        assert!(
+            bar1_peak_db > -30.0,
+            "Bar 1 must be audible ({bar1_peak_db} dB)"
+        );
+        assert!(
+            bar2_peak_db < -60.0,
+            "Bar 2 must be silent ({bar2_peak_db} dB)"
         );
     }
 }

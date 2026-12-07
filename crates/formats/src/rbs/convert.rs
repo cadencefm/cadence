@@ -17,15 +17,16 @@ use super::controls::{
     PCF_CTRL_ENABLE, TR808_SELECTOR_SPECS, TR909_CTRL_FLAM, TRACK_808, TRACK_909, TRACK_COMP,
     TRACK_DELAY, TRACK_DIST, TRACK_MIXER, TRACK_PCF,
 };
-use super::model::RbsSong;
+use super::model::{DrumPattern, RbsSong, Tb303Pattern, RBS_PATTERN_COUNT};
 use super::patterns::{
     drum_pattern_has_accent, drum_pattern_non_empty, drum_pattern_to_notes,
     tb303_pattern_non_empty, tb303_pattern_to_notes, tb303_step_to_event, NodeCatalog,
     Tb303NextStep,
 };
-use super::{clamp_bpm, sanitize_title, RBS_STEPS_PER_BAR as STEPS_PER_BAR};
+use super::{
+    bundled_preset_catalog, clamp_bpm, sanitize_title, RBS_STEPS_PER_BAR as STEPS_PER_BAR,
+};
 use anyhow::{Context, Result};
-use cadence_core::config::UserConfig;
 use cadence_core::material::{
     InstrumentInstance, Lane, Launchable, MixerGraph, Node, PhaseMode, Placement, Project,
     MAX_GLOBAL_MODULATIONS, MAX_LANE_LAUNCHABLES, MAX_NODES, MAX_PLACEMENTS, SWING_AMOUNT, VERSION,
@@ -105,11 +106,26 @@ fn pattern_time_at(phase: PhaseMode, start_step: u32, offset_steps: i32, song_st
 }
 
 impl RbsSong {
+    #[inline]
+    fn tb303_pattern(&self, dev: usize, p_idx: usize) -> &Tb303Pattern {
+        &self.tb303[dev.min(1)].patterns[p_idx.min(RBS_PATTERN_COUNT - 1)]
+    }
+
+    #[inline]
+    fn tr808_pattern(&self, p_idx: usize) -> &DrumPattern {
+        &self.tr808.patterns[p_idx.min(RBS_PATTERN_COUNT - 1)]
+    }
+
+    #[inline]
+    fn tr909_pattern(&self, p_idx: usize) -> &DrumPattern {
+        &self.tr909.patterns[p_idx.min(RBS_PATTERN_COUNT - 1)]
+    }
+
     fn device_pattern_len(&self, dev: usize, p_idx: usize) -> usize {
         match dev {
-            0 | 1 => usize::from(self.tb303[dev].patterns[p_idx].length.clamp(1, 16)),
-            2 => usize::from(self.tr808.patterns[p_idx].length.clamp(1, 16)),
-            _ => usize::from(self.tr909.patterns[p_idx].length.clamp(1, 16)),
+            0 | 1 => usize::from(self.tb303_pattern(dev, p_idx).length.clamp(1, 16)),
+            2 => usize::from(self.tr808_pattern(p_idx).length.clamp(1, 16)),
+            _ => usize::from(self.tr909_pattern(p_idx).length.clamp(1, 16)),
         }
     }
 
@@ -121,7 +137,7 @@ impl RbsSong {
     ) -> DevicePatternBuild {
         match dev {
             0 | 1 => {
-                let pat = &self.tb303[dev].patterns[state.p_idx];
+                let pat = self.tb303_pattern(dev, state.p_idx);
                 let (length_steps, events) = tb303_pattern_to_notes(pat);
                 DevicePatternBuild {
                     length_steps,
@@ -130,7 +146,7 @@ impl RbsSong {
                 }
             }
             2 => {
-                let pat = &self.tr808.patterns[state.p_idx];
+                let pat = self.tr808_pattern(state.p_idx);
                 let (length_steps, events) =
                     drum_pattern_to_notes(pat, false, state.sel_mask, state.accent, 0, song_bpm);
                 DevicePatternBuild {
@@ -140,7 +156,7 @@ impl RbsSong {
                 }
             }
             _ => {
-                let pat = &self.tr909.patterns[state.p_idx];
+                let pat = self.tr909_pattern(state.p_idx);
                 let (length_steps, events) =
                     drum_pattern_to_notes(pat, true, 0, state.accent, state.flam_iv, song_bpm);
                 DevicePatternBuild {
@@ -153,9 +169,10 @@ impl RbsSong {
     }
 
     /// Convert this parsed ReBirth song into a validated native Cadence `Project`
-    /// using the default discovered external [`PresetCatalog`].
+    /// using local/bundled preset roots (use [`Self::to_cadence_project_with_presets`]
+    /// to supply a caller-managed [`PresetCatalog`]).
     pub fn to_cadence_project(&self, fallback_title: &str) -> Result<Project> {
-        let catalog = PresetCatalog::discover(&[], None, &UserConfig::load_default());
+        let catalog = bundled_preset_catalog(None);
         Ok(self
             .to_cadence_project_with_presets(fallback_title, &catalog)?
             .0)
@@ -660,7 +677,7 @@ impl RbsSong {
                     flam_iv: 0,
                 },
                 2 => {
-                    let pat = &self.tr808.patterns[p_idx];
+                    let pat = self.tr808_pattern(p_idx);
                     let pat_len = usize::from(pat.length.clamp(1, 16));
                     let mut mask = 0u8;
                     for (i, sel) in TR808_SELECTOR_SPECS.into_iter().enumerate() {
@@ -686,7 +703,7 @@ impl RbsSong {
                     }
                 }
                 _ => {
-                    let pat = &self.tr909.patterns[p_idx];
+                    let pat = self.tr909_pattern(p_idx);
                     let pat_len = usize::from(pat.length.clamp(1, 16));
                     let has_flam = pat.steps[..pat_len]
                         .iter()
@@ -829,7 +846,7 @@ impl RbsSong {
                             flam_iv: 0,
                         },
                         2 => {
-                            let pat = &self.tr808.patterns[p_idx];
+                            let pat = self.tr808_pattern(p_idx);
                             let pat_len = usize::from(pat.length.clamp(1, 16));
                             let mut mask = 0u8;
                             for (i, sel) in TR808_SELECTOR_SPECS.into_iter().enumerate() {
@@ -860,7 +877,7 @@ impl RbsSong {
                             }
                         }
                         _ => {
-                            let pat = &self.tr909.patterns[p_idx];
+                            let pat = self.tr909_pattern(p_idx);
                             let pat_len = usize::from(pat.length.clamp(1, 16));
                             let has_flam = pat.steps[..pat_len]
                                 .iter()
@@ -982,7 +999,7 @@ impl RbsSong {
                 // `NoteEvent.offset` without splitting the placement or cloning the node).
                 let mut slide_boundary_fix: Option<NoteEvent> = None;
                 if dev < 2 && seg_len > 0 {
-                    let pat = &self.tb303[dev].patterns[state.p_idx];
+                    let pat = self.tb303_pattern(dev, state.p_idx);
                     let pat_len = usize::from(pat.length.clamp(1, 16));
                     let last_song_step = seg.end_step - 1;
                     let last_pat_time = pattern_time_at(
@@ -1003,7 +1020,7 @@ impl RbsSong {
                             let next_seg = resolved[seg_idx + 1];
                             match next_seg.state {
                                 Some(ns) => {
-                                    let npat = &self.tb303[dev].patterns[ns.p_idx];
+                                    let npat = self.tb303_pattern(dev, ns.p_idx);
                                     let nlen = usize::from(npat.length.clamp(1, 16));
                                     let ntime = pattern_time_at(
                                         next_seg.phase,
@@ -1022,7 +1039,7 @@ impl RbsSong {
                         } else if !self.song_mode || self.loop_on {
                             match resolved.first().and_then(|s0| s0.state.map(|st| (s0, st))) {
                                 Some((s0, st0)) => {
-                                    let pat0 = &self.tb303[dev].patterns[st0.p_idx];
+                                    let pat0 = self.tb303_pattern(dev, st0.p_idx);
                                     let len0 = usize::from(pat0.length.clamp(1, 16));
                                     let t0 = pattern_time_at(s0.phase, 0, s0.offset_steps, 0);
                                     if pat0.steps[t0.rem_euclid(len0 as i64) as usize].rest {
@@ -1093,14 +1110,7 @@ impl RbsSong {
         // live launchpad (`lane.launch`, up to `MAX_LANE_LAUNCHABLES = 32`) via the exact same
         // shared materializer, without ever touching Song-Mode placements or rendered audio.
         for dev in 0..dev_count {
-            let bank_len = match dev {
-                0 => self.tb303[0].patterns.len(),
-                1 => self.tb303[1].patterns.len(),
-                2 => self.tr808.patterns.len(),
-                _ => self.tr909.patterns.len(),
-            }
-            .min(32);
-            for p_idx in 0..bank_len {
+            for p_idx in 0..RBS_PATTERN_COUNT {
                 if lanes[dev].launch.len() >= MAX_LANE_LAUNCHABLES {
                     break;
                 }

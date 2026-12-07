@@ -161,7 +161,7 @@ impl App {
                 bars,
                 start_step: 0,
                 steps,
-                sample_rate: 48_000,
+                sample_rate: self.effective_audio_sample_rate(0),
                 mode: ExportMode::MasterWav,
                 use_take: false,
             }),

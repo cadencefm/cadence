@@ -366,8 +366,11 @@ impl HostBridge for EngineBridge<'_> {
             // so we never bypass `ACTIVE_FRAME_INTERVAL` and stall the Metal swapchain.
             let (_rec_drained, rec_follow_up) = self.hooks.recorder.poll(app, self.engine);
             if let Some(follow_up) = rec_follow_up {
-                let _ =
-                    apply_outcome_with_hooks(app, Some(self.engine), &follow_up, &mut self.hooks);
+                if let Err(err) =
+                    apply_outcome_with_hooks(app, Some(self.engine), &follow_up, &mut self.hooks)
+                {
+                    app.status = format!("Audio: {err:#}");
+                }
                 redraw = true;
             } else if !self.hooks.recorder.is_active() {
                 redraw = true;

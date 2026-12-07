@@ -264,6 +264,8 @@ fn snapshot_from_telemetry(
             input_peak_hold: in_h,
             output_peak: [out_h[0] * 0.90, out_h[1] * 0.90],
             output_peak_hold: out_h,
+            output_rms: ch.output_rms,
+            stereo_correlation: ch.stereo_correlation,
             hot: ch.hot,
             clipped: ch.clipped,
         };

@@ -1105,9 +1105,9 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     })
     .unwrap();
     let outcomes = app.press_keys(["A"]).unwrap();
-    assert!(outcomes
-        .iter()
-        .any(|o| o.audition_instrument.is_some() || !o.live_notes_on.is_empty()));
+    assert!(outcomes.iter().any(|o| {
+        o.audition.as_ref().is_some_and(|c| c.is_instrument_note()) || !o.live_notes_on.is_empty()
+    }));
 
     // --- Macros: `e` EDIT (`L` dial, `Backspace` reset, `Enter` exact -> EDIT,
     //     `j` binding row, `l`/`L` min/max, `v` invert, `J` reorder), `&`/`gl` Links ---

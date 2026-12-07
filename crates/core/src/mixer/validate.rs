@@ -67,6 +67,7 @@ impl Mixer {
         );
         let mut channel_ids = HashSet::new();
         for ch in &self.channels {
+            ensure!(ch.id > 0, "Channel ID must be nonzero");
             ensure!(channel_ids.insert(ch.id), "Duplicate channel ID {}", ch.id);
             validate_name(&ch.name, "Channel")?;
             ch.strip.validate()?;
@@ -125,6 +126,7 @@ impl Mixer {
         );
         let mut duck_ids = HashSet::new();
         for duck in &self.ducks {
+            ensure!(duck.id > 0, "Duck ID must be nonzero");
             duck.validate()?;
             ensure!(duck_ids.insert(duck.id), "Duplicate duck ID {}", duck.id);
             match duck.target {
@@ -200,6 +202,7 @@ impl Mixer {
             "At most {MAX_INSERTS} inserts per channel are supported"
         );
         for device in inserts {
+            ensure!(device.id > 0, "Effect device ID must be nonzero");
             ensure!(
                 ids.insert(device.id),
                 "Duplicate effect device ID {}",

@@ -211,15 +211,36 @@ pub struct SessionDir {
     root: PathBuf,
 }
 
-/// Exclusive process lock guarding a [`SessionDir`]. Removed on drop.
+/// Exclusive process lock guarding a [`SessionDir`]. Backed by an OS advisory lock
+/// (`flock` / `LockFileEx`) so crashed holders release atomically without TOCTOU unlink races.
 #[derive(Debug)]
 pub struct InstanceLock {
     path: PathBuf,
+    file: File,
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let same_file = self
+                .file
+                .metadata()
+                .ok()
+                .zip(fs::metadata(&self.path).ok())
+                .is_some_and(|(fd_meta, path_meta)| {
+                    fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()
+                });
+            if same_file {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+        let _ = self.file.unlock();
+        #[cfg(not(unix))]
+        {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -314,43 +335,62 @@ impl SessionDir {
         Ok(platform_state_dir()?.join("sessions"))
     }
 
-    /// Acquire the exclusive session lock, clearing any stale lock left by a dead PID.
+    /// Acquire the exclusive session lock via OS advisory locking, overwriting any
+    /// unlocked stale PID file left behind by a crashed process without TOCTOU unlink races.
     pub fn acquire_lock(&self) -> Result<InstanceLock> {
+        use std::io::{Seek, SeekFrom};
+
         fs::create_dir_all(&self.root)
             .with_context(|| format!("Creating session directory {}", self.root.display()))?;
         let lock_path = self.lock_path();
         let pid = std::process::id();
-        for attempt in 0..2 {
-            match OpenOptions::new()
+        for _ in 0..8 {
+            let mut file = OpenOptions::new()
+                .read(true)
                 .write(true)
-                .create_new(true)
+                .create(true)
+                .truncate(false)
                 .open(&lock_path)
-            {
-                Ok(mut file) => {
+                .with_context(|| format!("Opening session lock {}", lock_path.display()))?;
+            match file.try_lock() {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        let fd_meta = file.metadata()?;
+                        let Ok(path_meta) = fs::metadata(&lock_path) else {
+                            continue;
+                        };
+                        if fd_meta.dev() != path_meta.dev() || fd_meta.ino() != path_meta.ino() {
+                            continue;
+                        }
+                    }
+                    file.set_len(0)?;
+                    file.seek(SeekFrom::Start(0))?;
                     writeln!(file, "{pid}")?;
                     file.sync_all()?;
                     sync_directory(&self.root);
-                    return Ok(InstanceLock { path: lock_path });
+                    return Ok(InstanceLock {
+                        path: lock_path,
+                        file,
+                    });
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(std::fs::TryLockError::WouldBlock) => {
                     let holder = read_lock_pid(&lock_path);
                     if let Some(holder_pid) = holder {
-                        if is_pid_alive(holder_pid) {
-                            bail!(
-                                "Another Cadence instance (pid {holder_pid}) holds the session lock at {}",
-                                lock_path.display()
-                            );
-                        }
+                        bail!(
+                            "Another Cadence instance (pid {holder_pid}) holds the session lock at {}",
+                            lock_path.display()
+                        );
                     }
-                    if attempt == 0 {
-                        let _ = fs::remove_file(&lock_path);
-                        continue;
-                    }
-                    bail!("Could not acquire session lock at {}", lock_path.display());
+                    bail!(
+                        "Another Cadence instance holds the session lock at {}",
+                        lock_path.display()
+                    );
                 }
-                Err(err) => {
+                Err(std::fs::TryLockError::Error(err)) => {
                     return Err(err)
-                        .with_context(|| format!("Creating session lock {}", lock_path.display()));
+                        .with_context(|| format!("Locking session lock {}", lock_path.display()));
                 }
             }
         }
@@ -485,27 +525,6 @@ fn read_lock_pid(path: &Path) -> Option<u32> {
     text.trim().parse::<u32>().ok()
 }
 
-#[cfg(unix)]
-fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    if pid == std::process::id() {
-        return true;
-    }
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-#[cfg(not(unix))]
-fn is_pid_alive(pid: u32) -> bool {
-    pid == std::process::id()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,5 +650,16 @@ mod tests {
             assert_eq!(expand_tilde("~"), home);
             assert_eq!(expand_tilde("~/Samples/Drums"), home.join("Samples/Drums"));
         }
+    }
+
+    #[test]
+    fn instance_lock_is_exclusive_while_held_and_releases_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionDir::at(dir.path().to_path_buf());
+        let lock = session.acquire_lock().unwrap();
+        assert!(session.acquire_lock().is_err());
+        drop(lock);
+        let reacquired = session.acquire_lock().unwrap();
+        drop(reacquired);
     }
 }

@@ -3,8 +3,9 @@
 //! transport LEDs, and CC echo). Zero hardware/IO dependencies.
 use crate::params::ParamAddress;
 use crate::store::{read_bounded, write_atomic};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
@@ -33,6 +34,32 @@ pub enum MidiSource {
 }
 
 impl MidiSource {
+    pub fn validate(&self) -> Result<()> {
+        match *self {
+            Self::Cc { channel, cc } => {
+                ensure!(
+                    channel.is_none_or(|c| c <= 15),
+                    "MIDI CC channel must be 0..=15"
+                );
+                ensure!(cc <= 127, "MIDI CC number {cc} must be 0..=127");
+            }
+            Self::Note { channel, note } => {
+                ensure!(
+                    channel.is_none_or(|c| c <= 15),
+                    "MIDI note channel must be 0..=15"
+                );
+                ensure!(note <= 127, "MIDI note number {note} must be 0..=127");
+            }
+            Self::PitchBend { channel } => {
+                ensure!(
+                    channel.is_none_or(|c| c <= 15),
+                    "MIDI pitch bend channel must be 0..=15"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn matches_cc(self, ch: u8, controller: u8) -> bool {
         matches!(self, Self::Cc { channel, cc } if cc == controller && channel.is_none_or(|c| c == ch))
     }
@@ -94,15 +121,11 @@ impl MidiValueMode {
     /// Decode a relative encoder delta in ticks (`+1`, `-1`, etc.) for relative modes.
     pub fn decode_relative_delta(self, raw: u8) -> Option<i16> {
         match self {
-            Self::RelativeSigned => {
-                if raw == 0 {
-                    None
-                } else if raw < 64 {
-                    Some(i16::from(raw))
-                } else {
-                    Some(i16::from(raw) - 128)
-                }
-            }
+            Self::RelativeSigned => match raw {
+                1..=63 => Some(i16::from(raw)),
+                65..=127 => Some(i16::from(raw) - 128),
+                _ => None,
+            },
             Self::RelativeOffset64 => {
                 let d = i16::from(raw) - 64;
                 (d != 0).then_some(d)
@@ -278,13 +301,50 @@ impl MidiMapping {
         }
     }
 
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.id > 0, "MIDI mapping ID must be nonzero");
+        ensure!(
+            self.label.chars().count() <= 80 && !self.label.chars().any(char::is_control),
+            "MIDI mapping label must be <= 80 printable characters"
+        );
+        self.source.validate()?;
+        ensure!(
+            self.min.is_finite() && (0.0..=1.0).contains(&self.min),
+            "MIDI mapping min {} must be finite and within 0..=1",
+            self.min
+        );
+        ensure!(
+            self.max.is_finite() && (0.0..=1.0).contains(&self.max),
+            "MIDI mapping max {} must be finite and within 0..=1",
+            self.max
+        );
+        ensure!(
+            self.min <= self.max,
+            "MIDI mapping min {} exceeds max {}",
+            self.min,
+            self.max
+        );
+        Ok(())
+    }
+
     pub fn map_normalized(&self, raw_norm: f32) -> f32 {
-        let t = if self.invert {
-            1.0 - raw_norm.clamp(0.0, 1.0)
-        } else {
+        let clean = if raw_norm.is_finite() {
             raw_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
         };
-        (self.min + t * (self.max - self.min)).clamp(0.0, 1.0)
+        let t = if self.invert { 1.0 - clean } else { clean };
+        let lo = if self.min.is_finite() {
+            self.min.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let hi = if self.max.is_finite() {
+            self.max.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        (lo + t * (hi - lo)).clamp(0.0, 1.0)
     }
 }
 
@@ -571,14 +631,55 @@ impl MidiProfile {
         }
     }
 
+    pub fn validate(&self) -> Result<()> {
+        let id = self.id.trim();
+        ensure!(
+            !id.is_empty() && id.chars().count() <= 64 && !self.id.chars().any(char::is_control),
+            "MIDI profile id must be 1..=64 printable characters"
+        );
+        let name = self.name.trim();
+        ensure!(
+            !name.is_empty()
+                && name.chars().count() <= 80
+                && !self.name.chars().any(char::is_control),
+            "MIDI profile name must be 1..=80 printable characters"
+        );
+        ensure!(
+            self.pad_channel.is_none_or(|c| c <= 15),
+            "MIDI profile pad_channel must be 0..=15"
+        );
+        ensure!(
+            self.pad_notes.iter().all(|&n| n <= 127),
+            "MIDI profile pad_notes must be 0..=127"
+        );
+        ensure!(
+            self.mappings.len() <= 256,
+            "MIDI profile supports at most 256 mappings"
+        );
+        let mut ids = HashSet::with_capacity(self.mappings.len());
+        for mapping in &self.mappings {
+            mapping.validate()?;
+            ensure!(
+                ids.insert(mapping.id),
+                "Duplicate MIDI mapping ID {} in profile '{}'",
+                mapping.id,
+                self.name
+            );
+        }
+        Ok(())
+    }
+
     pub fn to_json_bytes(&self) -> Result<Vec<u8>> {
+        self.validate()?;
         let mut bytes = serde_json::to_vec_pretty(self).context("Serializing MidiProfile")?;
         bytes.push(b'\n');
         Ok(bytes)
     }
 
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
-        serde_json::from_slice(bytes).context("Parsing MIDI profile JSON")
+        let profile: Self = serde_json::from_slice(bytes).context("Parsing MIDI profile JSON")?;
+        profile.validate()?;
+        Ok(profile)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
@@ -633,5 +734,52 @@ mod tests {
         let huge = dir.path().join("oversized_profile.json");
         std::fs::write(&huge, vec![b' '; (MAX_MIDI_PROFILE_BYTES + 1) as usize]).unwrap();
         assert!(MidiProfile::load_from(&huge).is_err());
+    }
+
+    #[test]
+    fn relative_signed_64_is_none_and_validation_rejects_bad_mappings_and_nan() {
+        assert_eq!(
+            MidiValueMode::RelativeSigned.decode_relative_delta(64),
+            None
+        );
+        let mut mapping = MidiMapping {
+            id: 1,
+            source: MidiSource::Cc {
+                channel: None,
+                cc: 74,
+            },
+            target: MidiTarget::FocusedMacro { slot: 0 },
+            mode: MidiValueMode::Absolute,
+            pickup: false,
+            min: 0.1,
+            max: 0.9,
+            invert: false,
+            label: "Cutoff".into(),
+        };
+        mapping.validate().unwrap();
+        assert!(mapping.map_normalized(f32::NAN).is_finite());
+
+        mapping.source = MidiSource::Cc {
+            channel: Some(16),
+            cc: 74,
+        };
+        assert!(mapping.validate().is_err());
+
+        mapping.source = MidiSource::Cc {
+            channel: Some(0),
+            cc: 128,
+        };
+        assert!(mapping.validate().is_err());
+
+        mapping.source = MidiSource::Cc {
+            channel: Some(0),
+            cc: 74,
+        };
+        mapping.min = f32::NAN;
+        assert!(mapping.validate().is_err());
+
+        let mut cfg = crate::config::UserConfig::default();
+        cfg.midi_mappings.push(mapping);
+        assert!(cfg.validate().is_err());
     }
 }

@@ -28,8 +28,9 @@ pub use modules::{
 };
 pub use params::{ModuleParam, RackParam, ZoneParam, LFO_DIVISIONS, LFO_DIVISION_LABELS};
 pub use types::{
-    drum_midi, module_sample_key, FilterMode, InPort, LfoShape, NoiseColor, OutPort, PanelPin,
-    PatchCable, PitchTracking, RackModule, RackPatch, RackTemplate, RackZone, ResonatorMode,
-    TriggerMode, Unit, UpdatePolicy, VoiceMode, VoiceSettings, Waveform, MAX_CABLES_PER_ZONE,
-    MAX_CHOKE_GROUPS, MAX_MODULES_PER_ZONE, MAX_PANEL_PINS, MAX_RESONATORS_PER_ZONE, MAX_ZONES,
+    drum_midi, module_sample_key, FilterMode, InPort, LfoShape, ModuleSampleKey, NoiseColor,
+    OutPort, PanelPin, PatchCable, PitchTracking, RackModule, RackPatch, RackTemplate, RackZone,
+    ResonatorMode, TriggerMode, Unit, UpdatePolicy, VoiceMode, VoiceSettings, Waveform,
+    MAX_CABLES_PER_ZONE, MAX_CHOKE_GROUPS, MAX_MODULES_PER_ZONE, MAX_PANEL_PINS,
+    MAX_RESONATORS_PER_ZONE, MAX_ZONES,
 };

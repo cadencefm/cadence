@@ -1,7 +1,9 @@
 //! Pure, deterministic waveform analysis, live peak tracking, slicing, and offline sample
 //! buffer DSP (`trim`, `normalize`, `reverse`, `fade-in`/`fade-out`).
 use crate::dsp::gain::stereo_mid_f32;
-use crate::dsp::math::{db_to_lin, hann_fade_in, hann_fade_out, lin_to_db, sanitize_sample};
+use crate::dsp::math::{
+    db_to_lin, hann_fade_in, hann_fade_out, lin_to_db, sanitize_clamp_f32, sanitize_sample,
+};
 use crate::sampler::{SampleSlice, MAX_SAMPLE_SLICES};
 use anyhow::{ensure, Result};
 
@@ -60,7 +62,7 @@ impl LivePeakRecorder {
     /// Push newly captured stereo frames in O(frames.len()) time.
     pub fn push_stereo(&mut self, frames: &[[f32; 2]]) {
         for &frame in frames {
-            let m = stereo_mid_f32([sanitize_sample(frame[0]), sanitize_sample(frame[1])]);
+            let m = stereo_mid_f32(frame);
             if self.cur_count == 0 {
                 self.cur_min = m.min(0.0);
                 self.cur_max = m.max(0.0);
@@ -89,7 +91,7 @@ impl LivePeakRecorder {
             let b = self.bins[i * 2 + 1];
             self.bins[i] = (a.0.min(b.0), a.1.max(b.1));
         }
-        if self.bins.len() % 2 == 1 {
+        if !self.bins.len().is_multiple_of(2) {
             let tail = self.bins[self.bins.len() - 1];
             self.bins[pairs] = tail;
             self.bins.truncate(pairs + 1);
@@ -124,7 +126,6 @@ pub fn trim_sample_buffers(
     }
     let start = start_frame.min(total.saturating_sub(1));
     let end = end_frame.clamp(start + 1, total);
-    ensure!(end > start, "Trim range is empty");
     let new_left = left[start..end].to_vec();
     let new_right = right.map(|r| r[start..end].to_vec());
     Ok((new_left, new_right))
@@ -266,11 +267,8 @@ pub fn compute_waveform_peaks_window(
         let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
         let mut lo = 0.0_f32;
         let mut hi = 0.0_f32;
-        for (i, &l) in left.iter().enumerate().take(e).skip(s) {
-            let mono = match right {
-                Some(r) => stereo_mid_f32([l, r.get(i).copied().unwrap_or(l)]),
-                None => l,
-            };
+        for i in s..e {
+            let mono = mono_sample(left, right, i);
             lo = lo.min(mono);
             hi = hi.max(mono);
         }
@@ -284,7 +282,7 @@ fn mono_sample(left: &[f32], right: Option<&[f32]>, index: usize) -> f32 {
     let l = left.get(index).copied().unwrap_or(0.0);
     match right {
         Some(r) => stereo_mid_f32([l, r.get(index).copied().unwrap_or(l)]),
-        None => l,
+        None => sanitize_sample(l),
     }
 }
 
@@ -373,8 +371,9 @@ pub fn detect_transient_slices(
     let end = end_frame.clamp(start + 1, total);
     let span = end - start;
     let sr = sample_rate.clamp(8_000, 384_000) as f32;
-    let sens = sensitivity.clamp(0.0, 1.0);
-    let min_gap_frames = ((min_gap_ms.clamp(15.0, 500.0) * 0.001) * sr).round() as usize;
+    let sens = sanitize_clamp_f32(sensitivity, 0.0, 1.0, 0.5);
+    let min_gap_ms = sanitize_clamp_f32(min_gap_ms, 15.0, 500.0, 50.0);
+    let min_gap_frames = ((min_gap_ms * 0.001) * sr).round() as usize;
     let cap = max_slices.min(MAX_SAMPLE_SLICES);
 
     // Analysis hop (~2.5 ms) and window (2 * hop).
@@ -754,5 +753,24 @@ mod tests {
         assert!((fo[6] - 1.0).abs() < 1e-6);
         assert!(fo[9].abs() < 1e-6);
         assert_eq!(fo[10], 1.0);
+    }
+
+    #[test]
+    fn mono_nan_and_non_finite_transient_params_sanitize_cleanly() {
+        let mut mono = vec![0.0_f32; 4_800];
+        mono[1_000] = f32::NAN;
+        mono[1_001] = f32::INFINITY;
+        mono[2_400] = 0.9;
+        mono[2_401] = -0.8;
+
+        let peaks = compute_waveform_peaks_window(&mono, None, 0, mono.len(), 32);
+        assert!(peaks
+            .iter()
+            .all(|&(lo, hi)| lo.is_finite() && hi.is_finite()));
+
+        let slices =
+            detect_transient_slices(&mono, None, 48_000, 0, mono.len(), f32::NAN, f32::NAN, 8);
+        assert!(!slices.is_empty());
+        assert!(slices.iter().all(|&f| f < mono.len()));
     }
 }

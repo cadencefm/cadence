@@ -468,77 +468,89 @@ pub(super) struct DrumZoneControlSpec {
 }
 
 impl DrumZoneControlSpec {
-    /// Resolve the concrete [`InstrumentParam`] on `zone` (splicing `Filter` / `OneShot Env -> Vca`
-    /// onto sampled zones on demand) and normalize a raw RBS knob value.
-    pub(super) fn resolve_automation_target(
+    /// Resolve all concrete `(InstrumentParam, additive_base_offset)` targets on `zone`
+    /// (splicing `Filter` / `OneShot Env -> Vca` onto sampled zones on demand).
+    ///
+    /// For synth drum `Tune`, every `Vco` in the zone receives its own target paired with
+    /// its recovered pre-knob base pitch (`static_tune - curve(init_raw)`) so multi-VCO
+    /// drum voices sweep in lockstep while preserving harmonic intervals and preset tuning.
+    pub(super) fn resolve_automation_targets(
         self,
         zone: &mut RackZone,
         is_sample: bool,
-    ) -> Option<InstrumentParam> {
+        init_raw: u8,
+    ) -> Vec<(InstrumentParam, f32)> {
         let zid = zone.id;
+        let single = |param: Option<InstrumentParam>| param.into_iter().map(|p| (p, 0.0)).collect();
         match self.kind {
-            DrumZoneParamKind::Gain { .. } => Some(InstrumentParam::Zone {
+            DrumZoneParamKind::Gain { .. } => single(Some(InstrumentParam::Zone {
                 zone: zid,
                 param: ZoneParam::Gain,
-            }),
-            DrumZoneParamKind::Cutoff { .. } => {
-                let flt_id = if is_sample {
+            })),
+            DrumZoneParamKind::Cutoff { .. } => single(
+                if is_sample {
                     super::calibration::ensure_zone_filter(zone)
                 } else {
                     super::calibration::find_zone_filter(zone)
-                }?;
-                Some(InstrumentParam::Module {
+                }
+                .map(|flt_id| InstrumentParam::Module {
+                    zone: zid,
+                    module: flt_id,
+                    param: ModuleParam::Cutoff,
+                }),
+            ),
+            DrumZoneParamKind::Decay { .. } => single(
+                if is_sample {
+                    super::calibration::ensure_zone_decay_env(zone)
+                } else {
+                    super::calibration::find_zone_primary_env(zone)
+                }
+                .map(|env_id| InstrumentParam::Module {
+                    zone: zid,
+                    module: env_id,
+                    param: ModuleParam::Decay,
+                }),
+            ),
+            DrumZoneParamKind::Tune { curve } => {
+                if is_sample {
+                    single(super::calibration::find_zone_sampler(zone).map(|smp_id| {
+                        InstrumentParam::Module {
+                            zone: zid,
+                            module: smp_id,
+                            param: ModuleParam::CoarseTune,
+                        }
+                    }))
+                } else {
+                    let init_st = curve(init_raw);
+                    super::calibration::zone_vco_tunes(zone)
+                        .into_iter()
+                        .map(|(vco_id, static_tune)| {
+                            let base_tune = static_tune - init_st;
+                            (
+                                InstrumentParam::Module {
+                                    zone: zid,
+                                    module: vco_id,
+                                    param: ModuleParam::Tune,
+                                },
+                                base_tune,
+                            )
+                        })
+                        .collect()
+                }
+            }
+            DrumZoneParamKind::NoiseOrPresence { .. } => single(if is_sample {
+                super::calibration::ensure_zone_filter(zone).map(|flt_id| InstrumentParam::Module {
                     zone: zid,
                     module: flt_id,
                     param: ModuleParam::Cutoff,
                 })
-            }
-            DrumZoneParamKind::Decay { .. } => {
-                let env_id = if is_sample {
-                    super::calibration::ensure_zone_decay_env(zone)
-                } else {
-                    super::calibration::find_zone_primary_env(zone)
-                }?;
-                Some(InstrumentParam::Module {
+            } else {
+                super::calibration::find_zone_noise(zone).map(|noise_id| InstrumentParam::Module {
                     zone: zid,
-                    module: env_id,
-                    param: ModuleParam::Decay,
+                    module: noise_id,
+                    param: ModuleParam::Level,
                 })
-            }
-            DrumZoneParamKind::Tune { .. } => {
-                if is_sample {
-                    let smp_id = super::calibration::find_zone_sampler(zone)?;
-                    Some(InstrumentParam::Module {
-                        zone: zid,
-                        module: smp_id,
-                        param: ModuleParam::CoarseTune,
-                    })
-                } else {
-                    let vco_id = super::calibration::find_zone_vco(zone)?;
-                    Some(InstrumentParam::Module {
-                        zone: zid,
-                        module: vco_id,
-                        param: ModuleParam::Tune,
-                    })
-                }
-            }
-            DrumZoneParamKind::NoiseOrPresence { .. } => {
-                if is_sample {
-                    let flt_id = super::calibration::ensure_zone_filter(zone)?;
-                    Some(InstrumentParam::Module {
-                        zone: zid,
-                        module: flt_id,
-                        param: ModuleParam::Cutoff,
-                    })
-                } else {
-                    let noise_id = super::calibration::find_zone_noise(zone)?;
-                    Some(InstrumentParam::Module {
-                        zone: zid,
-                        module: noise_id,
-                        param: ModuleParam::Level,
-                    })
-                }
-            }
+            }),
         }
     }
 
@@ -575,11 +587,16 @@ impl DrumZoneControlSpec {
             InstrumentParam::Zone { param: zp, .. } => zp.normalize(native),
             InstrumentParam::Module { param: mp, .. } => mp.normalize(native),
             InstrumentParam::Rack { param: rp } => rp.normalize(native),
-            InstrumentParam::Cable { .. } => {
-                let mut probe = kit.clone();
-                let _ = probe.write_param_native(param, native);
-                probe.read_param_normalized(param, 0).unwrap_or(0.5)
-            }
+            InstrumentParam::Cable { zone, cable } => kit
+                .zones
+                .iter()
+                .find(|z| z.id == zone)
+                .and_then(|z| {
+                    let c = z.cables.iter().find(|c| c.id == cable)?;
+                    let dst = z.modules.iter().find(|m| m.id == c.to_module)?;
+                    Some(normalize_cable_amount(dst.kind.tag(), c.to_port, native))
+                })
+                .unwrap_or(0.5),
         }
     }
 }

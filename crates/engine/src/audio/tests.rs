@@ -559,7 +559,7 @@ fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32
 }
 
 #[test]
-fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
+fn acid_303_accent_and_percussion_rack_with_hat_choke_render_cleanly() {
     // 1. Verify AcidLowPass accented hit is brighter/hotter than unaccented hit.
     let mut acid = RackPatch::acid_303();
     {
@@ -2313,7 +2313,7 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     for &sr in &[44_100u32, 48_000, 88_200, 96_000, 192_000] {
         let sample = synthetic_sample(4_800, 48_000, 330.0);
         let decoy = synthetic_sample(256, 48_000, 110.0);
-        let bank = vec![(999_999, decoy), (key, sample)];
+        let bank = vec![(module_sample_key(999_999, 1, 1), decoy), (key, sample)];
         let shared = Shared::new_arc();
         shared.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(score.clone(), bank, sr, Arc::clone(&shared));
@@ -2346,10 +2346,13 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     let sample = synthetic_sample(4_800, 48_000, 440.0);
     let decoy = synthetic_sample(256, 48_000, 110.0);
     let smp_key = module_sample_key(2, 1, 1);
-    let bank_a = vec![(111, Arc::clone(&decoy)), (smp_key, Arc::clone(&sample))];
+    let bank_a = vec![
+        (module_sample_key(1, 1, 1), Arc::clone(&decoy)),
+        (smp_key, Arc::clone(&sample)),
+    ];
     let bank_b = vec![
         (smp_key, Arc::clone(&sample)),
-        (u64::MAX, Arc::clone(&decoy)),
+        (module_sample_key(u64::MAX, 1, 1), Arc::clone(&decoy)),
     ];
     let mut voice = crate::modular_voice::ModularVoice::new_boxed(
         &crate::modular_voice::ZoneTriggerSpec {
@@ -3923,6 +3926,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         &ctx,
         &TriggerRequest {
             inst_index: 0,
+            origin: super::voices::VoiceOrigin::Sequencer,
             live_key: None,
             midi: 60,
             velocity: 1.0,
@@ -3953,6 +3957,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
             &ctx,
             &TriggerRequest {
                 inst_index: 1,
+                origin: super::voices::VoiceOrigin::Sequencer,
                 live_key: None,
                 midi: 60,
                 velocity: 1.0,
@@ -4007,6 +4012,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         &ctx,
         &TriggerRequest {
             inst_index: 0,
+            origin: super::voices::VoiceOrigin::Sequencer,
             live_key: None,
             midi: 60,
             velocity: 1.0,
@@ -4024,6 +4030,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
             &ctx,
             &TriggerRequest {
                 inst_index: 1,
+                origin: super::voices::VoiceOrigin::Sequencer,
                 live_key: None,
                 midi: 60,
                 velocity: 1.0,
@@ -5211,4 +5218,538 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
         after_sub < steady * 0.35,
         "sub-step KickLane hit at step 14.5 must duck Pad: after={after_sub}, steady={steady}"
     );
+}
+
+#[test]
+fn muted_instrument_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity() {
+    use cadence_core::material::{InstrumentInstance, Project};
+    use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, LiveFlags};
+    use cadence_core::rack::{ModuleKind, RackPatch};
+
+    let mut p = Project::empty();
+    p.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "MutedLead"));
+    let mut rack = RackPatch::default_synth();
+    if let Some(ModuleKind::Env(env)) = rack.zones[0]
+        .modules
+        .iter_mut()
+        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(&mut m.kind))
+    {
+        env.attack_ms = 5.0;
+        env.decay_ms = 100.0;
+        env.sustain = 0.8;
+        env.release_ms = 120.0;
+    }
+    p.instruments.push(InstrumentInstance {
+        id: 27,
+        name: "Vocal Synth".into(),
+        rack,
+        channel: 1,
+    });
+    let mut flags = LiveFlags::default();
+    flags
+        .set_channel_muted(ChannelRef::Channel(1), true)
+        .unwrap();
+    let score = p.compile_with_flags(&flags).unwrap();
+    let zone_id = score.instruments[0].rack.zones[0].id;
+
+    let rt = AudioRuntime::start_with_samples(score, Vec::new(), true).unwrap();
+    rt.set_rack_activity_watch(Some((27, zone_id)));
+    assert_eq!(rt.audition_generation(), 0);
+    assert!(!rt.snapshot().audition_active);
+
+    // Enqueue audition on muted instrument: `audition_active` must be true immediately
+    // via `audition_pending` (zero async false-inactive race) and generation increments.
+    assert!(rt.audition_instrument(27, 60, 0.9));
+    let expected_gen = rt.audition_generation();
+    assert_eq!(expected_gen, 1);
+    let immediate = rt.snapshot();
+    assert!(
+        immediate.audition_active,
+        "snapshot immediately after enqueue must report audition_active = true"
+    );
+    assert_eq!(immediate.audition_generation, expected_gen);
+
+    // Wait for audio thread to render muted-instrument audition through post-mute cue bus.
+    wait_until(|| {
+        let s = rt.snapshot();
+        let dry_peak = s
+            .track_waveforms
+            .first()
+            .map_or(0.0_f32, |w| w.iter().fold(0.0_f32, |a, &x| a.max(x.abs())));
+        let mod_peak = s.rack_activity.module_peaks[..usize::from(s.rack_activity.module_count)]
+            .iter()
+            .fold(0.0_f32, |a, &x| a.max(x));
+        s.audition_active && s.peak > 0.02 && dry_peak > 0.02 && mod_peak > 0.02
+    });
+
+    // Explicit stop_audition() clears audition_active promptly and silences output.
+    rt.stop_audition();
+    wait_until(|| !rt.snapshot().audition_active);
+    let master_meter = rt
+        .snapshot()
+        .channel_meters
+        .into_iter()
+        .find(|m| m.channel == ChannelRef::Master)
+        .expect("master meter present");
+    assert!(master_meter.stereo_correlation.is_finite());
+    assert!(master_meter.output_rms[0].is_finite() && master_meter.output_rms[1].is_finite());
+}
+
+#[test]
+fn instrument_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_stop() {
+    use super::voice_pool::audition_gate_seconds;
+    use cadence_core::material::{InstrumentInstance, Project};
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::rack::{compile_zone_graph, ModuleKind, RackPatch};
+
+    let sr = 24_000u32;
+    let mut p = Project::empty();
+    p.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "SlowPad"));
+    let mut rack = RackPatch::default_synth();
+    if let Some(ModuleKind::Env(env)) = rack.zones[0]
+        .modules
+        .iter_mut()
+        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(&mut m.kind))
+    {
+        env.attack_ms = 700.0;
+        env.decay_ms = 50.0;
+        env.sustain = 0.85;
+        env.release_ms = 300.0;
+    }
+    let zone = &rack.zones[0];
+    let graph = compile_zone_graph(zone).unwrap();
+    let gate_s = audition_gate_seconds(zone, &graph);
+    assert!(
+        (gate_s - 1.0).abs() < 1e-6,
+        "700 ms attack must yield 1.0 s audition gate (0.7 + 0.3), got {gate_s}"
+    );
+
+    p.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "SlowPad".into(),
+        rack,
+        channel: 1,
+    });
+    let score = p.compile().unwrap();
+    let shared = Shared::new_arc();
+    let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
+
+    // Enqueue tag=1 audition for instrument 1.
+    let aud_gen = shared.mark_audition_pending();
+    let vel_bits = (0.9_f32 * 65_535.0).round() as u64;
+    let packed = 1 | ((60u64) << 11) | (vel_bits << 18);
+    assert!(shared.push_event_with_audition(packed, 1, None, aud_gen));
+    engine.poll_controls();
+    assert!(shared.audition_active());
+    assert!(!shared.audition_pending());
+
+    let render_ms = |eng: &mut Engine, ms: usize| -> f32 {
+        let total = (sr as usize * ms) / 1000;
+        let mut blk = [[0.0_f32; 2]; 64];
+        let mut peak = 0.0_f32;
+        let mut done = 0usize;
+        while done < total {
+            let chunk = (total - done).min(64);
+            eng.render_block(&mut blk[..chunk]);
+            for &[l, r] in &blk[..chunk] {
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+            done += chunk;
+        }
+        peak
+    };
+
+    // At 250 ms (past the old 220 ms hardcoded gate), slow pad is still rising — must NOT release yet!
+    let early_peak = render_ms(&mut engine, 250);
+    assert!(shared.audition_active());
+    // At 800 ms (past 700 ms attack, inside 1.0 s gate), pad reaches full bloom well above early_peak!
+    let _ = render_ms(&mut engine, 500);
+    let bloom_peak = render_ms(&mut engine, 100);
+    assert!(
+        bloom_peak > early_peak * 1.5 && bloom_peak > 0.05,
+        "attack-aware 1.0 s gate must let 700 ms attack bloom: early={early_peak}, bloom={bloom_peak}"
+    );
+    assert!(shared.audition_active());
+
+    // Advance past 1.0 s gate into the 300 ms natural release tail (~1.15 s total):
+    // `audition_active` MUST stay true throughout the audible natural release!
+    let _ = render_ms(&mut engine, 250);
+    let release_peak = render_ms(&mut engine, 50);
+    assert!(
+        release_peak > 0.01,
+        "expected audible natural release tail at 1.15 s, got {release_peak}"
+    );
+    assert!(
+        shared.audition_active(),
+        "audition_active must stay true during natural release tail"
+    );
+
+    // Wait for natural release tail to finish: audition_active must drop cleanly to false.
+    let _ = render_ms(&mut engine, 2_500);
+    assert!(
+        !shared.audition_active(),
+        "audition_active must clear automatically once natural release retires"
+    );
+
+    // Re-trigger audition and verify explicit AuditionKind::Stop clears audition_active immediately.
+    let aud_gen2 = shared.mark_audition_pending();
+    assert!(shared.push_event_with_audition(packed, 1, None, aud_gen2));
+    engine.poll_controls();
+    assert!(shared.audition_active());
+    let _ = render_ms(&mut engine, 100);
+    let seq = shared.event_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+    shared
+        .audition_slot
+        .publish(Some(crate::audio::shared::AuditionRequest {
+            kind: crate::audio::shared::AuditionKind::Stop,
+            sequence: seq,
+            project_generation: shared.input_generation.load(Ordering::Acquire),
+            audition_generation: 0,
+        }));
+    engine.poll_controls();
+    assert!(
+        !shared.audition_active(),
+        "explicit stop_audition must clear audition_active immediately"
+    );
+}
+
+#[test]
+fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition() {
+    use cadence_core::material::{InstrumentInstance, Project};
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::rack::{ModuleKind, RackPatch};
+
+    let sr = 24_000u32;
+    let mut p = Project::empty();
+    p.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "Poly"));
+    let mut rack = RackPatch::default_synth();
+    if let Some(ModuleKind::Env(env)) = rack.zones[0]
+        .modules
+        .iter_mut()
+        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(&mut m.kind))
+    {
+        env.attack_ms = 2.0;
+        env.decay_ms = 150.0;
+        env.sustain = 0.8;
+        env.release_ms = 120.0;
+    }
+    p.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Poly".into(),
+        rack,
+        channel: 1,
+    });
+    let score = p.compile().unwrap();
+
+    // 1. Live runtime: non-sustained live notes must NOT touch audition_generation or audition_active,
+    //    and must sound polyphonically without cancelling an active audition.
+    let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
+    assert_eq!(rt.audition_generation(), 0);
+    assert!(rt.live_note_on_instrument(1, 60, 1.0, false, None));
+    assert!(rt.live_note_on_instrument(1, 64, 1.0, false, None));
+    assert!(rt.live_note_on_instrument(1, 67, 1.0, false, None));
+    assert_eq!(
+        rt.audition_generation(),
+        0,
+        "live_note_on_instrument(sustain=false) must not increment audition_generation"
+    );
+    wait_until(|| rt.snapshot().peak > 0.02);
+    assert!(
+        !rt.snapshot().audition_active,
+        "live_note_on_instrument(sustain=false) must not set audition_active"
+    );
+
+    // 2. Direct Engine check: 3 simultaneous non-sustained live notes spawn 3 active voices,
+    //    preserve an active audition voice, and apply full velocity (not 0.85x).
+    let shared = Shared::new_arc();
+    let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
+    let aud_gen = shared.mark_audition_pending();
+    let full_vel = 65_535u64;
+    assert!(shared.push_event_with_audition(
+        1 | ((48u64) << 11) | (full_vel << 18),
+        1,
+        None,
+        aud_gen,
+    ));
+    engine.poll_controls();
+    assert!(shared.audition_active());
+
+    for midi in [60u64, 64, 67] {
+        assert!(shared.push_event_for_id(7 | (midi << 11) | (full_vel << 18), 1));
+    }
+    engine.poll_controls();
+    let active_voices: usize = engine.voices().iter().filter(|v| v.active).count();
+    assert_eq!(
+        active_voices, 4,
+        "1 audition + 3 non-sustained live notes must all remain active polyphonically"
+    );
+    assert!(
+        shared.audition_active(),
+        "non-sustained live notes must not cancel an active audition"
+    );
+}
+
+#[test]
+fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on_audition_or_live_note(
+) {
+    use crate::audio::runtime::{render_output_slice_with_elapsed, CallbackWatchdog};
+    use cadence_core::material::{InstrumentInstance, Project};
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::rack::RackPatch;
+
+    let sr = 48_000u32;
+    let frames = 512usize;
+    let channels = 2usize;
+    let budget = Duration::from_secs_f64(frames as f64 / f64::from(sr));
+
+    let mut p = Project::empty();
+    p.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+    p.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Lead".into(),
+        rack: RackPatch::default_synth(),
+        channel: 1,
+    });
+    let score = p.compile().unwrap();
+
+    let shared = Shared::new_arc();
+    let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
+    let mut watchdog = CallbackWatchdog::new();
+    let mut buf = vec![0.0_f32; frames * channels];
+
+    // Start an audition so master waveform, dry track_waveform, and audition_active are all populated.
+    let aud_gen = shared.mark_audition_pending();
+    let vel = 60_000u64;
+    assert!(shared.push_event_with_audition(1 | ((60u64) << 11) | (vel << 18), 1, None, aud_gen,));
+    render_output_slice_with_elapsed(
+        &mut engine,
+        &mut watchdog,
+        &shared,
+        &mut buf,
+        channels,
+        sr,
+        || budget.mul_f64(0.2),
+    );
+    assert!(shared.audition_active());
+    assert!(
+        shared
+            .waveform
+            .iter()
+            .any(|s| f32::from_bits(s.load(Ordering::Relaxed)).abs() > 1e-4),
+        "expected non-zero master waveform before overload"
+    );
+    assert!(
+        shared.track_waveform[0]
+            .iter()
+            .any(|s| f32::from_bits(s.load(Ordering::Relaxed)).abs() > 1e-4),
+        "expected non-zero dry track_waveform before overload"
+    );
+
+    // Severe callback stall trips overload circuit breaker -> zeroes scopes & clears audition state.
+    render_output_slice_with_elapsed(
+        &mut engine,
+        &mut watchdog,
+        &shared,
+        &mut buf,
+        channels,
+        sr,
+        || budget.mul_f64(5.0),
+    );
+    assert!(shared.overload_tripped.load(Ordering::Acquire));
+    assert!(!shared.audition_active());
+    assert!(!shared.audition_pending());
+    assert!(
+        shared
+            .waveform
+            .iter()
+            .all(|s| f32::from_bits(s.load(Ordering::Relaxed)) == 0.0),
+        "overload silence_in_place must zero master waveform"
+    );
+    assert!(
+        shared.track_waveform[0]
+            .iter()
+            .all(|s| f32::from_bits(s.load(Ordering::Relaxed)) == 0.0),
+        "overload silence_in_place must zero dry track_waveform"
+    );
+    assert!(engine.voices().iter().all(|v| !v.active));
+
+    // Non-clearing NoteOff while tripped must keep overload latched with zero zombie voices.
+    assert!(shared.push_event_for_id(3 | ((60u64) << 11), 1));
+    buf.fill(0.5);
+    render_output_slice_with_elapsed(
+        &mut engine,
+        &mut watchdog,
+        &shared,
+        &mut buf,
+        channels,
+        sr,
+        || budget.mul_f64(0.05),
+    );
+    assert!(shared.overload_tripped.load(Ordering::Acquire));
+    assert!(buf.iter().all(|&s| s == 0.0));
+    assert!(engine.voices().iter().all(|v| !v.active));
+
+    // Explicit fresh audition while tripped clears overload_tripped and produces audible audio!
+    let aud_gen2 = shared.mark_audition_pending();
+    assert!(shared.push_event_with_audition(1 | ((60u64) << 11) | (vel << 18), 1, None, aud_gen2,));
+    render_output_slice_with_elapsed(
+        &mut engine,
+        &mut watchdog,
+        &shared,
+        &mut buf,
+        channels,
+        sr,
+        || budget.mul_f64(0.2),
+    );
+    assert!(
+        !shared.overload_tripped.load(Ordering::Acquire),
+        "explicit fresh audition must clear overload_tripped"
+    );
+    assert!(
+        buf.iter().fold(0.0_f32, |a, &s| a.max(s.abs())) > 0.02,
+        "fresh audition after overload recovery must emit audio"
+    );
+
+    // Re-trip overload and verify live_note_on_instrument (tag=7) also clears overload cleanly.
+    render_output_slice_with_elapsed(
+        &mut engine,
+        &mut watchdog,
+        &shared,
+        &mut buf,
+        channels,
+        sr,
+        || budget.mul_f64(5.0),
+    );
+    assert!(shared.overload_tripped.load(Ordering::Acquire));
+    assert!(shared.push_event_for_id(7 | ((64u64) << 11) | (vel << 18), 1));
+    render_output_slice_with_elapsed(
+        &mut engine,
+        &mut watchdog,
+        &shared,
+        &mut buf,
+        channels,
+        sr,
+        || budget.mul_f64(0.2),
+    );
+    assert!(
+        !shared.overload_tripped.load(Ordering::Acquire),
+        "explicit fresh live note-on must clear overload_tripped"
+    );
+    assert!(buf.iter().fold(0.0_f32, |a, &s| a.max(s.abs())) > 0.02);
+}
+
+#[test]
+fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_rate() {
+    use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
+    use cadence_core::material::{InstrumentInstance, Lane, Node, Placement, Project};
+    use cadence_core::mixer::{
+        Channel, ChannelKind, EffectDevice, EffectKind, FilterPatch, LiveFlags,
+    };
+    use cadence_core::rack::RackPatch;
+
+    let mut p = Project::empty();
+    p.bars = 1;
+    let mut ch = Channel::new(1, ChannelKind::Audio, "Acid");
+    ch.inserts.push(EffectDevice {
+        id: 10,
+        name: "Filter".into(),
+        bypassed: false,
+        kind: EffectKind::Filter(FilterPatch {
+            env_pattern: 0,
+            cutoff_hz: 180.0,
+            env_amount: 1.0,
+            resonance: 0.4,
+            ..FilterPatch::default()
+        }),
+    });
+    p.mixer.channels.push(ch);
+    p.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Acid".into(),
+        rack: RackPatch::default_synth(),
+        channel: 1,
+    });
+    p.nodes = vec![Node::named(
+        1,
+        "Notes",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: all_notes(16, 1),
+        },
+    )];
+    let mut lane = Lane::new(1, "Main", 1);
+    lane.placements.push(Placement::new(1, 1, 0, 16));
+    p.lanes = vec![lane];
+
+    let silent_groove = FilterGrooveCatalog::from_grooves(vec![FilterEnvPreset {
+        id: 0,
+        name: "FlatZero".into(),
+        category: "Test".into(),
+        resolution: 16,
+        length: 16,
+        steps: vec![0; 16],
+        smooth_attack: false,
+    }])
+    .unwrap();
+    let bright_groove = FilterGrooveCatalog::from_grooves(vec![FilterEnvPreset {
+        id: 0,
+        name: "WideOpen".into(),
+        category: "Test".into(),
+        resolution: 16,
+        length: 16,
+        steps: vec![127; 16],
+        smooth_attack: false,
+    }])
+    .unwrap();
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let flags = LiveFlags::default();
+
+    let sum_a = render_stems_with_grooves_and_samples_report(
+        &p,
+        &flags,
+        &silent_groove.compiled_bank(),
+        Vec::new(),
+        dir_a.path(),
+        0,
+        16,
+        24_000,
+    )
+    .unwrap();
+    let sum_b = render_stems_with_grooves_and_samples_report(
+        &p,
+        &flags,
+        &bright_groove.compiled_bank(),
+        Vec::new(),
+        dir_b.path(),
+        0,
+        16,
+        24_000,
+    )
+    .unwrap();
+
+    assert_eq!(sum_a.stem_paths.len(), 1);
+    assert_eq!(sum_b.stem_paths.len(), 1);
+    assert!(sum_a.master_path.is_file() && sum_a.stem_paths[0].is_file());
+    let stem_bytes_a = std::fs::read(&sum_a.stem_paths[0]).unwrap();
+    let stem_bytes_b = std::fs::read(&sum_b.stem_paths[0]).unwrap();
+    assert_ne!(
+        stem_bytes_a, stem_bytes_b,
+        "explicit groove bank must affect compiled filter groove in stem exports"
+    );
+
+    // High sample rate up to MAX_AUDIO_SAMPLE_RATE (384 kHz) is accepted cleanly.
+    let score = p.compile().unwrap();
+    let report_384k = render_schedule_measure(&[(0, &score)], 0, 1, Vec::new(), 384_000).unwrap();
+    assert_eq!(report_384k.sample_rate, 384_000);
+    assert!(report_384k.frames > 0);
 }

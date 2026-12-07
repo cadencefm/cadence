@@ -55,7 +55,11 @@ impl App {
         self.input.mode = Mode::Normal;
         self.input.lane_layer = None;
         self.status = "Left Jam".into();
-        self.release_held()
+        let mut out = self.release_held();
+        if self.has_preview_audition() {
+            out.merge(self.stop_preview_audition_silent());
+        }
+        out
     }
 
     pub(crate) fn handle_jam(&mut self, key: KeyEvent, sustain_notes: bool) -> Result<Outcome> {
@@ -64,9 +68,7 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => Ok(self.leave_jam()),
-            KeyCode::Char(' ') => self.apply(Action::Play {
-                playing: !self.transport.playing,
-            }),
+            KeyCode::Char(' ') => self.toggle_play_or_stop_preview(),
             KeyCode::Backspace => self.apply(Action::CancelPending { all: false }),
             KeyCode::Char('\\') => self.toggle_song_loop(),
             KeyCode::Enter => match self.staging.as_deref() {
@@ -212,10 +214,9 @@ impl App {
         let midi = midi_note(self.input.octave, semitone);
         let velocity = if accent { ACCENT_VELOCITY } else { VELOCITY };
         let Some(instrument) = self.jam_instrument() else {
-            return Ok(Some(Outcome {
-                rack_audition: Some((self.preview_patch.clone(), midi, velocity)),
-                ..Outcome::default()
-            }));
+            let mut out = Outcome::default();
+            self.start_transient_note_audition(&mut out, None, midi, velocity);
+            return Ok(Some(out));
         };
         self.instrument_samples_ready(instrument)?;
         if sustain_notes {

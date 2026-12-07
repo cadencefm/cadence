@@ -234,6 +234,7 @@ pub struct ModularVoice {
     out_slot: u8,
     lifetime_envs: [u8; MAX_MODULES_PER_ZONE],
     lifetime_env_count: usize,
+    out_env_gated: bool,
     env_gated_vcas: [u8; MAX_MODULES_PER_ZONE],
     env_gated_vca_count: usize,
     post_gate_tail_slots: [u8; MAX_MODULES_PER_ZONE],
@@ -241,10 +242,10 @@ pub struct ModularVoice {
     sampler_slots: [u8; MAX_MODULES_PER_ZONE],
     sampler_slot_count: usize,
 
-    // Smoothed cable attenuverters and self-contained per-slot module nodes.
+    // Smoothed cable attenuverters and heap-hosted per-slot module nodes (pre-allocated once).
     cable_current: [f32; MAX_CABLES_PER_ZONE],
     cable_target: [f32; MAX_CABLES_PER_ZONE],
-    nodes: [ModuleNode; MAX_MODULES_PER_ZONE],
+    nodes: Box<[ModuleNode]>,
     // Heap-hosted 32-mode physical resonator banks (pre-allocated once per voice, zero RT allocs).
     resonator_banks: Box<[ModalResonator]>,
 
@@ -301,6 +302,7 @@ impl ModularVoice {
             out_slot: 0,
             lifetime_envs: [0; MAX_MODULES_PER_ZONE],
             lifetime_env_count: 0,
+            out_env_gated: false,
             env_gated_vcas: [0; MAX_MODULES_PER_ZONE],
             env_gated_vca_count: 0,
             post_gate_tail_slots: [0; MAX_MODULES_PER_ZONE],
@@ -309,7 +311,7 @@ impl ModularVoice {
             sampler_slot_count: 0,
             cable_current: [0.0; MAX_CABLES_PER_ZONE],
             cable_target: [0.0; MAX_CABLES_PER_ZONE],
-            nodes: [ModuleNode::default(); MAX_MODULES_PER_ZONE],
+            nodes: vec![ModuleNode::default(); MAX_MODULES_PER_ZONE].into_boxed_slice(),
             resonator_banks: vec![ModalResonator::new(sr); MAX_RESONATORS_PER_ZONE]
                 .into_boxed_slice(),
             slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
@@ -599,6 +601,7 @@ impl ModularVoice {
         self.lifetime_env_count = graph.lifetime_envs.len().min(MAX_MODULES_PER_ZONE);
         self.lifetime_envs[..self.lifetime_env_count]
             .copy_from_slice(&graph.lifetime_envs[..self.lifetime_env_count]);
+        self.out_env_gated = graph.out_env_gated;
 
         self.env_gated_vca_count = graph.env_gated_vcas.len().min(MAX_MODULES_PER_ZONE);
         self.env_gated_vcas[..self.env_gated_vca_count]
@@ -1077,6 +1080,8 @@ impl ModularVoice {
 
         let op_count = self.op_count;
         let cable_count = self.cable_count;
+        let use_fallback_gate = (self.lifetime_env_count == 0 && !self.sampler_only)
+            || (self.fallback_releasing && !self.all_env_gates_closed());
         let mut pctx = ProcessCtx {
             sample_rate: self.sample_rate,
             bpm: self.bpm,
@@ -1085,7 +1090,7 @@ impl ModularVoice {
             velocity: self.velocity,
             zone_pan: self.zone_pan,
             control_tick,
-            use_fallback_gate: self.lifetime_env_count == 0 && !self.sampler_only,
+            use_fallback_gate,
             fallback_env: self.fallback_env,
             bank,
             preview,
@@ -1203,6 +1208,9 @@ impl ModularVoice {
 
     #[inline]
     fn all_env_gates_closed(&self) -> bool {
+        if !self.out_env_gated && self.env_gated_vca_count == 0 {
+            return false;
+        }
         self.env_gated_vcas[..self.env_gated_vca_count]
             .iter()
             .all(|&s| match self.nodes.get(usize::from(s)) {
@@ -1269,7 +1277,13 @@ impl ModularVoice {
             true
         };
 
-        let sources_done = if self.lifetime_env_count > 0 {
+        let forced_fallback_closed = self.fallback_releasing
+            && !self.all_env_gates_closed()
+            && self.fallback_env <= TAIL_SILENCE_FLOOR_F64;
+
+        let sources_done = if forced_fallback_closed {
+            true
+        } else if self.lifetime_env_count > 0 {
             let auto_finish_on_samplers = self.sampler_only && !self.any_sampler_has_trig_in;
             envs_done || (auto_finish_on_samplers && samplers_done)
         } else if self.sampler_only {
@@ -1307,7 +1321,11 @@ impl ModularVoice {
 
     #[inline]
     fn tails_quiet(&self, envs_done: bool) -> bool {
-        if self.lifetime_env_count == 0 && !self.sampler_only {
+        if (self.lifetime_env_count == 0 && !self.sampler_only)
+            || (self.fallback_releasing
+                && !self.all_env_gates_closed()
+                && self.fallback_env <= TAIL_SILENCE_FLOOR_F64)
+        {
             let out_idx = usize::from(self.out_slot).min(self.op_count.saturating_sub(1));
             return self
                 .nodes

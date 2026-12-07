@@ -47,18 +47,21 @@ impl Default for Tb303Pattern {
     }
 }
 
+/// Number of hardware pattern slots per ReBirth device (`A1..D8`).
+pub const RBS_PATTERN_COUNT: usize = 32;
+
 #[derive(Clone, Debug)]
 pub struct Tb303Device {
     /// `[enabled, pattern, tune, cutoff, res, envmod, decay, accent, waveform]`
     pub params: [u8; 9],
-    pub patterns: Vec<Tb303Pattern>, // 32 patterns
+    pub patterns: Box<[Tb303Pattern; RBS_PATTERN_COUNT]>,
 }
 
 impl Default for Tb303Device {
     fn default() -> Self {
         Self {
             params: [1, 0, 64, 20, 90, 20, 100, 64, 0],
-            patterns: vec![Tb303Pattern::default(); 32],
+            patterns: Box::new(std::array::from_fn(|_| Tb303Pattern::default())),
         }
     }
 }
@@ -85,7 +88,7 @@ impl Default for DrumPattern {
 #[derive(Clone, Debug)]
 pub struct Tr808Device {
     pub params: [u8; 29],
-    pub patterns: Vec<DrumPattern>,
+    pub patterns: Box<[DrumPattern; RBS_PATTERN_COUNT]>,
 }
 
 impl Default for Tr808Device {
@@ -95,7 +98,7 @@ impl Default for Tr808Device {
                 1, 0, 40, 100, 64, 64, 100, 64, 64, 100, 64, 0, 100, 64, 0, 100, 64, 0, 100, 0,
                 100, 0, 100, 100, 0, 100, 100, 100, 100,
             ],
-            patterns: vec![DrumPattern::default(); 32],
+            patterns: Box::new(std::array::from_fn(|_| DrumPattern::default())),
         }
     }
 }
@@ -103,7 +106,7 @@ impl Default for Tr808Device {
 #[derive(Clone, Debug)]
 pub struct Tr909Device {
     pub params: [u8; 30],
-    pub patterns: Vec<DrumPattern>,
+    pub patterns: Box<[DrumPattern; RBS_PATTERN_COUNT]>,
 }
 
 impl Default for Tr909Device {
@@ -113,7 +116,7 @@ impl Default for Tr909Device {
                 1, 0, 32, 100, 64, 64, 127, 100, 64, 64, 64, 100, 64, 127, 100, 64, 127, 100, 64,
                 127, 100, 100, 100, 32, 127, 100, 64, 100, 64, 64,
             ],
-            patterns: vec![DrumPattern::default(); 32],
+            patterns: Box::new(std::array::from_fn(|_| DrumPattern::default())),
         }
     }
 }

@@ -53,7 +53,11 @@ impl Project {
             MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_BPM, MIN_DEFAULT_ROOT_MIDI,
         };
         let mut project = Self::empty();
-        project.bpm = config.default_bpm.clamp(MIN_DEFAULT_BPM, MAX_DEFAULT_BPM);
+        project.bpm = if config.default_bpm.is_finite() {
+            config.default_bpm.clamp(MIN_DEFAULT_BPM, MAX_DEFAULT_BPM)
+        } else {
+            project.bpm
+        };
         project.root_midi = config
             .default_root_midi
             .clamp(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);

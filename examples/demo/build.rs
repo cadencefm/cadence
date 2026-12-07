@@ -3953,7 +3953,13 @@ fn main() -> Result<()> {
     );
 
     if std::env::args().any(|a| a == "--analyze") {
-        let score = project.compile()?;
+        let grooves =
+            cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(&[PathBuf::from(
+                env!("CARGO_MANIFEST_DIR"),
+            )
+            .join("presets")])
+            .compiled_bank();
+        let score = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
         let mut library = SampleLibrary::from_roots(&[], Some(&out_path));
         let loaded = load_project_samples(&score, &mut library);
         loaded.ensure_ready()?;

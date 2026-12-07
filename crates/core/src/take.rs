@@ -119,6 +119,7 @@ enum JournalCmd {
 struct JournalWriter {
     tx: Option<SyncSender<JournalCmd>>,
     capped: Arc<AtomicBool>,
+    max_bytes: u64,
     handle: Option<JoinHandle<Result<()>>>,
 }
 
@@ -223,6 +224,7 @@ impl JournalWriter {
         Ok(Self {
             tx: Some(tx),
             capped,
+            max_bytes,
             handle: Some(handle),
         })
     }
@@ -284,6 +286,10 @@ pub trait TakeJournalSink: Send {
     /// True once the sink has hit its byte cap and stopped appending further records.
     fn is_capped(&self) -> bool {
         false
+    }
+    /// Maximum serialized JSONL byte budget enforced by this sink.
+    fn max_bytes(&self) -> u64 {
+        MAX_TAKE_BYTES
     }
     fn seal(self: Box<Self>, end_step: u64) -> Result<()>;
     fn discard(self: Box<Self>) -> Result<()>;
@@ -374,6 +380,10 @@ impl TakeJournalSink for MemoryJournalSink {
         self.capped
     }
 
+    fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
     fn seal(mut self: Box<Self>, end_step: u64) -> Result<()> {
         if !self.buf.is_empty() {
             let max_bytes = self.max_bytes;
@@ -412,6 +422,10 @@ impl TakeJournalSink for JournalWriter {
         self.capped.load(Ordering::Acquire)
     }
 
+    fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
     fn seal(self: Box<Self>, end_step: u64) -> Result<()> {
         (*self).finish(JournalCmd::Seal(end_step))
     }
@@ -431,6 +445,8 @@ pub struct TakeJournal {
     events: Vec<TakeEvent>,
     end_step: u64,
     last_mark_bar: u64,
+    bytes_used: u64,
+    max_bytes: u64,
     capped: bool,
     sink: Option<Box<dyn TakeJournalSink>>,
 }
@@ -454,10 +470,17 @@ impl TakeJournal {
             flags: flags.clone(),
             segment,
         };
-        let mut capped = false;
+        let max_bytes = sink
+            .as_deref()
+            .map_or(MAX_TAKE_BYTES, TakeJournalSink::max_bytes);
+        let body_limit = max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
+        let header_bytes = serde_json::to_vec(&header)
+            .map(|b| b.len() as u64 + 1)
+            .unwrap_or(0);
+        let mut capped = header_bytes > body_limit;
         if let Some(sink) = sink.as_mut() {
             sink.write_header(&header);
-            capped = sink.is_capped();
+            capped = capped || sink.is_capped();
         }
         Ok(Self {
             path,
@@ -465,6 +488,8 @@ impl TakeJournal {
             events: Vec::new(),
             end_step: start_step,
             last_mark_bar: project.bar_map().bar_at_step(start_step).bar as u64,
+            bytes_used: if capped { body_limit } else { header_bytes },
+            max_bytes,
             capped,
             sink,
         })
@@ -528,9 +553,17 @@ impl TakeJournal {
         if bar > self.last_mark_bar {
             self.last_mark_bar = bar;
             if let Some(sink) = self.sink.as_mut() {
+                let mark_bytes = serde_json::to_vec(&TakeMark {
+                    mark: self.end_step,
+                })
+                .map(|b| b.len() as u64 + 1)
+                .unwrap_or(0);
+                let body_limit = self.max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
                 sink.write_mark(self.end_step);
-                if sink.is_capped() {
+                if self.bytes_used.saturating_add(mark_bytes) > body_limit || sink.is_capped() {
                     self.capped = true;
+                } else {
+                    self.bytes_used = self.bytes_used.saturating_add(mark_bytes);
                 }
             }
         }
@@ -603,16 +636,25 @@ impl TakeJournal {
             .map_or(self.header.start_step, |e| e.at)
             .max(self.header.start_step);
         let at = at.max(min_at);
-        if at > self.end_step {
-            self.end_step = at;
-        }
         let event = TakeEvent { at, label, change };
+        let body_limit = self.max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
+        let event_bytes = serde_json::to_vec(&event)
+            .map(|b| b.len() as u64 + 1)
+            .unwrap_or(0);
+        let exceeds_cap = self.bytes_used.saturating_add(event_bytes) > body_limit;
         if let Some(sink) = self.sink.as_mut() {
             sink.write_event(&event);
-            if sink.is_capped() {
+            if exceeds_cap || sink.is_capped() {
                 self.capped = true;
                 return;
             }
+        } else if exceeds_cap {
+            self.capped = true;
+            return;
+        }
+        self.bytes_used = self.bytes_used.saturating_add(event_bytes);
+        if at > self.end_step {
+            self.end_step = at;
         }
         self.events.push(event);
     }
@@ -1027,6 +1069,7 @@ impl Take {
         );
         header.project.validate()?;
         header.project.validate_flags(&header.flags)?;
+        validate_take_header_live_state(&header)?;
         let mut events = Vec::new();
         let mut end = None;
         let mut last_mark = header.start_step;
@@ -1068,6 +1111,8 @@ impl Take {
                             && event.at >= header.start_step,
                         "Take events must be in order and after the take starts"
                     );
+                    validate_take_event_payload(&event)
+                        .with_context(|| format!("Take line {}", idx + 2))?;
                     events.push(event);
                 }
                 Err(err) => {
@@ -1110,6 +1155,7 @@ impl Take {
 
     /// Replay the take through the same [`PerformanceState`] fold used live.
     pub fn states(&self) -> Result<Vec<(u64, PerformanceState)>> {
+        validate_take_header_live_state(&self.header)?;
         let mut state = PerformanceState {
             project: Arc::new((*self.header.project).clone()),
             flags: self.header.flags.clone(),
@@ -1119,6 +1165,7 @@ impl Take {
         };
         let mut states = vec![(0, state.clone())];
         for event in &self.events {
+            validate_take_event_payload(event)?;
             let change = match &event.change {
                 TakeChange::Launch { lane, entry } => {
                     ensure!(
@@ -1128,6 +1175,11 @@ impl Take {
                     ensure!(
                         state.project.node(entry.node).is_some(),
                         "Take launches missing node {}",
+                        entry.node
+                    );
+                    ensure!(
+                        state.project.node_type(entry.node)? == crate::material::NodeType::Notes,
+                        "Take launches non-Notes node {}",
                         entry.node
                     );
                     Change::Launch {
@@ -1176,6 +1228,18 @@ impl Take {
     /// instruments, the mixer, channel flags, tempo, key, or the ring window
     /// roll forward. Supports takes of arbitrary length.
     pub fn compile(&self, tail_bars: u32) -> Result<Vec<(u64, ScoreWindow)>> {
+        self.compile_with_grooves(
+            tail_bars,
+            crate::filter_patterns::current_compiled_filter_grooves(),
+        )
+    }
+
+    /// Compile this take with an explicit compiled filter groove bank (zero hidden global catalog reads).
+    pub fn compile_with_grooves(
+        &self,
+        tail_bars: u32,
+        filter_grooves: Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+    ) -> Result<Vec<(u64, ScoreWindow)>> {
         let states = self.states()?;
         let final_spb = states
             .last()
@@ -1218,8 +1282,13 @@ impl Take {
             let mut statics = (&states[start_idx].1.project, &states[start_idx].1.flags);
             scores.push((
                 win_start,
-                statics.0.compile_live_steps_with_audition(
-                    statics.1, win_start, win_steps, &segments, None,
+                statics.0.compile_live_steps_with_grooves(
+                    statics.1,
+                    win_start,
+                    win_steps,
+                    &segments,
+                    None,
+                    Arc::clone(&filter_grooves),
                 )?,
             ));
 
@@ -1235,12 +1304,13 @@ impl Take {
                 statics = (&state.project, &state.flags);
                 scores.push((
                     *from,
-                    state.project.compile_live_steps_with_audition(
+                    state.project.compile_live_steps_with_grooves(
                         &state.flags,
                         win_start,
                         win_steps,
                         &segments,
                         None,
+                        Arc::clone(&filter_grooves),
                     )?,
                 ));
             }
@@ -1249,6 +1319,48 @@ impl Take {
         }
         Ok(scores)
     }
+}
+
+fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
+    if let Some(seg) = header.segment {
+        seg.validate().context("Invalid take header segment")?;
+    }
+    let mut seen_lanes = std::collections::HashSet::with_capacity(header.active.len());
+    for ov in &header.active {
+        ensure!(
+            seen_lanes.insert(ov.lane),
+            "Duplicate lane {} in take header overrides",
+            ov.lane
+        );
+        ensure!(
+            header.project.override_valid(ov),
+            "Take header override references missing lane {} or node {}",
+            ov.lane,
+            ov.entry.node
+        );
+        ensure!(
+            header.project.node_type(ov.entry.node)? == crate::material::NodeType::Notes,
+            "Take header override node {} must be a Notes node",
+            ov.entry.node
+        );
+    }
+    Ok(())
+}
+
+fn validate_take_event_payload(event: &TakeEvent) -> Result<()> {
+    match &event.change {
+        TakeChange::LiveValue { value: Some(v), .. } => {
+            ensure!(
+                v.is_finite() && (0.0..=1.0).contains(v),
+                "Take live value {v} must be finite and within 0..=1"
+            );
+        }
+        TakeChange::Segment { segment } => {
+            segment.validate().context("Invalid take segment change")?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1633,5 +1745,91 @@ mod tests {
             end_step: 16,
         };
         assert_eq!(take.steps(), 0);
+    }
+
+    #[test]
+    fn take_validates_headers_and_events_and_compile_with_grooves_uses_explicit_bank() {
+        let project = Project::demo();
+        let valid_lane = project.lanes[0].id;
+        let values_node = project
+            .nodes
+            .iter()
+            .find(|n| matches!(n.body, crate::material::NodeBody::Values { .. }))
+            .unwrap()
+            .id;
+
+        // 1. Header active referencing a non-Notes node is rejected.
+        let bad_header = TakeHeader {
+            take: TAKE_VERSION,
+            title: "Bad".into(),
+            start_step: 0,
+            active: vec![Override {
+                lane: valid_lane,
+                entry: crate::material::Launchable::new(values_node),
+                anchor: 0,
+            }],
+            project: Box::new(project.clone()),
+            flags: LiveFlags::default(),
+            segment: None,
+        };
+        let mut bytes = serde_json::to_vec(&bad_header).unwrap();
+        bytes.push(b'\n');
+        assert!(Take::from_jsonl_bytes(&bytes, false).is_err());
+
+        // 2. Non-finite LiveValue and non-Notes Launch events are rejected.
+        let good_header = TakeHeader {
+            active: Vec::new(),
+            ..bad_header
+        };
+        let bad_launch = TakeEvent {
+            at: 4,
+            change: TakeChange::Launch {
+                lane: valid_lane,
+                entry: crate::material::Launchable::new(values_node),
+            },
+            label: "bad launch".into(),
+        };
+        let mut launch_bytes = serde_json::to_vec(&good_header).unwrap();
+        launch_bytes.push(b'\n');
+        launch_bytes.extend_from_slice(&serde_json::to_vec(&bad_launch).unwrap());
+        launch_bytes.push(b'\n');
+        assert!(Take::from_jsonl_bytes(&launch_bytes, false).is_err());
+
+        // 3. Invalid segment (zero-length loop) rejected.
+        let bad_seg_header = TakeHeader {
+            segment: Some(Segment::new(
+                0,
+                0,
+                Some((16, 16)),
+                crate::music::EndRule::Loop,
+            )),
+            ..good_header.clone()
+        };
+        let mut seg_bytes = serde_json::to_vec(&bad_seg_header).unwrap();
+        seg_bytes.push(b'\n');
+        assert!(Take::from_jsonl_bytes(&seg_bytes, false).is_err());
+
+        // 4. Take::compile_with_grooves wires explicit filter groove bank into compiled score.
+        let groove = crate::filter_patterns::FilterEnvPreset {
+            id: 5,
+            name: "05 Custom".into(),
+            category: "Test".into(),
+            resolution: 16,
+            length: 4,
+            smooth_attack: false,
+            steps: vec![127, 0, 96, 0],
+        };
+        let cat = crate::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove.clone()])
+            .unwrap();
+        let take = Take {
+            header: good_header,
+            events: Vec::new(),
+            end_step: 16,
+        };
+        let segments = take.compile_with_grooves(0, cat.compiled_bank()).unwrap();
+        assert_eq!(
+            segments[0].1.mixer.filter_grooves.get(5),
+            Some(&groove.compile())
+        );
     }
 }

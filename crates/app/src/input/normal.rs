@@ -109,6 +109,8 @@ impl App {
             {
                 return result;
             }
+        } else if !repeat && key.code == KeyCode::Char('A') && self.is_any_auditioning() {
+            return self.stop_audition();
         }
 
         self.normalize_focus();
@@ -186,9 +188,7 @@ impl App {
                 self.input.mode = Mode::Search(String::new());
                 None
             }
-            NormalVerb::TogglePlay => Some(self.apply(Action::Play {
-                playing: !self.transport.playing,
-            })),
+            NormalVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
             NormalVerb::UndoOrPopStaged => {
                 if self.staging.as_ref().is_some_and(|s| !s.is_empty()) {
                     Some(self.pop_staged())
@@ -1040,7 +1040,7 @@ impl App {
     }
 
     pub(super) fn audition_selected_node(&mut self) -> Result<Outcome> {
-        if self.is_auditioning() {
+        if self.is_any_auditioning() {
             return self.stop_audition();
         }
         self.start_audition(self.selected_node.context("Select a note node")?, None)

@@ -29,6 +29,7 @@ pub const LFO_DIVISIONS: &[f32] = &[
 pub const LFO_DIVISION_LABELS: &[&str] = &[
     "1/64", "1/32", "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "3/4", "1/1", "2/1", "4/1",
 ];
+pub const LFO_DIVISION_EPS: f32 = 1e-4;
 
 macro_rules! define_rack_params {
     (
@@ -133,6 +134,9 @@ impl RackParam {
     }
 
     pub fn normalize(self, native: f32) -> f32 {
+        if !native.is_finite() {
+            return 0.0;
+        }
         let (lo, hi) = self.range();
         if self == Self::Cutoff {
             log_to_norm(native, lo, hi)
@@ -281,6 +285,17 @@ impl ZoneParam {
         self.policy() != UpdatePolicy::Structural
     }
 
+    pub fn is_discrete(self) -> bool {
+        matches!(
+            self,
+            Self::VoiceMode
+                | Self::Legato
+                | Self::PitchTracking
+                | Self::PhaseReset
+                | Self::RootMidi
+        )
+    }
+
     pub fn read_native(self, zone: &RackZone) -> f32 {
         match self {
             Self::Gain => zone.gain_db,
@@ -301,6 +316,13 @@ impl ZoneParam {
             "{} must be finite and within {lo}..={hi}",
             self.label()
         );
+        if self.is_discrete() {
+            ensure!(
+                (value - value.round()).abs() < 1e-4,
+                "{} expects a whole value",
+                self.label()
+            );
+        }
         match self {
             Self::Gain => zone.gain_db = value,
             Self::Pan => zone.pan = value,
@@ -320,6 +342,9 @@ impl ZoneParam {
     }
 
     pub fn normalize(self, native: f32) -> f32 {
+        if !native.is_finite() {
+            return 0.0;
+        }
         let (lo, hi) = self.range();
         ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
     }
@@ -483,7 +508,7 @@ impl ParamDomain {
             Self::Division => {
                 let i = LFO_DIVISIONS
                     .iter()
-                    .position(|&v| (v - value).abs() < 1e-6)
+                    .position(|&v| (v - value).abs() < LFO_DIVISION_EPS)
                     .unwrap_or(0);
                 i as f32 / (LFO_DIVISIONS.len() - 1) as f32
             }
@@ -726,7 +751,9 @@ impl ModuleParam {
             }
             ParamDomain::Division => {
                 ensure!(
-                    LFO_DIVISIONS.iter().any(|&d| (d - value).abs() < 1e-4),
+                    LFO_DIVISIONS
+                        .iter()
+                        .any(|&d| (d - value).abs() < LFO_DIVISION_EPS),
                     "LFO division is not a supported musical fraction"
                 );
             }
@@ -739,8 +766,36 @@ impl ModuleParam {
         self.spec().domain.normalize(native)
     }
 
+    /// Normalize a native parameter value, requiring `total_frames > 0` for frame-based
+    /// `Sampler` parameters (`SampleStart`, `SampleEnd`, `LoopStart`, `LoopEnd`).
+    /// Returns `None` when a frame parameter cannot be normalized because `total_frames == 0`
+    /// or `native` is non-finite.
+    pub fn normalize_with_frames(self, native: f32, total_frames: usize) -> Option<f32> {
+        if self.is_frame_based() {
+            if !native.is_finite() || total_frames == 0 {
+                return None;
+            }
+            let eff = if matches!(self, Self::SampleEnd | Self::LoopEnd) && native.round() <= 0.0 {
+                total_frames as f32
+            } else {
+                native.max(0.0)
+            };
+            return Some((eff / total_frames as f32).clamp(0.0, 1.0));
+        }
+        Some(self.normalize(native))
+    }
+
     pub fn denormalize(self, norm: f32, sample_frames: usize) -> f32 {
         self.spec().domain.denormalize(norm, sample_frames)
+    }
+
+    /// Denormalize a `0.0..=1.0` value into native units, returning `None` for frame-based
+    /// `Sampler` parameters when `sample_frames == 0`.
+    pub fn denormalize_with_frames(self, norm: f32, sample_frames: usize) -> Option<f32> {
+        if self.is_frame_based() && sample_frames == 0 {
+            return None;
+        }
+        Some(self.denormalize(norm, sample_frames))
     }
 
     pub fn format_native(self, v: f32, total_frames: usize) -> String {
@@ -750,7 +805,7 @@ impl ModuleParam {
             ParamDomain::Division => {
                 let i = LFO_DIVISIONS
                     .iter()
-                    .position(|&d| (d - v).abs() < 1e-6)
+                    .position(|&d| (d - v).abs() < LFO_DIVISION_EPS)
                     .unwrap_or(0);
                 return LFO_DIVISION_LABELS[i].into();
             }
@@ -937,6 +992,11 @@ impl ModuleParam {
                 return Ok(LFO_DIVISIONS[i]);
             }
             ParamDomain::Frame => {
+                if self == Self::SampleEnd
+                    && matches!(raw.to_ascii_lowercase().as_str(), "end" | "full")
+                {
+                    return Ok(0.0);
+                }
                 let frames = raw
                     .parse::<usize>()
                     .with_context(|| format!("{} expects a frame number", self.label()))?;
@@ -1006,8 +1066,15 @@ impl ModuleParam {
         Ok(value)
     }
 
-    pub fn parse_value(self, input: &str) -> Result<f32> {
-        Ok(self.normalize(self.parse_value_native(input)?))
+    pub fn parse_value(self, input: &str, total_frames: usize) -> Result<f32> {
+        let native = self.parse_value_native(input)?;
+        self.normalize_with_frames(native, total_frames)
+            .with_context(|| {
+                format!(
+                    "{} requires a loaded sample (total_frames > 0) to normalize frame values",
+                    self.label()
+                )
+            })
     }
 
     pub fn nudge_native(self, value: f32, dir: i8, coarse: bool) -> f32 {
@@ -1025,7 +1092,7 @@ impl ModuleParam {
             ParamDomain::Division => {
                 let i = LFO_DIVISIONS
                     .iter()
-                    .position(|&v| (v - value).abs() < 1e-6)
+                    .position(|&v| (v - value).abs() < LFO_DIVISION_EPS)
                     .unwrap_or(0) as i32;
                 let next_i = (i + i32::from(dir)).clamp(0, LFO_DIVISIONS.len() as i32 - 1) as usize;
                 LFO_DIVISIONS[next_i]

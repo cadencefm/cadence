@@ -688,15 +688,14 @@ pub(crate) fn parse_placement_position_in(
     )?))
 }
 
-pub fn parse_duration_in(text: &str, meter: TimeSignature) -> Result<u32> {
-    let (value, steps) = parse_units(text)?;
-    if steps {
-        Ok(value)
-    } else {
-        value
-            .checked_mul(meter.steps_per_bar() as u32)
-            .context("Duration overflow")
-    }
+pub(crate) fn parse_bar_duration_steps(text: &str, meter: TimeSignature) -> Result<u32> {
+    let steps = cadence_core::music::parse_duration_in_meter(
+        text,
+        meter,
+        cadence_core::music::DefaultUnit::Bars,
+    )?;
+    ensure!(steps > 0, "Durations start at 1");
+    u32::try_from(steps).context("Duration overflow")
 }
 
 pub(super) fn format_start_in(step: u32, bar_map: &BarMap) -> String {

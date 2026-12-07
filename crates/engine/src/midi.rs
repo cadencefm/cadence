@@ -80,14 +80,32 @@ mod ring {
         }
     }
 
+    const CACHE_LINE_BYTES: usize = 128;
+
+    #[repr(align(128))]
+    struct CacheLineAlign;
+
     /// Bounded lock-free SPSC MIDI ring buffer (zero heap allocation
-    /// in the real-time OS MIDI callback).
+    /// in the real-time OS MIDI callback). Producer (`tail`/`dropped`) and consumer
+    /// (`head`) cursors sit on separate 128-byte cache lines to eliminate false sharing.
+    #[repr(C)]
     pub(super) struct MidiRing {
         slots: Box<[AtomicU64]>,
+        _pad_head: CacheLineAlign,
         head: AtomicUsize,
+        _pad_tail: CacheLineAlign,
         tail: AtomicUsize,
         dropped: AtomicU64,
+        _pad_end: CacheLineAlign,
     }
+
+    const _: () = {
+        assert!(std::mem::align_of::<MidiRing>() >= CACHE_LINE_BYTES);
+        assert!(
+            std::mem::offset_of!(MidiRing, head) / CACHE_LINE_BYTES
+                != std::mem::offset_of!(MidiRing, tail) / CACHE_LINE_BYTES
+        );
+    };
 
     impl MidiRing {
         pub(super) fn new() -> Self {
@@ -97,9 +115,12 @@ mod ring {
                 .into_boxed_slice();
             Self {
                 slots,
+                _pad_head: CacheLineAlign,
                 head: AtomicUsize::new(0),
+                _pad_tail: CacheLineAlign,
                 tail: AtomicUsize::new(0),
                 dropped: AtomicU64::new(0),
+                _pad_end: CacheLineAlign,
             }
         }
 

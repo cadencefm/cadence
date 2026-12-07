@@ -105,9 +105,10 @@ pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySeq
 pub use layout::DeckKind;
 pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use palette::{PaletteItemView, PaletteView};
-pub use perform::{parse_duration_in, StageChoice, LANE_KEYS, SECTION_KEYS};
+pub use perform::{StageChoice, LANE_KEYS, SECTION_KEYS};
 pub use picker::PickerView;
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
+pub use preview::AUDITION_STOP_HINT;
 pub use rack::RackTab;
 pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,
@@ -315,18 +316,56 @@ pub struct ExportRequest {
     pub mode: ExportMode,
     pub use_take: bool,
 }
+/// Unified off-timeline audition/preview command emitted by `App` for the audio engine.
+///
+/// Using a single last-write-wins field on [`Outcome`] guarantees that merging a later
+/// `Stop` onto an earlier preview start (or vice versa) never drops or reorders commands.
+#[derive(Clone, Debug)]
+pub enum AuditionCommand {
+    Stop,
+    InstrumentNote {
+        instrument_id: Id,
+        midi: u8,
+        velocity: f32,
+    },
+    Sample(cadence_core::sampler::SamplePreview),
+    Rack {
+        patch: RackPatch,
+        midi: u8,
+        velocity: f32,
+    },
+}
+
+impl AuditionCommand {
+    pub fn is_stop(&self) -> bool {
+        matches!(self, Self::Stop)
+    }
+
+    pub fn is_instrument_note(&self) -> bool {
+        matches!(self, Self::InstrumentNote { .. })
+    }
+
+    pub fn is_rack(&self) -> bool {
+        matches!(self, Self::Rack { .. })
+    }
+
+    pub fn sample_preview(&self) -> Option<&cadence_core::sampler::SamplePreview> {
+        match self {
+            Self::Sample(spec) => Some(spec),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Outcome {
     pub changed: bool,
     pub samples_changed: bool,
     pub project_boundary: bool,
     pub transport: Vec<TransportIntent>,
-    pub rack_audition: Option<(RackPatch, u8, f32)>,
-    pub audition_instrument: Option<(Id, u8, f32)>,
+    pub audition: Option<AuditionCommand>,
     pub live_notes_on: Vec<InstrumentNoteOn>,
     pub live_notes_off: Vec<InstrumentNoteOff>,
-    pub preview_sample: Option<cadence_core::sampler::SamplePreview>,
-    pub stop_audition: bool,
     pub clear_mixer_meters: Option<Option<ChannelRef>>,
     pub export: Option<ExportRequest>,
     pub bounce: Option<BounceRequest>,
@@ -362,12 +401,9 @@ impl Outcome {
             samples_changed,
             project_boundary,
             transport,
-            rack_audition,
-            audition_instrument,
+            audition,
             live_notes_on,
             live_notes_off,
-            preview_sample,
-            stop_audition,
             clear_mixer_meters,
             export,
             bounce,
@@ -387,18 +423,11 @@ impl Outcome {
         self.samples_changed |= samples_changed;
         self.project_boundary |= project_boundary;
         self.transport.extend(transport);
-        if rack_audition.is_some() {
-            self.rack_audition = rack_audition;
-        }
-        if audition_instrument.is_some() {
-            self.audition_instrument = audition_instrument;
+        if audition.is_some() {
+            self.audition = audition;
         }
         self.live_notes_on.extend(live_notes_on);
         self.live_notes_off.extend(live_notes_off);
-        if preview_sample.is_some() {
-            self.preview_sample = preview_sample;
-        }
-        self.stop_audition |= stop_audition;
         if let Some(clear) = clear_mixer_meters {
             if self.clear_mixer_meters != Some(None) {
                 self.clear_mixer_meters = Some(clear);
@@ -554,6 +583,8 @@ pub struct App {
     /// Always-current compiled ring window published to the audio engine.
     audio_score: ScoreWindow,
     staging: Option<Vec<cadence_core::live::StagedChange>>,
+    pub(crate) preview_audition: Option<preview::PreviewAuditionState>,
+    pub(crate) last_audition_generation: u32,
     pub status: String,
     pub from_here: bool,
     /// Most recent WAV / Stem export telemetry for display inside File Hub.
@@ -671,8 +702,8 @@ impl App {
         )?;
         let mut live =
             cadence_core::live::Performance::new_with_flags(&project_for_live, flags_for_live);
-        let mut audio_score = live.compile(doc.project(), doc.flags(), None)?;
-        audio_score.mixer.filter_grooves = groove_bank;
+        let audio_score =
+            live.compile_with_grooves(doc.project(), doc.flags(), None, Arc::clone(&groove_bank))?;
         let mut app = Self {
             doc,
             io,
@@ -689,6 +720,8 @@ impl App {
             live,
             audio_score,
             staging: None,
+            preview_audition: None,
+            last_audition_generation: 0,
             status: "Enter open · e edit · & links · g decks · gj jam · ? guide".into(),
             from_here: false,
             last_export_summary: None,
@@ -800,6 +833,15 @@ impl App {
     pub fn is_auditioning(&self) -> bool {
         self.live.audition.is_some()
     }
+    pub fn has_preview_audition(&self) -> bool {
+        self.preview_audition.is_some()
+    }
+    pub fn is_any_auditioning(&self) -> bool {
+        self.live.audition.is_some() || self.preview_audition.is_some()
+    }
+    pub fn has_pending_or_active_audition(&self) -> bool {
+        self.is_any_auditioning() || self.modal.browser().is_some_and(|b| b.audition_when_ready)
+    }
     pub fn is_solo_auditioning(&self) -> bool {
         self.live.audition.is_some_and(|a| a.solo)
     }
@@ -815,6 +857,7 @@ impl App {
                     .flatten()
             })
             .or_else(|| self.live.audition.map(|a| a.instrument))
+            .or_else(|| self.preview_audition_instrument())
             .or(self.selected_instrument)
     }
     pub fn sync_loaded_samples(&mut self) {
@@ -887,7 +930,10 @@ impl App {
         let issues: Vec<_> = self.required_sample_issues().into_iter().cloned().collect();
         cadence_core::assets::ensure_samples_ready(&issues)
     }
-    pub fn instrument_sample(&self, sample_key: Id) -> Option<&Arc<SampleData>> {
+    pub fn instrument_sample(
+        &self,
+        sample_key: cadence_core::rack::ModuleSampleKey,
+    ) -> Option<&Arc<SampleData>> {
         self.assets.samples.get(&sample_key)
     }
     pub fn dirty(&self) -> bool {
@@ -1611,6 +1657,7 @@ impl App {
 
     /// Clear all transient modal/overlay session state cleanly back to baseline.
     pub(crate) fn dismiss_transient_modals(&mut self) {
+        self.stop_pending_browser_audition();
         self.clear_entry_state();
         self.settings_ui.clear_editing();
         self.help_ui.clear_search();

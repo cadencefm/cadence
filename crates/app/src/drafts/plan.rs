@@ -1,8 +1,8 @@
 //! Semantic workflow specs, plans, and validation rules for staged object creation & editing.
 use super::form::{
-    bounded_integer, is_name, is_picker, parse_duration_in, parse_percent_in, parse_position_in,
-    parse_section_feel, parse_section_key, parse_section_tempo, parse_section_time_signature,
-    validate_new_name, validate_printable_name, DraftField,
+    bounded_integer, is_name, is_picker, parse_bar_duration_steps, parse_percent_in,
+    parse_position_in, parse_section_feel, parse_section_key, parse_section_tempo,
+    parse_section_time_signature, validate_new_name, validate_printable_name, DraftField,
 };
 use super::workflow::{
     BounceScopeKind, BounceTargetKind, KitSourceChoice, RefChoice, SamplerSourceChoice,
@@ -509,7 +509,7 @@ impl WorkflowDraft {
                     let bar_map = project.bar_map();
                     let start = parse_position_in(&self.start, &bar_map)?;
                     let meter = self.effective_meter(project, start);
-                    let length = parse_duration_in(&self.duration, meter)?;
+                    let length = parse_bar_duration_steps(&self.duration, meter)?;
                     let label = if matches!(
                         self.kind,
                         WorkflowKind::Section | WorkflowKind::EditSection(_)
@@ -544,7 +544,7 @@ impl WorkflowDraft {
                     if let Ok(start) = parse_position_in(&self.start, &bar_map) {
                         let meter =
                             ts.unwrap_or_else(|| project.time_signature_at(u64::from(start)));
-                        let length = parse_duration_in(&self.duration, meter)?;
+                        let length = parse_bar_duration_steps(&self.duration, meter)?;
                         ensure!(
                             start
                                 .checked_add(length)
@@ -731,7 +731,7 @@ impl WorkflowDraft {
                     instance: None,
                     name: self.name.trim().into(),
                     start_step,
-                    length_steps: parse_duration_in(&self.duration, meter)?,
+                    length_steps: parse_bar_duration_steps(&self.duration, meter)?,
                     conductor,
                 }
             }
@@ -747,7 +747,7 @@ impl WorkflowDraft {
                         .map(|instance| instance.id),
                     name: self.name.trim().into(),
                     start_step,
-                    length_steps: parse_duration_in(&self.duration, meter)?,
+                    length_steps: parse_bar_duration_steps(&self.duration, meter)?,
                     conductor,
                 }
             }
@@ -1078,7 +1078,7 @@ impl WorkflowDraft {
             node,
             lane,
             start_step,
-            length_steps: parse_duration_in(&self.duration, meter)?,
+            length_steps: parse_bar_duration_steps(&self.duration, meter)?,
             phase: self.phase,
             offset_steps: self.offset.trim().parse()?,
         })

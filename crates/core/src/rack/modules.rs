@@ -503,6 +503,9 @@ impl SamplerParams {
             0.0
         };
         if param.is_frame_based() {
+            if total_frames == 0 {
+                return false;
+            }
             let max_f = total_frames.max(self.sample_end).max(self.loop_end).max(1);
             match param {
                 ModuleParam::SampleStart => {
@@ -1131,24 +1134,36 @@ impl ModuleKind {
                     );
                 }
             }
+            if smp.sample_end > 0 {
+                ensure!(
+                    smp.sample_start < smp.sample_end,
+                    "Sampler sample_start ({}) must be less than sample_end ({})",
+                    smp.sample_start,
+                    smp.sample_end
+                );
+            }
+            if smp.loop_mode != SampleLoopMode::Off && smp.loop_end > 0 {
+                ensure!(
+                    smp.loop_start < smp.loop_end,
+                    "Sampler loop_start ({}) must be less than loop_end ({})",
+                    smp.loop_start,
+                    smp.loop_end
+                );
+            }
         }
         if let Self::Lfo(lfo) = self {
             ensure!(
-                LFO_DIVISIONS
-                    .iter()
-                    .any(|&d| (d - lfo.division_steps).abs() < 1e-4),
+                LFO_DIVISIONS.iter().any(
+                    |&d| (d - lfo.division_steps).abs() < crate::rack::params::LFO_DIVISION_EPS
+                ),
                 "LFO division is not a supported musical fraction"
             );
         }
         for &param in self.params() {
             let value = self.read_native(param).unwrap_or(f32::NAN);
-            let (min, max) = param.range();
-            ensure!(
-                value.is_finite() && value >= min && value <= max,
-                "{} {} must be finite and within {min}..={max}",
-                self.label(),
-                param.label()
-            );
+            param
+                .validate_native(value)
+                .with_context(|| format!("{} {}", self.label(), param.label()))?;
         }
         Ok(())
     }
@@ -1347,12 +1362,15 @@ impl ModuleKind {
     pub fn read_normalized(&self, param: ModuleParam, total_frames: usize) -> Option<f32> {
         if let Self::Sampler(smp) = self {
             if param.is_frame_based() {
-                let max_f = total_frames.max(smp.sample_end).max(smp.loop_end).max(1) as f32;
+                if total_frames == 0 {
+                    return None;
+                }
+                let max_f = total_frames.max(smp.sample_end).max(smp.loop_end).max(1);
                 let raw = smp.params().effective_frame(param, total_frames);
-                return Some((raw as f32 / max_f).clamp(0.0, 1.0));
+                return param.normalize_with_frames(raw as f32, max_f);
             }
         }
-        Some(param.normalize(self.read_native(param)?))
+        param.normalize_with_frames(self.read_native(param)?, total_frames)
     }
 
     pub fn write_normalized(&mut self, param: ModuleParam, norm: f32, total_frames: usize) -> bool {

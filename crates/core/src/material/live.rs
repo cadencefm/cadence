@@ -325,12 +325,40 @@ impl Project {
         segments: &[LiveSegment<'_>],
         audition_patch: Option<RackPatch>,
     ) -> Result<ScoreWindow> {
+        self.compile_live_window_with_grooves(
+            flags,
+            base,
+            bars,
+            segments,
+            audition_patch,
+            crate::filter_patterns::current_compiled_filter_grooves(),
+        )
+    }
+
+    /// Compiles `bars` musical bars starting at `base` into a live ring score with an explicit
+    /// compiled filter groove bank.
+    pub fn compile_live_window_with_grooves(
+        &self,
+        flags: &LiveFlags,
+        base: u64,
+        bars: usize,
+        segments: &[LiveSegment<'_>],
+        audition_patch: Option<RackPatch>,
+        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+    ) -> Result<ScoreWindow> {
         ensure!(
             (1..=MAX_BARS).contains(&bars),
             "Live window must be 1..{MAX_BARS} bars"
         );
         let ring = (bars * self.time_signature.steps_per_bar()) as u64;
-        self.compile_live_steps_with_audition(flags, base, ring, segments, audition_patch)
+        self.compile_live_steps_with_grooves(
+            flags,
+            base,
+            ring,
+            segments,
+            audition_patch,
+            filter_grooves,
+        )
     }
 
     /// Compiles `[base, base + ring_steps)` into a live ring score, synthesizing
@@ -342,6 +370,27 @@ impl Project {
         ring_steps: u64,
         segments: &[LiveSegment<'_>],
         audition_patch: Option<RackPatch>,
+    ) -> Result<ScoreWindow> {
+        self.compile_live_steps_with_grooves(
+            flags,
+            base,
+            ring_steps,
+            segments,
+            audition_patch,
+            crate::filter_patterns::current_compiled_filter_grooves(),
+        )
+    }
+
+    /// Compiles `[base, base + ring_steps)` into a live ring score with an explicit
+    /// compiled filter groove bank.
+    pub fn compile_live_steps_with_grooves(
+        &self,
+        flags: &LiveFlags,
+        base: u64,
+        ring_steps: u64,
+        segments: &[LiveSegment<'_>],
+        audition_patch: Option<RackPatch>,
+        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         let max_ring = (MAX_BARS * MAX_STEPS_PER_BAR) as u64;
         ensure!(
@@ -367,6 +416,21 @@ impl Project {
             .filter_map(|s| s.audition.map(|aud| aud.instrument))
             .find(|&id| self.instrument(id).is_none());
         let statics: Cow<'_, Project> = if let Some(aud_id) = missing_audition_instrument {
+            ensure!(
+                self.instruments.len() < crate::material::MAX_INSTRUMENTS,
+                "Cannot synthesize audition instrument: project already has {} instruments",
+                crate::material::MAX_INSTRUMENTS
+            );
+            ensure!(
+                self.mixer
+                    .channels
+                    .iter()
+                    .filter(|c| c.kind == ChannelKind::Audio)
+                    .count()
+                    < crate::mixer::MAX_AUDIO_CHANNELS,
+                "Cannot synthesize audition channel: project already has {} audio channels",
+                crate::mixer::MAX_AUDIO_CHANNELS
+            );
             let mut cloned = self.clone();
             let ch_id = cloned
                 .mixer
@@ -396,7 +460,21 @@ impl Project {
         } else {
             flags
         };
-        let mut out = statics.score_builder(bars, ring as usize, builder_flags)?;
+        let mut all_seg_live: Vec<(ParamAddress, f32)> = Vec::new();
+        for seg in segments {
+            for &(addr, val) in seg.live_values {
+                if !all_seg_live.iter().any(|(a, _)| *a == addr) {
+                    all_seg_live.push((addr, val));
+                }
+            }
+        }
+        let mut out = statics.score_builder_with_live_and_grooves(
+            bars,
+            ring as usize,
+            builder_flags,
+            &all_seg_live,
+            filter_grooves,
+        )?;
         let end = base + ring;
         let stop_at = if solo_audition_any {
             None
@@ -461,11 +539,16 @@ impl Project {
                     // and Voice context from its own lane (`lane.instrument`, `lane.voice`).
                     let source = |at_step: u64| {
                         let time = active.pattern_time_in(song, at_step, segment.timeline)?;
+                        let resolved_step = match segment.timeline {
+                            Some(tl) => tl
+                                .song_step(at_step, song_length)
+                                .or_else(|| tl.song_step_unbounded(at_step))
+                                .unwrap_or(at_step),
+                            None => at_step,
+                        };
                         Some(super::compile::StepSource {
                             time,
-                            song_step: segment
-                                .timeline
-                                .and_then(|tl| tl.song_step(at_step, song_length)),
+                            song_step: Some(resolved_step),
                             owner: None,
                             exception: None,
                         })
@@ -586,16 +669,6 @@ impl Project {
                 for &(addr, _) in seg.live_values {
                     push_unique(addr);
                 }
-                for sec in &seg.song.sections {
-                    for &(addr, _) in &sec.values {
-                        push_unique(addr);
-                    }
-                }
-                for inst in &seg.song.instances {
-                    for &(addr, _) in &inst.values {
-                        push_unique(addr);
-                    }
-                }
             }
             out.write_sound_automation(statics.as_ref(), &live_addresses, |at| {
                 let step = ring_step_at(base, ring, at);
@@ -629,18 +702,31 @@ impl Project {
             .iter()
             .filter(|m| macro_has_sound_binding(m))
             .eq(next.macros.iter().filter(|m| macro_has_sound_binding(m)));
-        let sound_mods_self: Vec<(Id, ParamAddress)> = self
+        let sound_mods_self: Vec<(Id, ParamAddress, Id, Option<crate::params::ValueMode>)> = self
             .modulations
             .iter()
             .filter(|m| is_sound_modulation(self, m))
-            .map(|m| (m.id, m.target))
+            .map(|m| (m.id, m.target, m.node, self.value_mode(m.node).ok()))
             .collect();
-        let sound_mods_next: Vec<(Id, ParamAddress)> = next
+        let sound_mods_next: Vec<(Id, ParamAddress, Id, Option<crate::params::ValueMode>)> = next
             .modulations
             .iter()
             .filter(|m| is_sound_modulation(next, m))
-            .map(|m| (m.id, m.target))
+            .map(|m| (m.id, m.target, m.node, next.value_mode(m.node).ok()))
             .collect();
+        let filter_triggers = |proj: &Project| {
+            proj.all_inserts()
+                .filter_map(|dev| match dev.kind {
+                    crate::mixer::EffectKind::Filter(patch) => {
+                        let compiled = patch
+                            .env_node_id
+                            .and_then(|nid| proj.compile_filter_node(nid));
+                        Some((dev.id, patch.env_node_id, compiled))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
 
         self.instruments == next.instruments
             && self.mixer == next.mixer
@@ -651,6 +737,7 @@ impl Project {
             && self.scale == next.scale
             && sound_macros_equal
             && sound_mods_self == sound_mods_next
+            && filter_triggers(self) == filter_triggers(next)
     }
 
     /// True when any section, instance, modulation, or macro drives or overrides tempo
@@ -693,11 +780,20 @@ impl Project {
                         && a.rack.zones.len() == b.rack.zones.len()
                         && a.rack.zones.iter().zip(&b.rack.zones).all(|(za, zb)| {
                             za.id == zb.id
+                                && za.name == zb.name
                                 && za.modules.len() == zb.modules.len()
                                 && za.modules.iter().zip(&zb.modules).all(|(ma, mb)| {
                                     ma.id == mb.id
                                         && ma.name == mb.name
                                         && ma.kind.tag() == mb.kind.tag()
+                                })
+                                && za.cables.len() == zb.cables.len()
+                                && za.cables.iter().zip(&zb.cables).all(|(ca, cb)| {
+                                    ca.id == cb.id
+                                        && ca.from_module == cb.from_module
+                                        && ca.from_port == cb.from_port
+                                        && ca.to_module == cb.to_module
+                                        && ca.to_port == cb.to_port
                                 })
                         })
                 });

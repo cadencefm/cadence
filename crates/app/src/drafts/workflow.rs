@@ -3,11 +3,11 @@
 //! Existing objects are referenced by ID. New objects remain semantic specs until
 //! the application accepts the whole plan as one validated transaction. This layer
 //! allocates no authored IDs and never mutates the Project.
+pub use super::form::parse_position_in;
 use super::form::{
     format_duration_in, format_start_in, is_name, is_picker, parse_section_time_signature,
     unique_name, DraftCandidate, DraftField,
 };
-pub use super::form::{parse_duration_in, parse_position_in};
 pub use super::plan::{
     ChannelChoice, InstrumentChoice, InstrumentSpec, LaneChoice, LaneSpec, ModNodeChoice,
     NodeChoice, PlacementSpec, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome,

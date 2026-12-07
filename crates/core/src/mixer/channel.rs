@@ -4,6 +4,7 @@ use super::validate::validate_name;
 use super::{
     channel_gain_to_norm, norm_to_channel_gain, EffectDevice, EffectParam, MAX_CHANNEL_GAIN,
 };
+use crate::filter_patterns::FilterGrooveCatalog;
 use crate::params::ValueMode;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -237,17 +238,34 @@ impl MixerParamTarget {
     }
 
     pub fn format_normalized(self, value: f32) -> String {
+        self.format_normalized_inner(value, |param, v| param.format_normalized(v))
+    }
+
+    pub fn format_normalized_with(self, value: f32, grooves: &FilterGrooveCatalog) -> String {
+        self.format_normalized_inner(value, |param, v| param.format_normalized_with(v, grooves))
+    }
+
+    fn format_normalized_inner(
+        self,
+        value: f32,
+        format_device: impl FnOnce(EffectParam, f32) -> String,
+    ) -> String {
+        let sanitized = if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         match self {
             Self::Channel {
                 param: ChannelParam::Gain,
                 ..
-            } => crate::dsp::format_gain_db(ChannelParam::Gain.denormalize(value)),
+            } => crate::dsp::format_gain_db(ChannelParam::Gain.denormalize(sanitized)),
             Self::Channel {
                 param: ChannelParam::Pan,
                 ..
-            } => crate::params::format_pan(ChannelParam::Pan.denormalize(value)),
-            Self::Device { param, .. } => param.format_normalized(value),
-            _ => format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0),
+            } => crate::params::format_pan(ChannelParam::Pan.denormalize(sanitized)),
+            Self::Device { param, .. } => format_device(param, sanitized),
+            _ => format!("{:.0}%", sanitized * 100.0),
         }
     }
 }

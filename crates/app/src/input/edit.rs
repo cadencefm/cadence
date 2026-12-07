@@ -126,9 +126,7 @@ impl App {
     ) -> Option<Result<Outcome>> {
         match verb {
             // --- Global inside Edit ---
-            EditVerb::TogglePlay => Some(self.apply(Action::Play {
-                playing: !self.transport.playing,
-            })),
+            EditVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
             EditVerb::UndoOrPopStaged => {
                 if self.staging.as_ref().is_some_and(|s| !s.is_empty()) {
                     Some(self.pop_staged())
@@ -655,6 +653,7 @@ impl App {
                 self.audition_active_sample_slice(inst, zone, module)
             }
             s if keymap::ScopeSet::PatternAll.matches(s) => self.audition_selected_node(),
+            _ if self.is_any_auditioning() => self.stop_audition(),
             _ => Ok(Outcome::default()),
         }
     }

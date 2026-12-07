@@ -32,6 +32,21 @@ impl SampleLoadReport {
     }
 }
 
+/// Per-segment sample banks for a multi-segment schedule (e.g. a recorded [`crate::take::Take`]),
+/// preserving mid-take sample swaps on the same `(instrument, zone, module)` slot without collision.
+#[derive(Debug)]
+pub struct ScheduleSampleLoadReport {
+    pub segments: Vec<SampleBank>,
+    pub merged_bank: SampleBank,
+    pub issues: Vec<SampleIssue>,
+}
+
+impl ScheduleSampleLoadReport {
+    pub fn ensure_ready(&self) -> Result<()> {
+        ensure_samples_ready(&self.issues)
+    }
+}
+
 fn issue_label(inst_name: &str, zone_count: usize, zone_name: &str) -> String {
     if zone_count <= 1 {
         inst_name.to_string()
@@ -98,6 +113,32 @@ pub fn load_project_samples_with(
     report
 }
 
+/// Prepare per-segment sample banks across a sequence of compiled [`ScoreWindow`]s
+/// (such as every segment of a recorded [`crate::take::Take`]), preserving distinct samples
+/// when a mid-take edit swaps the WAV assigned to the same sampler module.
+pub fn load_schedule_segment_samples<'a>(
+    scores: impl IntoIterator<Item = &'a ScoreWindow>,
+    library: &mut SampleLibrary,
+) -> ScheduleSampleLoadReport {
+    let mut report = ScheduleSampleLoadReport {
+        segments: Vec::new(),
+        merged_bank: Vec::new(),
+        issues: Vec::new(),
+    };
+    for score in scores {
+        let segment = load_project_samples(score, library);
+        report.merged_bank.extend(segment.bank.iter().cloned());
+        report.segments.push(segment.bank);
+        for issue in segment.issues {
+            if !report.issues.contains(&issue) {
+                report.issues.push(issue);
+            }
+        }
+    }
+    sort_sample_bank(&mut report.merged_bank);
+    report
+}
+
 /// Prepare and merge all sampler assets across a sequence of compiled [`ScoreWindow`]s
 /// (such as every segment of a recorded [`crate::take::Take`]), preserving samples from
 /// earlier segments whose sampler instruments were later replaced or removed.
@@ -105,21 +146,11 @@ pub fn load_schedule_samples<'a>(
     scores: impl IntoIterator<Item = &'a ScoreWindow>,
     library: &mut SampleLibrary,
 ) -> SampleLoadReport {
-    let mut report = SampleLoadReport {
-        bank: Vec::new(),
-        issues: Vec::new(),
-    };
-    for score in scores {
-        let segment = load_project_samples(score, library);
-        report.bank.extend(segment.bank);
-        for issue in segment.issues {
-            if !report.issues.contains(&issue) {
-                report.issues.push(issue);
-            }
-        }
+    let report = load_schedule_segment_samples(scores, library);
+    SampleLoadReport {
+        bank: report.merged_bank,
+        issues: report.issues,
     }
-    sort_sample_bank(&mut report.bank);
-    report
 }
 
 /// Defend public DSP/export APIs against incomplete caller-provided banks.
@@ -250,5 +281,58 @@ mod tests {
         assert!(report.issues.is_empty());
         assert!(report.ensure_ready().is_ok());
         assert!(ensure_sample_bank_ready(&score, &report.bank).is_ok());
+    }
+
+    #[test]
+    fn schedule_segment_sample_loading_preserves_mid_take_sample_swaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav_a = dir.path().join("a.wav");
+        let wav_b = dir.path().join("b.wav");
+        let bytes_a = crate::sampler::encode_wav_with_metadata_bytes(
+            &vec![0.1f32; 64],
+            None,
+            48_000,
+            &crate::sampler::SampleMetadata::default(),
+        )
+        .unwrap();
+        let bytes_b = crate::sampler::encode_wav_with_metadata_bytes(
+            &vec![0.2f32; 128],
+            None,
+            48_000,
+            &crate::sampler::SampleMetadata::default(),
+        )
+        .unwrap();
+        fs::write(&wav_a, bytes_a).unwrap();
+        fs::write(&wav_b, bytes_b).unwrap();
+
+        let mk_score = |path: &str| {
+            let mut project = Project::empty();
+            project.mixer.channels.push(crate::mixer::Channel::new(
+                1,
+                crate::mixer::ChannelKind::Audio,
+                "Smp",
+            ));
+            let mut rack = RackPatch::default_sampler();
+            rack.sampler_modules_mut().next().unwrap().2.path = Some(path.into());
+            project.instruments.push(InstrumentInstance {
+                id: 1,
+                name: "Smp".into(),
+                rack,
+                channel: 1,
+            });
+            project.compile().unwrap()
+        };
+        let score_a = mk_score("./a.wav");
+        let score_b = mk_score("./b.wav");
+        let mut library =
+            SampleLibrary::from_roots_only(&[], Some(&dir.path().join("project.json")));
+        let report = load_schedule_segment_samples([&score_a, &score_b], &mut library);
+        report.ensure_ready().unwrap();
+        assert_eq!(report.segments.len(), 2);
+        let key = crate::rack::module_sample_key(1, 1, 1);
+        let (_, data_a) = crate::runtime::lookup_sample_in_bank(&report.segments[0], key).unwrap();
+        let (_, data_b) = crate::runtime::lookup_sample_in_bank(&report.segments[1], key).unwrap();
+        assert_eq!(data_a.frames, 64);
+        assert_eq!(data_b.frames, 128);
     }
 }

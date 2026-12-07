@@ -926,7 +926,7 @@ impl App {
                         cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
                         _ => None,
                     };
-                    for p in device.parameter_descriptors() {
+                    for p in device.parameter_descriptors_with(&self.assets.filter_grooves) {
                         let is_env_param = matches!(
                             p.param,
                             EffectParam::EnvPattern

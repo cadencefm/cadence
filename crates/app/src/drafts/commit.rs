@@ -767,10 +767,7 @@ impl App {
             WorkflowOutcome::Continue => Ok(Outcome::default()),
             WorkflowOutcome::Cancel => {
                 self.cancel_workflow_origin();
-                Ok(Outcome {
-                    stop_audition: true,
-                    ..Outcome::default()
-                })
+                Ok(self.stop_preview_audition_silent())
             }
             WorkflowOutcome::ChooseSample => self.begin_sample_browser(BrowserTarget::Workflow),
             WorkflowOutcome::BrowseFolder => {
@@ -781,16 +778,19 @@ impl App {
                 })
             }
             WorkflowOutcome::AuditionPreset(preset_id) => {
-                let rack = preset_id
+                let (name, rack) = preset_id
                     .as_deref()
                     .and_then(|id| self.assets.presets.find(id))
-                    .map(|e| e.patch.clone())
-                    .unwrap_or_else(RackPatch::default_synth);
-                Ok(Outcome {
-                    stop_audition: true,
-                    rack_audition: Some((rack, self.doc.project().root_midi, 0.8)),
-                    ..Outcome::default()
-                })
+                    .map(|e| (e.name.clone(), e.patch.clone()))
+                    .unwrap_or_else(|| ("Init Synth".into(), RackPatch::default_synth()));
+                let midi = self.doc.project().root_midi;
+                self.toggle_rack_preview(
+                    preview::PreviewAuditionTarget::WorkflowPreset { preset_id, midi },
+                    rack,
+                    midi,
+                    0.8,
+                    format!("{name} ({})", cadence_core::music::note_name(midi)),
+                )
             }
             WorkflowOutcome::Submit(plan) => match self.commit_workflow(&plan) {
                 Ok(outcome) => Ok(outcome),
@@ -829,11 +829,11 @@ impl App {
     }
 
     fn finish_workflow_action(&mut self, mut outcome: Outcome) -> Result<Outcome> {
-        if self.is_auditioning() {
+        if self.is_any_auditioning() {
             let restored = self.stop_audition()?;
             outcome.merge(restored);
         }
-        outcome.stop_audition = true;
+        outcome.merge(self.stop_preview_audition_silent());
         self.input.mode = Mode::Normal;
         self.modal = ActiveModal::None;
         Ok(outcome)
@@ -1279,11 +1279,11 @@ impl App {
         };
         let selected = builder.selected;
         let mut outcome = self.commit(builder.edits, label)?;
-        if self.is_auditioning() {
+        if self.is_any_auditioning() {
             let restored = self.stop_audition()?;
             outcome.merge(restored);
         }
-        outcome.stop_audition = true;
+        outcome.merge(self.stop_preview_audition_silent());
         let origin = self.modal.take_origin();
         self.modal = ActiveModal::None;
         self.input.mode = Mode::Normal;

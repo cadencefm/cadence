@@ -191,6 +191,7 @@ pub(super) struct AuditionRequest {
     pub(super) kind: AuditionKind,
     pub(super) sequence: u64,
     pub(super) project_generation: u64,
+    pub(super) audition_generation: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -200,6 +201,7 @@ pub(super) struct LiveEvent {
     pub(super) sequence: u64,
     pub(super) project_generation: u64,
     pub(super) source_lane: Option<u64>,
+    pub(super) audition_generation: u32,
 }
 
 /// The identity boundary travels with the score; coalescing publications cannot
@@ -252,6 +254,8 @@ pub(super) struct SharedChannelMeter {
     pub(super) input_hold: [AtomicU32; 2],
     pub(super) output: [AtomicU32; 2],
     pub(super) output_hold: [AtomicU32; 2],
+    pub(super) output_rms: [AtomicU32; 2],
+    pub(super) stereo_correlation: AtomicU32,
     pub(super) hot: AtomicBool,
     pub(super) clipped: AtomicBool,
 }
@@ -264,6 +268,8 @@ impl SharedChannelMeter {
             input_hold: std::array::from_fn(|_| AtomicU32::new(0)),
             output: std::array::from_fn(|_| AtomicU32::new(0)),
             output_hold: std::array::from_fn(|_| AtomicU32::new(0)),
+            output_rms: std::array::from_fn(|_| AtomicU32::new(0)),
+            stereo_correlation: AtomicU32::new(0.0_f32.to_bits()),
             hot: AtomicBool::new(false),
             clipped: AtomicBool::new(false),
         }
@@ -281,7 +287,10 @@ impl SharedChannelMeter {
             self.output[channel].store(meter.output_peak[channel].to_bits(), Ordering::Relaxed);
             self.output_hold[channel]
                 .store(meter.output_peak_hold[channel].to_bits(), Ordering::Relaxed);
+            self.output_rms[channel].store(meter.output_rms[channel].to_bits(), Ordering::Relaxed);
         }
+        self.stereo_correlation
+            .store(meter.stereo_correlation.to_bits(), Ordering::Relaxed);
         self.hot.store(meter.hot, Ordering::Relaxed);
         self.clipped.store(meter.clipped, Ordering::Relaxed);
         self.kind.store(kind, Ordering::Relaxed);
@@ -307,6 +316,10 @@ impl SharedChannelMeter {
             output_peak_hold: std::array::from_fn(|i| {
                 f32::from_bits(self.output_hold[i].load(Ordering::Relaxed))
             }),
+            output_rms: std::array::from_fn(|i| {
+                f32::from_bits(self.output_rms[i].load(Ordering::Relaxed))
+            }),
+            stereo_correlation: f32::from_bits(self.stereo_correlation.load(Ordering::Relaxed)),
             hot: self.hot.load(Ordering::Relaxed),
             clipped: self.clipped.load(Ordering::Relaxed),
         })
@@ -465,20 +478,25 @@ pub(super) struct Shared {
     pub(super) input_generation: AtomicU64,
     pub(super) event_sequence: AtomicU64,
     pub(super) transport_pending: AtomicUsize,
+    pub(super) audition_generation: AtomicU32,
+    pub(super) audition_pending: AtomicU32,
     pub(super) input_track_count: AtomicUsize,
     pub(super) input_track_ids: [AtomicU64; MAX_INSTRUMENTS],
     pub(super) transport_events: [AtomicU64; TRANSPORT_MAILBOXES],
     pub(super) transport_sequences: [AtomicU64; TRANSPORT_MAILBOXES],
     pub(super) transport_generations: [AtomicU64; TRANSPORT_MAILBOXES],
     /// Packed live event mailboxes:
-    /// tag 1 = finite one-shot audition
+    /// tag 1 = instrument audition (`VoiceOrigin::Audition`, attack-aware gate, post-mute cue)
     /// tag 2 = live Jam Key NoteOn (sustains until NoteOff)
     /// tag 3 = live Jam Key NoteOff
+    /// tag 4 = clear single channel meter
+    /// tag 7 = live non-sustained NoteOn (`VoiceOrigin::Live`, polyphonic, no audition mutation)
     pub(super) events: [AtomicU64; MAILBOXES],
     pub(super) event_track_ids: [AtomicU64; MAILBOXES],
     pub(super) event_bindings: [AtomicU64; MAILBOXES],
     pub(super) event_sequences: [AtomicU64; MAILBOXES],
     pub(super) event_generations: [AtomicU64; MAILBOXES],
+    pub(super) event_audition_generations: [AtomicU32; MAILBOXES],
     pub(super) track_ids: [AtomicU64; MAX_INSTRUMENTS],
     pub(super) mixer_meters: Box<[SharedChannelMeter]>,
     pub(super) effect_meters: Box<[SharedEffectMeter]>,
@@ -520,6 +538,7 @@ pub(super) struct Shared {
     pub(super) peak_cpu_permille: AtomicU32,
     pub(super) xrun_count: AtomicU64,
     pub(super) overload_tripped: AtomicBool,
+    pub(super) audition_active: AtomicBool,
     pub(super) error_code: AtomicU8,
     pub(super) buffer_frames: AtomicU32,
     pub(super) pdc_latency_frames: AtomicU32,
@@ -671,6 +690,8 @@ impl Shared {
             input_generation: AtomicU64::new(0),
             event_sequence: AtomicU64::new(0),
             transport_pending: AtomicUsize::new(0),
+            audition_generation: AtomicU32::new(0),
+            audition_pending: AtomicU32::new(0),
             input_track_count: AtomicUsize::new(0),
             input_track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
             transport_events: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -681,6 +702,7 @@ impl Shared {
             event_bindings: std::array::from_fn(|_| AtomicU64::new(0)),
             event_sequences: std::array::from_fn(|_| AtomicU64::new(0)),
             event_generations: std::array::from_fn(|_| AtomicU64::new(0)),
+            event_audition_generations: std::array::from_fn(|_| AtomicU32::new(0)),
             track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
             mixer_meters,
             effect_meters,
@@ -715,6 +737,7 @@ impl Shared {
             peak_cpu_permille: AtomicU32::new(0),
             xrun_count: AtomicU64::new(0),
             overload_tripped: AtomicBool::new(false),
+            audition_active: AtomicBool::new(false),
             error_code: AtomicU8::new(AudioErrorCode::None as u8),
             buffer_frames: AtomicU32::new(0),
             pdc_latency_frames: AtomicU32::new(0),
@@ -930,6 +953,67 @@ impl Shared {
         }
     }
 
+    /// Increment the monotonic non-zero audition generation and mark it pending
+    /// before publishing the corresponding mailbox/slot request.
+    #[inline]
+    pub(super) fn mark_audition_pending(&self) -> u32 {
+        let mut cur = self.audition_generation.load(Ordering::Relaxed);
+        let next = loop {
+            let mut candidate = cur.wrapping_add(1);
+            if candidate == 0 {
+                candidate = 1;
+            }
+            match self.audition_generation.compare_exchange_weak(
+                cur,
+                candidate,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break candidate,
+                Err(actual) => cur = actual,
+            }
+        };
+        self.audition_pending.store(next, Ordering::Release);
+        next
+    }
+
+    /// Clear `audition_pending` iff it still holds `generation` (so a newer queued
+    /// audition is never prematurely cleared by an older request completing).
+    #[inline]
+    pub(super) fn clear_audition_pending_for(&self, generation: u32) {
+        if generation != 0 {
+            let _ = self.audition_pending.compare_exchange(
+                generation,
+                0,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Clear both pending and active audition indicators (on emergency silence, reset,
+    /// or stream reconfigure).
+    #[inline]
+    pub(super) fn clear_audition_state(&self) {
+        self.audition_pending.store(0, Ordering::Release);
+        self.audition_active.store(false, Ordering::Release);
+    }
+
+    #[inline]
+    pub(super) fn audition_pending(&self) -> bool {
+        self.audition_pending.load(Ordering::Acquire) != 0
+    }
+
+    #[inline]
+    pub(super) fn audition_active(&self) -> bool {
+        self.audition_active.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(super) fn audition_generation(&self) -> u32 {
+        self.audition_generation.load(Ordering::Acquire)
+    }
+
     /// Strictly RT-safe: clear a latched overload circuit breaker and its matching error code.
     #[inline]
     pub(super) fn clear_overload_latch(&self) {
@@ -954,6 +1038,7 @@ impl Shared {
             slot.store(0, Ordering::Release);
         }
         self.transport_pending.store(0, Ordering::Release);
+        self.clear_audition_state();
         self.release_all_requested.store(false, Ordering::Release);
         self.clear_all_meters.store(false, Ordering::Release);
         for track in self.note_owned.iter() {
@@ -1075,6 +1160,16 @@ impl Shared {
         track_id: u64,
         binding: Option<u64>,
     ) -> bool {
+        self.push_event_with_audition(packed, track_id, binding, 0)
+    }
+
+    pub(super) fn push_event_with_audition(
+        &self,
+        packed: u64,
+        track_id: u64,
+        binding: Option<u64>,
+        audition_generation: u32,
+    ) -> bool {
         let packed = packed
             | if binding.is_some() {
                 EVENT_HAS_BINDING
@@ -1095,6 +1190,8 @@ impl Shared {
                     self.input_generation.load(Ordering::Acquire),
                     Ordering::Relaxed,
                 );
+                self.event_audition_generations[index]
+                    .store(audition_generation, Ordering::Relaxed);
                 let sequence = self
                     .event_sequence
                     .fetch_add(1, Ordering::AcqRel)

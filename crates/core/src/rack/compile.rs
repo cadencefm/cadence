@@ -68,6 +68,8 @@ pub struct CompiledZoneGraph {
     /// Execution slots of `Env` modules that gate voice lifetime (patched to `Vca.Cv` or
     /// `Out.Cv` on an audio path reaching `Out`).
     pub lifetime_envs: Box<[u8]>,
+    /// True when `Out.Cv` itself is non-empty and strictly driven by [`Self::lifetime_envs`].
+    pub out_env_gated: bool,
     /// Execution slots of frontier `Vca` modules reached from `out_slot` along `InPort::In`
     /// whose `Cv` inputs are non-empty and strictly driven by [`Self::lifetime_envs`]
     /// (empty when `Out.Cv` itself is strictly driven by [`Self::lifetime_envs`]). When all
@@ -136,6 +138,14 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         .map(|(i, m)| (m.id, i))
         .collect();
     id_to_orig.sort_unstable_by_key(|&(id, _)| id);
+    for pair in id_to_orig.windows(2) {
+        ensure!(
+            pair[0].0 != pair[1].0,
+            "Zone '{}' has duplicate module ID #{}",
+            zone.name,
+            pair[0].0
+        );
+    }
 
     let orig_for_id = |id: u16| -> Option<usize> {
         id_to_orig
@@ -147,6 +157,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     // Build directed adjacency list and in-degrees (excluding self-loops).
     let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut in_degree: Vec<usize> = vec![0; n];
+    let mut cable_endpoints: Vec<(usize, usize)> = Vec::with_capacity(zone.cables.len());
     for c in &zone.cables {
         let u = orig_for_id(c.from_module).with_context(|| {
             format!(
@@ -157,6 +168,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         let v = orig_for_id(c.to_module).with_context(|| {
             format!("Cable #{} references missing target #{}", c.id, c.to_module)
         })?;
+        cable_endpoints.push((u, v));
         if u != v {
             outgoing[u].push(v);
             in_degree[v] += 1;
@@ -202,9 +214,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
 
     // Build compiled cables and group contiguously by destination slot.
     let mut compiled_cables: Vec<CompiledCable> = Vec::with_capacity(zone.cables.len());
-    for (cable_idx, c) in zone.cables.iter().enumerate() {
-        let u = orig_for_id(c.from_module).unwrap();
-        let v = orig_for_id(c.to_module).unwrap();
+    for (cable_idx, (c, &(u, v))) in zone.cables.iter().zip(&cable_endpoints).enumerate() {
         let from_slot = slot_of_orig[u];
         let to_slot = slot_of_orig[v];
         compiled_cables.push(CompiledCable {
@@ -376,6 +386,14 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         .map(|(idx, c)| (c.cable_id, idx as u8))
         .collect();
     cable_index_by_id.sort_unstable_by_key(|&(id, _)| id);
+    for pair in cable_index_by_id.windows(2) {
+        ensure!(
+            pair[0].0 != pair[1].0,
+            "Zone '{}' has duplicate cable ID #{}",
+            zone.name,
+            pair[0].0
+        );
+    }
 
     let column_layout: Box<[u8]> = ops.iter().map(|op| op.column).collect();
 
@@ -387,6 +405,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         cable_index_by_id: cable_index_by_id.into_boxed_slice(),
         out_slot,
         lifetime_envs: lifetime_envs.into_boxed_slice(),
+        out_env_gated,
         env_gated_vcas: env_gated_vcas.into_boxed_slice(),
         post_gate_tail_slots: post_gate_tail_slots.into_boxed_slice(),
         sampler_slots: sampler_slots.into_boxed_slice(),

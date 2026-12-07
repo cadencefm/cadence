@@ -205,7 +205,9 @@ impl StepScheduler {
         let Some(slot) = project.step_slot(abs_step) else {
             return;
         };
-        let (start, end) = project.step_ranges[slot];
+        let Some(&(start, end)) = project.step_ranges.get(slot) else {
+            return;
+        };
         if start == end {
             return;
         }
@@ -223,8 +225,11 @@ impl StepScheduler {
                 continue;
             };
             let inst_id = inst.id as u32;
-            let sub_ord = sub_counts[inst_idx];
-            sub_counts[inst_idx] = sub_ord.wrapping_add(1);
+            let Some(count_slot) = sub_counts.get_mut(inst_idx) else {
+                continue;
+            };
+            let sub_ord = *count_slot;
+            *count_slot = sub_ord.wrapping_add(1);
             let seed = mix_seed(0, abs_step as u32)
                 ^ inst_id
                 ^ sub_ord.wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32);

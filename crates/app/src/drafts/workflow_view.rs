@@ -2203,7 +2203,7 @@ mod tests {
     #[test]
     fn workflow_picker_shortcuts_never_collide_with_navigation_or_each_other() {
         // Reserved choice-picker navigation & action keys matched before shortcut lookup
-        // in `WorkflowDraft::handle_key` (`j` Down, `k` Up, `/` Search, `a` Audition).
+        // in `WorkflowDraft::handle_key` (`j` Down, `k` Up, `/` Search, `A` Audition).
         const RESERVED: [char; 4] = ['j', 'k', '/', 'a'];
         let project = Project::demo();
         let presets = PresetCatalog::empty();

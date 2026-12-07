@@ -1981,7 +1981,10 @@ impl App {
     }
 
     pub fn picker_view(&self) -> Option<PickerView> {
-        let picker = self.modal.picker()?;
+        let picker = self
+            .modal
+            .picker()
+            .filter(|_| self.input.mode == Mode::Pick)?;
         let visible = picker.visible();
         Some(PickerView {
             title: picker.title.clone(),
@@ -2052,7 +2055,7 @@ impl App {
                     .map_or("Cancelled", |p| p.purpose.cancel_message());
                 self.modal = ActiveModal::None;
                 self.input.mode = Mode::Normal;
-                let out = if self.is_auditioning() {
+                let out = if self.is_any_auditioning() {
                     self.stop_audition()?
                 } else {
                     Outcome::default()
@@ -2197,7 +2200,7 @@ impl App {
         };
         let picker = self.modal.take_picker().context("No picker")?;
         self.input.mode = Mode::Normal;
-        let mut out = if self.is_auditioning() {
+        let mut out = if self.is_any_auditioning() {
             self.stop_audition()?
         } else {
             Outcome::default()

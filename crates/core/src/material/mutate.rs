@@ -16,6 +16,19 @@ use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 
 impl Project {
+    fn prune_address_refs(&mut self, mut remove_addr: impl FnMut(ParamAddress) -> bool) {
+        self.modulations.retain(|m| !remove_addr(m.target));
+        for sec in &mut self.sections {
+            sec.values.retain(|(addr, _)| !remove_addr(*addr));
+        }
+        for inst in &mut self.instances {
+            inst.values.retain(|(addr, _)| !remove_addr(*addr));
+        }
+        for mac in &mut self.macros {
+            mac.bindings.retain(|b| !remove_addr(b.target));
+        }
+    }
+
     fn prune_stale_instrument_refs(&mut self, inst_id: Id) {
         if let Some(inst) = self.instrument_mut(inst_id) {
             inst.rack.prune_invalid_pins();
@@ -23,23 +36,13 @@ impl Project {
         let Some(rack) = self.instrument(inst_id).map(|inst| inst.rack.clone()) else {
             return;
         };
-        let is_stale = |addr: ParamAddress| {
+        self.prune_address_refs(|addr| {
             matches!(
                 addr.as_instrument(),
                 Some((instrument, param))
                     if instrument == inst_id && !rack.supports_automatable_param(param)
             )
-        };
-        self.modulations.retain(|m| !is_stale(m.target));
-        for sec in &mut self.sections {
-            sec.values.retain(|(addr, _)| !is_stale(*addr));
-        }
-        for inst in &mut self.instances {
-            inst.values.retain(|(addr, _)| !is_stale(*addr));
-        }
-        for mac in &mut self.macros {
-            mac.bindings.retain(|binding| !is_stale(binding.target));
-        }
+        });
     }
 
     fn prune_macro_bindings(&mut self) {
@@ -94,7 +97,13 @@ impl Project {
 
     /// Fixed-point collection of unnamed nodes with zero incoming pointers.
     pub fn gc_unnamed_nodes(&mut self) {
-        let _ = self.gc_unnamed_nodes_collecting();
+        let collected = self.gc_unnamed_nodes_collecting();
+        if !collected.is_empty() {
+            let dead: HashSet<Id> = collected.into_iter().collect();
+            self.prune_address_refs(
+                |addr| matches!(addr, ParamAddress::Node { node, .. } if dead.contains(&node)),
+            );
+        }
     }
 
     fn gc_unnamed_nodes_collecting(&mut self) -> Vec<Id> {
@@ -186,9 +195,7 @@ impl Project {
         None
     }
 
-    /// Apply an atomic transaction, collect unreachable unnamed nodes, and validate the
-    /// resulting project without compiling a full score.
-    pub fn apply_transaction_validated(&mut self, edits: &[Edit]) -> Result<()> {
+    fn build_validated_candidate(&self, edits: &[Edit]) -> Result<Project> {
         ensure!(
             edits.len() <= MAX_TRANSACTION_EDITS,
             "Transaction exceeds {MAX_TRANSACTION_EDITS} operations"
@@ -226,14 +233,9 @@ impl Project {
         let collected = candidate.gc_unnamed_nodes_collecting();
         if !collected.is_empty() {
             let dead: HashSet<Id> = collected.into_iter().collect();
-            let targets_dead = |addr: ParamAddress| matches!(addr, ParamAddress::Node { node, .. } if dead.contains(&node));
-            candidate.modulations.retain(|m| !targets_dead(m.target));
-            for sec in &mut candidate.sections {
-                sec.values.retain(|(addr, _)| !targets_dead(*addr));
-            }
-            for inst in &mut candidate.instances {
-                inst.values.retain(|(addr, _)| !targets_dead(*addr));
-            }
+            candidate.prune_address_refs(
+                |addr| matches!(addr, ParamAddress::Node { node, .. } if dead.contains(&node)),
+            );
             needs_macro_prune = true;
         }
         if needs_mixer_check {
@@ -247,6 +249,13 @@ impl Project {
             candidate.prune_macro_bindings();
         }
         candidate.validate()?;
+        Ok(candidate)
+    }
+
+    /// Apply an atomic transaction, collect unreachable unnamed nodes, and validate the
+    /// resulting project without compiling a full score.
+    pub fn apply_transaction_validated(&mut self, edits: &[Edit]) -> Result<()> {
+        let candidate = self.build_validated_candidate(edits)?;
         *self = candidate;
         Ok(())
     }
@@ -256,9 +265,21 @@ impl Project {
         edits: &[Edit],
         flags: &LiveFlags,
     ) -> Result<ScoreWindow> {
-        let mut candidate = self.clone();
-        candidate.apply_transaction_validated(edits)?;
-        let compiled = candidate.compile_validated(flags)?;
+        self.apply_transaction_with_grooves(
+            edits,
+            flags,
+            crate::filter_patterns::current_compiled_filter_grooves(),
+        )
+    }
+
+    pub fn apply_transaction_with_grooves(
+        &mut self,
+        edits: &[Edit],
+        flags: &LiveFlags,
+        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+    ) -> Result<ScoreWindow> {
+        let candidate = self.build_validated_candidate(edits)?;
+        let compiled = candidate.compile_validated_with_grooves(flags, &[], filter_grooves)?;
         *self = candidate;
         Ok(compiled)
     }
@@ -269,8 +290,20 @@ impl Project {
 
     fn mutate(&mut self, edit: &Edit) -> Result<()> {
         match edit {
-            Edit::PutNode { node } => upsert(&mut self.nodes, node.clone(), |n| n.id),
-            Edit::RemoveNode { id } => remove(&mut self.nodes, *id, |n| n.id, "Node")?,
+            Edit::PutNode { node } => {
+                let node_id = node.id;
+                let next_body = node.body.clone();
+                upsert(&mut self.nodes, node.clone(), |n| n.id);
+                self.prune_address_refs(|addr| {
+                    matches!(addr, ParamAddress::Node { node: n, param } if n == node_id && next_body.read_param(param).is_none())
+                });
+            }
+            Edit::RemoveNode { id } => {
+                remove(&mut self.nodes, *id, |n| n.id, "Node")?;
+                self.prune_address_refs(
+                    |addr| matches!(addr, ParamAddress::Node { node, .. } if node == *id),
+                );
+            }
             Edit::RenameNode { id, name } => {
                 let node = self.node_mut(*id).context("Node is missing")?;
                 node.name = normalized_opt_name(name);
@@ -325,7 +358,9 @@ impl Project {
             Edit::ResizeNode { node, length } => {
                 let target = self.node_mut(*node).context("Node is missing")?;
                 let max_len = match target.body {
-                    NodeBody::Values { .. } => MAX_BARS * MAX_STEPS_PER_BAR,
+                    NodeBody::Values { .. } | NodeBody::SeededValues { .. } => {
+                        MAX_BARS * MAX_STEPS_PER_BAR
+                    }
                     _ => MAX_LITERAL_STEPS,
                 };
                 ensure!(
@@ -341,9 +376,26 @@ impl Project {
                         events.retain(|ev| ev.step < *length_steps);
                     }
                     NodeBody::Rhythm { steps } => steps.resize(*length, false),
-                    NodeBody::Values { period, points, .. } => {
+                    NodeBody::Values {
+                        period,
+                        mode,
+                        points,
+                        ..
+                    } => {
+                        let fallback_val = super::eval_value_points(*period, *mode, points, 0.0)
+                            .or_else(|| points.first().map(|p| p.value))
+                            .unwrap_or(0.0);
                         *period = *length as u32;
                         points.retain(|p| p.step < *period);
+                        if points.is_empty() {
+                            points.push(ValuePoint {
+                                step: 0,
+                                value: fallback_val,
+                            });
+                        }
+                    }
+                    NodeBody::SeededValues { period, .. } => {
+                        *period = *length as u32;
                     }
                     NodeBody::Euclidean {
                         pulses,
@@ -776,7 +828,7 @@ impl Project {
             }
             Edit::RemoveInstrument { id } => {
                 remove(&mut self.instruments, *id, |p| p.id, "Instrument")?;
-                self.prune_values_matching(|addr| {
+                self.prune_address_refs(|addr| {
                     addr.as_instrument().is_some_and(|(inst, _)| inst == *id)
                 });
             }
@@ -784,17 +836,14 @@ impl Project {
             Edit::RemoveLane { id } => {
                 remove(&mut self.lanes, *id, |p| p.id, "Lane")?;
                 self.ducks.retain(|d| d.source_lane != *id);
-                self.modulations.retain(
-                    |m| !matches!(m.target, ParamAddress::Lane { lane, .. } if lane == *id),
-                );
                 for section in &mut self.sections {
                     section.items.retain(|item| item.lane() != *id);
                 }
                 for instance in &mut self.instances {
                     instance.overrides.retain(|item| item.lane() != *id);
                 }
-                self.prune_values_matching(
-                    |addr| matches!(addr, ParamAddress::Lane { lane, .. } if lane == id),
+                self.prune_address_refs(
+                    |addr| matches!(addr, ParamAddress::Lane { lane, .. } if lane == *id),
                 );
             }
             Edit::ReorderLane { lane, target_index } => {
@@ -892,11 +941,8 @@ impl Project {
                 for inst_id in removed_instances {
                     self.reset_instance_context_refs(inst_id);
                 }
-                self.modulations.retain(
-                    |m| !matches!(m.target, ParamAddress::Section { section, .. } if section == *id),
-                );
-                self.prune_values_matching(
-                    |addr| matches!(addr, ParamAddress::Section { section, .. } if section == id),
+                self.prune_address_refs(
+                    |addr| matches!(addr, ParamAddress::Section { section, .. } if section == *id),
                 );
             }
             Edit::PutInstance { instance } => {
@@ -969,8 +1015,8 @@ impl Project {
                 if let Some(next_sends) = sends {
                     ch.sends = next_sends.clone();
                     let remaining: Vec<Id> = next_sends.iter().map(|s| s.target).collect();
-                    self.prune_values_matching(|addr| {
-                        matches!(addr, ParamAddress::Send { channel, target } if *channel == ChannelRef::Channel(*id) && !remaining.contains(target))
+                    self.prune_address_refs(|addr| {
+                        matches!(addr, ParamAddress::Send { channel, target } if channel == ChannelRef::Channel(*id) && !remaining.contains(&target))
                     });
                 }
             }
@@ -980,12 +1026,19 @@ impl Project {
                     .map(|ch| ch.inserts.iter().map(|d| d.id).collect())
                     .unwrap_or_default();
                 remove(&mut self.mixer.channels, *id, |p| p.id, "Channel")?;
-                self.prune_values_matching(|addr| match addr {
-                    ParamAddress::Channel { channel, .. } => *channel == ChannelRef::Channel(*id),
-                    ParamAddress::Send { channel, target } => {
-                        *channel == ChannelRef::Channel(*id) || *target == *id
+                self.ducks.retain(|d| d.target != ChannelRef::Channel(*id));
+                for ch in &mut self.mixer.channels {
+                    ch.sends.retain(|s| s.target != *id);
+                    if ch.output == ChannelRef::Channel(*id) {
+                        ch.output = ChannelRef::Master;
                     }
-                    ParamAddress::Effect { device, .. } => removed_effects.contains(device),
+                }
+                self.prune_address_refs(|addr| match addr {
+                    ParamAddress::Channel { channel, .. } => channel == ChannelRef::Channel(*id),
+                    ParamAddress::Send { channel, target } => {
+                        channel == ChannelRef::Channel(*id) || target == *id
+                    }
+                    ParamAddress::Effect { device, .. } => removed_effects.contains(&device),
                     _ => false,
                 });
             }
@@ -1017,8 +1070,8 @@ impl Project {
                     self.remove_device_owned(*device).is_some(),
                     "Effect device #{device} does not exist"
                 );
-                self.prune_values_matching(
-                    |addr| matches!(addr, ParamAddress::Effect { device: d, .. } if d == device),
+                self.prune_address_refs(
+                    |addr| matches!(addr, ParamAddress::Effect { device: d, .. } if d == *device),
                 );
             }
             Edit::MoveEffect {
@@ -1118,21 +1171,12 @@ impl Project {
                     "Macro {} does not exist",
                     usize::from(*index) + 1
                 );
-                self.prune_values_matching(
-                    |addr| matches!(addr, ParamAddress::Macro { index: i } if i == index),
+                self.prune_address_refs(
+                    |addr| matches!(addr, ParamAddress::Macro { index: i } if i == *index),
                 );
             }
         }
         Ok(())
-    }
-
-    fn prune_values_matching(&mut self, mut pred: impl FnMut(&ParamAddress) -> bool) {
-        for section in &mut self.sections {
-            section.values.retain(|(addr, _)| !pred(addr));
-        }
-        for instance in &mut self.instances {
-            instance.values.retain(|(addr, _)| !pred(addr));
-        }
     }
 
     fn set_macro_value(&mut self, index: u8, value: f32) -> Result<()> {

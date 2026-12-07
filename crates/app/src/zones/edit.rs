@@ -306,10 +306,12 @@ impl App {
                 zone_name
             );
         }
-        self.status = format!("Audition zone {zone_name} ({})", format_midi_note(midi));
-        Ok(Outcome {
-            audition_instrument: Some((id, midi, 0.85)),
-            ..Outcome::default()
-        })
+        let preset_id = self
+            .modal
+            .preset_browser()
+            .and_then(|pb| pb.selected_item())
+            .map(|item| item.id.clone());
+        let label = format!("zone {zone_name} ({})", format_midi_note(midi));
+        self.toggle_instrument_preview(id, Some(zone_id), preset_id, midi, 0.85, label)
     }
 }

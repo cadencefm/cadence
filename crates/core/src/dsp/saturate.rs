@@ -378,10 +378,17 @@ pub fn voice_guard_f64(x: f64) -> f64 {
 #[inline]
 pub fn drive_transfer_sample(x: f32, patch: &DrivePatch) -> f32 {
     let x = sanitize_sample(x);
+    let def = DrivePatch::default();
+    let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
+    let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
     let shaped = drive_shape_mode_asym(x, patch.drive, patch.asymmetry, patch.mode);
-    let out_gain =
-        db_to_lin(sanitize_sample(patch.output_db).clamp(DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB));
-    let mix = sanitize_sample(patch.mix).clamp(0.0, 1.0);
+    let out_gain = db_to_lin(crate::dsp::math::sanitize_clamp_f32(
+        patch.output_db,
+        out_lo,
+        out_hi,
+        def.output_db,
+    ));
+    let mix = crate::dsp::math::sanitize_clamp_f32(patch.mix, mix_lo, mix_hi, def.mix);
     x * (1.0 - mix) + shaped * out_gain * mix
 }
 
@@ -685,25 +692,45 @@ impl Drive {
 
     pub fn set_parameters(&mut self, patch: DrivePatch) {
         let def = DrivePatch::default();
-        let drive = sanitize_clamp_f64(f64::from(patch.drive), 0.0, 1.0, f64::from(def.drive));
+        let (drv_lo, drv_hi) = crate::mixer::EffectParam::Drive.range();
+        let (asym_lo, asym_hi) = crate::mixer::EffectParam::Asymmetry.range();
+        let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
+        let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
+        let (tone_lo, tone_hi) = crate::mixer::EffectParam::Tone.range();
+        let drive = sanitize_clamp_f64(
+            f64::from(patch.drive),
+            f64::from(drv_lo),
+            f64::from(drv_hi),
+            f64::from(def.drive),
+        );
         let asym = sanitize_clamp_f64(
             f64::from(patch.asymmetry),
-            -1.0,
-            1.0,
+            f64::from(asym_lo),
+            f64::from(asym_hi),
             f64::from(def.asymmetry),
         );
         let out_db = sanitize_clamp_f64(
             f64::from(patch.output_db),
-            f64::from(DRIVE_MIN_OUTPUT_DB),
-            f64::from(DRIVE_MAX_OUTPUT_DB),
+            f64::from(out_lo),
+            f64::from(out_hi),
             f64::from(def.output_db),
         );
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let tone = clamp_freq_hz(
-            f64::from(patch.tone_hz),
-            f64::from(DRIVE_MIN_TONE_HZ),
+            sanitize_clamp_f64(
+                f64::from(patch.tone_hz),
+                f64::from(tone_lo),
+                f64::from(tone_hi),
+                f64::from(def.tone_hz),
+            ),
+            f64::from(tone_lo),
             self.sample_rate,
-            f64::from(DRIVE_MAX_TONE_HZ),
+            f64::from(def.tone_hz),
         );
         let sanitized = DrivePatch {
             mode: patch.mode,
@@ -856,21 +883,9 @@ impl crate::dsp::StereoEffect for Drive {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Drive::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]
@@ -1637,6 +1652,19 @@ mod tests {
             drv.set_parameters(nan_patch);
             let y = drv.process([0.5, -0.5], false);
             assert!(y[0].is_finite() && y[1].is_finite());
+
+            // drive_transfer_sample defaults NaN mix to DrivePatch::default().mix (1.0).
+            let mut wet_ref = DrivePatch {
+                mode: DriveMode::Tape,
+                drive: 0.75,
+                asymmetry: 0.0,
+                tone_hz: 12_000.0,
+                output_db: 0.0,
+                mix: 1.0,
+            };
+            let ref_y = drive_transfer_sample(0.6, &wet_ref);
+            wet_ref.mix = f32::NAN;
+            assert_eq!(drive_transfer_sample(0.6, &wet_ref), ref_y);
         }
     }
 }

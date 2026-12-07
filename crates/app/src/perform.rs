@@ -1,7 +1,7 @@
 //! Performing: launching nodes over the arrangement, live mute and solo,
 //! live parameter values, staging, and live edits on the single performance clock.
 use super::{Action, App, KeyCode, KeyEvent, Mode, Outcome};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, StagedChange};
 use cadence_core::material::{
     Boundary, Edit, EditTiming, Id, Launchable, Modulation, NodeBody, Project, MAX_LITERAL_STEPS,
@@ -154,12 +154,12 @@ impl App {
 
     /// Recompile the sliding ring window published to the audio engine.
     pub(super) fn refresh_audio(&mut self) -> Result<()> {
-        self.audio_score = self.live.compile(
+        self.audio_score = self.live.compile_with_grooves(
             self.doc.project(),
             self.doc.flags(),
             Some(self.preview_patch.clone()),
+            self.assets.filter_grooves.compiled_bank(),
         )?;
-        self.audio_score.mixer.filter_grooves = self.assets.filter_grooves.compiled_bank();
         Ok(())
     }
 
@@ -981,12 +981,9 @@ impl App {
         let has_section_jump = changes
             .iter()
             .any(|c| matches!(c, StagedChange::JumpSection { .. }));
-        let mut exited_solo_audition = false;
         if has_section_jump && self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
-            out.live_notes_off.extend(stopped.live_notes_off);
-            out.changed |= stopped.changed;
-            exited_solo_audition = true;
+            out.merge(stopped);
         }
 
         let at = self.live.boundary(self.doc.project(), boundary)?;
@@ -1062,10 +1059,6 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         if !self.transport.playing {
-            if exited_solo_audition {
-                out.transport
-                    .push(cadence_core::runtime::TransportIntent::Play { playing: false });
-            }
             if let Some(start_step) = landed_section_start {
                 self.arrange_ui.step = start_step;
                 self.select_at_cursor();
@@ -1672,28 +1665,6 @@ impl App {
 pub enum StageChoice {
     Fire,
     Discard,
-}
-
-/// `16`, `16 steps`, `2 bars`, `3 beats` evaluated against `meter`.
-pub fn parse_duration_in(text: &str, meter: cadence_core::music::TimeSignature) -> Result<u64> {
-    let text = text.trim().to_ascii_lowercase();
-    let (number, unit) = text
-        .split_once(char::is_whitespace)
-        .map_or((text.as_str(), "steps"), |(n, u)| (n, u.trim()));
-    let (number, unit) = match number.find(|c: char| !c.is_ascii_digit()) {
-        Some(at) if unit == "steps" && at > 0 => (&number[..at], &number[at..]),
-        _ => (number, unit),
-    };
-    let count: u64 = number
-        .parse()
-        .with_context(|| format!("{text} is not a duration; use N steps, beats or bars"))?;
-    let per = match unit {
-        "" | "s" | "step" | "steps" => 1,
-        "beat" | "beats" => meter.steps_per_beat() as u64,
-        "bar" | "bars" | "b" => meter.steps_per_bar() as u64,
-        other => bail!("Unknown duration unit {other}"),
-    };
-    Ok(count * per)
 }
 
 #[cfg(test)]

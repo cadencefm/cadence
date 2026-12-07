@@ -209,7 +209,7 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     app.apply(Action::Advance { steps: 8 }).unwrap();
     let out = app.shutdown();
     assert!(!app.playing());
-    assert!(out.stop_audition);
+    assert!(out.audition.as_ref().is_some_and(|a| a.is_stop()));
     assert!(Take::load(&shutdown_take).is_ok());
 }
 

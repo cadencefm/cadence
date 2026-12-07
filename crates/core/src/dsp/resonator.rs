@@ -418,7 +418,7 @@ mod tests {
                 mag_early > 1e-3,
                 "sr={sr}: early f0 magnitude too small {mag_early}"
             );
-            let drop_db = 20.0 * (mag_late / mag_early).log10();
+            let drop_db = crate::dsp::lin_to_db_f64(mag_late / mag_early);
             assert!(
                 (-61.0..=-59.0).contains(&drop_db),
                 "sr={sr}: expected -60.0 dB drop at 400 ms, got {drop_db:.2} dB"

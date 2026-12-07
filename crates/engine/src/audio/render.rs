@@ -3,9 +3,14 @@ use super::engine::Engine;
 use super::shared::*;
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
-use cadence_core::dsp::{sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
-use cadence_core::mixer::{ChannelRef, EffectKind, MAX_MIXER_CHANNELS};
-use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry, SampleBank};
+use cadence_core::dsp::{quantize_pcm_i16, sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_core::filter_patterns::{current_compiled_filter_grooves, CompiledFilterPattern};
+use cadence_core::material::Project;
+use cadence_core::mixer::{ChannelRef, EffectKind, LiveFlags, MAX_MIXER_CHANNELS};
+use cadence_core::runtime::{
+    sort_sample_bank, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
+    MIN_AUDIO_SAMPLE_RATE,
+};
 use cadence_core::score::ScoreWindow;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -32,6 +37,8 @@ pub struct RenderChannelReport {
     pub name: String,
     pub input_peak_hold: [f32; 2],
     pub output_peak_hold: [f32; 2],
+    pub output_rms: [f32; 2],
+    pub stereo_correlation: f32,
     pub hot: bool,
     pub clipped: bool,
 }
@@ -318,8 +325,8 @@ fn write_stereo_wav_atomic<T>(
     write_samples: impl FnOnce(&mut hound::WavWriter<std::io::BufWriter<std::fs::File>>) -> Result<T>,
 ) -> Result<T> {
     ensure!(
-        (8_000..=192_000).contains(&sample_rate),
-        "WAV sample rate must be between 8000 and 192000 Hz"
+        (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate),
+        "WAV sample rate must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz"
     );
     ensure!(
         bits_per_sample == 16 || bits_per_sample == 24,
@@ -493,8 +500,10 @@ fn validate_render_schedule(
         score.validate()?;
         ensure_sample_bank_ready(score, samples)?;
     }
-    if !(8_000..=192_000).contains(&sample_rate) {
-        bail!("WAV sample rate must be between 8000 and 192000 Hz");
+    if !(MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate) {
+        bail!(
+            "WAV sample rate must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz"
+        );
     }
     ensure!(steps > 0, "Render needs at least one step");
     let end = start_step
@@ -589,8 +598,7 @@ fn render_schedule_validated(
                 1.0
             };
             // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
-            let pcm = stereo
-                .map(|sample| (sample.clamp(-1.0, 1.0) * fade * i16::MAX as f32).round() as i16);
+            let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
             sink(stereo, pcm)?;
             output.observe(pcm);
             if (tail_start_frame..tail_end_frame).contains(&index) {
@@ -661,14 +669,63 @@ fn sanitize_stem_name(name: &str) -> String {
 }
 
 /// Export `00-Master.wav` plus one isolated stereo WAV per active `Audio` channel
+/// (`01-<Name>.wav`, `02-<Name>.wav`, ...) using an explicit compiled filter groove bank.
+#[allow(clippy::too_many_arguments)]
+pub fn render_stems_with_grooves_and_samples_report(
+    project: &Project,
+    flags: &LiveFlags,
+    grooves: &Arc<[CompiledFilterPattern]>,
+    samples: SampleBank,
+    out_dir: impl AsRef<Path>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<StemExportSummary> {
+    render_stems_inner(
+        project,
+        flags,
+        grooves,
+        samples,
+        out_dir,
+        start_step,
+        steps,
+        sample_rate,
+    )
+}
+
+/// Export `00-Master.wav` plus one isolated stereo WAV per active `Audio` channel
 /// (`01-<Name>.wav`, `02-<Name>.wav`, ...) through the exact production mixer & FX graph.
 ///
 /// Compiles all stem jobs deterministically upfront and renders independent WAVs in
 /// parallel across scoped worker threads capped to [`std::thread::available_parallelism`],
 /// preserving deterministic filenames, `stem_paths` order, and error propagation.
 pub fn render_stems_with_samples_report(
-    project: &cadence_core::material::Project,
-    flags: &cadence_core::mixer::LiveFlags,
+    project: &Project,
+    flags: &LiveFlags,
+    samples: SampleBank,
+    out_dir: impl AsRef<Path>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<StemExportSummary> {
+    let grooves = current_compiled_filter_grooves();
+    render_stems_inner(
+        project,
+        flags,
+        &grooves,
+        samples,
+        out_dir,
+        start_step,
+        steps,
+        sample_rate,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_stems_inner(
+    project: &Project,
+    flags: &LiveFlags,
+    grooves: &Arc<[CompiledFilterPattern]>,
     samples: SampleBank,
     out_dir: impl AsRef<Path>,
     start_step: u64,
@@ -681,7 +738,7 @@ pub fn render_stems_with_samples_report(
     std::fs::create_dir_all(dir)
         .with_context(|| format!("Creating stems directory {}", dir.display()))?;
 
-    let master_score = project.compile_with_flags(flags)?;
+    let master_score = project.compile_with_grooves(flags, &[], Arc::clone(grooves))?;
     let master_path = dir.join("00-Master.wav");
 
     let is_ancestor_group_muted = |mut out: ChannelRef| -> bool {
@@ -718,7 +775,7 @@ pub fn render_stems_with_samples_report(
         let mut solo_flags = flags.clone();
         solo_flags.solo_channels.clear();
         solo_flags.solo_channels.insert(ch.id);
-        let stem_score = project.compile_with_flags(&solo_flags)?;
+        let stem_score = project.compile_with_grooves(&solo_flags, &[], Arc::clone(grooves))?;
         let filename = format!("{stem_idx:02}-{}.wav", sanitize_stem_name(&ch.name));
         let stem_path = dir.join(filename);
         stem_paths.push(stem_path.clone());
@@ -829,9 +886,7 @@ pub fn write_stereo_wav_16bit(
             } else {
                 1.0
             };
-            let pcm = stereo.map(|s| {
-                (sanitize_sample(s).clamp(-1.0, 1.0) * fade * i16::MAX as f32).round() as i16
-            });
+            let pcm = stereo.map(|s| quantize_pcm_i16(sanitize_sample(s).clamp(-1.0, 1.0) * fade));
             writer.write_sample(pcm[0])?;
             writer.write_sample(pcm[1])?;
             stats.observe(pcm);

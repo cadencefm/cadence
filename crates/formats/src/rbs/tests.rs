@@ -2339,3 +2339,259 @@ fn tb303_transposition_sharing_launch_uniqueness_and_swung_slide_boundary() {
     assert_eq!(e63.midi, 31);
     assert!((e63.gate - 1.52).abs() < 1e-4 && e63.offset.abs() < 1e-6);
 }
+
+#[test]
+fn malformed_rbs_inputs_are_rejected_without_panicking_or_overallocating() {
+    // 1. Oversized byte slices (> MAX_RBS_BYTES) fail fast on both parse and peek.
+    let oversized = vec![0u8; MAX_RBS_BYTES as usize + 1];
+    assert!(parse_rbs(&oversized).is_err());
+    assert!(peek_rbs_header_bytes(&oversized, "oversized").is_err());
+
+    // 2. SMF MThd with hdr_len < 6 fails cleanly on both parse and peek.
+    let mut bad_hdr = Vec::new();
+    bad_hdr.extend_from_slice(b"MThd");
+    bad_hdr.extend_from_slice(&2u32.to_be_bytes());
+    bad_hdr.extend_from_slice(&1u16.to_be_bytes());
+    bad_hdr.extend_from_slice(&1u16.to_be_bytes());
+    bad_hdr.extend_from_slice(&32u16.to_be_bytes());
+    assert!(parse_rbs(&bad_hdr).is_err());
+    assert!(peek_rbs_header_bytes(&bad_hdr, "bad_hdr").is_err());
+
+    // 3. SMF MThd claiming u16::MAX tracks in a tiny buffer fails cleanly without huge alloc.
+    let mut huge_ntrks = Vec::new();
+    huge_ntrks.extend_from_slice(b"MThd");
+    huge_ntrks.extend_from_slice(&6u32.to_be_bytes());
+    huge_ntrks.extend_from_slice(&1u16.to_be_bytes());
+    huge_ntrks.extend_from_slice(&u16::MAX.to_be_bytes());
+    huge_ntrks.extend_from_slice(&32u16.to_be_bytes());
+    assert!(parse_rbs(&huge_ntrks).is_err());
+    assert!(peek_rbs_header_bytes(&huge_ntrks, "huge_ntrks").is_err());
+
+    // 4. SMF >5-byte malformed VLQ fails cleanly instead of silently truncating.
+    let mut bad_vlq_smf = Vec::new();
+    bad_vlq_smf.extend_from_slice(b"MThd");
+    bad_vlq_smf.extend_from_slice(&6u32.to_be_bytes());
+    bad_vlq_smf.extend_from_slice(&1u16.to_be_bytes());
+    bad_vlq_smf.extend_from_slice(&2u16.to_be_bytes());
+    bad_vlq_smf.extend_from_slice(&32u16.to_be_bytes());
+    // Track 0 (empty EOT)
+    bad_vlq_smf.extend_from_slice(b"MTrk");
+    bad_vlq_smf.extend_from_slice(&4u32.to_be_bytes());
+    bad_vlq_smf.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+    // Track 1 (6 continuation bytes -> invalid VLQ)
+    bad_vlq_smf.extend_from_slice(b"MTrk");
+    bad_vlq_smf.extend_from_slice(&7u32.to_be_bytes());
+    bad_vlq_smf.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00]);
+    assert!(parse_rbs(&bad_vlq_smf).is_err());
+    assert!(peek_rbs_header_bytes(&bad_vlq_smf, "bad_vlq").is_err());
+
+    // 5. IFF container / inner chunk with u32::MAX size fails cleanly without integer wrap.
+    let mut bad_cat = Vec::new();
+    bad_cat.extend_from_slice(b"CAT ");
+    bad_cat.extend_from_slice(&u32::MAX.to_be_bytes());
+    bad_cat.extend_from_slice(b"RB40");
+    assert!(parse_rbs(&bad_cat).is_err());
+    assert!(peek_rbs_header_bytes(&bad_cat, "bad_cat").is_err());
+
+    let mut bad_inner = Vec::new();
+    bad_inner.extend_from_slice(b"CAT ");
+    bad_inner.extend_from_slice(&12u32.to_be_bytes());
+    bad_inner.extend_from_slice(b"RB40");
+    bad_inner.extend_from_slice(b"HEAD");
+    bad_inner.extend_from_slice(&u32::MAX.to_be_bytes());
+    assert!(parse_rbs(&bad_inner).is_err());
+    assert!(peek_rbs_header_bytes(&bad_inner, "bad_inner").is_err());
+
+    // 6. IFF TRAK with >5-byte malformed VLQ fails cleanly.
+    let mut bad_trak = Vec::new();
+    bad_trak.extend_from_slice(&1u32.to_be_bytes());
+    bad_trak.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x01, 0x02]);
+    assert!(parse_single_trak(&bad_trak, 1, false, false).is_err());
+}
+
+#[test]
+fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
+    use cadence_core::presets::InstrumentPreset;
+    use cadence_core::rack::{
+        EnvMode, EnvModule, InPort, ModuleKind, ModuleParam, OutModule, PatchCable, PitchTracking,
+        RackModule, RackPatch, RackZone, TriggerMode, VcaModule, VcoModule, VoiceSettings,
+        Waveform,
+    };
+
+    // Build a custom multi-VCO TR-808 synth kit whose LT zone has TWO VCOs tuned a fifth apart
+    // (base -3.0 st and +4.0 st, exact 7.0 st interval) so any absolute overwrite or single-VCO
+    // automation immediately fails!
+    let make_zone = |id: u16, name: &str, midi: u8, vcos: &[(u16, &str, f32)]| RackZone {
+        id,
+        name: name.into(),
+        low_midi: midi,
+        high_midi: midi,
+        root_midi: midi,
+        low_vel: 0.0,
+        high_vel: 1.0,
+        gain_db: 0.0,
+        pan: 0.0,
+        choke_group: None,
+        voice: VoiceSettings::default(),
+        modules: vcos
+            .iter()
+            .map(|&(mid, mname, tune)| {
+                RackModule::new(
+                    mid,
+                    mname,
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        tune_semitones: tune,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 110.0,
+                        ..VcoModule::default()
+                    }),
+                )
+            })
+            .chain([
+                RackModule::new(
+                    10,
+                    "Env",
+                    ModuleKind::Env(EnvModule {
+                        mode: EnvMode::HoldDecay,
+                        decay_ms: 120.0,
+                        trigger_mode: TriggerMode::OneShot,
+                        ..EnvModule::default()
+                    }),
+                ),
+                RackModule::new(11, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(12, "Out", ModuleKind::Out(OutModule::default())),
+            ])
+            .collect(),
+        cables: vcos
+            .iter()
+            .enumerate()
+            .map(|(i, &(mid, _, _))| PatchCable::new((i + 1) as u16, mid, 11, InPort::In, 0.5))
+            .chain([
+                PatchCable::new(20, 10, 11, InPort::Cv, 1.0),
+                PatchCable::new(21, 11, 12, InPort::In, 1.0),
+            ])
+            .collect(),
+    };
+
+    let custom_kit = RackPatch {
+        kit_name: "TR-808 Synth".into(),
+        zones: vec![
+            make_zone(
+                1,
+                "BD",
+                cadence_core::rack::drum_midi::BD,
+                &[(1, "VCO", 0.0)],
+            ),
+            make_zone(
+                2,
+                "LT",
+                cadence_core::rack::drum_midi::LT,
+                &[(1, "Body", -3.0), (2, "Knock", 4.0)],
+            ),
+        ],
+        ..RackPatch::default_kit()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let kits_dir = tmp.path().join("kits");
+    std::fs::create_dir_all(&kits_dir).unwrap();
+    InstrumentPreset::new("TR-808", Some("Kit".into()), custom_kit)
+        .save(&kits_dir.join("tr-808.json"))
+        .unwrap();
+    let catalog = PresetCatalog::from_roots(&[tmp.path().to_path_buf()]);
+    assert!(catalog.entries().iter().any(|e| e.name == "TR-808"));
+
+    let mut song = RbsSong {
+        loop_end_bar: 4,
+        ..RbsSong::default()
+    };
+    song.tr808.params[10] = 32; // LT tune initial knob != center
+    song.tr808.params[11] = 1; // LT primary selector
+    song.tr808.patterns[0].steps[0][3] = 1; // LT hit
+
+    // Sweep LT Tune (ctrl 10) from 0 to 127 across the song.
+    song.tracks[3] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 0,
+            ctrl: 1,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 0,
+            ctrl: 10,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 64,
+            ctrl: 10,
+            value: 64,
+        },
+        TrackEvent {
+            pos: 120,
+            ctrl: 10,
+            value: 127,
+        },
+    ];
+
+    let (proj, _) = song
+        .to_cadence_project_with_presets("MultiVcoTune", &catalog)
+        .unwrap();
+    proj.validate().unwrap();
+    let inst = &proj.instruments[2];
+    let lt_zone = inst
+        .rack
+        .zones
+        .iter()
+        .find(|z| z.low_midi == cadence_core::rack::drum_midi::LT)
+        .expect("LT zone");
+
+    let mut vco_mods = Vec::new();
+    for vco_id in [1u16, 2u16] {
+        let target = cadence_core::params::ParamAddress::Module {
+            instrument: inst.id,
+            zone: lt_zone.id,
+            module: vco_id,
+            param: ModuleParam::Tune,
+        };
+        let m = proj
+            .modulations
+            .iter()
+            .find(|m| m.target == target)
+            .unwrap_or_else(|| panic!("expected Tune modulation for LT VCO {vco_id}"));
+        vco_mods.push((vco_id, m));
+    }
+    assert_eq!(vco_mods.len(), 2);
+
+    // Evaluate both VCOs at start (step 0), mid (step 32), and end (step 60):
+    // base -3.0 / +4.0 + curve(0 / 64 / 127) must preserve exact 7.0 st interval everywhere!
+    let eval_tune = |m: &cadence_core::material::Modulation, step: u32| -> f32 {
+        let norm = proj
+            .resolve_param_at(m.target, Some(u64::from(step)), &[])
+            .unwrap();
+        ModuleParam::Tune.denormalize(norm, 0)
+    };
+    for (step, raw_knob) in [(0u32, 0u8), (32, 64), (60, 127)] {
+        let expected_delta = super::calibration::rbs_808_tom_tune(raw_knob);
+        let t1 = eval_tune(vco_mods[0].1, step);
+        let t2 = eval_tune(vco_mods[1].1, step);
+        assert!(
+            (t1 - (-3.0 + expected_delta)).abs() < 0.15,
+            "step {step}: VCO 1 expected ~{}, got {t1}",
+            -3.0 + expected_delta
+        );
+        assert!(
+            (t2 - (4.0 + expected_delta)).abs() < 0.15,
+            "step {step}: VCO 2 expected ~{}, got {t2}",
+            4.0 + expected_delta
+        );
+        assert!(
+            ((t2 - t1) - 7.0).abs() < 0.05,
+            "step {step}: VCO interval drifted from 7.0 st: t1={t1}, t2={t2}"
+        );
+    }
+}

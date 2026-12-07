@@ -1,11 +1,11 @@
 //! Pure Blackman-windowed sinc stereo resampler (zero I/O, zero backend dependencies).
-use crate::dsp::math::sanitize_sample;
+use crate::dsp::math::{sanitize_frame, sanitize_sample};
 
 /// Anti-aliased Blackman-windowed sinc stereo resampler (e.g. downsampling live
 /// 48 kHz speaker audio cleanly to 24 kHz WAV).
 pub fn resample_stereo(frames: &[[f32; 2]], src_rate: u32, dst_rate: u32) -> Vec<[f32; 2]> {
     if frames.is_empty() || src_rate == 0 || dst_rate == 0 || src_rate == dst_rate {
-        return frames.to_vec();
+        return frames.iter().copied().map(sanitize_frame).collect();
     }
     let ratio = f64::from(src_rate) / f64::from(dst_rate);
     let out_len = ((frames.len() as f64 / ratio).round() as usize).max(1);
@@ -104,10 +104,18 @@ mod tests {
             "1 kHz passband tone should keep unity peak, got {lo_peak}"
         );
 
-        // Non-finite input samples sanitize cleanly without infecting output.
+        // Non-finite input samples sanitize cleanly on both resampled and identity paths.
         let dirty = vec![[f32::NAN, f32::INFINITY]; 64];
         let clean = resample_stereo(&dirty, 48_000, 24_000);
         assert!(clean
+            .iter()
+            .all(|f| f[0].is_finite() && f[1].is_finite() && f[0] == 0.0 && f[1] == 0.0));
+        let clean_id = resample_stereo(&dirty, 48_000, 48_000);
+        assert!(clean_id
+            .iter()
+            .all(|f| f[0].is_finite() && f[1].is_finite() && f[0] == 0.0 && f[1] == 0.0));
+        let clean_zero_sr = resample_stereo(&dirty, 0, 48_000);
+        assert!(clean_zero_sr
             .iter()
             .all(|f| f[0].is_finite() && f[1].is_finite() && f[0] == 0.0 && f[1] == 0.0));
     }

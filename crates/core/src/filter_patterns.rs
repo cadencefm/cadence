@@ -21,7 +21,7 @@ use crate::store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// Maximum addressable groove bank slots (`0..=127`, aligned with 7-bit MIDI and
 /// stable normalized `EffectParam::EnvPattern` modulation coordinates).
@@ -224,11 +224,22 @@ impl FilterEnvPreset {
     }
 
     pub fn compile(&self) -> CompiledFilterPattern {
+        if self.steps.is_empty() {
+            let mut out = CompiledFilterPattern::neutral();
+            out.resolution = match self.resolution {
+                8 | 16 | 32 => self.resolution,
+                _ => 16,
+            };
+            out.smooth_attack = self.smooth_attack;
+            return out;
+        }
         let mut steps = [0u8; MAX_FILTER_ENV_STEPS];
         let len = usize::from(self.length)
             .min(self.steps.len())
             .clamp(1, MAX_FILTER_ENV_STEPS);
-        steps[..len].copy_from_slice(&self.steps[..len]);
+        for (dst, &src) in steps[..len].iter_mut().zip(&self.steps[..len]) {
+            *dst = src.min(127);
+        }
         CompiledFilterPattern {
             resolution: match self.resolution {
                 8 | 16 | 32 => self.resolution,
@@ -243,17 +254,28 @@ impl FilterEnvPreset {
     /// Convert this groove's step contour into an editable literal Cadence `Values(Normalized)`
     /// node (`Ramp` when `smooth_attack` is true, `Hold` when snappy).
     pub fn to_node(&self, id: Id) -> Node {
-        let len = usize::from(self.length)
-            .min(self.steps.len())
-            .clamp(1, MAX_FILTER_ENV_STEPS);
-        let points = self.steps[..len]
-            .iter()
-            .enumerate()
-            .map(|(step, &vel)| ValuePoint {
-                step: step as u32,
-                value: f32::from(vel.min(127)) / 127.0,
-            })
-            .collect();
+        let (len, points) = if self.steps.is_empty() {
+            (
+                1usize,
+                vec![ValuePoint {
+                    step: 0,
+                    value: 1.0,
+                }],
+            )
+        } else {
+            let len = usize::from(self.length)
+                .min(self.steps.len())
+                .clamp(1, MAX_FILTER_ENV_STEPS);
+            let points = self.steps[..len]
+                .iter()
+                .enumerate()
+                .map(|(step, &vel)| ValuePoint {
+                    step: step as u32,
+                    value: f32::from(vel.min(127)) / 127.0,
+                })
+                .collect();
+            (len, points)
+        };
         let name = strip_groove_id_prefix(&self.name).to_string();
         Node::named(
             id,
@@ -335,6 +357,7 @@ pub struct FilterGrooveCatalog {
     slot_to_index: [Option<u8>; FILTER_ENV_PATTERN_COUNT],
     compiled: Arc<[CompiledFilterPattern]>,
     source_path: Option<PathBuf>,
+    warnings: Vec<String>,
 }
 
 impl Default for FilterGrooveCatalog {
@@ -351,6 +374,7 @@ impl FilterGrooveCatalog {
             slot_to_index: [None; FILTER_ENV_PATTERN_COUNT],
             compiled: Arc::from([]),
             source_path: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -386,6 +410,7 @@ impl FilterGrooveCatalog {
             slot_to_index,
             compiled: Arc::from(compiled),
             source_path: None,
+            warnings: Vec::new(),
         })
     }
 
@@ -405,12 +430,10 @@ impl FilterGrooveCatalog {
         Self::from_grooves(doc.grooves)
     }
 
-    /// Validate, sort, and serialize a multi-groove bank to pretty JSON bytes with trailing newline.
-    pub fn serialize_grooves(grooves: &[FilterEnvPreset]) -> Result<Vec<u8>> {
-        let validated = Self::from_grooves(grooves.to_vec())?;
+    fn serialize_validated(validated: &[FilterEnvPreset]) -> Result<Vec<u8>> {
         let doc = FilterGrooveFile {
             version: 1,
-            grooves: validated.grooves,
+            grooves: validated.to_vec(),
         };
         let mut bytes = serde_json::to_vec_pretty(&doc).context("Serializing filter grooves")?;
         bytes.push(b'\n');
@@ -419,6 +442,12 @@ impl FilterGrooveCatalog {
             "Serialized filter groove bank exceeds {MAX_FILTER_GROOVES_BYTES} byte limit"
         );
         Ok(bytes)
+    }
+
+    /// Validate, sort, and serialize a multi-groove bank to pretty JSON bytes with trailing newline.
+    pub fn serialize_grooves(grooves: &[FilterEnvPreset]) -> Result<Vec<u8>> {
+        let validated = Self::from_grooves(grooves.to_vec())?;
+        Self::serialize_validated(&validated.grooves)
     }
 
     pub fn load_file(path: &Path) -> Result<Self> {
@@ -430,24 +459,39 @@ impl FilterGrooveCatalog {
 
     /// Validate and persist `grooves` atomically to `path` via temp-file + fsync + rename.
     pub fn save_file(path: &Path, grooves: &[FilterEnvPreset]) -> Result<Self> {
-        let bytes = Self::serialize_grooves(grooves)?;
-        store::write_atomic_bytes(path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
         let catalog = Self::from_grooves(grooves.to_vec())?;
+        let bytes = Self::serialize_validated(&catalog.grooves)?;
+        store::write_atomic_bytes(path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
         Ok(catalog.with_source_path(path.to_path_buf()))
     }
 
     /// Search `roots` in priority order for `filter_grooves.json`.
-    /// Never fails if the file is missing or unreadable; returns [`Self::empty`].
+    /// Never fails if the file is missing or unreadable; records corrupt/unreadable
+    /// file diagnostics in [`Self::warnings`] and falls back to the next root or [`Self::empty`].
     pub fn load_from_roots(roots: &[PathBuf]) -> Self {
+        let mut warnings = Vec::new();
         for root in roots {
             let candidate = root.join("filter_grooves.json");
             if candidate.is_file() {
-                if let Ok(catalog) = Self::load_file(&candidate) {
-                    return catalog;
+                match Self::load_file(&candidate) {
+                    Ok(mut catalog) => {
+                        catalog.warnings = warnings;
+                        return catalog;
+                    }
+                    Err(err) => {
+                        warnings.push(format!("{}: {err:#}", candidate.display()));
+                    }
                 }
             }
         }
-        Self::empty()
+        let mut empty = Self::empty();
+        empty.warnings = warnings;
+        empty
+    }
+
+    /// Diagnostics recorded for corrupt or unreadable `filter_grooves.json` files skipped during discovery.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Discover `filter_grooves.json` across default preset roots cleanly.
@@ -591,15 +635,12 @@ impl CompiledFilterPattern {
         }
     }
 
-    /// Resolve a groove (`0..=127`) from the process-default [`FilterGrooveCatalog`]
-    /// (falling back gracefully to [`Self::neutral`] when `filter_grooves.json` is absent
-    /// or the ID is missing).
-    ///
-    /// Non-real-time convenience helper for stateless `cadence-core` callers; `cadence-app`
-    /// owns an explicit `HostIo`-loaded [`FilterGrooveCatalog`] per session, and the audio
-    /// thread resolves lock-free from `Mixer::filter_grooves`.
-    pub fn from_preset(id: u8) -> Self {
-        with_active_catalog(|cat| cat.compiled(id))
+    /// Resolve a groove (`0..=127`) from an explicit compiled groove bank slice,
+    /// falling back gracefully to [`Self::neutral`] when absent.
+    pub fn from_bank(bank: &[CompiledFilterPattern], id: u8) -> Self {
+        bank.get(usize::from(id))
+            .copied()
+            .unwrap_or_else(Self::neutral)
     }
 
     /// Number of pattern steps per 16th-note transport step (`0.5`, `1.0`, or `2.0`).
@@ -624,7 +665,12 @@ impl CompiledFilterPattern {
     #[inline]
     pub fn step_at(&self, song_step_16th: f64) -> (u64, usize, u8) {
         let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
-        let pat_pos = (song_step_16th.max(0.0) * self.steps_per_sixteenth()).floor() as u64;
+        let pos = if song_step_16th.is_finite() {
+            song_step_16th.max(0.0)
+        } else {
+            0.0
+        };
+        let pat_pos = (pos * self.steps_per_sixteenth()).floor() as u64;
         let slot = (pat_pos % len as u64) as usize;
         (pat_pos, slot, self.steps[slot])
     }
@@ -636,73 +682,32 @@ impl CompiledFilterPattern {
     }
 }
 
-/// Process-default catalog fallback used strictly by stateless `cadence-core` helpers
-/// (`EffectParam::format_native`, `Project::compile` outside `cadence-app`, and CLI `--render`).
-///
-/// Interactive sessions in `cadence-app` own an isolated `FilterGrooveCatalog` loaded through
-/// `HostIo` so tests (including `MemoryHostIo`) never race on or pollute global state.
-static ACTIVE_GROOVES: RwLock<Option<Arc<FilterGrooveCatalog>>> = RwLock::new(None);
-
-fn with_active_catalog<R>(f: impl FnOnce(&FilterGrooveCatalog) -> R) -> R {
-    if let Ok(guard) = ACTIVE_GROOVES.read() {
-        if let Some(cat) = guard.as_ref() {
-            return f(cat);
-        }
-    }
-    let discovered = Arc::new(FilterGrooveCatalog::discover(
-        None,
-        &UserConfig::load_default(),
-    ));
-    let out = f(&discovered);
-    if let Ok(mut guard) = ACTIVE_GROOVES.write() {
-        if guard.is_none() {
-            *guard = Some(discovered);
-        }
-    }
-    out
-}
-
-/// Load external `filter_grooves.json` from `roots` and install it as the process-default catalog.
-/// Returns the number of loaded grooves (`0` if absent — never fails).
-pub fn load_filter_grooves(roots: &[PathBuf]) -> usize {
-    let cat = FilterGrooveCatalog::load_from_roots(roots);
-    let count = cat.len();
-    set_filter_grooves(cat);
-    count
-}
-
-/// Install an explicit [`FilterGrooveCatalog`] as the process-default non-RT catalog.
-pub fn set_filter_grooves(catalog: FilterGrooveCatalog) {
-    if let Ok(mut guard) = ACTIVE_GROOVES.write() {
-        *guard = Some(Arc::new(catalog));
-    }
-}
-
-/// Cheap `Arc` snapshot of compiled grooves from the process-default catalog
-/// (attached onto `Mixer::filter_grooves` during standalone `Project::compile`).
+/// Empty compiled groove bank fallback for standalone stateless compilation without
+/// an externally loaded [`FilterGrooveCatalog`].
 pub fn current_compiled_filter_grooves() -> Arc<[CompiledFilterPattern]> {
-    with_active_catalog(FilterGrooveCatalog::compiled_bank)
+    Arc::from([])
 }
 
-/// Look up an external rhythmic filter groove (`0..=127`), falling back cleanly to a
-/// neutral 1-step pulse if `presets/filter_grooves.json` is absent or the ID is missing.
+/// Look up a rhythmic filter groove (`0..=127`) without an external catalog, returning
+/// the neutral 1-step pulse fallback.
 pub fn filter_env_preset(id: u8) -> FilterEnvPreset {
-    with_active_catalog(|cat| cat.preset(id))
+    FilterEnvPreset::neutral(id)
 }
 
-/// Display name for a rhythmic filter groove slot (`0..=127`).
+/// Display name for a rhythmic filter groove slot (`0..=127`) without an external catalog.
 pub fn filter_env_preset_name(id: u8) -> String {
-    filter_env_preset(id).name
+    FilterEnvPreset::neutral(id).name
 }
 
-/// Search loaded external filter grooves by case-insensitive name substring.
-pub fn find_filter_groove_index(query: &str) -> Option<u8> {
-    with_active_catalog(|cat| cat.find_by_name(query))
+/// Stateless name search without an external catalog (always `None`).
+pub fn find_filter_groove_index(_query: &str) -> Option<u8> {
+    None
 }
 
-/// Step `current_id` by `delta` across loaded IDs in the process-default catalog.
+/// Stateless step across groove slot indices (`0..=127`) without an external catalog.
 pub fn step_filter_groove_id(current_id: u8, delta: isize) -> u8 {
-    with_active_catalog(|cat| cat.step_id(current_id, delta))
+    let max = (FILTER_ENV_PATTERN_COUNT - 1) as isize;
+    (isize::from(current_id) + delta).clamp(0, max) as u8
 }
 
 #[cfg(test)]
@@ -895,5 +900,64 @@ mod tests {
             .unwrap();
             assert_eq!(rebuilt, *groove);
         }
+    }
+
+    #[test]
+    fn empty_steps_and_high_velocities_compile_and_convert_to_node_safely() {
+        let empty = FilterEnvPreset {
+            id: 3,
+            name: "Empty".into(),
+            category: "Test".into(),
+            resolution: 16,
+            length: 4,
+            smooth_attack: false,
+            steps: Vec::new(),
+        };
+        assert_eq!(empty.compile(), CompiledFilterPattern::neutral());
+        let node = empty.to_node(42);
+        let NodeBody::Values { period, points, .. } = node.body else {
+            panic!("expected Values node");
+        };
+        assert_eq!(period, 1);
+        assert_eq!(points.len(), 1);
+
+        let loud = FilterEnvPreset {
+            id: 4,
+            name: "Loud".into(),
+            category: "Test".into(),
+            resolution: 16,
+            length: 2,
+            smooth_attack: true,
+            steps: vec![255, 200],
+        };
+        let compiled = loud.compile();
+        assert_eq!(compiled.steps[0], 127);
+        assert_eq!(compiled.steps[1], 127);
+        let NodeBody::Values { points, .. } = loud.to_node(43).body else {
+            panic!("expected Values node");
+        };
+        assert!((points[0].value - 1.0).abs() < 1e-6);
+        assert!((points[1].value - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn catalog_load_from_roots_records_corrupt_json_warnings_and_falls_back() {
+        let bad_dir = tempfile::tempdir().unwrap();
+        let good_dir = tempfile::tempdir().unwrap();
+        std::fs::write(bad_dir.path().join("filter_grooves.json"), b"{ not json").unwrap();
+        FilterGrooveCatalog::save_file(
+            &good_dir.path().join("filter_grooves.json"),
+            &[FilterEnvPreset::neutral(7)],
+        )
+        .unwrap();
+
+        let catalog = FilterGrooveCatalog::load_from_roots(&[
+            bad_dir.path().to_path_buf(),
+            good_dir.path().to_path_buf(),
+        ]);
+        assert_eq!(catalog.len(), 1);
+        assert!(catalog.contains(7));
+        assert_eq!(catalog.warnings().len(), 1);
+        assert!(catalog.warnings()[0].contains("filter_grooves.json"));
     }
 }

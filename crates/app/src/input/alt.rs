@@ -25,16 +25,6 @@ impl App {
             return Some(Ok(Outcome::default()));
         }
         self.input.count = None;
-        // Committing performance keeps while a live-preview browser (Preset or Filter Groove)
-        // is open must restore the pre-preview project first so an uncommitted preview can never
-        // leak or overwrite later edits on quit.
-        let mut pre_out = Outcome::default();
-        if self.has_preview_browser() && c == 'c' {
-            match self.cancel_active_preview_browser() {
-                Ok(out) => pre_out = out,
-                Err(err) => return Some(Err(err)),
-            }
-        }
         let result = match c {
             'm' if every => self.clear_every_lane_flag(false, "Unmuted every lane"),
             's' if every => self.clear_every_lane_flag(true, "Cleared every solo"),
@@ -54,10 +44,7 @@ impl App {
             c if SECTION_KEYS.contains(&c) => self.number_key(c),
             c => self.open_lane_layer(c),
         };
-        Some(result.map(|mut out| {
-            out.merge(pre_out);
-            out
-        }))
+        Some(result)
     }
 
     /// In the Mixer, mute acts on the selected channel until a lane is named.
@@ -121,7 +108,12 @@ impl App {
                 })
             }
             Some(_) => {
-                self.input.resume_mode = self.is_jam().then_some(Mode::Jam);
+                self.input.resume_mode = match self.input.mode {
+                    Mode::Jam => Some(Mode::Jam),
+                    Mode::Edit => Some(Mode::Edit),
+                    Mode::Insert => Some(Mode::Insert),
+                    _ => None,
+                };
                 self.input.mode = Mode::Stage;
                 self.status =
                     "Staged change · Enter/S fire on the boundary · x discard · Esc keep staging"

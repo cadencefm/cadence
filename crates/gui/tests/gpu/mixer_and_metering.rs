@@ -93,6 +93,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     input_peak_hold: [db_to_lin(4.2), db_to_lin(3.8)],
                     output_peak: [db_to_lin(2.2), db_to_lin(1.9)],
                     output_peak_hold: [db_to_lin(2.8), db_to_lin(2.4)],
+                    output_rms: [db_to_lin(-1.0), db_to_lin(-1.2)],
+                    stereo_correlation: 0.72,
                     hot: true,
                     clipped: true,
                 }
@@ -103,6 +105,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     input_peak_hold: [db_to_lin(3.2), db_to_lin(2.9)],
                     output_peak: [db_to_lin(-0.8), db_to_lin(-1.1)],
                     output_peak_hold: [db_to_lin(-0.5), db_to_lin(-0.7)],
+                    output_rms: [db_to_lin(-4.0), db_to_lin(-4.3)],
+                    stereo_correlation: 0.78,
                     hot: true,
                     clipped: false,
                 }
@@ -115,6 +119,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         input_peak_hold: [db_to_lin(4.2), db_to_lin(3.9)],
                         output_peak: [db_to_lin(-2.4), db_to_lin(-2.8)],
                         output_peak_hold: [db_to_lin(-1.8), db_to_lin(-2.1)],
+                        output_rms: [db_to_lin(-6.0), db_to_lin(-6.4)],
+                        stereo_correlation: 0.85,
                         hot: true,
                         clipped: false,
                     }
@@ -125,6 +131,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         input_peak_hold: [db_to_lin(2.6), db_to_lin(2.2)],
                         output_peak: [db_to_lin(2.1), db_to_lin(1.7)],
                         output_peak_hold: [db_to_lin(2.4), db_to_lin(2.0)],
+                        output_rms: [db_to_lin(-2.0), db_to_lin(-2.4)],
+                        stereo_correlation: 0.74,
                         hot: true,
                         clipped: false,
                     }
@@ -135,6 +143,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         input_peak_hold: [db_to_lin(-1.4), db_to_lin(-2.0)],
                         output_peak: [db_to_lin(-5.2), db_to_lin(-5.8)],
                         output_peak_hold: [db_to_lin(-3.6), db_to_lin(-4.2)],
+                        output_rms: [db_to_lin(-9.0), db_to_lin(-9.6)],
+                        stereo_correlation: 0.65,
                         hot: false,
                         clipped: false,
                     }
@@ -148,6 +158,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         input_peak_hold: [hold * 1.15, hold * 1.05],
                         output_peak: [lin, lin * 0.92],
                         output_peak_hold: [hold, hold * 0.92],
+                        output_rms: [lin * 0.7, lin * 0.64],
+                        stereo_correlation: 0.80,
                         hot: false,
                         clipped: false,
                     }

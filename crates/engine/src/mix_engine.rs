@@ -2,10 +2,10 @@
 //! Prepared storage and fixed routing tables keep processing zero-alloc and
 //! independent of frontend, filesystem, and audio-device APIs.
 use cadence_core::dsp::{
-    apply_fader_gain, limiter_lookahead_frames, one_pole_coeff_ms, one_pole_decay_ms,
-    pan_stereo_balance, sanitize_frame, sanitize_sample, smooth_step_f32, Chorus, Compressor,
-    Delay, DelayLine, Drive, Eq, Limiter, PeakHold, Reverb, RhythmicFilter, StereoEffect,
-    AUDIO_SUB_BLOCK_FRAMES, TAIL_SILENCE_FLOOR_F32,
+    apply_fader_gain, duck_recovery_gain, limiter_lookahead_frames, one_pole_coeff_ms,
+    one_pole_decay_ms, pan_stereo_balance, sanitize_frame, sanitize_sample, smooth_step_f32,
+    Chorus, Compressor, Delay, DelayLine, Drive, Eq, Limiter, PeakHold, Reverb, RhythmicFilter,
+    StereoEffect, AUDIO_SUB_BLOCK_FRAMES, TAIL_SILENCE_FLOOR_F32,
 };
 use cadence_core::mixer::{
     ChannelKind, ChannelParam, ChannelRef, EffectKind, EffectKindTag, MixerParamTarget,
@@ -57,6 +57,11 @@ struct MeterState {
     output: [f32; 2],
     output_hold: [PeakHold; 2],
     output_max: [f32; 2],
+    out_sq: [f32; 2],
+    out_lr: f32,
+    render_sum_sq: [f64; 2],
+    render_sum_lr: f64,
+    render_frames: u64,
     hot: bool,
     clipped: bool,
 }
@@ -118,6 +123,75 @@ impl MeterState {
             self.hot |= before > 1.0 || after > 1.0;
             self.clipped |= !finite || (is_master && after > 1.0);
         }
+        let l = if output[0].is_finite() {
+            output[0]
+        } else {
+            0.0
+        };
+        let r = if output[1].is_finite() {
+            output[1]
+        } else {
+            0.0
+        };
+        let sq_decay = decay * decay;
+        let alpha = (1.0 - sq_decay).clamp(0.0, 1.0);
+        let sq_floor = TAIL_SILENCE_FLOOR_F32 * TAIL_SILENCE_FLOOR_F32;
+        let next_sq_l = self.out_sq[0] * sq_decay + l * l * alpha;
+        let next_sq_r = self.out_sq[1] * sq_decay + r * r * alpha;
+        let next_lr = self.out_lr * sq_decay + l * r * alpha;
+        self.out_sq[0] = if next_sq_l < sq_floor { 0.0 } else { next_sq_l };
+        self.out_sq[1] = if next_sq_r < sq_floor { 0.0 } else { next_sq_r };
+        self.out_lr = if next_lr.abs() < sq_floor {
+            0.0
+        } else {
+            next_lr
+        };
+        let l64 = f64::from(l);
+        let r64 = f64::from(r);
+        self.render_sum_sq[0] += l64 * l64;
+        self.render_sum_sq[1] += r64 * r64;
+        self.render_sum_lr += l64 * r64;
+        self.render_frames = self.render_frames.saturating_add(1);
+    }
+
+    #[inline]
+    fn output_rms(&self) -> [f32; 2] {
+        [
+            self.out_sq[0].max(0.0).sqrt(),
+            self.out_sq[1].max(0.0).sqrt(),
+        ]
+    }
+
+    #[inline]
+    fn stereo_correlation(&self) -> f32 {
+        let denom = (self.out_sq[0].max(0.0) * self.out_sq[1].max(0.0)).sqrt();
+        if denom <= 1e-12 {
+            0.0
+        } else {
+            (self.out_lr / denom).clamp(-1.0, 1.0)
+        }
+    }
+
+    #[inline]
+    fn render_output_rms(&self) -> [f32; 2] {
+        if self.render_frames == 0 {
+            return [0.0, 0.0];
+        }
+        let inv = 1.0 / self.render_frames as f64;
+        [
+            (self.render_sum_sq[0].max(0.0) * inv).sqrt() as f32,
+            (self.render_sum_sq[1].max(0.0) * inv).sqrt() as f32,
+        ]
+    }
+
+    #[inline]
+    fn render_stereo_correlation(&self) -> f32 {
+        let denom = (self.render_sum_sq[0].max(0.0) * self.render_sum_sq[1].max(0.0)).sqrt();
+        if denom <= 1e-18 {
+            0.0
+        } else {
+            (self.render_sum_lr / denom).clamp(-1.0, 1.0) as f32
+        }
     }
 
     #[inline]
@@ -126,6 +200,9 @@ impl MeterState {
             && self.input[1] == 0.0
             && self.output[0] == 0.0
             && self.output[1] == 0.0
+            && self.out_sq[0] == 0.0
+            && self.out_sq[1] == 0.0
+            && self.out_lr == 0.0
             && self.input_hold[0].value() == 0.0
             && self.input_hold[1].value() == 0.0
             && self.output_hold[0].value() == 0.0
@@ -140,9 +217,12 @@ impl MeterState {
         hold_frames: u32,
         hold_decay: f32,
     ) {
+        self.render_frames = self.render_frames.saturating_add(frames as u64);
         if self.is_settled_zero() {
             return;
         }
+        let sq_decay = decay * decay;
+        let sq_floor = TAIL_SILENCE_FLOOR_F32 * TAIL_SILENCE_FLOOR_F32;
         for _ in 0..frames {
             for channel in 0..2 {
                 let next_in = self.input[channel] * decay;
@@ -157,6 +237,8 @@ impl MeterState {
                 } else {
                     next_out
                 };
+                let next_sq = self.out_sq[channel] * sq_decay;
+                self.out_sq[channel] = if next_sq < sq_floor { 0.0 } else { next_sq };
                 self.input_hold[channel].observe(
                     0.0,
                     self.input[channel],
@@ -172,6 +254,12 @@ impl MeterState {
                     PeakHold::DEFAULT_ZERO_FLOOR,
                 );
             }
+            let next_lr = self.out_lr * sq_decay;
+            self.out_lr = if next_lr.abs() < sq_floor {
+                0.0
+            } else {
+                next_lr
+            };
             if self.is_settled_zero() {
                 break;
             }
@@ -655,12 +743,12 @@ impl Default for DuckState {
 /// Heap-boxed sub-block scratch buffers owned by [`MixerEngine`] so debug stacks
 /// stay compact and block mixing performs strictly zero heap allocations.
 struct MixerBlockScratch {
-    buses: [[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MIXER_CHANNELS],
-    returns: [[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MIXER_CHANNELS],
+    buses: Box<[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
+    returns: Box<[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
     master: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
     work: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
     post_fader: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
-    factors: [[f32; AUDIO_SUB_BLOCK_FRAMES]; MAX_CHANNELS],
+    factors: Box<[[f32; AUDIO_SUB_BLOCK_FRAMES]]>,
     gr_scratch: [f32; AUDIO_SUB_BLOCK_FRAMES],
     gain_buf: [f32; AUDIO_SUB_BLOCK_FRAMES],
     scale_buf: [f32; AUDIO_SUB_BLOCK_FRAMES],
@@ -671,12 +759,13 @@ struct MixerBlockScratch {
 impl MixerBlockScratch {
     fn new_boxed() -> Box<Self> {
         Box::new(Self {
-            buses: [[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MIXER_CHANNELS],
-            returns: [[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MIXER_CHANNELS],
+            buses: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MIXER_CHANNELS].into_boxed_slice(),
+            returns: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MIXER_CHANNELS]
+                .into_boxed_slice(),
             master: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
             work: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
             post_fader: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
-            factors: [[1.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_CHANNELS],
+            factors: vec![[1.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_CHANNELS].into_boxed_slice(),
             gr_scratch: [0.0; AUDIO_SUB_BLOCK_FRAMES],
             gain_buf: [0.0; AUDIO_SUB_BLOCK_FRAMES],
             scale_buf: [0.0; AUDIO_SUB_BLOCK_FRAMES],
@@ -687,7 +776,8 @@ impl MixerBlockScratch {
 }
 
 pub(crate) struct MixerEngine {
-    channels: [ChannelPlan; MAX_CHANNELS],
+    channels: Box<[ChannelPlan]>,
+    previous_channels: Box<[ChannelPlan]>,
     effects: Box<[EffectSlot]>,
     pdc_lines: Box<[DelayLine]>,
     pdc_active_frames: [usize; MAX_MIXER_CHANNELS],
@@ -700,7 +790,8 @@ pub(crate) struct MixerEngine {
     automated_mixer_slot_count: usize,
     group_order: [usize; MAX_MIXER_CHANNELS],
     group_count: usize,
-    ducks: [DuckState; MAX_DUCKS],
+    ducks: Box<[DuckState]>,
+    previous_ducks: Box<[DuckState]>,
     active_ducks: [usize; MAX_DUCKS],
     active_duck_count: usize,
     active_effects: [usize; MAX_EFFECT_DEVICES],
@@ -719,6 +810,8 @@ pub(crate) struct MixerEngine {
     hold_decay: f32,
     #[cfg(test)]
     disable_sleep: bool,
+    #[cfg(test)]
+    test_sources: Box<[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
 }
 
 impl MixerEngine {
@@ -735,7 +828,8 @@ impl MixerEngine {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let mut mixer = Box::new(Self {
-            channels: [ChannelPlan::default(); MAX_CHANNELS],
+            channels: vec![ChannelPlan::default(); MAX_CHANNELS].into_boxed_slice(),
+            previous_channels: vec![ChannelPlan::default(); MAX_CHANNELS].into_boxed_slice(),
             effects,
             pdc_lines,
             pdc_active_frames: [0; MAX_MIXER_CHANNELS],
@@ -748,7 +842,8 @@ impl MixerEngine {
             automated_mixer_slot_count: 0,
             group_order: [0; MAX_MIXER_CHANNELS],
             group_count: 0,
-            ducks: [DuckState::default(); MAX_DUCKS],
+            ducks: vec![DuckState::default(); MAX_DUCKS].into_boxed_slice(),
+            previous_ducks: vec![DuckState::default(); MAX_DUCKS].into_boxed_slice(),
             active_ducks: [0; MAX_DUCKS],
             active_duck_count: 0,
             active_effects: [0; MAX_EFFECT_DEVICES],
@@ -767,6 +862,9 @@ impl MixerEngine {
             hold_decay: one_pole_decay_ms(300.0, sr) as f32,
             #[cfg(test)]
             disable_sleep: false,
+            #[cfg(test)]
+            test_sources: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS]
+                .into_boxed_slice(),
         });
         let mut prepared = prepare_effects_for_score(score, sample_rate);
         let mut retired = Vec::new();
@@ -921,7 +1019,7 @@ impl MixerEngine {
             slot.clear_gr_meters();
         }
 
-        let previous = self.channels;
+        std::mem::swap(&mut self.channels, &mut self.previous_channels);
         self.channels.fill(ChannelPlan::default());
         let flags = &score.mixer.flags;
         let visible_channels =
@@ -949,8 +1047,8 @@ impl MixerEngine {
                 target_pan: 0.0,
                 ..ChannelPlan::default()
             };
-            if !boundary && previous[index].role == ChannelRole::HiddenSource {
-                plan.meter = previous[index].meter;
+            if !boundary && self.previous_channels[index].role == ChannelRole::HiddenSource {
+                plan.meter = self.previous_channels[index].meter;
             }
             self.channels[index] = plan;
         }
@@ -964,27 +1062,38 @@ impl MixerEngine {
                 ChannelKind::Group => ChannelRole::Group,
                 ChannelKind::Return => ChannelRole::Return,
             };
-            self.configure_channel(score, slot, cref, role, &previous, boundary);
-            self.channels[slot].output = Some(match ch.output {
-                ChannelRef::Channel(id) => {
-                    let target = channel_slot(id);
-                    if target == slot {
-                        MASTER as u8
-                    } else {
-                        target as u8
+            if let Some(mut plan) = Self::build_channel_plan(
+                score,
+                &self.effects,
+                cref,
+                role,
+                &self.previous_channels,
+                boundary,
+            ) {
+                plan.output = Some(match ch.output {
+                    ChannelRef::Channel(id) => {
+                        let target = channel_slot(id);
+                        if target == slot {
+                            MASTER as u8
+                        } else {
+                            target as u8
+                        }
                     }
-                }
-                ChannelRef::Master => MASTER as u8,
-            });
+                    ChannelRef::Master => MASTER as u8,
+                });
+                self.channels[slot] = plan;
+            }
         }
-        self.configure_channel(
+        if let Some(plan) = Self::build_channel_plan(
             score,
-            MASTER,
+            &self.effects,
             ChannelRef::Master,
             ChannelRole::Master,
-            &previous,
+            &self.previous_channels,
             boundary,
-        );
+        ) {
+            self.channels[MASTER] = plan;
+        }
 
         // Compute topological ordering for Group buses so chained groups (Group A -> Group B)
         // always sum in causal order with zero allocation and cycle-safe fallback.
@@ -1175,11 +1284,12 @@ impl MixerEngine {
                 }
             }
             self.channels[c_slot].max_pdc_delay = max_pdc;
-            let slot_changed = previous[c_slot].channel != self.channels[c_slot].channel;
+            let slot_changed =
+                self.previous_channels[c_slot].channel != self.channels[c_slot].channel;
             if boundary || slot_changed || max_pdc == 0 {
                 self.pdc_lines[c_idx].reset();
                 self.pdc_active_frames[c_idx] = 0;
-            } else if max_pdc > previous[c_slot].max_pdc_delay {
+            } else if max_pdc > self.previous_channels[c_slot].max_pdc_delay {
                 // Conservatively drain existing PDC history when delay grows without a reset.
                 self.pdc_active_frames[c_idx] = self.pdc_active_frames[c_idx].max(max_pdc);
             }
@@ -1196,7 +1306,7 @@ impl MixerEngine {
         }
         self.total_output_latency = max_master_in.saturating_add(master_insert_lat);
 
-        let previous_ducks = self.ducks;
+        std::mem::swap(&mut self.ducks, &mut self.previous_ducks);
         self.ducks.fill(DuckState::default());
         self.active_duck_count = 0;
         for (index, definition) in score.mixer.ducks.iter().take(MAX_DUCKS).enumerate() {
@@ -1225,7 +1335,7 @@ impl MixerEngine {
                 ..DuckState::default()
             };
             if !boundary {
-                if let Some(old) = previous_ducks.iter().find(|e| e.id == state.id) {
+                if let Some(old) = self.previous_ducks.iter().find(|e| e.id == state.id) {
                     state.elapsed = old.elapsed;
                     state.gain = old.gain;
                     state.pending_delays = old.pending_delays;
@@ -1324,20 +1434,19 @@ impl MixerEngine {
         false
     }
 
-    fn configure_channel(
-        &mut self,
+    fn build_channel_plan(
         score: &ScoreWindow,
-        index: usize,
+        effects: &[EffectSlot],
         channel: ChannelRef,
         role: ChannelRole,
-        previous: &[ChannelPlan; MAX_CHANNELS],
+        previous: &[ChannelPlan],
         boundary: bool,
-    ) {
+    ) -> Option<ChannelPlan> {
         let (strip, inserts, sends_slice) = match channel {
-            ChannelRef::Channel(id) => match score.channel(id) {
-                Some(ch) => (ch.strip, ch.inserts.as_slice(), ch.sends.as_slice()),
-                None => return,
-            },
+            ChannelRef::Channel(id) => {
+                let ch = score.channel(id)?;
+                (ch.strip, ch.inserts.as_slice(), ch.sends.as_slice())
+            }
             ChannelRef::Master => (
                 score.mixer.master.strip,
                 score.mixer.master.inserts.as_slice(),
@@ -1371,11 +1480,7 @@ impl MixerEngine {
         plan.refresh_pan_cache();
         let mut insert_count = 0usize;
         for device in inserts.iter().take(MAX_INSERTS) {
-            if let Some(slot) = self
-                .effects
-                .iter()
-                .position(|slot| slot.id == Some(device.id))
-            {
+            if let Some(slot) = effects.iter().position(|slot| slot.id == Some(device.id)) {
                 if insert_count < MAX_INSERTS {
                     plan.inserts[insert_count] = Some(slot as u8);
                     insert_count += 1;
@@ -1412,7 +1517,38 @@ impl MixerEngine {
                 send_count += 1;
             }
         }
-        self.channels[index] = plan;
+        Some(plan)
+    }
+
+    /// True when audio routed from instrument slot `inst_idx` reaches `Master` audibly
+    /// (neither `Master`, the instrument's audio channel, nor any intermediate `Group` bus
+    /// is muted, non-soloed, or fader-zeroed, and mixer is not in Return-only solo mode).
+    pub(crate) fn is_instrument_audible(&self, inst_idx: usize) -> bool {
+        if self.wet_only || self.channels[MASTER].muted || self.channels[MASTER].target_gain <= 1e-6
+        {
+            return false;
+        }
+        if inst_idx >= MAX_INSTRUMENTS {
+            return false;
+        }
+        let mut cur = self.channels[inst_idx].output;
+        for _ in 0..MAX_CHANNELS {
+            let Some(slot_u8) = cur else {
+                return false;
+            };
+            let slot = usize::from(slot_u8);
+            if slot == MASTER {
+                return true;
+            }
+            let Some(plan) = self.channels.get(slot) else {
+                return false;
+            };
+            if !plan.source_enabled || plan.muted || plan.target_gain <= 1e-6 {
+                return false;
+            }
+            cur = plan.output;
+        }
+        false
     }
 
     /// Snap all channel strip, send, and effect smoothers immediately to their current targets
@@ -1573,6 +1709,8 @@ impl MixerEngine {
                     plan.meter.output_hold[0].value(),
                     plan.meter.output_hold[1].value(),
                 ],
+                output_rms: plan.meter.output_rms(),
+                stereo_correlation: plan.meter.stereo_correlation(),
                 hot: plan.meter.hot,
                 clipped: plan.meter.clipped,
             })
@@ -1588,6 +1726,8 @@ impl MixerEngine {
                 input_peak_hold: plan.meter.input_max,
                 output_peak: plan.meter.output,
                 output_peak_hold: plan.meter.output_max,
+                output_rms: plan.meter.render_output_rms(),
+                stereo_correlation: plan.meter.render_stereo_correlation(),
                 hot: plan.meter.hot,
                 clipped: plan.meter.clipped,
             })
@@ -1716,7 +1856,7 @@ fn route_output_block(
     wet_only: bool,
     plan: ChannelPlan,
     output: &[[f32; 2]],
-    buses: &mut [[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_MIXER_CHANNELS],
+    buses: &mut [[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]],
     bus_active: &mut [bool; MAX_MIXER_CHANNELS],
     master: &mut [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
     master_active: &mut bool,
@@ -1738,7 +1878,7 @@ fn route_output_block(
         }
         Some(slot) if (MAX_INSTRUMENTS..MASTER).contains(&slot) => {
             let idx = slot - MAX_INSTRUMENTS;
-            if idx < MAX_MIXER_CHANNELS {
+            if idx < buses.len() && idx < MAX_MIXER_CHANNELS {
                 if !bus_active[idx] {
                     buses[idx][..n].copy_from_slice(output);
                     bus_active[idx] = true;
@@ -1761,12 +1901,26 @@ fn run_inserts_block(
     hold_frames: u32,
     hold_decay: f32,
     gr_scratch: &mut [f32; AUDIO_SUB_BLOCK_FRAMES],
-) {
+) -> bool {
+    let mut any_non_finite = false;
+    for frame in buf.iter_mut() {
+        if !frame[0].is_finite() || !frame[1].is_finite() {
+            any_non_finite = true;
+            *frame = sanitize_frame(*frame);
+        }
+    }
     for &slot in inserts.iter().flatten() {
         if let Some(effect) = effects.get_mut(usize::from(slot)) {
             effect.process_block(buf, hold_frames, hold_decay, gr_scratch);
+            for frame in buf.iter_mut() {
+                if !frame[0].is_finite() || !frame[1].is_finite() {
+                    any_non_finite = true;
+                    *frame = sanitize_frame(*frame);
+                }
+            }
         }
     }
+    any_non_finite
 }
 
 #[inline]
@@ -1795,16 +1949,17 @@ fn process_channel_inserts_block(
     hold_frames: u32,
     hold_decay: f32,
     gr_scratch: &mut [f32; AUDIO_SUB_BLOCK_FRAMES],
-) {
+) -> bool {
     if let Some(src) = input {
         work.copy_from_slice(src);
-        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch);
+        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch)
     } else if !inserts_quiet {
         work.fill([0.0; 2]);
-        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch);
+        run_inserts_block(inserts, effects, work, hold_frames, hold_decay, gr_scratch)
     } else {
         work.fill([0.0; 2]);
         observe_silent_inserts(inserts, effects, work.len(), hold_frames, hold_decay);
+        false
     }
 }
 
@@ -1889,14 +2044,16 @@ impl MixerEngine {
                 observe_silent_inserts(inserts, &mut self.effects, frames, hold_frames, hold_decay);
             } else {
                 scratch.work[..frames].fill([0.0; 2]);
-                run_inserts_block(
+                if run_inserts_block(
                     inserts,
                     &mut self.effects,
                     &mut scratch.work[..frames],
                     hold_frames,
                     hold_decay,
                     &mut scratch.gr_scratch,
-                );
+                ) {
+                    self.channels[slot].meter.clipped = true;
+                }
             }
             if !was_pdc_active {
                 step_channel_smoothers_silent(&mut self.channels[slot], sm, frames);
@@ -1974,7 +2131,7 @@ impl MixerEngine {
             &mut scratch.send_amt_buf,
         );
         let plan = self.channels[slot];
-        process_channel_inserts_block(
+        let mut inserts_non_finite = process_channel_inserts_block(
             plan.inserts,
             &mut self.effects,
             has_input.then_some(&scratch.buses[index][..frames]),
@@ -1986,7 +2143,6 @@ impl MixerEngine {
         );
 
         let has_duck = duck_dirty[slot];
-        let mut inserts_non_finite = false;
         let mut post_has_audio = false;
         let meter = &mut self.channels[slot].meter;
         let const_gain = plan.gain;
@@ -2147,7 +2303,7 @@ impl MixerEngine {
     /// mixer routing DAG, inserts, PDC lines, sends, ducking, and metering.
     pub(crate) fn process_block(
         &mut self,
-        sources: &[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS],
+        sources: &[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]],
         source_active_mask: u32,
         preview: &[[f32; 2]],
         monitor: &[[f32; 2]],
@@ -2183,8 +2339,7 @@ impl MixerEngine {
                 self.scratch.factors[ts][..frames].iter_mut()
             });
             for _ in 0..frames {
-                let x = (duck.elapsed / duck.recovery_frames).clamp(0.0, 1.0) as f32;
-                let target = 1.0 - duck.depth * (1.0 - x).powi(2);
+                let target = duck_recovery_gain(duck.depth, duck.elapsed, duck.recovery_frames);
                 smooth_step_f32(&mut duck.gain, target, env_sm);
                 if duck.elapsed > duck.recovery_frames + settle_margin {
                     duck.gain = 1.0;
@@ -2227,7 +2382,7 @@ impl MixerEngine {
         while mask != 0 {
             let index = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if index >= MAX_INSTRUMENTS {
+            if index >= MAX_INSTRUMENTS || index >= sources.len() {
                 break;
             }
             let plan = self.channels[index];
@@ -2341,14 +2496,16 @@ impl MixerEngine {
                     );
                 } else {
                     scratch.work[..frames].fill([0.0; 2]);
-                    run_inserts_block(
+                    if run_inserts_block(
                         inserts,
                         &mut self.effects,
                         &mut scratch.work[..frames],
                         hold_frames,
                         hold_decay,
                         &mut scratch.gr_scratch,
-                    );
+                    ) {
+                        self.channels[slot].meter.clipped = true;
+                    }
                 }
                 if was_pdc_active {
                     let pdc_delay = self.channels[slot].pdc_delay;
@@ -2385,7 +2542,7 @@ impl MixerEngine {
                 &mut scratch.send_amt_buf,
             );
             let plan = self.channels[slot];
-            process_channel_inserts_block(
+            let mut inserts_non_finite = process_channel_inserts_block(
                 plan.inserts,
                 &mut self.effects,
                 has_input.then_some(&scratch.returns[index][..frames]),
@@ -2397,7 +2554,6 @@ impl MixerEngine {
             );
 
             let has_duck = duck_dirty[slot];
-            let mut inserts_non_finite = false;
             let mut post_has_audio = false;
             let meter = &mut self.channels[slot].meter;
             let const_gain = plan.gain;
@@ -2507,14 +2663,16 @@ impl MixerEngine {
                 observe_silent_inserts(inserts, &mut self.effects, frames, hold_frames, hold_decay);
             } else {
                 scratch.work[..frames].fill([0.0; 2]);
-                run_inserts_block(
+                if run_inserts_block(
                     inserts,
                     &mut self.effects,
                     &mut scratch.work[..frames],
                     hold_frames,
                     hold_decay,
                     &mut scratch.gr_scratch,
-                );
+                ) {
+                    self.channels[MASTER].meter.clipped = true;
+                }
             }
             let meter = &mut self.channels[MASTER].meter;
             if !master_active && !has_preview && !has_monitor {
@@ -2561,7 +2719,7 @@ impl MixerEngine {
             &mut scratch.send_amt_buf,
         );
         let master_plan = self.channels[MASTER];
-        process_channel_inserts_block(
+        let mut master_non_finite = process_channel_inserts_block(
             master_plan.inserts,
             &mut self.effects,
             master_active.then_some(&scratch.master[..frames]),
@@ -2573,7 +2731,6 @@ impl MixerEngine {
         );
 
         let has_duck = duck_dirty[MASTER];
-        let mut master_non_finite = false;
         let meter = &mut self.channels[MASTER].meter;
         let const_gain = master_plan.gain;
         let const_scale = master_plan.scale;
@@ -2634,7 +2791,7 @@ impl MixerEngine {
         preview: [f32; 2],
         monitor: [f32; 2],
     ) -> [f32; 2] {
-        let mut src_block = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+        let mut src_block = std::mem::take(&mut self.test_sources);
         let mut active_mask = 0u32;
         for (i, &frame) in sources.iter().enumerate() {
             if frame[0] != 0.0 || frame[1] != 0.0 || !frame[0].is_finite() || !frame[1].is_finite()
@@ -2669,6 +2826,7 @@ impl MixerEngine {
             monitor_slice,
             &mut out,
         );
+        self.test_sources = src_block;
         out[0]
     }
 }

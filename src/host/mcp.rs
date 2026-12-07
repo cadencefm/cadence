@@ -111,6 +111,14 @@ fn handle_jsonrpc_message(
     msg: Value,
 ) -> Option<Value> {
     let id = msg.get("id").cloned();
+    if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        let req_id = id.unwrap_or(Value::Null);
+        return Some(jsonrpc_error(
+            req_id,
+            -32600,
+            "Invalid Request: expected jsonrpc \"2.0\"",
+        ));
+    }
     let method = msg.get("method").and_then(Value::as_str);
 
     // JSON-RPC notifications omit `id` and expect no response.
@@ -558,20 +566,9 @@ fn execute_tool_call(
                 .get("listen")
                 .and_then(|l| l.get("path"))
                 .and_then(Value::as_str)
+                .map(str::to_owned)
             {
-                let bytes =
-                    cadence_core::store::read_bounded(Path::new(path_str), MAX_INLINE_MEDIA_BYTES)
-                        .with_context(|| format!("Reading captured WAV {path_str}"))?;
-                let encoded = encode_base64(&bytes);
-                let meta_text = serde_json::to_string_pretty(&response)
-                    .unwrap_or_else(|_| response.to_string());
-                return Ok(json!({
-                    "content": [
-                        { "type": "text", "text": meta_text },
-                        { "type": "audio", "data": encoded, "mimeType": "audio/wav" }
-                    ],
-                    "isError": false,
-                }));
+                return format_listen_tool_response(response, Path::new(&path_str));
             }
         }
 
@@ -582,6 +579,34 @@ fn execute_tool_call(
         Ok(val) => val,
         Err(err) => tool_error(format!("{err:#}")),
     }
+}
+
+fn format_listen_tool_response(mut response: Value, wav_path: &Path) -> Result<Value> {
+    let meta = std::fs::metadata(wav_path)
+        .with_context(|| format!("Reading captured WAV metadata {}", wav_path.display()))?;
+    if meta.len() > MAX_INLINE_MEDIA_BYTES {
+        if let Some(listen) = response.get_mut("listen").and_then(Value::as_object_mut) {
+            listen.insert("inline_media_omitted".into(), json!(true));
+            listen.insert("inline_media_bytes".into(), json!(meta.len()));
+            listen.insert(
+                "inline_media_limit_bytes".into(),
+                json!(MAX_INLINE_MEDIA_BYTES),
+            );
+        }
+        return Ok(tool_text_ok(&response));
+    }
+    let bytes = cadence_core::store::read_bounded(wav_path, MAX_INLINE_MEDIA_BYTES)
+        .with_context(|| format!("Reading captured WAV {}", wav_path.display()))?;
+    let encoded = encode_base64(&bytes);
+    let meta_text =
+        serde_json::to_string_pretty(&response).unwrap_or_else(|_| response.to_string());
+    Ok(json!({
+        "content": [
+            { "type": "text", "text": meta_text },
+            { "type": "audio", "data": encoded, "mimeType": "audio/wav" }
+        ],
+        "isError": false,
+    }))
 }
 
 /// Minimal RFC 4648 base64 encoder with zero external dependencies.
@@ -679,5 +704,58 @@ mod tests {
         );
         assert_eq!(lines[3]["id"], 4);
         assert_eq!(lines[3]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn mcp_rejects_missing_or_wrong_jsonrpc_version() {
+        let input = concat!(
+            r#"{"id":1,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"1.0","id":2,"method":"ping"}"#,
+            "\n"
+        );
+        let mut out = Vec::new();
+        serve_mcp_io(None, None, input.as_bytes(), &mut out).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[0]["error"]["code"], -32600);
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[1]["error"]["code"], -32600);
+    }
+
+    #[test]
+    fn mcp_listen_omits_inline_audio_gracefully_above_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let big_wav = dir.path().join("oversized.wav");
+        let file = std::fs::File::create(&big_wav).unwrap();
+        file.set_len(MAX_INLINE_MEDIA_BYTES + 1).unwrap();
+        drop(file);
+
+        let response = json!({
+            "ok": true,
+            "listen": {
+                "mode": "bars",
+                "path": big_wav.display().to_string(),
+            }
+        });
+        let tool_resp = format_listen_tool_response(response, &big_wav).unwrap();
+        assert_eq!(tool_resp["isError"], false);
+        let content = tool_resp["content"].as_array().unwrap();
+        assert_eq!(
+            content.len(),
+            1,
+            "oversized WAV must omit inline audio block without failing"
+        );
+        let parsed: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["listen"]["inline_media_omitted"], true);
+        assert_eq!(
+            parsed["listen"]["inline_media_limit_bytes"],
+            MAX_INLINE_MEDIA_BYTES
+        );
     }
 }

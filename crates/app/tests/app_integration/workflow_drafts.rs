@@ -467,14 +467,29 @@ fn repeated_accept_and_numeric_boundaries_do_not_skip_validation() {
     let bar_map = p.bar_map();
     let meter = p.time_signature;
     assert!(cadence_app::workflow::parse_position_in("0", &bar_map).is_err());
-    assert!(cadence_app::workflow::parse_duration_in("1.5", meter).is_err());
-    assert!(cadence_app::workflow::parse_duration_in("4294967295b", meter).is_err());
+    assert!(cadence_core::music::parse_duration_in_meter(
+        "1.5",
+        meter,
+        cadence_core::music::DefaultUnit::Bars
+    )
+    .is_err());
+    assert!(cadence_core::music::parse_duration_in_meter(
+        "18446744073709551615b",
+        meter,
+        cadence_core::music::DefaultUnit::Bars
+    )
+    .is_err());
     assert_eq!(
         cadence_app::workflow::parse_position_in("17s", &bar_map).unwrap(),
         16
     );
     assert_eq!(
-        cadence_app::workflow::parse_duration_in("5s", meter).unwrap(),
+        cadence_core::music::parse_duration_in_meter(
+            "5s",
+            meter,
+            cadence_core::music::DefaultUnit::Bars
+        )
+        .unwrap(),
         5
     );
 }

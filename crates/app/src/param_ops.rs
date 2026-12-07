@@ -65,7 +65,11 @@ impl App {
             .map_or(0, |s| s.frames)
     }
 
-    fn total_frames_for_instrument_param(&self, instrument: Id, target: InstrumentParam) -> usize {
+    pub(crate) fn total_frames_for_instrument_param(
+        &self,
+        instrument: Id,
+        target: InstrumentParam,
+    ) -> usize {
         match target {
             InstrumentParam::Module { zone, module, .. } => {
                 self.module_sample_frames(instrument, zone, module)
@@ -209,11 +213,7 @@ impl App {
 
     /// Format an effect parameter's native value using this session's loaded `FilterGrooveCatalog`.
     pub(crate) fn format_effect_param_native(&self, param: EffectParam, value: f32) -> String {
-        if param == EffectParam::EnvPattern {
-            let id = value.round().clamp(0.0, f32::from(FILTER_BANK_MAX_INDEX)) as u8;
-            return self.assets.filter_grooves.preset(id).name;
-        }
-        param.format_native(value)
+        param.format_native_with(value, &self.assets.filter_grooves)
     }
 
     /// Format a native-unit value for any `ParamAddress` (all 12 variants).
@@ -628,24 +628,9 @@ impl App {
             };
         }
         match address {
-            ParamAddress::Effect {
-                param: EffectParam::EnvPattern,
-                ..
-            } => {
-                let trimmed = raw.trim();
-                if let Ok(n) = trimmed.parse::<u8>() {
-                    ensure!(
-                        usize::from(n) < FILTER_BANK_COUNT,
-                        "Pattern must be within 0..{FILTER_BANK_MAX_INDEX}"
-                    );
-                    Ok(f32::from(n))
-                } else if let Some(id) = self.assets.filter_grooves.find_by_name(trimmed) {
-                    Ok(f32::from(id))
-                } else {
-                    bail!("Filter pattern expects 0..={FILTER_BANK_MAX_INDEX} or a groove name")
-                }
+            ParamAddress::Effect { param, .. } => {
+                param.parse_value_native_with(raw, &self.assets.filter_grooves)
             }
-            ParamAddress::Effect { param, .. } => param.parse_value_native(raw),
             ParamAddress::Channel {
                 param: ChannelParam::Gain,
                 ..
@@ -836,19 +821,15 @@ impl App {
         for _ in 0..steps {
             norm = match address {
                 ParamAddress::Effect { device, param } => {
-                    if param == EffectParam::EnvPattern {
-                        let cur_id = param
-                            .denormalize(norm)
-                            .round()
-                            .clamp(0.0, f32::from(FILTER_BANK_MAX_INDEX))
-                            as u8;
-                        let step = isize::from(step_dir) * if coarse { 5 } else { 1 };
-                        let next_id = self.assets.filter_grooves.step_id(cur_id, step);
-                        param.normalize(f32::from(next_id))
-                    } else if let Some((_, dev)) = self.effect(device) {
+                    if let Some((_, dev)) = self.effect(device) {
                         let mut scratch = dev.clone();
                         if scratch.write_normalized(param, norm).is_ok() {
-                            match scratch.nudge_native(param, step_dir, coarse) {
+                            match scratch.nudge_native_with(
+                                param,
+                                step_dir,
+                                coarse,
+                                &self.assets.filter_grooves,
+                            ) {
                                 Ok(next_native) => param.normalize(next_native),
                                 Err(_) => break,
                             }
@@ -1019,16 +1000,8 @@ impl App {
         match address {
             ParamAddress::Effect { device, param } => {
                 let dev = self.effect(device).context("Effect missing")?.1;
-                let next = if param == EffectParam::EnvPattern {
-                    let cur_id = match dev.kind {
-                        cadence_core::mixer::EffectKind::Filter(p) => p.env_pattern,
-                        _ => bail!("Effect does not support EnvPattern"),
-                    };
-                    let step = isize::from(direction) * if coarse { 5 } else { 1 };
-                    f32::from(self.assets.filter_grooves.step_id(cur_id, step))
-                } else {
-                    dev.nudge_native(param, direction, coarse)?
-                };
+                let next =
+                    dev.nudge_native_with(param, direction, coarse, &self.assets.filter_grooves)?;
                 if param == EffectParam::EnvPattern
                     && matches!(
                         dev.kind,

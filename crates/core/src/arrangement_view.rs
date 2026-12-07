@@ -167,8 +167,11 @@ pub fn arrangement_notes(
             continue;
         }
         let (base, resolved) = resolver.onset(origin)?;
-        for tone in 0..=resolved.chord_len {
-            let note = chord_note(&base, &resolved, tone).expect("resolved chord index");
+        let max_tone = usize::from(resolved.chord_len).min(resolved.chord.len()) as u8;
+        for tone in 0..=max_tone {
+            let Some(note) = chord_note(&base, &resolved, tone) else {
+                continue;
+            };
             if note.end_step() > f64::from(request.start_step) {
                 ensure!(
                     notes.len() < MAX_VISIBLE_NOTES,
@@ -327,11 +330,12 @@ pub fn adjacent_event(
                         return Ok(chord_note(&base, &resolved, 0));
                     }
                     (None, Some(cur_tone)) => {
-                        if this_occ > 0 {
-                            continue;
-                        }
-                        let (base, resolved) = resolver.onset_at(origin, 0)?;
-                        let first_tone = usize::from(cur_tone) + 1;
+                        let (base, resolved) = resolver.onset_at(origin, this_occ)?;
+                        let first_tone = if this_occ == 0 {
+                            usize::from(cur_tone) + 1
+                        } else {
+                            0
+                        };
                         if first_tone <= usize::from(resolved.chord_len) {
                             return Ok(chord_note(&base, &resolved, first_tone as u8));
                         }
@@ -470,6 +474,7 @@ struct Resolver<'a> {
     project: &'a Project,
     compiled: &'a ScoreWindow,
     flags: &'a LiveFlags,
+    sheets: crate::material::Sheets<'a>,
     periods: HashMap<Id, usize>,
     /// Tracks how many sub-step `ScoreEvent`s have already been claimed for each
     /// `(song_step, inst_idx, lane_id)` so multi-event offsets, `Ratchet`, `Arp`,
@@ -483,6 +488,7 @@ impl<'a> Resolver<'a> {
             project,
             compiled,
             flags,
+            sheets: project.sheets(),
             periods: HashMap::new(),
             consumed: HashMap::new(),
         }
@@ -509,8 +515,8 @@ impl<'a> Resolver<'a> {
             .project
             .lane(origin.lane)
             .context("Prepared lane missing")?;
-        let sheets = self.project.sheets();
-        let placement = sheets
+        let placement = self
+            .sheets
             .at(lane.id, u64::from(origin.song_step))
             .and_then(|played| played.as_play())
             .filter(|p| p.id == origin.placement)

@@ -28,6 +28,17 @@ impl Segment {
         }
     }
 
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some((start, len)) = self.region {
+            anyhow::ensure!(len > 0, "Timeline segment loop region length must be > 0");
+            anyhow::ensure!(
+                start.checked_add(len).is_some(),
+                "Timeline segment loop region overflows step range"
+            );
+        }
+        Ok(())
+    }
+
     /// The song step heard at `transport`, or `None` past a continuing/stopping end
     /// or before `self.from`.
     pub fn song_step(&self, transport: u64, song_length: u64) -> Option<u64> {

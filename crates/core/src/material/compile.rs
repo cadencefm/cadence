@@ -4,8 +4,8 @@
 use super::eval::lookup_live_value;
 use super::{
     ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
-    MacroControl, Modulation, NodeBody, NodeType, NodeValue, Project, TransformOp, ValueUnit,
-    VoiceSlots, MAX_LINKS,
+    MacroControl, NodeBody, NodeType, NodeValue, Project, TransformOp, ValueUnit, VoiceSlots,
+    MAX_LINKS,
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
@@ -17,8 +17,9 @@ use crate::params::{
     ValueMode,
 };
 use crate::score::{ModLane, ParamLock, ScoreEvent, ScoreInstrument, ScoreWindow};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Structured diagnostic category emitted by [`Project::check_control_warnings`] for non-bypassed
 /// `TransformOp::Control` stages.
@@ -191,7 +192,11 @@ impl Project {
         }
     }
 
-    pub(super) fn performance_mixer(&self, flags: &LiveFlags) -> Mixer {
+    pub(super) fn performance_mixer_with_grooves(
+        &self,
+        flags: &LiveFlags,
+        filter_grooves: Arc<[CompiledFilterPattern]>,
+    ) -> Mixer {
         let mut pruned = flags.clone();
         self.prune_flags(&mut pruned);
         let mut filter_env_triggers = Vec::new();
@@ -211,7 +216,7 @@ impl Project {
             ducks: self.ducks.clone(),
             flags: pruned,
             filter_env_triggers,
-            filter_grooves: crate::filter_patterns::current_compiled_filter_grooves(),
+            filter_grooves,
         }
     }
 
@@ -396,21 +401,39 @@ impl Project {
         flags: &LiveFlags,
         live_values: &[(ParamAddress, f32)],
     ) -> Result<ScoreWindow> {
-        self.validate()?;
-        self.compile_validated_with_live(flags, live_values)
+        self.compile_with_grooves(
+            flags,
+            live_values,
+            crate::filter_patterns::current_compiled_filter_grooves(),
+        )
     }
 
-    pub(super) fn compile_validated(&self, flags: &LiveFlags) -> Result<ScoreWindow> {
-        self.compile_validated_with_live(flags, &[])
-    }
-
-    pub(super) fn compile_validated_with_live(
+    /// Compile this project with explicit live parameter values and an explicit compiled
+    /// filter groove bank (zero hidden global groove catalog reads).
+    pub fn compile_with_grooves(
         &self,
         flags: &LiveFlags,
         live_values: &[(ParamAddress, f32)],
+        filter_grooves: Arc<[CompiledFilterPattern]>,
+    ) -> Result<ScoreWindow> {
+        self.validate()?;
+        self.compile_validated_with_grooves(flags, live_values, filter_grooves)
+    }
+
+    pub(super) fn compile_validated_with_grooves(
+        &self,
+        flags: &LiveFlags,
+        live_values: &[(ParamAddress, f32)],
+        filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         let length = self.arrangement_steps().max(1);
-        let mut out = self.score_builder_with_live(self.bars, length, flags, live_values)?;
+        let mut out = self.score_builder_with_live_and_grooves(
+            self.bars,
+            length,
+            flags,
+            live_values,
+            filter_grooves,
+        )?;
         for at in 0..out.length {
             out.step_bpm[at] = self.tempo_at(at as u64, live_values);
         }
@@ -485,25 +508,17 @@ impl Project {
         out.finish()
     }
 
-    /// Build a native `ScoreWindow` builder sized to `(bars, length)` steps.
-    pub(super) fn score_builder(
-        &self,
-        bars: usize,
-        length: usize,
-        flags: &LiveFlags,
-    ) -> Result<ScoreBuilder> {
-        self.score_builder_with_live(bars, length, flags, &[])
-    }
-
-    /// Build a native `ScoreWindow` builder sized to `(bars, length)` steps, accounting for `live_values`.
-    pub(super) fn score_builder_with_live(
+    /// Build a native `ScoreWindow` builder sized to `(bars, length)` steps, accounting for `live_values`
+    /// and an explicit filter groove bank.
+    pub(super) fn score_builder_with_live_and_grooves(
         &self,
         bars: usize,
         length: usize,
         flags: &LiveFlags,
         live_values: &[(ParamAddress, f32)],
+        filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreBuilder> {
-        let mut mixer = self.performance_mixer(flags);
+        let mut mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
         let mut mod_lanes = Vec::new();
         let instruments =
             build_score_instruments(self, &mut mixer, &mut mod_lanes, length, live_values)?;
@@ -530,29 +545,37 @@ impl Project {
 
     /// Fast sound-only patch update on an existing `ScoreWindow` (skips node evaluation).
     pub fn patch_score_sound(&self, base: &ScoreWindow, flags: &LiveFlags) -> Result<ScoreWindow> {
-        let mut mixer = self.performance_mixer(flags);
-        let mut mod_lanes = base.mod_lanes.clone();
-        let instruments = build_score_instruments(
+        self.patch_score_sound_with_grooves(
+            base,
+            flags,
+            crate::filter_patterns::current_compiled_filter_grooves(),
+        )
+    }
+
+    /// Fast sound-only patch update on an existing `ScoreWindow` with an explicit filter groove bank.
+    pub fn patch_score_sound_with_grooves(
+        &self,
+        base: &ScoreWindow,
+        flags: &LiveFlags,
+        filter_grooves: Arc<[CompiledFilterPattern]>,
+    ) -> Result<ScoreWindow> {
+        ensure!(
+            base.live_window.is_none(),
+            "patch_score_sound only supports arrangement scores"
+        );
+        let length = base.step_ranges.len().max(1);
+        let mut mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
+        let mut mod_lanes = Vec::new();
+        let instruments = build_score_instruments(self, &mut mixer, &mut mod_lanes, length, &[])?;
+        write_sound_automation_into(
             self,
+            &instruments,
             &mut mixer,
             &mut mod_lanes,
-            base.arrangement_steps(),
+            length,
             &[],
+            |at| (self, Some(at as u64), &[]),
         )?;
-        mixer.automations = base.mixer.automations.clone();
-        // Re-synthesize missing ChannelSend entries for any automated MixerParamTarget::Send
-        // so automated Macro sends survive fast patches.
-        for auto in &mixer.automations {
-            if let MixerParamTarget::Send { channel, target } = auto.target {
-                upsert_channel_send(
-                    &mut mixer.channels,
-                    channel,
-                    target,
-                    auto.points.first().map_or(0.0, |p| p.value),
-                    false,
-                );
-            }
-        }
         let mut next = base.with_sound_updates(self.bpm, instruments, mixer);
         next.mod_lanes = mod_lanes;
         Ok(next)
@@ -575,7 +598,9 @@ impl Project {
         out: &mut Vec<Sounding<'a>>,
     ) -> Result<()> {
         let feel_at = |src: StepSource<'_>| -> f64 {
-            let song_step = src.song_step.unwrap_or(0);
+            let Some(song_step) = src.song_step else {
+                return 0.0;
+            };
             let owner = self.conductor_owner(song_step, context, src.owner);
             f64::from(self.feel_for(
                 song_step,
@@ -959,267 +984,17 @@ impl ScoreBuilder {
         &mut self,
         statics: &'a Project,
         live_addresses: &[ParamAddress],
-        mut slot_ctx: impl FnMut(usize) -> SoundSlotCtx<'a>,
+        slot_ctx: impl FnMut(usize) -> SoundSlotCtx<'a>,
     ) -> Result<()> {
-        let slots: Vec<SoundSlotCtx<'a>> = (0..self.length).map(&mut slot_ctx).collect();
-
-        // Gather unique Project references across `statics` and all slots (typically 1-2),
-        // plus every live address appearing in either `live_addresses` or any slot's slice.
-        let mut unique_projects: Vec<&'a Project> = vec![statics];
-        let mut all_live_addrs: Vec<ParamAddress> = live_addresses.to_vec();
-        for &(song, _, live) in &slots {
-            if !unique_projects.iter().any(|&p| std::ptr::eq(p, song)) {
-                unique_projects.push(song);
-            }
-            for &(addr, _) in live {
-                if !all_live_addrs.contains(&addr) {
-                    all_live_addrs.push(addr);
-                }
-            }
-        }
-
-        // 1. Identify channels with direct `Channel { Gain }` modulations (multiplicative scale).
-        let mut direct_gain_channels: Vec<ChannelRef> = Vec::new();
-        for &proj in &unique_projects {
-            for m in &proj.modulations {
-                if let ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Gain,
-                } = m.target
-                {
-                    if !direct_gain_channels.contains(&channel) {
-                        direct_gain_channels.push(channel);
-                    }
-                }
-            }
-        }
-
-        // 2. Identify macros that vary over time or carry live values.
-        let mut dynamic_macros: HashSet<u8> = HashSet::new();
-        for &addr in &all_live_addrs {
-            if let ParamAddress::Macro { index } = addr {
-                dynamic_macros.insert(index);
-            }
-        }
-        for &proj in &unique_projects {
-            for m in &proj.modulations {
-                if let ParamAddress::Macro { index } = m.target {
-                    dynamic_macros.insert(index);
-                }
-            }
-            for sec in &proj.sections {
-                for &(addr, _) in &sec.values {
-                    if let ParamAddress::Macro { index } = addr {
-                        dynamic_macros.insert(index);
-                    }
-                }
-            }
-            for inst in &proj.instances {
-                for &(addr, _) in &inst.values {
-                    if let ParamAddress::Macro { index } = addr {
-                        dynamic_macros.insert(index);
-                    }
-                }
-            }
-        }
-
-        // 3. Collect all non-Macro Sound addresses needing compiled automation lanes.
-        let mut sound_targets: Vec<ParamAddress> = Vec::new();
-        let mut push_sound = |addr: ParamAddress| {
-            if addr.static_class() == AddressClass::Sound
-                && !matches!(addr, ParamAddress::Macro { .. })
-                && !sound_targets.contains(&addr)
-            {
-                sound_targets.push(addr);
-            }
-        };
-
-        for &proj in &unique_projects {
-            // Dynamic macro fan-out targets.
-            let mut macros_sorted: Vec<&MacroControl> = proj.macros.iter().collect();
-            macros_sorted.sort_by_key(|m| m.index);
-            for mac in macros_sorted {
-                if dynamic_macros.contains(&mac.index) {
-                    for binding in &mac.bindings {
-                        push_sound(binding.target);
-                    }
-                }
-            }
-            // Section & instance pinned Sound values.
-            for sec in &proj.sections {
-                for &(addr, _) in &sec.values {
-                    push_sound(addr);
-                }
-            }
-            for inst in &proj.instances {
-                for &(addr, _) in &inst.values {
-                    push_sound(addr);
-                }
-            }
-            // Direct Sound modulations (except ChannelGain which compiles to ChannelGainScale).
-            for m in &proj.modulations {
-                if !m.target.is_channel_gain() {
-                    push_sound(m.target);
-                }
-            }
-        }
-        for &addr in &all_live_addrs {
-            if let ParamAddress::Channel {
-                channel,
-                param: ChannelParam::Gain,
-            } = addr
-            {
-                if direct_gain_channels.contains(&channel) {
-                    // Live value on a directly modulated channel gain rides `ChannelGainScale`.
-                    continue;
-                }
-            }
-            push_sound(addr);
-        }
-
-        // 4. Emit multiplicative `ChannelGainScale` automations.
-        for channel in &direct_gain_channels {
-            let addr = ParamAddress::Channel {
-                channel: *channel,
-                param: ChannelParam::Gain,
-            };
-            let mode = statics
-                .driver(addr)
-                .and_then(|m| statics.value_mode(m.node).ok())
-                .unwrap_or(ValueMode::Hold);
-            let mut points = Vec::with_capacity(self.length);
-            for (at, &(song, song_step_opt, live)) in slots.iter().enumerate() {
-                let value = if let Some(v) = lookup_live_value(live, addr) {
-                    v
-                } else if let Some(m) = song.driver(addr).or_else(|| statics.driver(addr)) {
-                    let step = song_step_opt.unwrap_or(0);
-                    let source = if song.node(m.node).is_some() {
-                        song
-                    } else {
-                        statics
-                    };
-                    source.value_inner(m.node, step as f64)?.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                points.push(MixerBreakpoint {
-                    step: at as u32,
-                    value,
-                });
-            }
-            upsert_mixer_automation(
-                &mut self.mixer.automations,
-                MixerAutomation {
-                    target: MixerParamTarget::ChannelGainScale { channel: *channel },
-                    mode,
-                    points,
-                },
-            );
-        }
-
-        // 5. Emit `ModLane` and `MixerAutomation` lanes for all other dynamic Sound targets.
-        for addr in sound_targets {
-            let mode = resolve_sound_lane_mode(statics, addr);
-            let is_direct_gain = matches!(
-                addr,
-                ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Gain,
-                } if direct_gain_channels.contains(&channel)
-            );
-            let mut values = Vec::with_capacity(self.length);
-            for &(song, song_step_opt, live) in &slots {
-                let value = if is_direct_gain {
-                    // Direct gain modulation + live value ride `ChannelGainScale`; fader trim
-                    // still follows section values, macro fan-out, and written fader level.
-                    resolve_channel_fader_only(song, statics, addr, song_step_opt, live)
-                } else {
-                    song.resolve_param_at(addr, song_step_opt, live)
-                        .or_else(|| statics.resolve_param_at(addr, song_step_opt, live))
-                        .unwrap_or(0.0)
-                };
-                values.push(value.clamp(0.0, 1.0));
-            }
-            if let Some((instrument, param)) = addr.as_instrument() {
-                if param.is_automatable() {
-                    if let Some(inst_idx) = self.instrument_index(instrument) {
-                        upsert_mod_lane(
-                            &mut self.mod_lanes,
-                            ModLane {
-                                inst_idx: inst_idx as u8,
-                                target: param,
-                                mode,
-                                values,
-                            },
-                        );
-                    }
-                }
-                continue;
-            }
-            let make_points = |vals: &[f32]| -> Vec<MixerBreakpoint> {
-                vals.iter()
-                    .enumerate()
-                    .map(|(at, &value)| MixerBreakpoint {
-                        step: at as u32,
-                        value,
-                    })
-                    .collect()
-            };
-            match addr {
-                ParamAddress::Effect { device, param } => {
-                    upsert_mixer_automation(
-                        &mut self.mixer.automations,
-                        MixerAutomation {
-                            target: MixerParamTarget::Device {
-                                device_id: device,
-                                param,
-                            },
-                            mode,
-                            points: make_points(&values),
-                        },
-                    );
-                }
-                ParamAddress::Channel { channel, param } => {
-                    upsert_mixer_automation(
-                        &mut self.mixer.automations,
-                        MixerAutomation {
-                            target: MixerParamTarget::Channel { channel, param },
-                            mode,
-                            points: make_points(&values),
-                        },
-                    );
-                }
-                ParamAddress::Send { channel, target } => {
-                    if matches!(channel, ChannelRef::Channel(_)) {
-                        upsert_channel_send(
-                            &mut self.mixer.channels,
-                            channel,
-                            target,
-                            values.first().copied().unwrap_or(0.0),
-                            false,
-                        );
-                        upsert_mixer_automation(
-                            &mut self.mixer.automations,
-                            MixerAutomation {
-                                target: MixerParamTarget::Send { channel, target },
-                                mode,
-                                points: make_points(&values),
-                            },
-                        );
-                    }
-                }
-                ParamAddress::Rack { .. }
-                | ParamAddress::Zone { .. }
-                | ParamAddress::Module { .. }
-                | ParamAddress::Cable { .. }
-                | ParamAddress::Macro { .. }
-                | ParamAddress::Node { .. }
-                | ParamAddress::Lane { .. }
-                | ParamAddress::Song { .. }
-                | ParamAddress::Section { .. } => {}
-            }
-        }
-        Ok(())
+        write_sound_automation_into(
+            statics,
+            &self.instruments,
+            &mut self.mixer,
+            &mut self.mod_lanes,
+            self.length,
+            live_addresses,
+            slot_ctx,
+        )
     }
 
     pub(super) fn finish(mut self) -> Result<ScoreWindow> {
@@ -1268,6 +1043,286 @@ impl ScoreBuilder {
         score.validate()?;
         Ok(score)
     }
+}
+
+fn write_sound_automation_into<'a>(
+    statics: &'a Project,
+    instruments: &[ScoreInstrument],
+    mixer: &mut Mixer,
+    mod_lanes: &mut Vec<ModLane>,
+    length: usize,
+    live_addresses: &[ParamAddress],
+    mut slot_ctx: impl FnMut(usize) -> SoundSlotCtx<'a>,
+) -> Result<()> {
+    let slots: Vec<SoundSlotCtx<'a>> = (0..length).map(&mut slot_ctx).collect();
+
+    // Gather unique Project references across `statics` and all slots (typically 1-2),
+    // plus every live address appearing in either `live_addresses` or any slot's slice.
+    let mut unique_projects: Vec<&'a Project> = vec![statics];
+    let mut all_live_addrs: Vec<ParamAddress> = live_addresses.to_vec();
+    for &(song, _, live) in &slots {
+        if !unique_projects.iter().any(|&p| std::ptr::eq(p, song)) {
+            unique_projects.push(song);
+        }
+        for &(addr, _) in live {
+            if !all_live_addrs.contains(&addr) {
+                all_live_addrs.push(addr);
+            }
+        }
+    }
+
+    // 1. Identify channels with direct `Channel { Gain }` modulations (multiplicative scale).
+    let mut direct_gain_channels: Vec<ChannelRef> = Vec::new();
+    for &proj in &unique_projects {
+        for m in &proj.modulations {
+            if let ParamAddress::Channel {
+                channel,
+                param: ChannelParam::Gain,
+            } = m.target
+            {
+                if !direct_gain_channels.contains(&channel) {
+                    direct_gain_channels.push(channel);
+                }
+            }
+        }
+    }
+
+    // 2. Identify macros that vary over time or carry live values.
+    let mut dynamic_macros: HashSet<u8> = HashSet::new();
+    for &addr in &all_live_addrs {
+        if let ParamAddress::Macro { index } = addr {
+            dynamic_macros.insert(index);
+        }
+    }
+    for &proj in &unique_projects {
+        for m in &proj.modulations {
+            if let ParamAddress::Macro { index } = m.target {
+                dynamic_macros.insert(index);
+            }
+        }
+        for sec in &proj.sections {
+            for &(addr, _) in &sec.values {
+                if let ParamAddress::Macro { index } = addr {
+                    dynamic_macros.insert(index);
+                }
+            }
+        }
+        for inst in &proj.instances {
+            for &(addr, _) in &inst.values {
+                if let ParamAddress::Macro { index } = addr {
+                    dynamic_macros.insert(index);
+                }
+            }
+        }
+    }
+
+    // 3. Collect all non-Macro Sound addresses needing compiled automation lanes.
+    let mut sound_targets: Vec<ParamAddress> = Vec::new();
+    let mut push_sound = |addr: ParamAddress| {
+        if addr.static_class() == AddressClass::Sound
+            && !matches!(addr, ParamAddress::Macro { .. })
+            && !sound_targets.contains(&addr)
+        {
+            sound_targets.push(addr);
+        }
+    };
+
+    for &proj in &unique_projects {
+        // Dynamic macro fan-out targets.
+        let mut macros_sorted: Vec<&MacroControl> = proj.macros.iter().collect();
+        macros_sorted.sort_by_key(|m| m.index);
+        for mac in macros_sorted {
+            if dynamic_macros.contains(&mac.index) {
+                for binding in &mac.bindings {
+                    push_sound(binding.target);
+                }
+            }
+        }
+        // Section & instance pinned Sound values.
+        for sec in &proj.sections {
+            for &(addr, _) in &sec.values {
+                push_sound(addr);
+            }
+        }
+        for inst in &proj.instances {
+            for &(addr, _) in &inst.values {
+                push_sound(addr);
+            }
+        }
+        // Direct Sound modulations (except ChannelGain which compiles to ChannelGainScale).
+        for m in &proj.modulations {
+            if !m.target.is_channel_gain() {
+                push_sound(m.target);
+            }
+        }
+    }
+    for &addr in &all_live_addrs {
+        if let ParamAddress::Channel {
+            channel,
+            param: ChannelParam::Gain,
+        } = addr
+        {
+            if direct_gain_channels.contains(&channel) {
+                // Live value on a directly modulated channel gain rides `ChannelGainScale`.
+                continue;
+            }
+        }
+        push_sound(addr);
+    }
+
+    // 4. Emit multiplicative `ChannelGainScale` automations.
+    for channel in &direct_gain_channels {
+        let addr = ParamAddress::Channel {
+            channel: *channel,
+            param: ChannelParam::Gain,
+        };
+        let mode = statics
+            .driver(addr)
+            .and_then(|m| statics.value_mode(m.node).ok())
+            .unwrap_or(ValueMode::Hold);
+        let mut points = Vec::with_capacity(length);
+        for (at, &(song, song_step_opt, live)) in slots.iter().enumerate() {
+            let value = if let Some(v) = lookup_live_value(live, addr) {
+                v
+            } else if let Some(m) = song.driver(addr).or_else(|| statics.driver(addr)) {
+                let step = song_step_opt.unwrap_or(0);
+                let source = if song.node(m.node).is_some() {
+                    song
+                } else {
+                    statics
+                };
+                let raw = source.value_inner(m.node, step as f64)?;
+                if raw.is_finite() {
+                    raw.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            points.push(MixerBreakpoint {
+                step: at as u32,
+                value,
+            });
+        }
+        upsert_mixer_automation(
+            &mut mixer.automations,
+            MixerAutomation {
+                target: MixerParamTarget::ChannelGainScale { channel: *channel },
+                mode,
+                points,
+            },
+        );
+    }
+
+    // 5. Emit `ModLane` and `MixerAutomation` lanes for all other dynamic Sound targets.
+    for addr in sound_targets {
+        let mode = resolve_sound_lane_mode(statics, addr);
+        let is_direct_gain = matches!(
+            addr,
+            ParamAddress::Channel {
+                channel,
+                param: ChannelParam::Gain,
+            } if direct_gain_channels.contains(&channel)
+        );
+        let mut values = Vec::with_capacity(length);
+        for &(song, song_step_opt, live) in &slots {
+            let value = if is_direct_gain {
+                // Direct gain modulation + live value ride `ChannelGainScale`; fader trim
+                // still follows section values, macro fan-out, and written fader level.
+                resolve_channel_fader_only(song, statics, addr, song_step_opt, live)
+            } else {
+                song.resolve_param_at(addr, song_step_opt, live)
+                    .or_else(|| statics.resolve_param_at(addr, song_step_opt, live))
+                    .unwrap_or(0.0)
+            };
+            let clean = if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            values.push(clean);
+        }
+        if let Some((instrument, param)) = addr.as_instrument() {
+            if param.is_automatable() {
+                if let Some(inst_idx) = instruments.iter().position(|i| i.id == instrument) {
+                    upsert_mod_lane(
+                        mod_lanes,
+                        ModLane {
+                            inst_idx: inst_idx as u8,
+                            target: param,
+                            mode,
+                            values,
+                        },
+                    );
+                }
+            }
+            continue;
+        }
+        let make_points = |vals: &[f32]| -> Vec<MixerBreakpoint> {
+            vals.iter()
+                .enumerate()
+                .map(|(at, &value)| MixerBreakpoint {
+                    step: at as u32,
+                    value,
+                })
+                .collect()
+        };
+        match addr {
+            ParamAddress::Effect { device, param } => {
+                upsert_mixer_automation(
+                    &mut mixer.automations,
+                    MixerAutomation {
+                        target: MixerParamTarget::Device {
+                            device_id: device,
+                            param,
+                        },
+                        mode,
+                        points: make_points(&values),
+                    },
+                );
+            }
+            ParamAddress::Channel { channel, param } => {
+                upsert_mixer_automation(
+                    &mut mixer.automations,
+                    MixerAutomation {
+                        target: MixerParamTarget::Channel { channel, param },
+                        mode,
+                        points: make_points(&values),
+                    },
+                );
+            }
+            ParamAddress::Send { channel, target } => {
+                if matches!(channel, ChannelRef::Channel(_)) {
+                    upsert_channel_send(
+                        &mut mixer.channels,
+                        channel,
+                        target,
+                        values.first().copied().unwrap_or(0.0),
+                        false,
+                    );
+                    upsert_mixer_automation(
+                        &mut mixer.automations,
+                        MixerAutomation {
+                            target: MixerParamTarget::Send { channel, target },
+                            mode,
+                            points: make_points(&values),
+                        },
+                    );
+                }
+            }
+            ParamAddress::Rack { .. }
+            | ParamAddress::Zone { .. }
+            | ParamAddress::Module { .. }
+            | ParamAddress::Cable { .. }
+            | ParamAddress::Macro { .. }
+            | ParamAddress::Node { .. }
+            | ParamAddress::Lane { .. }
+            | ParamAddress::Song { .. }
+            | ParamAddress::Section { .. } => {}
+        }
+    }
+    Ok(())
 }
 
 fn resolve_sound_lane_mode(project: &Project, target: ParamAddress) -> ValueMode {
@@ -1391,17 +1446,25 @@ fn macro_is_dynamic(project: &Project, index: u8, live_values: &[(ParamAddress, 
 }
 
 fn target_has_automation(
-    macros: &[MacroControl],
-    modulations: &[Modulation],
+    project: &Project,
+    live_values: &[(ParamAddress, f32)],
     target: ParamAddress,
 ) -> bool {
-    if modulations.iter().any(|m| m.target == target) {
+    if project.modulations.iter().any(|m| m.target == target)
+        || live_values.iter().any(|(a, _)| *a == target)
+        || project
+            .sections
+            .iter()
+            .any(|s| s.values.iter().any(|(a, _)| *a == target))
+        || project
+            .instances
+            .iter()
+            .any(|i| i.values.iter().any(|(a, _)| *a == target))
+    {
         return true;
     }
-    macros.iter().any(|mac| {
-        modulations
-            .iter()
-            .any(|m| m.target == ParamAddress::Macro { index: mac.index })
+    project.macros.iter().any(|mac| {
+        macro_is_dynamic(project, mac.index, live_values)
             && mac.bindings.iter().any(|b| b.target == target)
     })
 }
@@ -1429,8 +1492,7 @@ fn apply_static_macros(
                 if param.is_frame_based() {
                     // Frame-based Sampler controls must resolve against the loaded
                     // sample's real `sample.frames` on the audio engine, never `0`.
-                    if !target_has_automation(&project.macros, &project.modulations, binding.target)
-                    {
+                    if !target_has_automation(project, live_values, binding.target) {
                         if let Some(inst_idx) = instruments.iter().position(|i| i.id == instrument)
                         {
                             upsert_mod_lane(

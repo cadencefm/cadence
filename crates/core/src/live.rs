@@ -271,6 +271,11 @@ impl Performance {
         if let Some(seg) = &mut self.state.timeline {
             seg.end = project.end;
         }
+        for pending in &mut self.pending {
+            if let Change::Timeline { segment } = &mut pending.change {
+                segment.end = project.end;
+            }
+        }
         self.rebuild_timeline();
         self.sequence += 1;
     }
@@ -462,6 +467,9 @@ impl Performance {
         let now = self.next_step;
         for pending in &mut self.pending {
             pending.at = pending.at.min(now);
+            if let Change::Timeline { segment } = &mut pending.change {
+                segment.from = segment.from.min(now);
+            }
         }
         let playing = self.playing;
         self.playing = false;
@@ -535,13 +543,30 @@ impl Performance {
         self.next_step < self.base || self.next_step >= self.base + LIVE_RING_STEPS / 2
     }
 
-    /// Compile the ring window starting at the bar of the step last played.
-    /// `statics` and `current_flags` supply instruments and the mixer, which are heard at once.
+    /// Compile the ring window starting at the bar of the step last played using the
+    /// default empty groove bank.
     pub fn compile(
         &mut self,
         statics: &Project,
         current_flags: &LiveFlags,
         audition_patch: Option<RackPatch>,
+    ) -> Result<ScoreWindow> {
+        self.compile_with_grooves(
+            statics,
+            current_flags,
+            audition_patch,
+            std::sync::Arc::from([]),
+        )
+    }
+
+    /// Compile the ring window starting at the bar of the step last played with an explicit
+    /// compiled filter groove bank.
+    pub fn compile_with_grooves(
+        &mut self,
+        statics: &Project,
+        current_flags: &LiveFlags,
+        audition_patch: Option<RackPatch>,
+        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         let last = self.next_step.saturating_sub(1);
         self.base = statics.bar_map().snap_bar_down(last);
@@ -567,7 +592,14 @@ impl Performance {
                 live_values: &state.live_values,
             })
             .collect();
-        statics.compile_live_with_audition(current_flags, self.base, &segments, audition_patch)
+        statics.compile_live_steps_with_grooves(
+            current_flags,
+            self.base,
+            LIVE_RING_STEPS,
+            &segments,
+            audition_patch,
+            filter_grooves,
+        )
     }
 }
 
@@ -792,5 +824,33 @@ mod tests {
         assert!(perf.heard_flags().lane_muted(lane1));
         assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
         assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
+    }
+
+    #[test]
+    fn land_all_clamps_segment_from_and_update_heard_project_syncs_pending_end_rule() {
+        use crate::music::EndRule;
+
+        let project = Project::demo();
+        let mut perf = Performance::new(&project);
+        perf.playing = true;
+        perf.next_step = 4;
+
+        let seg = Segment::new(32, 0, None, EndRule::Loop);
+        perf.enqueue(32, Change::Timeline { segment: seg }, "jump".into());
+
+        // Updating heard project with a new EndRule propagates to pending Timeline changes.
+        let mut updated = project.clone();
+        updated.end = EndRule::Stop;
+        perf.update_heard_project(&updated, &LiveFlags::default());
+        assert_eq!(perf.heard_segment().end, EndRule::Stop);
+        assert!(matches!(
+            perf.pending[0].change,
+            Change::Timeline { segment } if segment.end == EndRule::Stop
+        ));
+
+        // Landing all early clamps segment.from to perf.next_step so segment.from <= next_step holds.
+        perf.land_all();
+        assert_eq!(perf.heard_segment().from, 4);
+        assert_eq!(perf.heard_segment().end, EndRule::Stop);
     }
 }

@@ -1159,7 +1159,7 @@ mod tests {
         }
 
         // Filter envelope modulation clamps to sr * 0.45.
-        let compiled = CompiledFilterPattern::from_preset(12);
+        let compiled = CompiledFilterPattern::neutral();
         let env_vis = FilterEnvVisual {
             source_label: "12 Velvet Arch".into(),
             resolution: compiled.resolution,

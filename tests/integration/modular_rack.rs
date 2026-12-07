@@ -12,7 +12,6 @@
 
 use cadence::host::{render_kit, KitRenderOptions};
 use cadence_core::assets::load_project_samples;
-use cadence_core::config::UserConfig;
 use cadence_core::dsp::env::EnvMode;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
@@ -30,11 +29,10 @@ use cadence_core::rack::{
     RackPatch, RackZone, ResonatorMode, ResonatorModule, SamplerModule, TriggerMode, VcaModule,
     VcoModule, VoiceSettings, Waveform,
 };
-use cadence_core::sampler::{load_sample_file, SampleData, SampleLibrary};
+use cadence_core::sampler::{load_sample_file, SampleLibrary};
 use cadence_engine::audio::{render_schedule_f32, render_schedule_pcm};
 use std::f64::consts::TAU;
 use std::path::Path;
-use std::sync::Arc;
 
 /// Helper: wrap a single `RackPatch` into a 1-bar Project triggering a single note at step 0,
 /// and render stereo `f32` frames at `sample_rate`.
@@ -44,7 +42,7 @@ fn render_single_hit(
     gate_steps: f32,
     steps: u64,
     sample_rate: u32,
-    bank: Vec<(u64, Arc<SampleData>)>,
+    bank: cadence_core::runtime::SampleBank,
 ) -> Vec<[f32; 2]> {
     let mut p = Project::empty();
     p.bpm = 120.0;
@@ -1164,6 +1162,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         kit_name_override: Some("Mini 909 Kit"),
         sample_rate: 24_000,
         extra_sample_dirs: &[],
+        sample_roots_only: true,
     })
     .unwrap();
     assert_eq!(summary.kit_name, "Mini 909 Kit");
@@ -1239,8 +1238,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         assert!(matches!(zone.modules[1].kind, ModuleKind::Out(_)));
     }
 
-    let catalog =
-        PresetCatalog::discover(&[dir.path().join("presets")], None, &UserConfig::default());
+    let catalog = PresetCatalog::from_roots(&[dir.path().join("presets")]);
     let discovered = catalog
         .find_by_category("Kit", "Mini 909 Kit")
         .expect("rendered kit preset must be discoverable via PresetCatalog");

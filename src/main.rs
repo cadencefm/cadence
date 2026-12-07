@@ -509,6 +509,7 @@ fn run() -> Result<()> {
             kit_name_override: args.kit_name.as_deref(),
             sample_rate: args.sample_rate,
             extra_sample_dirs: &args.sample_dir,
+            sample_roots_only: args.sample_roots_only,
         })?;
         if let Some(preset_path) = &summary.preset_path {
             println!(
@@ -640,7 +641,6 @@ fn run() -> Result<()> {
             &user_config,
         ),
     };
-    cadence_core::filter_patterns::set_filter_grooves(process_grooves);
     let mut app = App::with_host_io(
         project,
         flags,
@@ -648,8 +648,8 @@ fn run() -> Result<()> {
         library,
         Arc::new(CoreHostIo),
     )?;
-    if let Some((catalog, grooves)) = custom_presets {
-        app.set_filter_grooves(grooves);
+    app.set_filter_grooves(process_grooves);
+    if let Some((catalog, _)) = custom_presets {
         app.set_preset_catalog(catalog);
     }
     let mut has_custom_status = false;
@@ -762,7 +762,8 @@ fn run() -> Result<()> {
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
         let take = cadence_core::take::Take::load(take_path)?;
-        let scores = take.compile(args.take_tail_bars)?;
+        let grooves = app.filter_grooves().compiled_bank();
+        let scores = take.compile_with_grooves(args.take_tail_bars, grooves)?;
         let bank = host::load_take_samples(&scores, &mut app.assets.library)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
         let tail_steps = u64::from(args.take_tail_bars).saturating_mul(take.steps_per_bar());
@@ -812,9 +813,11 @@ fn run() -> Result<()> {
         app.ensure_samples_ready()?;
         let bars = args.bars.unwrap_or(app.project().bars as u32);
         let stem_steps = app.project().bar_map().bar_start(bars as usize);
-        let stems = audio::render_stems_with_samples_report(
+        let grooves = app.filter_grooves().compiled_bank();
+        let stems = audio::render_stems_with_grooves_and_samples_report(
             app.project(),
             app.flags(),
+            &grooves,
             app.sample_bank(),
             stems_dir,
             0,

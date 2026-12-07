@@ -36,7 +36,11 @@ use tempfile::tempdir;
 
 fn cadence_bin(dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    cmd.current_dir(dir).stdin(Stdio::null());
+    cmd.current_dir(dir)
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join(".config"))
+        .env_remove("CADENCE_CTL_SOCK")
+        .stdin(Stdio::null());
     cmd
 }
 
@@ -390,6 +394,11 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
 
     let mut dst = Outcome {
         changed: false,
+        audition: Some(cadence_app::AuditionCommand::InstrumentNote {
+            instrument_id: 1,
+            midi: 60,
+            velocity: 0.85,
+        }),
         midi_connect: Some(MidiConnectRequest {
             input: Some(Some("MiniLab".into())),
             output: None,
@@ -401,6 +410,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         changed: true,
         samples_changed: true,
         project_boundary: true,
+        audition: Some(cadence_app::AuditionCommand::Stop),
         bounce: bounce_out.bounce.clone(),
         export: Some(ExportRequest {
             path: "out.wav".into(),
@@ -425,6 +435,10 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
     dst.merge(src);
 
     assert!(dst.changed && dst.samples_changed && dst.project_boundary);
+    assert!(
+        dst.audition.as_ref().is_some_and(|c| c.is_stop()),
+        "Outcome::merge must apply last-write-wins Stop over earlier audition Start"
+    );
     assert!(dst.bounce.is_some(), "Outcome::merge must preserve bounce");
     assert!(dst.export.is_some(), "Outcome::merge must preserve export");
     assert_eq!(dst.file_dialog, Some(FileDialogRequest::OpenProject));

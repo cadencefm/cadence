@@ -6,7 +6,11 @@ pub fn load_document_with_io(io: &dyn HostIo, path: &Path) -> Result<(Project, L
     let (project, flags) = cadence_core::material::parse_document_json(&bytes)
         .context("Invalid retained-material project")?;
     project.validate()?;
-    project.compile_with_flags(&flags)?;
+    project.compile_with_grooves(
+        &flags,
+        &[],
+        cadence_core::filter_patterns::FilterGrooveCatalog::default().compiled_bank(),
+    )?;
     Ok((project, flags))
 }
 
@@ -167,8 +171,8 @@ impl Document {
         filter_grooves_bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<Self> {
         project.prune_flags(&mut flags);
-        let mut compiled = project.compile_with_flags(&flags)?;
-        compiled.mixer.filter_grooves = Arc::clone(&filter_grooves_bank);
+        let compiled =
+            project.compile_with_grooves(&flags, &[], Arc::clone(&filter_grooves_bank))?;
         Ok(Self {
             high_water: project.max_id(),
             saved: project.clone(),
@@ -241,12 +245,15 @@ impl Document {
     pub(super) fn prepare(&self, edits: &[Edit]) -> Result<(Project, ScoreWindow)> {
         let mut next = self.project.clone();
         next.apply_transaction_validated(edits)?;
-        let mut compiled = if self.project.sound_patch_compatible(&next) {
-            next.patch_score_sound(&self.compiled, &self.flags)?
+        let compiled = if self.project.sound_patch_compatible(&next) {
+            next.patch_score_sound_with_grooves(
+                &self.compiled,
+                &self.flags,
+                Arc::clone(&self.filter_grooves_bank),
+            )?
         } else {
-            next.compile_with_flags(&self.flags)?
+            next.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
         };
-        compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
         Ok((next, compiled))
     }
     /// Update live mute/solo flags without creating an undo entry or advancing revision.
@@ -255,14 +262,18 @@ impl Document {
         if flags == self.flags {
             return Ok(false);
         }
-        let mut compiled = if flags.muted_lanes == self.flags.muted_lanes
+        let compiled = if flags.muted_lanes == self.flags.muted_lanes
             && flags.solo_lanes == self.flags.solo_lanes
         {
-            self.project.patch_score_sound(&self.compiled, &flags)?
+            self.project.patch_score_sound_with_grooves(
+                &self.compiled,
+                &flags,
+                Arc::clone(&self.filter_grooves_bank),
+            )?
         } else {
-            self.project.compile_with_flags(&flags)?
+            self.project
+                .compile_with_grooves(&flags, &[], Arc::clone(&self.filter_grooves_bank))?
         };
-        compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
         self.flags = flags;
         self.compiled = compiled;
         Ok(true)
@@ -339,12 +350,15 @@ impl Document {
             id: instrument_id,
             rack,
         }])?;
-        let mut compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
-            next.patch_score_sound(base_compiled, &self.flags)?
+        let compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
+            next.patch_score_sound_with_grooves(
+                base_compiled,
+                &self.flags,
+                Arc::clone(&self.filter_grooves_bank),
+            )?
         } else {
-            next.compile_with_flags(&self.flags)?
+            next.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
         };
-        compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
         self.project = next;
         self.compiled = compiled;
         Ok(())
@@ -375,12 +389,15 @@ impl Document {
         }
         ensure!(found, "Filter effect #{device_id} not found");
         next.validate()?;
-        let mut compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
-            next.patch_score_sound(base_compiled, &self.flags)?
+        let compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
+            next.patch_score_sound_with_grooves(
+                base_compiled,
+                &self.flags,
+                Arc::clone(&self.filter_grooves_bank),
+            )?
         } else {
-            next.compile_with_flags(&self.flags)?
+            next.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
         };
-        compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
         self.project = next;
         self.compiled = compiled;
         Ok(())
@@ -398,7 +415,7 @@ impl Document {
         let mut compiled = if &self.flags == base_flags {
             base_compiled
         } else {
-            project.compile_with_flags(&self.flags)?
+            project.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
         };
         compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
         self.project = project;
@@ -444,8 +461,11 @@ impl Document {
             self.flags.clone()
         };
         entry.project.prune_flags(&mut flags);
-        let mut compiled = entry.project.compile_with_flags(&flags)?;
-        compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
+        let compiled = entry.project.compile_with_grooves(
+            &flags,
+            &[],
+            Arc::clone(&self.filter_grooves_bank),
+        )?;
         self.high_water = self.high_water.max(entry.project.max_id());
         self.project = entry.project;
         self.flags = flags;
@@ -587,7 +607,7 @@ pub(super) fn sample_bindings_changed(before: &Project, after: &Project) -> bool
 impl App {
     fn relativize_sample_locator(
         &self,
-        sample_key: Id,
+        sample_key: cadence_core::rack::ModuleSampleKey,
         locator: &str,
         parent: &Path,
     ) -> Option<String> {
@@ -1206,7 +1226,7 @@ impl App {
             .extend(self.release_midi().live_notes_off);
         self.transport.playing = false;
         self.live.playing = false;
-        out.stop_audition = true;
+        out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
         out
     }
@@ -1279,7 +1299,7 @@ impl App {
         out.changed = true;
         out.samples_changed = true;
         out.project_boundary = true;
-        out.stop_audition = true;
+        out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
         Ok(out)
     }
@@ -1355,8 +1375,18 @@ impl App {
     }
     /// Install a crash-recovery snapshot on top of the on-disk document without
     /// modifying the saved file. The document remains dirty and `u` reverts to disk.
-    pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
-        let compiled = project.compile_with_flags(&flags)?;
+    pub fn restore_recovered_snapshot(
+        &mut self,
+        project: Project,
+        mut flags: LiveFlags,
+    ) -> Result<()> {
+        project.validate()?;
+        project.prune_flags(&mut flags);
+        let compiled = project.compile_with_grooves(
+            &flags,
+            &[],
+            self.assets.filter_grooves.compiled_bank(),
+        )?;
         self.doc.install(project, compiled);
         self.doc.set_flags(flags)?;
         self.sync_loaded_samples();
@@ -1384,7 +1414,11 @@ impl App {
             Outcome::default()
         };
         self.finish_active_take()?;
-        let compiled = project.compile_with_flags(&flags)?;
+        let compiled = project.compile_with_grooves(
+            &flags,
+            &[],
+            self.assets.filter_grooves.compiled_bank(),
+        )?;
         self.doc
             .adopt(project, flags, compiled, base, path, is_new)?;
         if !self.assets.custom_presets {

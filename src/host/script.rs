@@ -22,6 +22,7 @@ const MAX_KEY_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 /// 4. `advance` (if present)
 /// 5. `expect` assertions
 #[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScriptStep {
     #[serde(default)]
     pub label: String,
@@ -98,9 +99,13 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         }
         if !quit {
             if let Some(advance) = &step.advance {
-                let meter = app.project().time_signature;
-                let steps = cadence_app::parse_duration_in(advance, meter)
-                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+                let meter = app.project().time_signature_at(app.song_step_heard());
+                let steps = cadence_core::music::parse_duration_in_meter(
+                    advance,
+                    meter,
+                    cadence_core::music::DefaultUnit::Steps,
+                )
+                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
                 app.advance(steps);
             }
         }
@@ -202,7 +207,7 @@ mod tests {
                 "\n",
                 r#"{{"label":"batch actions","actions":[{{"op":"set_tempo","bpm":140.0}},{{"op":"set_bars","bars":{expanded_bars}}}],"expect":{{"/bpm":140.0,"/bars":{expanded_bars}}}}}"#,
                 "\n",
-                r#"{{"label":"hybrid action + keys + advance","action":{{"op":"play","playing":true}},"keys":["g","j"],"advance":"1 bar","expect":{{"mode":"JAM","playing":true,"step":16}},"wait_ms":500}}"#,
+                r#"{{"label":"hybrid action + keys + advance","action":{{"op":"play","playing":true}},"keys":["g","j"],"advance":"1 bar","expect":{{"mode":"JAM","playing":true,"step":16}}}}"#,
                 "\n",
                 r#"{{"label":"keys only undo","keys":["Esc","u"],"expect":{{"mode":"NORMAL","/bars":{orig_bars}}}}}"#,
                 "\n"
@@ -217,12 +222,21 @@ mod tests {
     }
 
     #[test]
-    fn replay_key_script_rejects_empty_step() {
+    fn replay_key_script_rejects_empty_and_unknown_field_steps() {
         let mut app = test_app();
         let err = replay_key_script_str(&mut app, r#"{"label":"noop"}"#).unwrap_err();
         assert!(
             err.to_string().contains("must specify at least one of"),
             "unexpected error: {err:#}"
+        );
+        let unknown_err = replay_key_script_str(
+            &mut app,
+            r#"{"label":"bad","action":{"op":"play","playing":true},"wait_ms":500}"#,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{unknown_err:#}").contains("unknown field"),
+            "ScriptStep must reject unknown fields, got: {unknown_err:#}"
         );
     }
 

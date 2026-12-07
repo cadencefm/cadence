@@ -78,7 +78,7 @@ mod unix_impl {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
         Mutex,
     };
@@ -86,11 +86,46 @@ mod unix_impl {
     use std::time::{Duration, SystemTime};
 
     const CTL_QUEUE_CAPACITY: usize = 32;
+    const MAX_CTL_CONNECTIONS: usize = 16;
     const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(40);
     const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(15);
     /// Upper bound on a single `--ctl` JSON response line (16 MiB — accommodates full
     /// non-compact `ctl state` project snapshots up to `MAX_DOCUMENT_BYTES` without OOM).
     const MAX_CTL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+    struct ConnectionPermit {
+        active: Arc<AtomicUsize>,
+    }
+
+    impl ConnectionPermit {
+        fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+            let mut cur = active.load(Ordering::Acquire);
+            loop {
+                if cur >= MAX_CTL_CONNECTIONS {
+                    return None;
+                }
+                match active.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        return Some(Self {
+                            active: Arc::clone(active),
+                        });
+                    }
+                    Err(actual) => cur = actual,
+                }
+            }
+        }
+    }
+
+    impl Drop for ConnectionPermit {
+        fn drop(&mut self) {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 
     struct PendingCtlRequest {
         bytes: Vec<u8>,
@@ -108,6 +143,7 @@ mod unix_impl {
         shutdown: Arc<AtomicBool>,
         wake: WakeSlot,
         live_tap_busy: Arc<AtomicBool>,
+        live_listen_thread: Mutex<Option<JoinHandle<()>>>,
         accept_thread: Option<JoinHandle<()>>,
     }
 
@@ -181,15 +217,28 @@ mod unix_impl {
             let shutdown = Arc::new(AtomicBool::new(false));
             let wake: WakeSlot = Arc::new(Mutex::new(None));
             let live_tap_busy = Arc::new(AtomicBool::new(false));
+            let active_connections = Arc::new(AtomicUsize::new(0));
 
             let accept_shutdown = Arc::clone(&shutdown);
             let accept_wake = Arc::clone(&wake);
+            let accept_active = Arc::clone(&active_connections);
             let accept_thread = thread::Builder::new()
                 .name("cadence-ctl-accept".into())
                 .spawn(move || {
                     while !accept_shutdown.load(Ordering::Acquire) {
                         match listener.accept() {
-                            Ok((stream, _)) => {
+                            Ok((mut stream, _)) => {
+                                let Some(permit) = ConnectionPermit::try_acquire(&accept_active)
+                                else {
+                                    let resp = serde_json::json!({
+                                        "ok": false,
+                                        "error": format!(
+                                            "Control socket connection limit ({MAX_CTL_CONNECTIONS}) reached; retry shortly"
+                                        ),
+                                    });
+                                    let _ = write_json_line(&mut stream, &resp);
+                                    continue;
+                                };
                                 let conn_tx = tx.clone();
                                 let conn_wake = Arc::clone(&accept_wake);
                                 let conn_shutdown = Arc::clone(&accept_shutdown);
@@ -197,6 +246,7 @@ mod unix_impl {
                                 if let Err(err) = thread::Builder::new()
                                     .name("cadence-ctl-conn".into())
                                     .spawn(move || {
+                                        let _permit = permit;
                                         handle_client_stream(
                                             stream,
                                             conn_tx,
@@ -241,6 +291,7 @@ mod unix_impl {
                 shutdown,
                 wake,
                 live_tap_busy,
+                live_listen_thread: Mutex::new(None),
                 accept_thread: Some(accept_thread),
             })
         }
@@ -294,16 +345,25 @@ mod unix_impl {
                                 let (response, _) = job.execute();
                                 let _ = worker_tx.send(response);
                             });
-                        if let Err(err) = spawned {
-                            let mut payload = serde_json::json!({
-                                "ok": false,
-                                "revision": app.revision(),
-                                "error": format!("Failed to spawn live listen worker: {err}"),
-                            });
-                            if let Some(id) = req_id {
-                                payload["id"] = id;
+                        match spawned {
+                            Ok(handle) => {
+                                if let Ok(mut slot) = self.live_listen_thread.lock() {
+                                    if let Some(prev) = slot.replace(handle) {
+                                        let _ = prev.join();
+                                    }
+                                }
                             }
-                            let _ = pending.reply_tx.send(payload);
+                            Err(err) => {
+                                let mut payload = serde_json::json!({
+                                    "ok": false,
+                                    "revision": app.revision(),
+                                    "error": format!("Failed to spawn live listen worker: {err}"),
+                                });
+                                if let Some(id) = req_id {
+                                    payload["id"] = id;
+                                }
+                                let _ = pending.reply_tx.send(payload);
+                            }
                         }
                     }
                 }
@@ -317,6 +377,11 @@ mod unix_impl {
             self.shutdown.store(true, Ordering::Release);
             if let Some(handle) = self.accept_thread.take() {
                 let _ = handle.join();
+            }
+            if let Ok(mut slot) = self.live_listen_thread.lock() {
+                if let Some(handle) = slot.take() {
+                    let _ = handle.join();
+                }
             }
             let _ = fs::remove_file(&self.path);
             let _ = fs::remove_file(&self.ear_path);
@@ -436,9 +501,6 @@ mod unix_impl {
                     if UnixStream::connect(sock).is_ok() {
                         return Ok(sock.clone());
                     }
-                }
-                if let Some((_, first)) = candidates.into_iter().next() {
-                    return Ok(first);
                 }
             }
         }

@@ -173,10 +173,12 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         "Live compiled audio score must reflect the previewed preset immediately"
     );
 
-    // 3. Audition `A` inside Preset Browser emits audition_instrument!
+    // 3. Audition `A` inside Preset Browser emits AuditionCommand::InstrumentNote!
     let aud_outs = app.press_keys(["A"]).unwrap();
     assert!(
-        aud_outs.iter().any(|o| o.audition_instrument.is_some()),
+        aud_outs
+            .iter()
+            .any(|o| o.audition.as_ref().is_some_and(|c| c.is_instrument_note())),
         "`A` in Preset Browser must audition a note on the previewed instrument"
     );
 
@@ -509,8 +511,8 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
         "Esc cancel must leave ZERO undo entries"
     );
 
-    // 3b. Toggling live mute (`Alt-m`) while previewing 1-zone preset and then pressing `Esc`
-    //     keeps the live mute flag active while still restoring `orig_project` bit-for-bit!
+    // 3b. Alt+* chords are gated out while Preset Browser modal is open (never preempting
+    //     or corrupting live preview), while explicit live-flag actions still survive cancel!
     app.press_keys([
         cadence_app::KeyStep::text("P/one zone"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -518,15 +520,34 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
     .unwrap();
     assert_eq!(has_zone2_bindings(app.project()), (false, false, false));
     send_key(&mut app, KeyCode::Char('m'), KeyModifiers::ALT);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+    assert!(
+        app.preset_browser_view().is_some(),
+        "Alt+* chords must never preempt an open Preset Browser modal"
+    );
+    assert!(
+        app.flags().muted_lanes.is_empty() && app.flags().muted_channels.is_empty(),
+        "Alt+m must be ignored while Preset Browser modal is open"
+    );
+    let lane0 = app.project().lanes[0].id;
+    app.apply(Action::SetLaneMuted {
+        lane: lane0,
+        muted: true,
+    })
+    .unwrap();
     app.press_keys(["Esc", "Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.project(), &orig_project);
     assert!(
-        !app.flags().muted_lanes.is_empty() || !app.flags().muted_channels.is_empty(),
+        app.flags().lane_muted(lane0),
         "Live mute toggled during preview must survive Preset Browser cancel"
     );
     // Unmute back cleanly -> document returns to clean (!dirty).
-    send_key(&mut app, KeyCode::Char('m'), KeyModifiers::ALT);
+    app.apply(Action::SetLaneMuted {
+        lane: lane0,
+        muted: false,
+    })
+    .unwrap();
     assert!(!app.dirty());
 
     // 4. `Ctrl+Shift+j` from Preset Browser while previewing 1-zone preset restores `orig_project` cleanly

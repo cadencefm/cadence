@@ -105,7 +105,8 @@ pub struct ScoreEvent {
 
 impl ScoreEvent {
     pub fn chord_tones(&self) -> &[ResolvedChordTone] {
-        &self.chord[..usize::from(self.chord_len)]
+        let len = usize::from(self.chord_len).min(self.chord.len());
+        &self.chord[..len]
     }
 }
 
@@ -128,18 +129,28 @@ impl ModLane {
         if len == 0 {
             return 0.0;
         }
+        let sanitize = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        if !pos.is_finite() {
+            return sanitize(self.values[0]);
+        }
         let wrapped = pos.rem_euclid(len as f64);
         let cur = (wrapped.floor() as usize) % len;
         match self.mode {
-            ValueMode::Hold => self.values[cur].clamp(0.0, 1.0),
+            ValueMode::Hold => sanitize(self.values[cur]),
             ValueMode::Ramp => {
                 if len == 1 {
-                    return self.values[0].clamp(0.0, 1.0);
+                    return sanitize(self.values[0]);
                 }
                 let next = (cur + 1) % len;
-                let frac = (wrapped - wrapped.floor()) as f32;
-                let a = self.values[cur];
-                let b = self.values[next];
+                let frac = ((wrapped - wrapped.floor()) as f32).clamp(0.0, 1.0);
+                let a = sanitize(self.values[cur]);
+                let b = sanitize(self.values[next]);
                 (a + (b - a) * frac).clamp(0.0, 1.0)
             }
         }
@@ -215,7 +226,8 @@ impl ScoreWindow {
             }
             Some(window.slot(abs_step).min(len - 1))
         } else {
-            if self.end_rule == EndRule::Continue && abs_step >= len as u64 {
+            if matches!(self.end_rule, EndRule::Continue | EndRule::Stop) && abs_step >= len as u64
+            {
                 return None;
             }
             Some((abs_step % len as u64) as usize)
@@ -228,8 +240,10 @@ impl ScoreWindow {
         let Some(slot) = self.step_slot(abs_step) else {
             return &[];
         };
-        let (start, end) = self.step_ranges[slot];
-        &self.events[start as usize..end as usize]
+        let Some(&(start, end)) = self.step_ranges.get(slot) else {
+            return &[];
+        };
+        self.events.get(start as usize..end as usize).unwrap_or(&[])
     }
 
     /// First event emitted by instrument `inst_idx` at `abs_step`, if any.
@@ -244,8 +258,10 @@ impl ScoreWindow {
     #[inline]
     pub fn event_locks(&self, event: &ScoreEvent) -> &[ParamLock] {
         let start = event.lock_start as usize;
-        let end = start + usize::from(event.lock_len);
-        &self.locks[start..end]
+        let Some(end) = start.checked_add(usize::from(event.lock_len)) else {
+            return &[];
+        };
+        self.locks.get(start..end).unwrap_or(&[])
     }
 
     /// Find an effect device on any mixer channel or Master by its stable ID.
@@ -344,10 +360,74 @@ impl ScoreWindow {
         );
         for inst in &self.instruments {
             ensure!(
+                inst.id > 0,
+                "Score instrument '{}' must have nonzero id",
+                inst.name
+            );
+            inst.rack.validate()?;
+            ensure!(
                 inst.compiled_zones.len() == inst.rack.zones.len(),
                 "Score instrument '{}' compiled zone graph count mismatch",
                 inst.name
             );
+            for (zone, graph) in inst.rack.zones.iter().zip(&inst.compiled_zones) {
+                ensure!(
+                    graph.zone_id == zone.id,
+                    "Score instrument '{}' compiled zone ID {} does not match zone {}",
+                    inst.name,
+                    graph.zone_id,
+                    zone.id
+                );
+                let op_count = graph.ops.len();
+                ensure!(
+                    op_count == zone.modules.len()
+                        && graph.column_layout.len() == op_count
+                        && usize::from(graph.out_slot) < op_count,
+                    "Score instrument '{}' zone '{}' has invalid compiled op bounds",
+                    inst.name,
+                    zone.name
+                );
+                for op in &graph.ops {
+                    ensure!(
+                        usize::from(op.module_index) < zone.modules.len(),
+                        "Score instrument '{}' zone '{}' op module_index out of bounds",
+                        inst.name,
+                        zone.name
+                    );
+                    let cable_end =
+                        usize::from(op.in_cable_start).checked_add(usize::from(op.in_cable_len));
+                    ensure!(
+                        cable_end.is_some_and(|e| e <= graph.cables.len()),
+                        "Score instrument '{}' zone '{}' op cable slice out of bounds",
+                        inst.name,
+                        zone.name
+                    );
+                }
+                for cable in &graph.cables {
+                    ensure!(
+                        usize::from(cable.from_slot) < op_count
+                            && usize::from(cable.to_slot) < op_count
+                            && cable.amount.is_finite(),
+                        "Score instrument '{}' zone '{}' compiled cable out of bounds",
+                        inst.name,
+                        zone.name
+                    );
+                }
+                for &slot in graph
+                    .lifetime_envs
+                    .iter()
+                    .chain(graph.env_gated_vcas.iter())
+                    .chain(graph.post_gate_tail_slots.iter())
+                    .chain(graph.sampler_slots.iter())
+                {
+                    ensure!(
+                        usize::from(slot) < op_count,
+                        "Score instrument '{}' zone '{}' compiled slot index out of bounds",
+                        inst.name,
+                        zone.name
+                    );
+                }
+            }
         }
         self.time_signature.validate()?;
         ensure!(
@@ -355,6 +435,13 @@ impl ScoreWindow {
             "Score step_ranges length {} out of bounds",
             self.step_ranges.len()
         );
+        for &(start, end) in &self.step_ranges {
+            ensure!(
+                start <= end && (end as usize) <= self.events.len(),
+                "Score step_ranges entry ({start}, {end}) exceeds events length {}",
+                self.events.len()
+            );
+        }
         ensure!(
             self.step_bpm.is_empty() || self.step_bpm.len() == self.step_ranges.len(),
             "Score step_bpm length must be empty or match step_ranges"
@@ -363,6 +450,79 @@ impl ScoreWindow {
             ensure!(
                 bpm.is_finite() && crate::material::TEMPO_BPM.contains(&bpm),
                 "Per-step tempo must be finite and between 20 and 300 BPM"
+            );
+        }
+        for ev in &self.events {
+            ensure!(
+                usize::from(ev.inst_idx) < self.instruments.len(),
+                "Score event inst_idx {} out of bounds ({} instruments)",
+                ev.inst_idx,
+                self.instruments.len()
+            );
+            ensure!(
+                ev.offset.is_finite() && (0.0..1.0).contains(&ev.offset),
+                "Score event offset {} must be finite in [0.0, 1.0)",
+                ev.offset
+            );
+            ensure!(ev.midi <= 127, "Score event midi {} out of bounds", ev.midi);
+            ensure!(
+                ev.velocity.is_finite() && (0.0..=1.0).contains(&ev.velocity),
+                "Score event velocity {} out of bounds",
+                ev.velocity
+            );
+            ensure!(
+                ev.gate.is_finite() && ev.gate > 0.0,
+                "Score event gate {} must be finite and > 0",
+                ev.gate
+            );
+            ensure!(
+                usize::from(ev.chord_len) <= ev.chord.len(),
+                "Score event chord_len {} exceeds max {}",
+                ev.chord_len,
+                ev.chord.len()
+            );
+            for tone in &ev.chord[..usize::from(ev.chord_len)] {
+                ensure!(
+                    tone.midi <= 127
+                        && tone.velocity.is_finite()
+                        && (0.0..=1.0).contains(&tone.velocity)
+                        && tone.gate.is_finite()
+                        && tone.gate > 0.0,
+                    "Score event chord tone out of bounds"
+                );
+            }
+            let lock_end = (ev.lock_start as usize).checked_add(usize::from(ev.lock_len));
+            ensure!(
+                lock_end.is_some_and(|e| e <= self.locks.len()),
+                "Score event lock range ({}, +{}) exceeds locks length {}",
+                ev.lock_start,
+                ev.lock_len,
+                self.locks.len()
+            );
+        }
+        for lock in &self.locks {
+            ensure!(
+                lock.value.is_finite() && (0.0..=1.0).contains(&lock.value),
+                "Score param lock value {} must be finite in [0.0, 1.0]",
+                lock.value
+            );
+        }
+        for lane in &self.mod_lanes {
+            ensure!(
+                usize::from(lane.inst_idx) < self.instruments.len(),
+                "Score mod_lane inst_idx {} out of bounds ({} instruments)",
+                lane.inst_idx,
+                self.instruments.len()
+            );
+            ensure!(
+                !lane.values.is_empty(),
+                "Score mod_lane values must not be empty"
+            );
+            ensure!(
+                lane.values
+                    .iter()
+                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                "Score mod_lane values must be finite in [0.0, 1.0]"
             );
         }
         self.mixer.validate(self.arrangement_steps() as u32)?;
@@ -426,5 +586,57 @@ mod tests {
 
         score.mixer.master.strip.gain = f32::NAN;
         assert!(score.validate().is_err());
+    }
+
+    #[test]
+    fn step_slot_stops_past_end_and_validate_rejects_corrupt_indices_and_nan() {
+        let mut score = crate::material::Project::demo().compile().unwrap();
+        let len = score.arrangement_steps() as u64;
+
+        score.end_rule = EndRule::Stop;
+        assert_eq!(score.step_slot(len - 1), Some((len - 1) as usize));
+        assert_eq!(score.step_slot(len), None);
+        assert_eq!(score.step_slot(len + 16), None);
+
+        score.end_rule = EndRule::Continue;
+        assert_eq!(score.step_slot(len), None);
+
+        // OOB step_ranges rejected.
+        let mut bad_range = score.clone();
+        bad_range.step_ranges[0] = (0, bad_range.events.len() as u32 + 5);
+        assert!(bad_range.validate().is_err());
+
+        // OOB inst_idx rejected.
+        let mut bad_inst = score.clone();
+        bad_inst.events[0].inst_idx = 250;
+        assert!(bad_inst.validate().is_err());
+
+        // OOB chord_len rejected.
+        let mut bad_chord = score.clone();
+        bad_chord.events[0].chord_len = (MAX_CHORD_TONES + 1) as u8;
+        assert!(bad_chord.validate().is_err());
+
+        // OOB lock range rejected.
+        let mut bad_lock = score.clone();
+        bad_lock.events[0].lock_start = u32::MAX;
+        bad_lock.events[0].lock_len = 2;
+        assert!(bad_lock.validate().is_err());
+
+        // Empty / NaN ModLane rejected, and ModLane::evaluate(NaN) stays finite.
+        let lane = ModLane {
+            inst_idx: 0,
+            target: InstrumentParam::Rack {
+                param: crate::rack::RackParam::Cutoff,
+            },
+            mode: ValueMode::Ramp,
+            values: vec![0.25, 0.75],
+        };
+        assert!(lane.evaluate(f64::NAN).is_finite());
+        let mut bad_lane = score.clone();
+        bad_lane.mod_lanes.push(ModLane {
+            values: vec![f32::NAN],
+            ..lane.clone()
+        });
+        assert!(bad_lane.validate().is_err());
     }
 }

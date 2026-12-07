@@ -172,7 +172,7 @@ impl App {
             elapsed_secs,
             target_secs,
             punch_in_label,
-            live_scope: snapshot.input_waveform.clone(),
+            live_scope: super::instrument::sanitize_wave(&snapshot.input_waveform),
             recording_peaks: self.recording.live_peaks.clone(),
         })
     }

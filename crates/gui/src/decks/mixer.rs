@@ -2129,6 +2129,7 @@ mod tests {
             output_peak_hold: [1.42, 1.32],
             hot: true,
             clipped: false,
+            ..ChannelMeter::default()
         });
 
         let mut clipped_master = sample_channel(MixerRole::Master, 0, 0, 0);
@@ -2144,6 +2145,7 @@ mod tests {
             output_peak_hold: [1.32, 1.29],
             hot: true,
             clipped: true,
+            ..ChannelMeter::default()
         });
 
         let view = MixerDeckView {

@@ -3,7 +3,7 @@
 //! exact complex frequency responses (including parallel dry/wet mix), and
 //! Cadence's rhythmic stereo `RhythmicFilter` insert processor.
 
-use crate::dsp::biquad::{DcBlocker, TptOnePoleLpf};
+use crate::dsp::biquad::{prewarped_freq_ratio, DcBlocker, TptOnePoleLpf};
 use crate::dsp::env::RhythmicEnv;
 use crate::dsp::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f64,
@@ -13,9 +13,15 @@ use crate::dsp::math::{
 };
 use crate::dsp::saturate::SoftClipCoeffs;
 use crate::filter_patterns::CompiledFilterPattern;
-use crate::mixer::FilterPatch;
+use crate::mixer::{EffectParam, FilterPatch};
 use crate::rack::FilterMode;
 use std::f64::consts::{LN_2, PI};
+
+/// Cutoff threshold (Hz) above which a flat (`resonance <= SVF_BYPASS_RESONANCE_EPS`)
+/// low-pass voice/bus filter is considered transparently bypassed.
+pub const SVF_BYPASS_CUTOFF_HZ: f32 = 19_900.0;
+/// Resonance threshold at or below which a wide-open low-pass filter can bypass cleanly.
+pub const SVF_BYPASS_RESONANCE_EPS: f32 = 0.001;
 
 /// Unified Acid Ladder resonance feedback constant (`k = 3.85 * resonance`).
 pub const ACID_LADDER_K_SCALE: f64 = 3.85;
@@ -184,18 +190,30 @@ impl Svf {
     }
 
     #[inline]
-    fn step_channel(&mut self, ch: usize, input: f64, coeff: SvfCoeffs, mode: FilterMode) -> f64 {
+    fn step_channel_all(&mut self, ch: usize, input: f64, coeff: SvfCoeffs) -> (f64, f64, f64) {
         let x = sanitize_sample_f64(input);
         let v3 = x - self.ic2[ch];
         let band = coeff.a1 * self.ic1[ch] + coeff.a2 * v3;
         let low = self.ic2[ch] + coeff.a2 * self.ic1[ch] + coeff.a3 * v3;
         self.ic1[ch] = flush_denormal_f64(2.0 * band - self.ic1[ch]);
         self.ic2[ch] = flush_denormal_f64(2.0 * low - self.ic2[ch]);
+        let high = x - coeff.k * band - low;
+        (low, band, high)
+    }
+
+    #[inline]
+    fn select_mode(mode: FilterMode, low: f64, band: f64, high: f64) -> f64 {
         match mode {
             FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => low,
             FilterMode::BandPass => band,
-            FilterMode::HighPass => x - coeff.k * band - low,
+            FilterMode::HighPass => high,
         }
+    }
+
+    #[inline]
+    fn step_channel(&mut self, ch: usize, input: f64, coeff: SvfCoeffs, mode: FilterMode) -> f64 {
+        let (low, band, high) = self.step_channel_all(ch, input, coeff);
+        Self::select_mode(mode, low, band, high)
     }
 
     #[inline]
@@ -214,6 +232,19 @@ impl Svf {
             self.step_channel(0, input[0], coeff, mode),
             self.step_channel(1, input[1], coeff, mode),
         ]
+    }
+
+    /// Process one stereo frame and return `(low, band, high)` simultaneously so callers
+    /// can crossfade between SVF modes without double-stepping filter state.
+    #[inline]
+    pub fn process_stereo_all(
+        &mut self,
+        input: [f64; 2],
+        coeff: SvfCoeffs,
+    ) -> ([f64; 2], [f64; 2], [f64; 2]) {
+        let (l0, b0, h0) = self.step_channel_all(0, input[0], coeff);
+        let (l1, b1, h1) = self.step_channel_all(1, input[1], coeff);
+        ([l0, l1], [b0, b1], [h0, h1])
     }
 
     /// Whether both integrator states on both channels have decayed below silence (`1e-7`).
@@ -319,10 +350,7 @@ pub fn svf_transfer(
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
-    let sr = sanitize_sample_rate(sample_rate);
-    let fc = clamp_freq_hz(f64::from(cutoff_hz), 20.0, sr, 1_000.0);
-    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499, 0.0);
-    let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
+    let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
     let res = sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = 2.0 - 1.98 * res;
     let d_re = 1.0 - u * u;
@@ -341,10 +369,7 @@ pub fn svf_transfer(
 /// `6 dB/oct` low-pass filter (`H(s) = 1 / (1 + s/ωc)`).
 #[inline]
 pub fn one_pole_lpf_transfer(cutoff_hz: f32, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
-    let sr = sanitize_sample_rate(sample_rate);
-    let fc = clamp_freq_hz(f64::from(cutoff_hz), 20.0, sr, 1_000.0);
-    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499, 0.0);
-    let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
+    let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
     let denom = (1.0 + u * u).max(1e-24);
     (1.0 / denom, -u / denom)
 }
@@ -358,10 +383,7 @@ pub fn acid_ladder_transfer(
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
-    let sr = sanitize_sample_rate(sample_rate);
-    let fc = clamp_freq_hz(f64::from(cutoff_hz), 20.0, sr, 1_000.0);
-    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499, 0.0);
-    let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
+    let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
     let res = sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = ACID_LADDER_K_SCALE * res;
     let u2 = u * u;
@@ -555,30 +577,51 @@ impl RhythmicFilter {
 
     fn set_parameters_common(&mut self, patch: FilterPatch) {
         let def = FilterPatch::default();
+        let (fc_lo, fc_hi) = EffectParam::Cutoff.range();
+        let (res_lo, res_hi) = EffectParam::Resonance.range();
+        let (drv_lo, drv_hi) = EffectParam::Drive.range();
+        let (mix_lo, mix_hi) = EffectParam::Mix.range();
+        let (amt_lo, amt_hi) = EffectParam::EnvAmount.range();
+        let (dec_lo, dec_hi) = EffectParam::EnvDecay.range();
         let fc = clamp_freq_hz(
-            f64::from(patch.cutoff_hz),
-            20.0,
+            sanitize_clamp_f64(
+                f64::from(patch.cutoff_hz),
+                f64::from(fc_lo),
+                f64::from(fc_hi),
+                f64::from(def.cutoff_hz),
+            ),
+            f64::from(fc_lo),
             self.sample_rate,
             f64::from(def.cutoff_hz),
         );
         let res = sanitize_clamp_f64(
             f64::from(patch.resonance),
-            0.0,
-            0.95,
+            f64::from(res_lo),
+            f64::from(res_hi),
             f64::from(def.resonance),
         );
-        let drv = sanitize_clamp_f64(f64::from(patch.drive), 0.0, 1.0, f64::from(def.drive));
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let drv = sanitize_clamp_f64(
+            f64::from(patch.drive),
+            f64::from(drv_lo),
+            f64::from(drv_hi),
+            f64::from(def.drive),
+        );
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let amt = sanitize_clamp_f64(
             f64::from(patch.env_amount),
-            -4.0,
-            4.0,
+            f64::from(amt_lo),
+            f64::from(amt_hi),
             f64::from(def.env_amount),
         );
         let env_decay_ms = sanitize_clamp_f64(
             f64::from(patch.env_decay_ms),
-            15.0,
-            1500.0,
+            f64::from(dec_lo),
+            f64::from(dec_hi),
             f64::from(def.env_decay_ms),
         );
         let sanitized = FilterPatch {
@@ -810,28 +853,14 @@ impl RhythmicFilter {
             let is_svf =
                 |m: FilterMode| !matches!(m, FilterMode::AcidLowPass | FilterMode::LowPass6);
             let (prev_out, next_out) = if is_svf(self.prev_mode) && is_svf(self.mode) {
-                // Both SVF modes: single topology step, crossfade outputs seamlessly!
-                let mut prev = [0.0; 2];
-                let mut next = [0.0; 2];
-                for ch in 0..2 {
-                    let x = driven[ch];
-                    let v3 = x - self.svf.ic2[ch];
-                    let band = self.svf_coeffs.a1 * self.svf.ic1[ch] + self.svf_coeffs.a2 * v3;
-                    let low = self.svf.ic2[ch]
-                        + self.svf_coeffs.a2 * self.svf.ic1[ch]
-                        + self.svf_coeffs.a3 * v3;
-                    self.svf.ic1[ch] = flush_denormal_f64(2.0 * band - self.svf.ic1[ch]);
-                    self.svf.ic2[ch] = flush_denormal_f64(2.0 * low - self.svf.ic2[ch]);
-                    let high = x - self.svf_coeffs.k * band - low;
-                    let pick = |m: FilterMode| match m {
-                        FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => low,
-                        FilterMode::BandPass => band,
-                        FilterMode::HighPass => high,
-                    };
-                    prev[ch] = pick(self.prev_mode);
-                    next[ch] = pick(self.mode);
-                }
-                (prev, next)
+                // Both SVF modes: single topology step, crossfade outputs seamlessly.
+                let (low, band, high) = self.svf.process_stereo_all(driven, self.svf_coeffs);
+                let pick = |m: FilterMode| match m {
+                    FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => low,
+                    FilterMode::BandPass => band,
+                    FilterMode::HighPass => high,
+                };
+                (pick(self.prev_mode), pick(self.mode))
             } else {
                 // Cross-topology fade (SVF <-> AcidLadder <-> OnePoleLpf): each topology runs independently.
                 let mut run_mode = |m: FilterMode| match m {
@@ -868,21 +897,9 @@ impl crate::dsp::StereoEffect for RhythmicFilter {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = RhythmicFilter::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]
@@ -1065,7 +1082,7 @@ mod tests {
 
     #[test]
     fn acid_accent_math_spares_default_velocity_and_normalizes_by_full_range() {
-        // Default Cadence Step.velocity (0.80) and ReBirth non-accent (0.64) must NOT trigger accent.
+        // Default Step.velocity (0.80) and sub-threshold velocities (<= 0.85) must NOT trigger accent.
         for vel in [0.0, 0.5, 0.64, 0.80, ACID_ACCENT_THRESHOLD] {
             assert_eq!(acid_accent_amount(vel), 0.0);
             assert_eq!(
@@ -1088,7 +1105,7 @@ mod tests {
             25.0
         );
         // Resonance boost scales continuously across the full FilterVelAmount range (0..=4.0),
-        // NOT saturating early at RBS 3.2!
+        // without saturating early below ACID_FILTER_VEL_MAX.
         let at_32 = filter_velocity_mod(FilterMode::AcidLowPass, 1.0, 1.0, 3.2, 0.5);
         let at_40 = filter_velocity_mod(FilterMode::AcidLowPass, 1.0, 1.0, 4.0, 0.5);
         assert!(at_32.resonance > 0.5);

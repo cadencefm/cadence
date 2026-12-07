@@ -113,7 +113,7 @@ pub(super) struct BrowserState {
     loading: bool,
     job: Option<BrowserJob>,
     submitted: bool,
-    audition_when_ready: bool,
+    pub(crate) audition_when_ready: bool,
     accept_when_ready: bool,
 }
 impl App {
@@ -334,7 +334,7 @@ impl App {
         self.input.count = None;
         self.refresh_browser_selection(false)?;
         let mut out = self.release_held();
-        out.stop_audition = true;
+        out.merge(self.stop_preview_audition_silent());
         Ok(out)
     }
     fn refresh_browser_selection(&mut self, force: bool) -> Result<()> {
@@ -494,9 +494,15 @@ impl App {
                         return self.accept_browser_selection();
                     }
                     if audition {
-                        out.stop_audition = true;
-                        out.preview_sample =
-                            Some(cadence_core::sampler::SamplePreview::full(sample));
+                        let target = preview::PreviewAuditionTarget::BrowserSample {
+                            path: result.job.path.clone(),
+                        };
+                        let aud = self.start_sample_preview(
+                            target,
+                            cadence_core::sampler::SamplePreview::full(sample),
+                            result.job.label.clone(),
+                        )?;
+                        out.merge(aud);
                     }
                 }
                 Err(error) => state.error = Some(error),
@@ -508,10 +514,7 @@ impl App {
     fn browser_move(&mut self, delta: isize) -> Result<Outcome> {
         self.assets.library.move_cursor(delta);
         self.refresh_browser_selection(false)?;
-        Ok(Outcome {
-            stop_audition: true,
-            ..Outcome::default()
-        })
+        Ok(self.stop_preview_audition_silent())
     }
     fn browser_query(&mut self, query: String) -> Result<Outcome> {
         let selected = self.assets.library.selected_entry().map(|e| e.path.clone());
@@ -525,10 +528,7 @@ impl App {
         });
         self.assets.library.cursor = matching.unwrap_or(0);
         self.refresh_browser_selection(false)?;
-        Ok(Outcome {
-            stop_audition: true,
-            ..Outcome::default()
-        })
+        Ok(self.stop_preview_audition_silent())
     }
     fn close_browser(&mut self) -> Outcome {
         if let Some(loader) = &self.assets.browser_loader {
@@ -549,10 +549,7 @@ impl App {
             }
         }
         self.status = "Sample browsing cancelled · instrument unchanged".into();
-        Outcome {
-            stop_audition: true,
-            ..Outcome::default()
-        }
+        self.stop_preview_audition_silent()
     }
     fn accept_browser_selection(&mut self) -> Result<Outcome> {
         let Some(state) = self.modal.browser_mut() else {
@@ -637,7 +634,7 @@ impl App {
                     if let Some(loader) = &self.assets.browser_loader {
                         loader.active.store(0, Ordering::Release);
                     }
-                    out.stop_audition = true;
+                    out.merge(self.stop_preview_audition_silent());
                     self.status = format!("Loaded {} into {assigned_label}", entry.name);
                     return Ok(out);
                 }
@@ -716,7 +713,7 @@ impl App {
                     if let Some(loader) = &self.assets.browser_loader {
                         loader.active.store(0, Ordering::Release);
                     }
-                    out.stop_audition = true;
+                    out.merge(self.stop_preview_audition_silent());
                     self.status = format!("Added zone {} ({created_label})", entry.name);
                     return Ok(out);
                 }
@@ -749,7 +746,7 @@ impl App {
             self.open_workflow_draft(draft, Some(taken.state.origin));
             Outcome::default()
         };
-        out.stop_audition = true;
+        out.merge(self.stop_preview_audition_silent());
         Ok(out)
     }
     pub(super) fn handle_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
@@ -823,42 +820,47 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => {
                 self.assets.library.cursor = self.assets.library.filtered_count().saturating_sub(1);
                 self.refresh_browser_selection(false)?;
-                return Ok(Outcome {
-                    stop_audition: true,
-                    ..Outcome::default()
-                });
+                return Ok(self.stop_preview_audition_silent());
             }
             KeyCode::Char('0') => {
                 self.assets.library.cursor = 0;
                 self.refresh_browser_selection(false)?;
-                return Ok(Outcome {
-                    stop_audition: true,
-                    ..Outcome::default()
-                });
+                return Ok(self.stop_preview_audition_silent());
             }
             KeyCode::Char(' ') => {
-                return self.apply(Action::Play {
-                    playing: !self.transport.playing,
-                });
+                return self.toggle_play_or_stop_preview();
             }
             KeyCode::Enter => return self.accept_browser_selection(),
             KeyCode::Char('A') => {
-                let Some(state) = self.modal.browser_mut() else {
-                    return Ok(Outcome::default());
+                let sample_and_info = {
+                    let Some(state) = self.modal.browser_mut() else {
+                        return Ok(Outcome::default());
+                    };
+                    if let Some(sample) = &state.sample {
+                        let path = state
+                            .selected_path
+                            .clone()
+                            .unwrap_or_else(|| sample.resolved_path.clone());
+                        let label = self
+                            .assets
+                            .library
+                            .selected_entry()
+                            .map_or_else(|| sample.name.clone(), |e| e.name.clone());
+                        Some((Arc::clone(sample), path, label))
+                    } else if state.loading {
+                        state.audition_when_ready = true;
+                        None
+                    } else {
+                        state.error = Some("Choose a decodable sample to audition".into());
+                        None
+                    }
                 };
-                if let Some(sample) = &state.sample {
-                    return Ok(Outcome {
-                        stop_audition: true,
-                        preview_sample: Some(cadence_core::sampler::SamplePreview::full(
-                            Arc::clone(sample),
-                        )),
-                        ..Outcome::default()
-                    });
-                }
-                if state.loading {
-                    state.audition_when_ready = true;
-                } else {
-                    state.error = Some("Choose a decodable sample to audition".into());
+                if let Some((sample, path, label)) = sample_and_info {
+                    return self.toggle_sample_preview(
+                        preview::PreviewAuditionTarget::BrowserSample { path },
+                        cadence_core::sampler::SamplePreview::full(sample),
+                        label,
+                    );
                 }
             }
             KeyCode::Char('r') => self.refresh_browser_selection(true)?,

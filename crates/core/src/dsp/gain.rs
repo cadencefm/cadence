@@ -23,8 +23,8 @@
 //! downmixes paired with unity-centered stereo buses.
 
 use crate::dsp::math::{
-    db_to_lin, lin_to_db, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64, LIN_FLOOR_F32,
-    SMOOTH_SETTLE_EPS_F64,
+    db_to_lin, lin_to_db, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_sample,
+    sanitize_sample_f64, LIN_FLOOR_F32, SMOOTH_SETTLE_EPS_F64,
 };
 use std::f64::consts::FRAC_PI_4;
 
@@ -299,6 +299,36 @@ pub fn stereo_ms_width_uncorrelated(stereo: [f32; 2], width: f32) -> [f32; 2] {
         f64::from(width),
     );
     [l as f32, r as f32]
+}
+
+/// Quadratic sidechain-ducking target gain (`1 - depth * (1 - clamp(elapsed / recovery, 0, 1))²`).
+///
+/// Single source of truth shared between mixer ducking envelopes and visual curves.
+#[inline]
+pub fn duck_recovery_gain(depth: f32, elapsed_frames: f64, recovery_frames: f64) -> f32 {
+    let depth = sanitize_clamp_f32(depth, 0.0, 1.0, 0.0);
+    let rec = if recovery_frames.is_finite() {
+        recovery_frames.max(1.0)
+    } else {
+        1.0
+    };
+    let elapsed = if elapsed_frames.is_finite() {
+        elapsed_frames.max(0.0)
+    } else {
+        rec
+    };
+    let x = (elapsed / rec).clamp(0.0, 1.0) as f32;
+    (1.0 - depth * (1.0 - x).powi(2)).clamp(0.0, 1.0)
+}
+
+/// Apply stereo-balance spread (`pan * width`) to a mono sample `value` (`f64`).
+#[inline]
+pub fn apply_stereo_spread(value: f64, pan: f64, width: f64) -> [f64; 2] {
+    let v = sanitize_sample_f64(value);
+    let p = sanitize_clamp_f64(pan, -1.0, 1.0, 0.0);
+    let w = sanitize_clamp_f64(width, 0.0, 1.0, 0.0);
+    let [pl, pr] = pan_stereo_balance_f64(p * w);
+    [v * pl, v * pr]
 }
 
 #[cfg(test)]
@@ -584,6 +614,22 @@ mod tests {
         assert_eq!(stereo_ms_decode_f64(0.5, f64::INFINITY), [0.5, 0.5]);
         assert_eq!(
             stereo_ms_decode_f64(f64::NEG_INFINITY, f64::NAN),
+            [0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn duck_recovery_and_stereo_spread_behave_cleanly() {
+        assert!((duck_recovery_gain(0.75, 0.0, 4800.0) - 0.25).abs() < 1e-6);
+        assert!((duck_recovery_gain(0.8, 2400.0, 4800.0) - 0.8).abs() < 1e-6);
+        assert_eq!(duck_recovery_gain(0.8, 4800.0, 4800.0), 1.0);
+        assert_eq!(duck_recovery_gain(f32::NAN, f64::NAN, 0.0), 1.0);
+
+        assert_eq!(apply_stereo_spread(0.5, 1.0, 0.0), [0.5, 0.5]);
+        assert_eq!(apply_stereo_spread(0.5, -1.0, 1.0), [0.5, 0.0]);
+        assert_eq!(apply_stereo_spread(0.5, 1.0, 1.0), [0.0, 0.5]);
+        assert_eq!(
+            apply_stereo_spread(f64::NAN, f64::NAN, f64::NAN),
             [0.0, 0.0]
         );
     }

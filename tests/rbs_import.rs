@@ -4,11 +4,14 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::material::{Edit, LiveFlags, NodeBody, Project, TransformOp, MAX_BARS};
 use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectParam};
 use cadence_core::params::{ParamAddress, RackParam, ZoneParam};
+use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{drum_midi, FilterMode, ModuleKind, ModuleParam};
 use cadence_core::runtime::SampleBank;
 use cadence_core::score::ScoreWindow;
 use cadence_engine::audio::{render_measure_report, render_schedule_pcm};
-use cadence_formats::rbs::{import_rbs_bytes, import_rbs_file, peek_rbs_header};
+use cadence_formats::rbs::{
+    import_rbs_bytes, import_rbs_bytes_with_presets, import_rbs_file, peek_rbs_header,
+};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -2345,7 +2348,7 @@ fn event_driven_sub_bar_segment_coalescing_preserves_phase_and_bar_compactness()
 }
 
 #[test]
-fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scales_909_flam() {
+fn dense_drum_steps_over_six_voices_stay_flat_without_dropping_any_hits_and_bpm_scales_909_flam() {
     let mut rbs = SyntheticRbs::new(2);
     // 808 Pat 0: ALL 9 simultaneous voices on step 0 (BD, SD, LT, MT, HT, RS, CP, CB, CY)!
     // Trim drum faders so 17 simultaneous in-phase hits stay within 0 dBFS headroom.
@@ -2358,7 +2361,7 @@ fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scal
     for col in 1..=9 {
         rbs.set_808_pat_step(0, 0, col, 1);
     }
-    // 808 Pat 1: normal 3-voice hit (<= 6 -> must stay flat Notes, NOT Stack!).
+    // 808 Pat 1: normal 3-voice hit stays flat inside NodeBody::Notes.
     rbs.set_808_pat_step(1, 0, 1, 1);
     rbs.set_808_pat_step(1, 0, 2, 1);
     rbs.set_808_pat_step(1, 0, 11, 1);
@@ -2377,7 +2380,7 @@ fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scal
     rbs.bpm_millis = 180_000;
     let (proj_180, _) = import_rbs_bytes(&rbs.build("DenseDrums180"), "DenseDrums180").unwrap();
 
-    // Both dense 9-voice 808 A1 and 3-voice 808 A2 stay flat NodeBody::Notes (no Stack overflow needed!).
+    // Both dense 9-voice 808 A1 and 3-voice 808 A2 stay flat NodeBody::Notes with all hits intact.
     let n808_a1 = proj_90
         .nodes
         .iter()
@@ -2599,4 +2602,103 @@ fn dense_four_device_mix_with_high_q_pcf_echo_and_automated_gains_stays_unclippe
         "Master bus must not clip: peak_hold={:?}",
         master_ch.output_peak_hold
     );
+}
+
+#[test]
+fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan() {
+    let mut rbs = SyntheticRbs::new(4);
+    rbs.t808[11] = 1; // LT primary selector
+    for s in (0..16).step_by(4) {
+        rbs.set_808_step(s, 3, 1); // LT (2 VCOs in tr-808-synth)
+        rbs.set_909_step(s, 2, 1); // SD (3 VCOs in tr-909-synth)
+        rbs.set_909_step(s, 3, 1); // LT (4 VCOs in tr-909-synth)
+    }
+    rbs.dely = [1, 3, 1, 70, 120, 0, 0, 0]; // non-center static echo pan
+    rbs.tracks[3] = vec![
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, 10, 10),   // 808 LT tune low
+        (64, 10, 120), // 808 LT tune high
+    ];
+    rbs.tracks[4] = vec![
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, 8, 10),    // 909 SD tune low
+        (64, 8, 120),  // 909 SD tune high
+        (0, 12, 10),   // 909 LT tune low
+        (64, 12, 120), // 909 LT tune high
+    ];
+    rbs.tracks[5] = vec![
+        (0, 0, 1),
+        (0, 4, 10),   // Echo pan hard L
+        (64, 4, 120), // Echo pan hard R
+    ];
+
+    // Load a temporary preset root aliasing the shipped multi-VCO synth drum kits
+    // (`tr-808-synth.json`, `tr-909-synth.json`) as `tr-808` / `tr-909`.
+    let tmp = tempfile::tempdir().unwrap();
+    let kits_dir = tmp.path().join("kits");
+    std::fs::create_dir_all(&kits_dir).unwrap();
+    std::fs::copy(
+        "presets/kits/tr-808-synth.json",
+        kits_dir.join("tr-808.json"),
+    )
+    .unwrap();
+    std::fs::copy(
+        "presets/kits/tr-909-synth.json",
+        kits_dir.join("tr-909.json"),
+    )
+    .unwrap();
+    let catalog = PresetCatalog::from_roots(&[tmp.path().to_path_buf(), "presets".into()]);
+
+    let (proj, _) =
+        import_rbs_bytes_with_presets(&rbs.build("MultiVcoDrums"), "MultiVcoDrums", &catalog)
+            .unwrap();
+    proj.validate().unwrap();
+
+    // Echo Pan automation clears stale static strip.pan to 0.0 (matching device channels).
+    let echo = proj
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.name == "Echo")
+        .expect("Echo bus");
+    assert_eq!(echo.strip.pan, 0.0);
+
+    // Every VCO in 808 LT (2), 909 SD (3), and 909 LT (4) must receive a Tune modulation lane.
+    for (inst_idx, midi, min_vcos, tag) in [
+        (2usize, drum_midi::LT, 2usize, "808 LT"),
+        (3usize, drum_midi::SD, 3usize, "909 SD"),
+        (3usize, drum_midi::LT, 4usize, "909 LT"),
+    ] {
+        let inst = &proj.instruments[inst_idx];
+        let zone = inst
+            .rack
+            .zones
+            .iter()
+            .find(|z| z.low_midi <= midi && midi <= z.high_midi)
+            .unwrap_or_else(|| panic!("missing {tag} zone"));
+        let vco_ids: Vec<u16> = zone
+            .modules
+            .iter()
+            .filter(|m| matches!(m.kind, ModuleKind::Vco(_)))
+            .map(|m| m.id)
+            .collect();
+        assert!(
+            vco_ids.len() >= min_vcos,
+            "{tag}: expected >= {min_vcos} VCOs in shipped synth kit, got {vco_ids:?}"
+        );
+        for vco_id in vco_ids {
+            let target = ParamAddress::Module {
+                instrument: inst.id,
+                zone: zone.id,
+                module: vco_id,
+                param: ModuleParam::Tune,
+            };
+            assert!(
+                proj.modulations.iter().any(|m| m.target == target),
+                "{tag}: VCO {vco_id} missing Song-Mode Tune automation lane"
+            );
+        }
+    }
 }

@@ -41,13 +41,11 @@ impl App {
         }
         let mut out = self.release_held();
         self.handle_recording_on_transport_stop(&mut out);
-        out.stop_audition = true;
-        if self.is_solo_auditioning() {
+        if self.is_any_auditioning() {
             let stopped = self.stop_audition()?;
-            out.live_notes_off.extend(stopped.live_notes_off);
-        } else {
-            self.live.audition = None;
+            out.merge(stopped);
         }
+        out.merge(self.stop_preview_audition_silent());
         let loop_region = self.playing_loop();
         let cur_song = self.song_position_opt(self.transport.step);
         if let Some((start, end)) = loop_region.filter(|(start, _)| {
@@ -203,12 +201,9 @@ impl App {
             format!("Section '{section_name}' is not placed on the song · place it via the Palette")
         })?;
         let mut out = Outcome::default();
-        let mut exited_solo_audition = false;
         if self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
-            out.live_notes_off.extend(stopped.live_notes_off);
-            out.changed |= stopped.changed;
-            exited_solo_audition = true;
+            out.merge(stopped);
         }
         let looping = self.playing_loop().is_some();
         let start = u64::from(target.start_step);
@@ -237,9 +232,6 @@ impl App {
             self.refresh_audio()?;
             self.status = format!("{} · Space plays it", target.name);
             out.changed = true;
-            if exited_solo_audition {
-                out.transport.push(TransportIntent::Play { playing: false });
-            }
             out.transport.push(TransportIntent::Seek { step: now });
             return Ok(out);
         }

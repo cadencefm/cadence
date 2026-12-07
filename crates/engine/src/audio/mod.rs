@@ -15,10 +15,10 @@ mod voices;
 pub use render::{
     finalize_recording_wav, render_bounce_wav, render_measure_report,
     render_rack_activity_snapshot, render_schedule_f32, render_schedule_measure,
-    render_schedule_pcm, render_schedule_report, render_stems_with_samples_report,
-    render_wav_with_samples, render_wav_with_samples_report, write_stereo_wav_16bit,
-    write_stereo_wav_24bit, RecordedWavStats, RenderChannelReport, RenderEffectReport,
-    RenderReport, RenderSignalReport, StemExportSummary,
+    render_schedule_pcm, render_schedule_report, render_stems_with_grooves_and_samples_report,
+    render_stems_with_samples_report, render_wav_with_samples, render_wav_with_samples_report,
+    write_stereo_wav_16bit, write_stereo_wav_24bit, RecordedWavStats, RenderChannelReport,
+    RenderEffectReport, RenderReport, RenderSignalReport, StemExportSummary,
 };
 pub use runtime::{AudioDeviceChange, AudioRuntime, AudioTapHandle};
 pub use shared::{build_sample_bank, AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY};
@@ -51,7 +51,7 @@ pub(super) fn bpm_for_step(score: &ScoreWindow, abs_step: u64) -> f64 {
 /// Duration in seconds of one 16th-note step at `bpm` BPM.
 #[inline]
 pub(super) fn step_seconds_for_bpm(bpm: f64) -> f64 {
-    60.0 / (bpm.max(1.0) * 4.0)
+    cadence_core::dsp::step_seconds_at_bpm(bpm)
 }
 
 #[cfg(test)]

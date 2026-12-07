@@ -213,11 +213,8 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     write_test_wav(&wav_abs, 220.0, 0.25, 48_000);
 
     // Build an isolated 1-bar drum note node triggering MIDI 36 (BD) on beats 1 and 3.
-    let catalog = cadence_core::presets::PresetCatalog::discover(
-        &[],
-        None,
-        &cadence_core::config::UserConfig::default(),
-    );
+    let presets_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("presets");
+    let catalog = cadence_core::presets::PresetCatalog::from_roots(&[presets_root]);
     let tr808_patch = catalog
         .find_by_category("Kit", "tr-808")
         .expect("factory TR-808 kit preset must be present in presets/kits/")

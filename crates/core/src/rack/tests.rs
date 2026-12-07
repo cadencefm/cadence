@@ -314,11 +314,12 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
     let k2 = module_sample_key(1, 1, 2);
     let k3 = module_sample_key(1, 2, 1);
     let k4 = module_sample_key(2, 1, 1);
+    let k5 = module_sample_key((1u64 << 31) + 1, 1, 1);
     assert_ne!(k1, k2);
     assert_ne!(k1, k3);
     assert_ne!(k1, k4);
     assert_ne!(k2, k3);
-    assert!(k1 > (1u64 << 63));
+    assert_ne!(k1, k5);
 
     let entries = vec![
         (
@@ -467,5 +468,52 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     let g_mixed = compile_zone_graph(&z_mixed).unwrap();
     let res_slot_m = g_mixed.slot_for_module(2).unwrap() as u8;
     assert!(g_mixed.env_gated_vcas.is_empty());
+    assert!(!g_mixed.out_env_gated);
     assert!(g_mixed.post_gate_tail_slots.contains(&res_slot_m));
+    assert!(g_out.out_env_gated);
+    assert!(!g_chain.out_env_gated);
+    assert!(!g_dia.out_env_gated);
+}
+
+#[test]
+fn frame_based_sampler_params_honor_total_frames_and_zone_param_is_discrete() {
+    assert!(
+        (ModuleParam::SampleStart
+            .normalize_with_frames(1000.0, 4000)
+            .unwrap()
+            - 0.25)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (ModuleParam::SampleStart
+            .denormalize_with_frames(0.25, 4000)
+            .unwrap()
+            - 1000.0)
+            .abs()
+            < 1e-4
+    );
+    assert_eq!(
+        ModuleParam::SampleEnd.parse_value_native("end").unwrap(),
+        0.0
+    );
+    assert_eq!(
+        ModuleParam::SampleEnd.parse_value_native("FULL").unwrap(),
+        0.0
+    );
+    assert!((ModuleParam::SampleStart.parse_value("2000", 4000).unwrap() - 0.5).abs() < 1e-6);
+    assert_eq!(
+        ModuleParam::SampleStart.normalize_with_frames(100.0, 0),
+        None
+    );
+
+    let mut smp = ModuleKind::Sampler(SamplerModule::default());
+    assert!(!smp.write_normalized(ModuleParam::SampleEnd, 0.5, 0));
+    assert_eq!(smp.read_native(ModuleParam::SampleEnd), Some(0.0));
+    assert!(smp.read_normalized(ModuleParam::SampleEnd, 0).is_none());
+
+    assert!(ZoneParam::VoiceMode.is_discrete());
+    assert!(ZoneParam::Legato.is_discrete());
+    assert!(!ZoneParam::Gain.is_discrete());
+    assert!(!ZoneParam::Pan.is_discrete());
 }

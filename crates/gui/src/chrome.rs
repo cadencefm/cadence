@@ -325,6 +325,13 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             theme,
         );
     };
+    if let Some(badge) = &chrome.audition_badge {
+        draw_status_pill(
+            crate::display::trim_label(badge, 32),
+            theme.accent.audition,
+            0.26,
+        );
+    }
     if chrome.take_armed {
         if let Some(n) = chrome.take_recording {
             if chrome.take_capped {
@@ -1372,6 +1379,7 @@ mod tests {
             take_capped: false,
             recording_phase: CapturePhase::Idle,
             recording_badge: None,
+            audition_badge: None,
             input_active: false,
             input_monitoring: false,
             input_peak: [0.0, 0.0],

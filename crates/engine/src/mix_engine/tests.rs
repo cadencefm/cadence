@@ -1717,7 +1717,7 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
             bypassed: false,
             kind: EffectKind::Delay(DelayPatch {
                 mode: DelayMode::Stereo,
-                steps: 0.25,
+                steps: 0.5,
                 feedback: 0.5,
                 mix: 1.0,
             }),
@@ -1918,7 +1918,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
         bypassed: false,
         kind: EffectKind::Delay(DelayPatch {
             mode: DelayMode::Stereo,
-            steps: 0.25, // ~1500 frames @ 48 kHz, 120 BPM
+            steps: 0.5, // ~3000 frames @ 48 kHz, 120 BPM
             feedback: 0.6,
             mix: 1.0,
         }),
@@ -1994,5 +1994,222 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
     assert!(
         echo_peak > 0.05,
         "untouched Delay must still emit echoes after sibling replacement (peak={echo_peak})"
+    );
+}
+
+#[test]
+fn muted_insert_chains_latch_clipped_on_non_finite_samples() {
+    // 1. Direct `run_inserts_block` must report `any_non_finite = true` and sanitize in place.
+    let mut score = stereo_score();
+    score
+        .mixer
+        .flags
+        .set_channel_muted(ChannelRef::Channel(1), true)
+        .unwrap();
+    score
+        .mixer
+        .channel_mut(1)
+        .unwrap()
+        .inserts
+        .push(EffectDevice {
+            id: 701,
+            name: "Drive".into(),
+            bypassed: false,
+            kind: EffectKind::Drive(DrivePatch::default()),
+        });
+    score
+        .mixer
+        .channel_mut(4)
+        .unwrap()
+        .inserts
+        .push(EffectDevice {
+            id: 702,
+            name: "ReturnDrive".into(),
+            bypassed: false,
+            kind: EffectKind::Drive(DrivePatch::default()),
+        });
+    score.mixer.master.inserts.push(EffectDevice {
+        id: 703,
+        name: "MasterDrive".into(),
+        bypassed: false,
+        kind: EffectKind::Drive(DrivePatch::default()),
+    });
+    score
+        .mixer
+        .flags
+        .set_channel_muted(ChannelRef::Channel(4), true)
+        .unwrap();
+
+    let mut mix = MixerEngine::new(&score, RATE);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
+    mix.snap_smoothers();
+
+    let mut block = [[f32::NAN, 0.25]; 8];
+    let mut gr_scratch = [0.0_f32; AUDIO_SUB_BLOCK_FRAMES];
+    let inserts = mix.channels[MAX_INSTRUMENTS].inserts;
+    let non_finite = run_inserts_block(
+        inserts,
+        &mut mix.effects,
+        &mut block,
+        1024,
+        0.999,
+        &mut gr_scratch,
+    );
+    assert!(
+        non_finite,
+        "run_inserts_block must report non-finite samples"
+    );
+    assert!(
+        block.iter().all(|f| f[0].is_finite() && f[1].is_finite()),
+        "run_inserts_block must sanitize non-finite frames in place"
+    );
+
+    // 2. Muted Audio channel receiving non-finite input latches clipped while staying finite.
+    let mut src = [[0.0; 2]; MAX_INSTRUMENTS];
+    src[0] = [f32::NAN, 0.0];
+    let out = mix.process(&src, [0.0; 2], [0.0; 2]);
+    assert!(out[0].is_finite() && out[1].is_finite());
+    assert!(
+        meter(&mix, ChannelRef::Channel(1)).clipped,
+        "muted audio channel receiving non-finite sample must latch clipped"
+    );
+
+    // 3. Muted Master receiving non-finite preview sample latches Master clipped and outputs finite audio.
+    score
+        .mixer
+        .flags
+        .set_channel_muted(ChannelRef::Master, true)
+        .unwrap();
+    mix.adopt(&score, false);
+    mix.clear_meters(None);
+    let out_m = mix.process(&[[0.0; 2]; MAX_INSTRUMENTS], [f32::INFINITY, 0.0], [0.0; 2]);
+    assert!(out_m[0].is_finite() && out_m[1].is_finite());
+    assert!(
+        meter(&mix, ChannelRef::Master).clipped,
+        "muted master receiving non-finite sample must latch clipped"
+    );
+}
+
+#[test]
+fn channel_meters_track_stereo_correlation_and_independent_lr_rms() {
+    let score = stereo_score();
+    let mut mix = MixerEngine::new(&score, RATE);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
+    mix.snap_smoothers();
+
+    let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    let mut blk = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let silent = vec![[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let blocks_400ms = ((RATE as usize * 2) / 5) / AUDIO_SUB_BLOCK_FRAMES;
+    let freq = 200.0_f32 * std::f32::consts::TAU / RATE as f32;
+
+    // 1. In-phase center mono -> correlation ≈ +1.0, balanced L/R RMS, zero RT allocations.
+    assert_no_heap_operations(|| {
+        for b in 0..blocks_400ms {
+            let base = b * AUDIO_SUB_BLOCK_FRAMES;
+            for (i, dst) in blk[0].iter_mut().enumerate() {
+                let s = ((base + i) as f32 * freq).sin() * 0.5;
+                *dst = [s, s];
+            }
+            mix.process_block(&blk, 1, &[], &[], &mut out);
+        }
+    });
+    let m_mono = meter(&mix, ChannelRef::Channel(1));
+    assert!(
+        m_mono.stereo_correlation > 0.99,
+        "in-phase mono must yield correlation ≈ +1.0, got {}",
+        m_mono.stereo_correlation
+    );
+    assert!(
+        (m_mono.output_rms[0] - m_mono.output_rms[1]).abs() < 1e-3 && m_mono.output_rms[0] > 0.25,
+        "in-phase mono must yield balanced L/R RMS, got {:?}",
+        m_mono.output_rms
+    );
+
+    // 2. Asymmetric L/R amplitudes -> independent L/R RMS preserves 4:1 ratio.
+    for b in 0..(blocks_400ms * 4) {
+        let base = b * AUDIO_SUB_BLOCK_FRAMES;
+        for (i, dst) in blk[0].iter_mut().enumerate() {
+            let s = ((base + i) as f32 * freq).sin();
+            *dst = [s * 0.8, s * 0.2];
+        }
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+    }
+    let m_asym = meter(&mix, ChannelRef::Channel(1));
+    let lr_ratio = m_asym.output_rms[0] / m_asym.output_rms[1].max(1e-6);
+    assert!(
+        (lr_ratio - 4.0).abs() < 0.2,
+        "asymmetric L/R RMS must track independent channel energy (ratio={lr_ratio:.3}, rms={:?})",
+        m_asym.output_rms
+    );
+
+    // 3. Quadrature (sin / cos) -> correlation ≈ 0.0.
+    for b in 0..(blocks_400ms * 5) {
+        let base = b * AUDIO_SUB_BLOCK_FRAMES;
+        for (i, dst) in blk[0].iter_mut().enumerate() {
+            let phase = (base + i) as f32 * freq;
+            *dst = [phase.sin() * 0.5, phase.cos() * 0.5];
+        }
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+    }
+    let m_quad = meter(&mix, ChannelRef::Channel(1));
+    assert!(
+        m_quad.stereo_correlation.abs() < 0.05,
+        "quadrature stereo must yield correlation ≈ 0.0, got {}",
+        m_quad.stereo_correlation
+    );
+
+    // 4. Antiphase (L = -R) -> correlation ≈ -1.0.
+    for b in 0..(blocks_400ms * 5) {
+        let base = b * AUDIO_SUB_BLOCK_FRAMES;
+        for (i, dst) in blk[0].iter_mut().enumerate() {
+            let s = ((base + i) as f32 * freq).sin() * 0.5;
+            *dst = [s, -s];
+        }
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+    }
+    let m_anti = meter(&mix, ChannelRef::Channel(1));
+    assert!(
+        m_anti.stereo_correlation < -0.99,
+        "antiphase stereo must yield correlation ≈ -1.0, got {}",
+        m_anti.stereo_correlation
+    );
+
+    // 5. Prolonged silence settles RMS and correlation cleanly to exact 0.0.
+    for _ in 0..((RATE as usize * 8) / AUDIO_SUB_BLOCK_FRAMES) {
+        mix.process_block(&silent, 0, &[], &[], &mut out);
+    }
+    let m_silent = meter(&mix, ChannelRef::Channel(1));
+    assert_eq!(m_silent.output_rms, [0.0, 0.0]);
+    assert_eq!(m_silent.stereo_correlation, 0.0);
+
+    // 6. Whole-render exact accumulators track independent L/R RMS & correlation accurately.
+    let mut mix_render = MixerEngine::new(&score, RATE);
+    mix_render.update_controls(&score, 0.0, 0.0, score.bpm);
+    mix_render.snap_smoothers();
+    for b in 0..blocks_400ms {
+        let base = b * AUDIO_SUB_BLOCK_FRAMES;
+        for (i, dst) in blk[0].iter_mut().enumerate() {
+            let s = ((base + i) as f32 * freq).sin();
+            *dst = [s * 0.6, -s * 0.3];
+        }
+        mix_render.process_block(&blk, 1, &[], &[], &mut out);
+    }
+    let rm = mix_render
+        .render_channel_meters()
+        .find(|m| m.channel == ChannelRef::Channel(1))
+        .expect("channel 1 render meter");
+    assert!(
+        rm.stereo_correlation < -0.99,
+        "render antiphase correlation must be ≈ -1.0, got {}",
+        rm.stereo_correlation
+    );
+    let expected_l = 0.6 / std::f32::consts::SQRT_2;
+    let expected_r = 0.3 / std::f32::consts::SQRT_2;
+    assert!(
+        (rm.output_rms[0] - expected_l).abs() < 0.02
+            && (rm.output_rms[1] - expected_r).abs() < 0.02,
+        "render L/R RMS must match exact sine RMS: got {:?} vs [{expected_l}, {expected_r}]",
+        rm.output_rms
     );
 }

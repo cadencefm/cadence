@@ -77,11 +77,19 @@ impl App {
                 return result;
             }
         }
-        // Alt is dedicated to the universal live-performance layer across every mode.
+        // Alt is dedicated to the live-performance layer in non-modal workspace modes;
+        // never preempt open modals or leak Alt+<key> characters into modal text buffers.
         if key.modifiers.contains(KeyModifiers::ALT) {
-            return self
-                .handle_alt(key)
-                .unwrap_or_else(|| Ok(Outcome::default()));
+            if matches!(
+                self.input.mode,
+                Mode::Normal | Mode::Edit | Mode::Insert | Mode::Jam
+            ) || (self.input.mode == Mode::Stage && key.code == KeyCode::Enter)
+            {
+                return self
+                    .handle_alt(key)
+                    .unwrap_or_else(|| Ok(Outcome::default()));
+            }
+            return Ok(Outcome::default());
         }
         // Declarative global `Ctrl` / `Ctrl+Shift` chord dispatch.
         if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -210,7 +218,11 @@ impl App {
                 self.dismiss_transient_modals();
                 self.input.mode = Mode::Normal;
                 self.status = "Cancelled".into();
-                Ok(self.release_held())
+                let mut out = self.release_held();
+                if self.has_preview_audition() {
+                    out.merge(self.stop_preview_audition_silent());
+                }
+                Ok(out)
             }
             ChordVerb::ToggleJam => {
                 self.input.count = None;
@@ -389,8 +401,13 @@ impl App {
             Mode::Edit => {
                 self.input.count = None;
                 self.input.mode = Mode::Normal;
+                let mut out = self.release_held();
+                if self.is_any_auditioning() {
+                    let stopped = self.stop_audition()?;
+                    out.merge(stopped);
+                }
                 self.status = "NORMAL".into();
-                Ok(self.release_held())
+                Ok(out)
             }
             Mode::Help | Mode::Inspect | Mode::Tutorial if self.input.resume_mode.is_some() => {
                 self.input.mode = self.take_resume_mode();

@@ -64,20 +64,12 @@ impl App {
         let take_bar_steps = take.steps_per_bar();
         let total_bars = take.bars() as usize;
         let cursor_bar = self.takes.cursor_bar.min(total_bars.saturating_sub(1));
-        let mark_range = match (self.takes.mark_start, self.takes.mark_end) {
-            (Some(a), Some(b)) => {
-                Some((a.min(b).min(total_bars - 1), a.max(b).min(total_bars - 1)))
-            }
-            (Some(a), None) => Some((
-                a.min(cursor_bar).min(total_bars - 1),
-                a.max(cursor_bar).min(total_bars - 1),
-            )),
-            (None, Some(b)) => Some((
-                b.min(cursor_bar).min(total_bars - 1),
-                b.max(cursor_bar).min(total_bars - 1),
-            )),
-            (None, None) => None,
-        };
+        let mark_range = clamp_take_mark_range(
+            self.takes.mark_start,
+            self.takes.mark_end,
+            cursor_bar,
+            total_bars,
+        );
 
         let states = take.states().unwrap_or_default();
         let mut bars = Vec::with_capacity(total_bars);
@@ -172,5 +164,39 @@ impl App {
             bars,
             events,
         }
+    }
+}
+
+fn clamp_take_mark_range(
+    mark_start: Option<usize>,
+    mark_end: Option<usize>,
+    cursor_bar: usize,
+    total_bars: usize,
+) -> Option<(usize, usize)> {
+    let max_bar = total_bars.checked_sub(1)?;
+    match (mark_start, mark_end) {
+        (Some(a), Some(b)) => Some((a.min(b).min(max_bar), a.max(b).min(max_bar))),
+        (Some(a), None) => Some((
+            a.min(cursor_bar).min(max_bar),
+            a.max(cursor_bar).min(max_bar),
+        )),
+        (None, Some(b)) => Some((
+            b.min(cursor_bar).min(max_bar),
+            b.max(cursor_bar).min(max_bar),
+        )),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_take_mark_range_handles_zero_bars_without_underflow() {
+        assert_eq!(clamp_take_mark_range(Some(0), Some(3), 0, 0), None);
+        assert_eq!(clamp_take_mark_range(Some(2), None, 1, 0), None);
+        assert_eq!(clamp_take_mark_range(None, Some(1), 0, 0), None);
+        assert_eq!(clamp_take_mark_range(Some(4), Some(1), 0, 3), Some((1, 2)));
     }
 }

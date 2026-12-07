@@ -3204,7 +3204,13 @@ fn main() -> Result<()> {
     std::fs::write(&out_path, &json)?;
 
     // Verify compilation and all 100% MIT repo-relative sample assets resolve cleanly.
-    let compiled = project.compile()?;
+    let grooves =
+        cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(&[PathBuf::from(
+            env!("CARGO_MANIFEST_DIR"),
+        )
+        .join("presets")])
+        .compiled_bank();
+    let compiled = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
     let mut library = SampleLibrary::from_roots(&[], Some(&out_path));
     let samples = load_project_samples(&compiled, &mut library);
     samples.ensure_ready()?;

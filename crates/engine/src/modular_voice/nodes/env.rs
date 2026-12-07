@@ -17,6 +17,7 @@ pub(in crate::modular_voice) struct EnvNode {
     pub env: ModularEnv,
     prev_trig: f64,
     has_trig_in: bool,
+    stopped: bool,
 }
 
 impl EnvNode {
@@ -28,6 +29,7 @@ impl EnvNode {
             env: ModularEnv::new_idle(sample_rate, params.to_dsp_params()),
             prev_trig: 0.0,
             has_trig_in: false,
+            stopped: false,
         }
     }
 }
@@ -75,6 +77,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
+        self.stopped = false;
         let target = self.target;
         if ctx.eff_legato {
             self.current.mode = target.mode;
@@ -135,7 +138,7 @@ impl VoiceModule for EnvNode {
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let env_p = self.current;
-        if self.has_trig_in {
+        if self.has_trig_in && !self.stopped {
             if self.prev_trig < TRIG_THRESHOLD && inputs.trig_in >= TRIG_THRESHOLD {
                 self.env.retrigger(ctx.sample_rate, env_p.to_dsp_params());
             } else if self.prev_trig >= TRIG_THRESHOLD && inputs.trig_in < TRIG_THRESHOLD {
@@ -156,6 +159,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn on_force_release(&mut self, sample_rate: f64, _rel_coeff: f64) {
+        self.stopped = true;
         if self.current.trigger_mode == TriggerMode::OneShot {
             self.env.choke(sample_rate);
         } else {
@@ -165,6 +169,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn on_choke(&mut self, sample_rate: f64, _choke_coeff: f64) {
+        self.stopped = true;
         self.env.choke(sample_rate);
     }
 }

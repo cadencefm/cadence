@@ -286,7 +286,7 @@ fn accepted_workflow_stops_audition_but_cancel_does_not() {
     let out = last.unwrap();
     assert!(out.changed);
     assert!(!a.is_auditioning());
-    assert!(out.stop_audition);
+    assert!(out.audition.as_ref().is_some_and(|a| a.is_stop()));
     assert_eq!(a.project().instruments.len(), 1);
 }
 
@@ -346,10 +346,19 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     let view = a.browser_view().unwrap();
     assert_eq!(view.sample.unwrap().frames, 1600);
     let audition = a.press_keys(["A"]).unwrap().pop().unwrap();
-    assert_eq!(audition.preview_sample.unwrap().sample.frames, 1600);
+    assert_eq!(
+        audition
+            .audition
+            .as_ref()
+            .and_then(|c| c.sample_preview())
+            .unwrap()
+            .sample
+            .frames,
+        1600
+    );
     assert_eq!(a.project(), &before);
     let cancel = a.press_keys(["Esc"]).unwrap().pop().unwrap();
-    assert!(cancel.stop_audition);
+    assert!(cancel.audition.as_ref().is_some_and(|c| c.is_stop()));
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
     a.press_keys(["B", "Enter"]).unwrap();
@@ -378,15 +387,33 @@ fn browser_decode_and_home_never_publish_late_auditions_or_stale_selections() {
     let before = a.project().clone();
     a.press_keys(["B", "p", "Home", "j"]).unwrap();
     for out in wait_browser(&mut a) {
-        assert!(out.preview_sample.is_none());
+        assert!(out
+            .audition
+            .as_ref()
+            .and_then(|c| c.sample_preview())
+            .is_none());
     }
     assert_eq!(a.browser_view().unwrap().sample.unwrap().frames, 1600);
     assert_eq!(a.project(), &before);
     let out = a.press_keys(["A"]).unwrap().pop().unwrap();
-    assert_eq!(out.preview_sample.unwrap().sample.frames, 1600);
+    assert_eq!(
+        out.audition
+            .as_ref()
+            .and_then(|c| c.sample_preview())
+            .unwrap()
+            .sample
+            .frames,
+        1600
+    );
     a.press_keys(["Esc"]).unwrap();
     for _ in 0..3 {
-        assert!(a.poll_browser_updates().unwrap().preview_sample.is_none());
+        assert!(a
+            .poll_browser_updates()
+            .unwrap()
+            .audition
+            .as_ref()
+            .and_then(|c| c.sample_preview())
+            .is_none());
     }
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), 0);

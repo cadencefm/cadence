@@ -143,7 +143,7 @@ impl SamplerCursor {
         step_ratio: f64,
         sample_rate: f64,
     ) -> [f64; 2] {
-        if !self.playing || sample.frames == 0 {
+        if !self.playing || sample.frames == 0 || !self.pos.is_finite() {
             self.playing = false;
             return [0.0, 0.0];
         }
@@ -223,9 +223,6 @@ impl SamplerCursor {
                             out[1] = out[1] * (1.0 - w) + mirror[1] * w;
                         }
                     }
-                }
-                if self.pos >= lo {
-                    self.pingpong_entered = true;
                 }
                 self.pos += step_ratio * self.pingpong_dir;
                 if hi <= lo {
@@ -408,5 +405,65 @@ mod tests {
         assert_eq!(cursor.pingpong_dir, 1.0);
         assert!(!cursor.pingpong_entered);
         assert!(cursor.is_playing());
+    }
+
+    #[test]
+    fn pingpong_note_on_is_click_free_on_initial_forward_pass_with_xfade() {
+        // Steep ramp starting at 1.0 so any premature lo-boundary crossfade against
+        // (lo + xf) would drop frame 0/1 amplitude by ~50%.
+        let sr = 10_000_u32;
+        let n = 200;
+        let data: Vec<f32> = (0..n).map(|i| 1.0 - (i as f32 / n as f32)).collect();
+        let sample = make_sample(data.clone(), None, sr);
+
+        // Case 1: sample_start == loop_start (immediate note-on inside loop)
+        let region_at_lo = SamplerRegion {
+            sample_start: 0,
+            sample_end: n,
+            loop_mode: SampleLoopMode::PingPong,
+            loop_start: 0,
+            loop_end: 160,
+            loop_xfade_ms: 4.0, // 40 frames
+        };
+        let mut c1 = SamplerCursor::new(0, true);
+        let y0 = c1.step(&sample, region_at_lo, 1.0, f64::from(sr))[0];
+        let y1 = c1.step(&sample, region_at_lo, 1.0, f64::from(sr))[0];
+        assert!(
+            (y0 - f64::from(data[0])).abs() < 1e-6 && (y1 - f64::from(data[1])).abs() < 1e-6,
+            "initial forward pass must not prematurely apply lo crossfade: y0={y0}, y1={y1}"
+        );
+        assert!(
+            !c1.pingpong_entered,
+            "pingpong_entered stays false until first bounce at hi"
+        );
+
+        // Case 2: sample_start < loop_start entering lo on the initial forward pass
+        let region_pre_lo = SamplerRegion {
+            sample_start: 0,
+            sample_end: n,
+            loop_mode: SampleLoopMode::PingPong,
+            loop_start: 20,
+            loop_end: 160,
+            loop_xfade_ms: 4.0,
+        };
+        let mut c2 = SamplerCursor::new(0, true);
+        let mut prev = f64::from(data[0]);
+        for (i, &expected) in data.iter().enumerate().take(40) {
+            let y = c2.step(&sample, region_pre_lo, 1.0, f64::from(sr))[0];
+            assert!(
+                (y - f64::from(expected)).abs() < 1e-5,
+                "frame {i}: initial pass across lo must stay unblended (got {y}, expected {expected})"
+            );
+            assert!((y - prev).abs() < 0.02, "frame {i}: click detected");
+            prev = y;
+        }
+        assert!(!c2.pingpong_entered);
+
+        // Advance past first turnaround at hi; pingpong_entered becomes true and lo xfade engages.
+        for _ in 0..200 {
+            let y = c2.step(&sample, region_pre_lo, 1.0, f64::from(sr))[0];
+            assert!(y.is_finite());
+        }
+        assert!(c2.pingpong_entered);
     }
 }

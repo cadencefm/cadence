@@ -20,7 +20,7 @@ use cadence_core::runtime::{
 #[cfg(feature = "audio")]
 use cadence_core::runtime::{AudioDeviceInfo, STANDARD_SAMPLE_RATES};
 use std::sync::atomic::{fence, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -132,7 +132,7 @@ impl OutputSample for i16 {
 
     #[inline]
     fn from_unit_f32(sample: f32) -> Self {
-        (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+        cadence_core::dsp::quantize_pcm_i16(sample)
     }
 }
 
@@ -464,9 +464,36 @@ impl AudioTapHandle {
     }
 }
 
+/// Off-RT seqlock snapshot cache retaining the last consistent scope & meter
+/// state if a snapshot read hits transient RT contention across all retries.
+struct SnapshotCache {
+    track_count: usize,
+    track_ids: [u64; MAX_INSTRUMENTS],
+    track_waveforms: Vec<Vec<f32>>,
+    channel_meters: Vec<ChannelMeter>,
+    effect_meters: [EffectMeter; MAX_EFFECT_DEVICES],
+    effect_meter_count: usize,
+    rack_activity: RackActivityTelemetry,
+}
+
+impl Default for SnapshotCache {
+    fn default() -> Self {
+        Self {
+            track_count: 0,
+            track_ids: [0; MAX_INSTRUMENTS],
+            track_waveforms: Vec::new(),
+            channel_meters: Vec::new(),
+            effect_meters: [EffectMeter::default(); MAX_EFFECT_DEVICES],
+            effect_meter_count: 0,
+            rack_activity: RackActivityTelemetry::default(),
+        }
+    }
+}
+
 /// Owns the device stream or the paced silent renderer.
 pub struct AudioRuntime {
     shared: Arc<Shared>,
+    snapshot_cache: Mutex<SnapshotCache>,
     description: String,
     active_request: AudioStreamRequest,
     #[cfg_attr(not(feature = "audio"), allow(dead_code))]
@@ -567,6 +594,10 @@ impl AudioRuntime {
             let preserved_step = self.shared.next_step.load(Ordering::Acquire);
             let start_step = resolve_reconfigure_start_step(&project, preserved_step);
             self.shared.reset_for_reconfigure(start_step);
+            *self
+                .snapshot_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = SnapshotCache::default();
             self.shared.is_silent.store(false, Ordering::Release);
             apply_stream_metadata(&self.shared, &resolved);
 
@@ -659,6 +690,7 @@ impl AudioRuntime {
         }
         if !self.transport(TransportIntent::Reset { step }) {
             self.shared.playing.store(false, Ordering::Release);
+            self.shared.clear_audition_state();
             self.shared.request_release_all();
             self.shared.clear_overload_latch();
         }
@@ -896,6 +928,7 @@ impl AudioRuntime {
             .context("starting silent audio clock")?;
         Ok(Self {
             shared,
+            snapshot_cache: Mutex::new(SnapshotCache::default()),
             description: "Silent synth clock · 48 kHz · no audio device".into(),
             active_request: request,
             active_output_name: None,
@@ -943,6 +976,7 @@ impl AudioRuntime {
         );
         Ok(Self {
             shared,
+            snapshot_cache: Mutex::new(SnapshotCache::default()),
             description,
             active_request: resolved.effective_request,
             active_output_name: Some(resolved.device_name),
@@ -1014,6 +1048,12 @@ impl AudioRuntime {
 
     fn publish_audition(&self, kind: AuditionKind) {
         if self.shared.alive.load(Ordering::Acquire) {
+            let audition_generation = if matches!(kind, AuditionKind::Stop) {
+                self.shared.audition_pending.store(0, Ordering::Release);
+                0
+            } else {
+                self.shared.mark_audition_pending()
+            };
             let sequence = self
                 .shared
                 .event_sequence
@@ -1023,8 +1063,15 @@ impl AudioRuntime {
                 kind,
                 sequence,
                 project_generation: self.shared.input_generation.load(Ordering::Acquire),
+                audition_generation,
             }));
         }
+    }
+
+    /// Monotonic generation counter incremented whenever an audition or preview
+    /// request is enqueued.
+    pub fn audition_generation(&self) -> u32 {
+        self.shared.audition_generation()
     }
     /// An absolute audition request: the latest pending selection wins. The
     /// prepared resource and its trigger travel together, avoiding stale buffers.
@@ -1100,12 +1147,19 @@ impl AudioRuntime {
         let Some(index) = self.instrument_index(id) else {
             return false;
         };
-        if !velocity.is_finite() || midi > 127 {
+        if !velocity.is_finite() || midi > 127 || !self.shared.alive.load(Ordering::Acquire) {
             return false;
         }
         let vel = (velocity.clamp(0.0, 1.0) * 65_535.0).round() as u64;
         let packed = 1 | ((index as u64) << 3) | ((midi as u64) << 11) | (vel << 18);
-        self.shared.push_event_for_id(packed, id)
+        let aud_gen = self.shared.mark_audition_pending();
+        let accepted = self
+            .shared
+            .push_event_with_audition(packed, id, None, aud_gen);
+        if !accepted {
+            self.shared.clear_audition_pending_for(aud_gen);
+        }
+        accepted
     }
     pub fn live_note_on_instrument(
         &self,
@@ -1122,7 +1176,7 @@ impl AudioRuntime {
             return false;
         }
         let velocity = (velocity.clamp(0.0, 1.0) * 65535.0).round() as u64;
-        let tag = if sustain { 2 } else { 1 };
+        let tag = if sustain { 2 } else { 7 };
         let packed = tag | ((index as u64) << 3) | ((midi as u64) << 11) | (velocity << 18);
         if sustain && self.shared.note_owned[index][usize::from(midi)].load(Ordering::Acquire) {
             let old = self.shared.note_owners[index][usize::from(midi)].load(Ordering::Relaxed);
@@ -1188,14 +1242,16 @@ impl AudioRuntime {
         let mut waveform = vec![0.0_f32; WAVE_SAMPLES];
         Shared::read_wave_ring(&self.shared.waveform, end, &mut waveform);
 
-        // Seqlock reader with explicit Acquire fence and up to 3 retries for weak-order CPUs.
-        // Preallocate scratch buffers once outside the retry loop to avoid per-attempt allocations.
+        // Seqlock reader with explicit Acquire fence and up to 8 retries for weak-order CPUs.
+        // Retains the last consistent snapshot cache on rare contention instead of blanking.
+        const SEQLOCK_RETRIES: usize = 8;
+        let mut scope_ok = false;
         let mut track_count = 0usize;
         let mut track_ids = [0u64; MAX_INSTRUMENTS];
         let mut track_waveforms: Vec<Vec<f32>> = Vec::new();
         let mut scratch_ids = [0u64; MAX_INSTRUMENTS];
         let mut scratch_waves: Vec<Vec<f32>> = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..SEQLOCK_RETRIES {
             let gen1 = self.shared.scope_generation.load(Ordering::Acquire);
             if !gen1.is_multiple_of(2) {
                 std::hint::spin_loop();
@@ -1223,16 +1279,18 @@ impl AudioRuntime {
                 track_count = tc;
                 track_ids = scratch_ids;
                 track_waveforms = scratch_waves;
+                scope_ok = true;
                 break;
             }
         }
 
+        let mut meter_ok = false;
         let mut channel_meters = Vec::new();
         let mut scratch_channel_meters = Vec::with_capacity(MAX_CHANNELS);
         let mut effect_meters = [EffectMeter::default(); MAX_EFFECT_DEVICES];
         let mut effect_meter_count = 0usize;
         let mut rack_activity = RackActivityTelemetry::default();
-        for _ in 0..3 {
+        for _ in 0..SEQLOCK_RETRIES {
             let gen1 = self.shared.mixer_meter_generation.load(Ordering::Acquire);
             if !gen1.is_multiple_of(2) {
                 std::hint::spin_loop();
@@ -1263,7 +1321,35 @@ impl AudioRuntime {
                 effect_meters = em;
                 effect_meter_count = em_count;
                 rack_activity = ra;
+                meter_ok = true;
                 break;
+            }
+        }
+
+        {
+            let mut cache = self
+                .snapshot_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if scope_ok {
+                cache.track_count = track_count;
+                cache.track_ids = track_ids;
+                cache.track_waveforms.clone_from(&track_waveforms);
+            } else {
+                track_count = cache.track_count;
+                track_ids = cache.track_ids;
+                track_waveforms = cache.track_waveforms.clone();
+            }
+            if meter_ok {
+                cache.channel_meters.clone_from(&channel_meters);
+                cache.effect_meters = effect_meters;
+                cache.effect_meter_count = effect_meter_count;
+                cache.rack_activity = rack_activity;
+            } else {
+                channel_meters = cache.channel_meters.clone();
+                effect_meters = cache.effect_meters;
+                effect_meter_count = cache.effect_meter_count;
+                rack_activity = cache.rack_activity;
             }
         }
 
@@ -1271,6 +1357,8 @@ impl AudioRuntime {
             unpack_step_position(self.shared.step_position.load(Ordering::Acquire));
         let input = self.shared.read_input_telemetry();
         let input_waveform = self.shared.read_input_waveform(input.status);
+        let audition_active = self.shared.audition_pending() || self.shared.audition_active();
+        let audition_generation = self.shared.audition_generation();
         AudioSnapshot {
             channel_meters,
             effect_meters,
@@ -1294,6 +1382,8 @@ impl AudioRuntime {
             health: self.shared.read_health(),
             input,
             input_waveform,
+            audition_active,
+            audition_generation,
         }
     }
 
@@ -1598,7 +1688,10 @@ impl AudioRuntime {
     pub fn drain_capture_frames(&self, out: &mut Vec<[f32; 2]>, max_frames: usize) -> (usize, u64) {
         let read = self.shared.capture_read.load(Ordering::Relaxed);
         let write = self.shared.capture_write.load(Ordering::Acquire);
-        let available = (write.wrapping_sub(read) as usize).min(max_frames);
+        let available = write
+            .wrapping_sub(read)
+            .min(AUDIO_CAPTURE_CAPACITY as u64)
+            .min(max_frames as u64) as usize;
         if available > 0 {
             out.reserve(available);
             for offset in 0..available {

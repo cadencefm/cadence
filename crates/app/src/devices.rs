@@ -422,15 +422,11 @@ impl App {
                 midi,
             });
         }
-        out.stop_audition = true;
-        self.stop_pending_browser_audition();
-        if self.is_solo_auditioning() {
+        if self.is_any_auditioning() {
             let stopped = self.stop_audition()?;
-            out.live_notes_off.extend(stopped.live_notes_off);
-            out.changed |= stopped.changed;
-        } else {
-            self.live.audition = None;
+            out.merge(stopped);
         }
+        out.merge(self.stop_preview_audition_silent());
         let step = self.transport.step;
         self.transport.playing = false;
         self.live.playing = false;
