@@ -8,6 +8,17 @@ pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Shipped factory `SubgraphPreset` directory (`presets/`).
+pub fn presets_dir() -> PathBuf {
+    repo_root().join("presets")
+}
+
+/// Discover the shipped factory `SubgraphPresetCatalog` (`presets/`).
+#[cfg(feature = "rbs")]
+pub fn factory_preset_catalog() -> cadence_formats::SubgraphPresetCatalog {
+    cadence_formats::SubgraphPresetCatalog::discover(&[presets_dir()])
+}
+
 /// Concise graph node insertion helper for integration & invariant fixtures.
 pub fn add_node(project: &mut Project, name: impl Into<String>, body: NodeBody) -> NodeId {
     project.graph.insert_node(name, body).expect("insert_node")

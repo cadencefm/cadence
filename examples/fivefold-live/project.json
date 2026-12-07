@@ -1,0 +1,5937 @@
+{
+  "version": 1,
+  "meta": {
+    "title": "Fivefold Current",
+    "bpm": 136.0,
+    "time_signature": {
+      "numerator": 4,
+      "denominator": 4
+    },
+    "scale": {
+      "root_midi": 62,
+      "intervals": [
+        0,
+        2,
+        3,
+        5,
+        7,
+        8,
+        10
+      ]
+    },
+    "swing": 0.0,
+    "end_rule": "loop"
+  },
+  "start_section": 1,
+  "graph": {
+    "nodes": {
+      "1": {
+        "id": 1,
+        "name": "Seed",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 4,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.25
+              }
+            ]
+          }
+        }
+      },
+      "2": {
+        "id": 2,
+        "name": "Master",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "master",
+            "gain": 1.0,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0,
+            "duck_depth": 0.75
+          }
+        }
+      },
+      "3": {
+        "id": 3,
+        "name": "Master Glue",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "compressor",
+          "spec": {
+            "threshold_db": -15.0,
+            "ratio": 2.4,
+            "attack_ms": 16.0,
+            "release_ms": 130.0,
+            "makeup_db": 1.4,
+            "mix": 0.72
+          }
+        }
+      },
+      "4": {
+        "id": 4,
+        "name": "Master Tape",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "drive",
+          "spec": {
+            "mode": "tape",
+            "drive": 0.16,
+            "asymmetry": 0.04,
+            "tone_hz": 15500.0,
+            "output_db": -0.4,
+            "mix": 0.62
+          }
+        }
+      },
+      "5": {
+        "id": 5,
+        "name": "Master Limiter",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "limiter",
+          "spec": {
+            "ceiling_db": -0.9,
+            "input_drive_db": 1.5,
+            "release_ms": 75.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
+        "name": "Drums",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "group",
+            "gain": 0.88,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0,
+            "duck_depth": 0.75
+          }
+        }
+      },
+      "7": {
+        "id": 7,
+        "name": "Drum Glue",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "compressor",
+          "spec": {
+            "threshold_db": -17.0,
+            "ratio": 3.2,
+            "attack_ms": 10.0,
+            "release_ms": 90.0,
+            "makeup_db": 1.6,
+            "mix": 0.65
+          }
+        }
+      },
+      "8": {
+        "id": 8,
+        "name": "Music",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "group",
+            "gain": 0.86,
+            "pan": 0.0,
+            "width": 1.08,
+            "duck_release_ms": 145.0,
+            "duck_depth": 0.75
+          }
+        }
+      },
+      "9": {
+        "id": 9,
+        "name": "Music Clear EQ",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "eq",
+          "spec": {
+            "hpf_hz": 32.0,
+            "low_db": 0.5,
+            "mid_db": -0.6,
+            "mid_hz": 380.0,
+            "mid_q": 1.1,
+            "high_db": 1.2
+          }
+        }
+      },
+      "10": {
+        "id": 10,
+        "name": "Dotted Echo",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "return",
+            "gain": 0.58,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0,
+            "duck_depth": 0.75
+          }
+        }
+      },
+      "11": {
+        "id": 11,
+        "name": "Dotted 3/16",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "delay",
+          "spec": {
+            "mode": "ping_pong",
+            "steps": 3.0,
+            "feedback": 0.38,
+            "mix": 1.0
+          }
+        }
+      },
+      "12": {
+        "id": 12,
+        "name": "Long Echo",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "return",
+            "gain": 0.5,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0,
+            "duck_depth": 0.75
+          }
+        }
+      },
+      "13": {
+        "id": 13,
+        "name": "Long 5/16",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "delay",
+          "spec": {
+            "mode": "ping_pong",
+            "steps": 5.0,
+            "feedback": 0.42,
+            "mix": 1.0
+          }
+        }
+      },
+      "14": {
+        "id": 14,
+        "name": "Prism Space",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "return",
+            "gain": 0.56,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0,
+            "duck_depth": 0.75
+          }
+        }
+      },
+      "15": {
+        "id": 15,
+        "name": "Prism FDN",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "reverb",
+          "spec": {
+            "size": 0.74,
+            "decay_seconds": 3.4,
+            "damping_hz": 6400.0,
+            "predelay_ms": 20.0,
+            "width": 0.94,
+            "mix": 1.0
+          }
+        }
+      },
+      "16": {
+        "id": 16,
+        "name": "Space Clean EQ",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "eq",
+          "spec": {
+            "hpf_hz": 220.0,
+            "low_db": -2.5,
+            "mid_db": 0.0,
+            "mid_hz": 1000.0,
+            "mid_q": 0.8,
+            "high_db": 1.0
+          }
+        }
+      },
+      "17": {
+        "id": 17,
+        "name": "Cell Saw",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "saw",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.68,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.7
+          }
+        }
+      },
+      "18": {
+        "id": 18,
+        "name": "Cell Acid Ladder",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "acid_low_pass",
+            "cutoff_hz": 620.0,
+            "resonance": 0.62,
+            "drive": 0.3,
+            "key_tracking": 0.4,
+            "vel_amount": 0.9,
+            "mix": 1.0,
+            "env_pattern": 0,
+            "env_amount": 0.0,
+            "env_decay_ms": 240.0
+          }
+        }
+      },
+      "19": {
+        "id": 19,
+        "name": "Acid Bite Drive",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "drive",
+          "spec": {
+            "mode": "hard_clip",
+            "drive": 0.24,
+            "asymmetry": 0.1,
+            "tone_hz": 5200.0,
+            "output_db": -1.5,
+            "mix": 0.7
+          }
+        }
+      },
+      "20": {
+        "id": 20,
+        "name": "Cell Amp Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 1.5,
+            "hold_ms": 0.0,
+            "decay_ms": 195.0,
+            "sustain": 0.35,
+            "release_ms": 75.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "21": {
+        "id": 21,
+        "name": "Cell Bite Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 1.2,
+            "hold_ms": 0.0,
+            "decay_ms": 160.0,
+            "sustain": 0.0,
+            "release_ms": 60.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "22": {
+        "id": 22,
+        "name": "Cell VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.44,
+            "bias": 0.0
+          }
+        }
+      },
+      "23": {
+        "id": 23,
+        "name": "Pulse Sine",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "sine",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.9,
+            "pitch_tracking": "fixed",
+            "fixed_hz": 55.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.7
+          }
+        }
+      },
+      "24": {
+        "id": 24,
+        "name": "Pulse Pitch Env",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.3,
+            "hold_ms": 0.0,
+            "decay_ms": 42.0,
+            "sustain": 0.0,
+            "release_ms": 20.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "25": {
+        "id": 25,
+        "name": "Pulse Amp Env",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.5,
+            "hold_ms": 0.0,
+            "decay_ms": 285.0,
+            "sustain": 0.0,
+            "release_ms": 60.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "26": {
+        "id": 26,
+        "name": "Pulse LP",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "low_pass",
+            "cutoff_hz": 3600.0,
+            "resonance": 0.12,
+            "drive": 0.18,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0,
+            "env_pattern": 0,
+            "env_amount": 0.0,
+            "env_decay_ms": 240.0
+          }
+        }
+      },
+      "27": {
+        "id": 27,
+        "name": "Pulse VCA",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.82,
+            "bias": 0.0
+          }
+        }
+      },
+      "28": {
+        "id": 28,
+        "name": "Weight Sine",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "sine",
+            "tune_semitones": -12.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.7,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.7
+          }
+        }
+      },
+      "29": {
+        "id": 29,
+        "name": "Weight Dual Saw",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "saw",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.54,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 2,
+            "unison_detune_cents": 9.0,
+            "unison_width": 0.3
+          }
+        }
+      },
+      "30": {
+        "id": 30,
+        "name": "Weight Filter",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "low_pass",
+            "cutoff_hz": 420.0,
+            "resonance": 0.22,
+            "drive": 0.24,
+            "key_tracking": 0.35,
+            "vel_amount": 0.65,
+            "mix": 1.0,
+            "env_pattern": 0,
+            "env_amount": 0.0,
+            "env_decay_ms": 240.0
+          }
+        }
+      },
+      "31": {
+        "id": 31,
+        "name": "Weight Env",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 2.0,
+            "hold_ms": 0.0,
+            "decay_ms": 210.0,
+            "sustain": 0.68,
+            "release_ms": 90.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "32": {
+        "id": 32,
+        "name": "Weight VCA",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.6,
+            "bias": 0.0
+          }
+        }
+      },
+      "33": {
+        "id": 33,
+        "name": "Air Unison",
+        "muted": false,
+        "solo": false,
+        "group": 4,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "saw",
+            "tune_semitones": 12.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.48,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 4,
+            "unison_detune_cents": 18.0,
+            "unison_width": 0.9
+          }
+        }
+      },
+      "34": {
+        "id": 34,
+        "name": "Air Silk LP",
+        "muted": false,
+        "solo": false,
+        "group": 4,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "low_pass",
+            "cutoff_hz": 3100.0,
+            "resonance": 0.16,
+            "drive": 0.0,
+            "key_tracking": 0.45,
+            "vel_amount": 0.0,
+            "mix": 1.0,
+            "env_pattern": 0,
+            "env_amount": 0.0,
+            "env_decay_ms": 240.0
+          }
+        }
+      },
+      "35": {
+        "id": 35,
+        "name": "Air Env",
+        "muted": false,
+        "solo": false,
+        "group": 4,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 28.0,
+            "hold_ms": 0.0,
+            "decay_ms": 360.0,
+            "sustain": 0.65,
+            "release_ms": 480.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "36": {
+        "id": 36,
+        "name": "Air VCA",
+        "muted": false,
+        "solo": false,
+        "group": 4,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.34,
+            "bias": 0.0
+          }
+        }
+      },
+      "37": {
+        "id": 37,
+        "name": "Air Chorus",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "chorus",
+          "spec": {
+            "rate_hz": 0.42,
+            "depth": 0.48,
+            "width": 0.92,
+            "mix": 0.46
+          }
+        }
+      },
+      "38": {
+        "id": 38,
+        "name": "Spark Noise",
+        "muted": false,
+        "solo": false,
+        "group": 5,
+        "body": {
+          "type": "noise",
+          "spec": {
+            "color": "white",
+            "highpass_hz": 6800.0,
+            "lowpass_hz": 16500.0,
+            "level": 0.65
+          }
+        }
+      },
+      "39": {
+        "id": 39,
+        "name": "Spark Env",
+        "muted": false,
+        "solo": false,
+        "group": 5,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.5,
+            "hold_ms": 0.0,
+            "decay_ms": 75.0,
+            "sustain": 0.0,
+            "release_ms": 35.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "40": {
+        "id": 40,
+        "name": "Spark VCA",
+        "muted": false,
+        "solo": false,
+        "group": 5,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.34,
+            "bias": 0.0
+          }
+        }
+      },
+      "41": {
+        "id": 41,
+        "name": "Handclap Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 6,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "samples/clap.wav",
+            "root_midi": 39,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 0.9
+          }
+        }
+      },
+      "42": {
+        "id": 42,
+        "name": "Clap Snap BP",
+        "muted": false,
+        "solo": false,
+        "group": 6,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "low_pass",
+            "cutoff_hz": 12500.0,
+            "resonance": 0.12,
+            "drive": 0.0,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0,
+            "env_pattern": 0,
+            "env_amount": 0.0,
+            "env_decay_ms": 240.0
+          }
+        }
+      },
+      "43": {
+        "id": 43,
+        "name": "Clap VCA",
+        "muted": false,
+        "solo": false,
+        "group": 6,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.56,
+            "bias": 1.0
+          }
+        }
+      },
+      "44": {
+        "id": 44,
+        "name": "Lift Noise",
+        "muted": false,
+        "solo": false,
+        "group": 7,
+        "body": {
+          "type": "noise",
+          "spec": {
+            "color": "pink",
+            "highpass_hz": 480.0,
+            "lowpass_hz": 15000.0,
+            "level": 0.58
+          }
+        }
+      },
+      "45": {
+        "id": 45,
+        "name": "Lift Sweep BP",
+        "muted": false,
+        "solo": false,
+        "group": 7,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "band_pass",
+            "cutoff_hz": 1900.0,
+            "resonance": 0.36,
+            "drive": 0.0,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0,
+            "env_pattern": 0,
+            "env_amount": 0.0,
+            "env_decay_ms": 240.0
+          }
+        }
+      },
+      "46": {
+        "id": 46,
+        "name": "Lift Env",
+        "muted": false,
+        "solo": false,
+        "group": 7,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 420.0,
+            "hold_ms": 0.0,
+            "decay_ms": 900.0,
+            "sustain": 0.8,
+            "release_ms": 480.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "47": {
+        "id": 47,
+        "name": "Lift VCA",
+        "muted": false,
+        "solo": false,
+        "group": 7,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.32,
+            "bias": 0.0
+          }
+        }
+      },
+      "48": {
+        "id": 48,
+        "name": "Harmonic Current",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "curve",
+          "spec": {
+            "length_steps": 64,
+            "clock": "section",
+            "domain": "degrees",
+            "points": [
+              {
+                "step_pos": 0.0,
+                "value": 0.0,
+                "shape": "hold"
+              },
+              {
+                "step_pos": 16.0,
+                "value": -2.0,
+                "shape": "hold"
+              },
+              {
+                "step_pos": 32.0,
+                "value": 2.0,
+                "shape": "hold"
+              },
+              {
+                "step_pos": 48.0,
+                "value": -1.0,
+                "shape": "hold"
+              }
+            ]
+          }
+        }
+      },
+      "49": {
+        "id": 49,
+        "name": "Five-step Motif",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_bars": 5,
+            "clock": "section",
+            "events": [
+              {
+                "start_tick": 0,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 240,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 480,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 720,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 960,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1200,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1440,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1680,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1920,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2160,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2400,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2640,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2880,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3120,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3360,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3600,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3840,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 4080,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 4320,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 4560,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 4800,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 5040,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 5280,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 5520,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 5760,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 6000,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 6240,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 6480,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 6720,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 6960,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 7200,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 7440,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 7680,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 7920,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 8160,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 8400,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 8640,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 8880,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 9120,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 9360,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 9600,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 9840,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 10080,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 10320,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 10560,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 10800,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 11040,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 11280,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 11520,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 11760,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 12000,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 12240,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 12480,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 12720,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 12960,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 13200,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 13440,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 13680,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 13920,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 14160,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 14400,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 14640,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 14880,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 15120,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 15360,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 15600,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 15840,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 16080,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 16320,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 16560,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 16800,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 17040,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 17280,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 17520,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 17760,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 18000,
+                "dur_tick": 204,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.96,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 18240,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 18480,
+                "dur_tick": 180,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 3,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.82,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 18720,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.98,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 18960,
+                "dur_tick": 168,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              }
+            ]
+          }
+        }
+      },
+      "50": {
+        "id": 50,
+        "name": "Cell Dry",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "transform",
+          "spec": {
+            "kind": "transpose",
+            "amount": 0,
+            "mode": "semitones"
+          }
+        }
+      },
+      "51": {
+        "id": 51,
+        "name": "Cell + Current",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "transform",
+          "spec": {
+            "kind": "follow",
+            "voice_lead": false
+          }
+        }
+      },
+      "52": {
+        "id": 52,
+        "name": "Air Chords",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_bars": 1,
+            "clock": "section",
+            "events": [
+              {
+                "start_tick": 0,
+                "dur_tick": 3600,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": 0,
+                      "chord": "seventh"
+                    }
+                  }
+                ],
+                "velocity": 0.74,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              }
+            ]
+          }
+        }
+      },
+      "53": {
+        "id": 53,
+        "name": "Current / Air",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "transform",
+          "spec": {
+            "kind": "follow",
+            "voice_lead": true
+          }
+        }
+      },
+      "54": {
+        "id": 54,
+        "name": "Tonic Offbeat",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_bars": 1,
+            "clock": "section",
+            "events": [
+              {
+                "start_tick": 480,
+                "dur_tick": 384,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.88,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1440,
+                "dur_tick": 384,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.86,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2400,
+                "dur_tick": 384,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.88,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3360,
+                "dur_tick": 360,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.84,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              }
+            ]
+          }
+        }
+      },
+      "55": {
+        "id": 55,
+        "name": "Roll Cell",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_bars": 1,
+            "clock": "section",
+            "events": [
+              {
+                "start_tick": 240,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.8,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 480,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.9,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 720,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1200,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.8,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1440,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.9,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1680,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2160,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.8,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2400,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.9,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2640,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3120,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 5,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.8,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3360,
+                "dur_tick": 216,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 7,
+                      "accidental": 0,
+                      "octave": -2,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.88,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 3600,
+                "dur_tick": 192,
+                "notes": [
+                  {
+                    "degree": {
+                      "degree": 1,
+                      "accidental": 0,
+                      "octave": -1,
+                      "chord": "single"
+                    }
+                  }
+                ],
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              }
+            ]
+          }
+        }
+      },
+      "56": {
+        "id": 56,
+        "name": "Current Roll",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "transform",
+          "spec": {
+            "kind": "follow",
+            "voice_lead": false
+          }
+        }
+      },
+      "57": {
+        "id": 57,
+        "name": "Four on the Floor",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_bars": 1,
+            "clock": "section",
+            "events": [
+              {
+                "start_tick": 0,
+                "dur_tick": 240,
+                "notes": [
+                  "trigger"
+                ],
+                "velocity": 0.95,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 960,
+                "dur_tick": 240,
+                "notes": [
+                  "trigger"
+                ],
+                "velocity": 0.95,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 1920,
+                "dur_tick": 240,
+                "notes": [
+                  "trigger"
+                ],
+                "velocity": 0.95,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2880,
+                "dur_tick": 240,
+                "notes": [
+                  "trigger"
+                ],
+                "velocity": 0.95,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              }
+            ]
+          }
+        }
+      },
+      "58": {
+        "id": 58,
+        "name": "Spark Eighths",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "euclidean",
+          "spec": {
+            "pulses": 8,
+            "steps": 16,
+            "rotate": 2,
+            "pitch": "trigger",
+            "velocity": 0.76,
+            "accent": 0.16,
+            "gate": 0.5,
+            "clock": "section"
+          }
+        }
+      },
+      "59": {
+        "id": 59,
+        "name": "Clap Backbeat",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_bars": 1,
+            "clock": "section",
+            "events": [
+              {
+                "start_tick": 960,
+                "dur_tick": 240,
+                "notes": [
+                  {
+                    "midi": 39
+                  }
+                ],
+                "velocity": 0.88,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              },
+              {
+                "start_tick": 2880,
+                "dur_tick": 240,
+                "notes": [
+                  {
+                    "midi": 39
+                  }
+                ],
+                "velocity": 0.88,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              }
+            ]
+          }
+        }
+      },
+      "60": {
+        "id": 60,
+        "name": "Clap Build Eighths",
+        "muted": true,
+        "solo": false,
+        "body": {
+          "type": "euclidean",
+          "spec": {
+            "pulses": 8,
+            "steps": 16,
+            "rotate": 0,
+            "pitch": {
+              "midi": 39
+            },
+            "velocity": 0.78,
+            "accent": 0.14,
+            "gate": 0.5,
+            "clock": "section"
+          }
+        }
+      },
+      "61": {
+        "id": 61,
+        "name": "Clap Build Sixteenths",
+        "muted": true,
+        "solo": false,
+        "body": {
+          "type": "euclidean",
+          "spec": {
+            "pulses": 16,
+            "steps": 16,
+            "rotate": 0,
+            "pitch": {
+              "midi": 39
+            },
+            "velocity": 0.84,
+            "accent": 0.14,
+            "gate": 0.4,
+            "clock": "section"
+          }
+        }
+      },
+      "62": {
+        "id": 62,
+        "name": "Two-bar Lift",
+        "muted": true,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_bars": 2,
+            "clock": "section",
+            "events": [
+              {
+                "start_tick": 0,
+                "dur_tick": 7200,
+                "notes": [
+                  "trigger"
+                ],
+                "velocity": 0.86,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false,
+                "tie_next": false
+              }
+            ]
+          }
+        }
+      },
+      "63": {
+        "id": 63,
+        "name": "M1 Acid Bite",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "macro",
+          "spec": {
+            "value": 0.35,
+            "bipolar": false
+          }
+        }
+      },
+      "64": {
+        "id": 64,
+        "name": "M2 Air Bloom",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "macro",
+          "spec": {
+            "value": 0.35,
+            "bipolar": false
+          }
+        }
+      },
+      "65": {
+        "id": 65,
+        "name": "M3 Dub Echo",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "macro",
+          "spec": {
+            "value": 0.35,
+            "bipolar": false
+          }
+        }
+      },
+      "66": {
+        "id": 66,
+        "name": "M4 Club Glue",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "macro",
+          "spec": {
+            "value": 0.4,
+            "bipolar": false
+          }
+        }
+      },
+      "67": {
+        "id": 67,
+        "name": "Pulse",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 4,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "base_section": 1,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.36
+              }
+            ]
+          }
+        }
+      },
+      "68": {
+        "id": 68,
+        "name": "Weight",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 8,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "base_section": 67,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.48
+              }
+            ]
+          }
+        }
+      },
+      "69": {
+        "id": 69,
+        "name": "Prism",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 8,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.62
+              },
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 64,
+                  "param": 0
+                },
+                "norm": 0.56
+              }
+            ]
+          }
+        }
+      },
+      "70": {
+        "id": 70,
+        "name": "Unfold",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 8,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.42
+              },
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 64,
+                  "param": 0
+                },
+                "norm": 0.72
+              }
+            ]
+          }
+        }
+      },
+      "71": {
+        "id": 71,
+        "name": "Current",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 8,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "base_section": 69,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.74
+              }
+            ]
+          }
+        }
+      },
+      "72": {
+        "id": 72,
+        "name": "Crest",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 8,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "base_section": 71,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.88
+              },
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 64,
+                  "param": 0
+                },
+                "norm": 0.68
+              },
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 65,
+                  "param": 0
+                },
+                "norm": 0.58
+              }
+            ]
+          }
+        }
+      },
+      "73": {
+        "id": 73,
+        "name": "Landing",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 8,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.44
+              }
+            ]
+          }
+        }
+      },
+      "74": {
+        "id": 74,
+        "name": "Afterglow",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 4,
+            "is_segno": false,
+            "is_coda": false,
+            "is_fine": false,
+            "deltas": [
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 63,
+                  "param": 0
+                },
+                "norm": 0.2
+              },
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 64,
+                  "param": 0
+                },
+                "norm": 0.78
+              },
+              {
+                "op": "pin",
+                "target": {
+                  "kind": "node",
+                  "node": 65,
+                  "param": 0
+                },
+                "norm": 0.65
+              }
+            ]
+          }
+        }
+      }
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "2": {
+        "id": 2,
+        "from": [
+          4,
+          "out"
+        ],
+        "to": [
+          5,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          2,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          6,
+          "out"
+        ],
+        "to": [
+          7,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "6": {
+        "id": 6,
+        "from": [
+          8,
+          "out"
+        ],
+        "to": [
+          9,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "7": {
+        "id": 7,
+        "from": [
+          9,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "8": {
+        "id": 8,
+        "from": [
+          10,
+          "out"
+        ],
+        "to": [
+          11,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "9": {
+        "id": 9,
+        "from": [
+          11,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "10": {
+        "id": 10,
+        "from": [
+          12,
+          "out"
+        ],
+        "to": [
+          13,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "11": {
+        "id": 11,
+        "from": [
+          13,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "12": {
+        "id": 12,
+        "from": [
+          14,
+          "out"
+        ],
+        "to": [
+          15,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "13": {
+        "id": 13,
+        "from": [
+          15,
+          "out"
+        ],
+        "to": [
+          16,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "14": {
+        "id": 14,
+        "from": [
+          16,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "15": {
+        "id": 15,
+        "from": [
+          17,
+          "out"
+        ],
+        "to": [
+          18,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "16": {
+        "id": 16,
+        "from": [
+          18,
+          "out"
+        ],
+        "to": [
+          19,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "17": {
+        "id": 17,
+        "from": [
+          19,
+          "out"
+        ],
+        "to": [
+          22,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "18": {
+        "id": 18,
+        "from": [
+          20,
+          "out"
+        ],
+        "to": [
+          22,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "19": {
+        "id": 19,
+        "from": [
+          21,
+          "out"
+        ],
+        "to": [
+          18,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.95,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "20": {
+        "id": 20,
+        "from": [
+          22,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "21": {
+        "id": 21,
+        "from": [
+          22,
+          "out"
+        ],
+        "to": [
+          10,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.3,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "22": {
+        "id": 22,
+        "from": [
+          24,
+          "out"
+        ],
+        "to": [
+          23,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.85,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "23": {
+        "id": 23,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          26,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "24": {
+        "id": 24,
+        "from": [
+          26,
+          "out"
+        ],
+        "to": [
+          27,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "25": {
+        "id": 25,
+        "from": [
+          25,
+          "out"
+        ],
+        "to": [
+          27,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "26": {
+        "id": 26,
+        "from": [
+          27,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "27": {
+        "id": 27,
+        "from": [
+          28,
+          "out"
+        ],
+        "to": [
+          30,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "28": {
+        "id": 28,
+        "from": [
+          29,
+          "out"
+        ],
+        "to": [
+          30,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "29": {
+        "id": 29,
+        "from": [
+          30,
+          "out"
+        ],
+        "to": [
+          32,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "30": {
+        "id": 30,
+        "from": [
+          31,
+          "out"
+        ],
+        "to": [
+          32,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "31": {
+        "id": 31,
+        "from": [
+          32,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "32": {
+        "id": 32,
+        "from": [
+          33,
+          "out"
+        ],
+        "to": [
+          34,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "33": {
+        "id": 33,
+        "from": [
+          34,
+          "out"
+        ],
+        "to": [
+          36,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "34": {
+        "id": 34,
+        "from": [
+          35,
+          "out"
+        ],
+        "to": [
+          36,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "35": {
+        "id": 35,
+        "from": [
+          36,
+          "out"
+        ],
+        "to": [
+          37,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "36": {
+        "id": 36,
+        "from": [
+          37,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "37": {
+        "id": 37,
+        "from": [
+          37,
+          "out"
+        ],
+        "to": [
+          14,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.42,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "38": {
+        "id": 38,
+        "from": [
+          37,
+          "out"
+        ],
+        "to": [
+          12,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.28,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "39": {
+        "id": 39,
+        "from": [
+          38,
+          "out"
+        ],
+        "to": [
+          40,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "40": {
+        "id": 40,
+        "from": [
+          39,
+          "out"
+        ],
+        "to": [
+          40,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "41": {
+        "id": 41,
+        "from": [
+          40,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "42": {
+        "id": 42,
+        "from": [
+          41,
+          "out"
+        ],
+        "to": [
+          42,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "43": {
+        "id": 43,
+        "from": [
+          42,
+          "out"
+        ],
+        "to": [
+          43,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "44": {
+        "id": 44,
+        "from": [
+          43,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "45": {
+        "id": 45,
+        "from": [
+          43,
+          "out"
+        ],
+        "to": [
+          14,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.28,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "46": {
+        "id": 46,
+        "from": [
+          44,
+          "out"
+        ],
+        "to": [
+          45,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "47": {
+        "id": 47,
+        "from": [
+          45,
+          "out"
+        ],
+        "to": [
+          47,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "48": {
+        "id": 48,
+        "from": [
+          46,
+          "out"
+        ],
+        "to": [
+          47,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "49": {
+        "id": 49,
+        "from": [
+          47,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "50": {
+        "id": 50,
+        "from": [
+          47,
+          "out"
+        ],
+        "to": [
+          14,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.45,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "51": {
+        "id": 51,
+        "from": [
+          49,
+          "out"
+        ],
+        "to": [
+          50,
+          "main_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "52": {
+        "id": 52,
+        "from": [
+          49,
+          "out"
+        ],
+        "to": [
+          51,
+          "main_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "53": {
+        "id": 53,
+        "from": [
+          48,
+          "out"
+        ],
+        "to": [
+          51,
+          "side_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "54": {
+        "id": 54,
+        "from": [
+          50,
+          "out"
+        ],
+        "to": [
+          17,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "55": {
+        "id": 55,
+        "from": [
+          50,
+          "out"
+        ],
+        "to": [
+          20,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "56": {
+        "id": 56,
+        "from": [
+          50,
+          "out"
+        ],
+        "to": [
+          21,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "57": {
+        "id": 57,
+        "from": [
+          51,
+          "out"
+        ],
+        "to": [
+          17,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "58": {
+        "id": 58,
+        "from": [
+          51,
+          "out"
+        ],
+        "to": [
+          20,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "59": {
+        "id": 59,
+        "from": [
+          51,
+          "out"
+        ],
+        "to": [
+          21,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "60": {
+        "id": 60,
+        "from": [
+          52,
+          "out"
+        ],
+        "to": [
+          53,
+          "main_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "61": {
+        "id": 61,
+        "from": [
+          48,
+          "out"
+        ],
+        "to": [
+          53,
+          "side_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "62": {
+        "id": 62,
+        "from": [
+          53,
+          "out"
+        ],
+        "to": [
+          33,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "63": {
+        "id": 63,
+        "from": [
+          53,
+          "out"
+        ],
+        "to": [
+          35,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "64": {
+        "id": 64,
+        "from": [
+          55,
+          "out"
+        ],
+        "to": [
+          56,
+          "main_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "65": {
+        "id": 65,
+        "from": [
+          48,
+          "out"
+        ],
+        "to": [
+          56,
+          "side_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "66": {
+        "id": 66,
+        "from": [
+          54,
+          "out"
+        ],
+        "to": [
+          29,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "67": {
+        "id": 67,
+        "from": [
+          54,
+          "out"
+        ],
+        "to": [
+          31,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "68": {
+        "id": 68,
+        "from": [
+          56,
+          "out"
+        ],
+        "to": [
+          29,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "69": {
+        "id": 69,
+        "from": [
+          56,
+          "out"
+        ],
+        "to": [
+          31,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "70": {
+        "id": 70,
+        "from": [
+          57,
+          "out"
+        ],
+        "to": [
+          24,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "71": {
+        "id": 71,
+        "from": [
+          57,
+          "out"
+        ],
+        "to": [
+          25,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "72": {
+        "id": 72,
+        "from": [
+          57,
+          "out"
+        ],
+        "to": [
+          8,
+          "sidechain_trig"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.78,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "73": {
+        "id": 73,
+        "from": [
+          58,
+          "out"
+        ],
+        "to": [
+          39,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "74": {
+        "id": 74,
+        "from": [
+          59,
+          "out"
+        ],
+        "to": [
+          41,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "75": {
+        "id": 75,
+        "from": [
+          59,
+          "out"
+        ],
+        "to": [
+          41,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "76": {
+        "id": 76,
+        "from": [
+          60,
+          "out"
+        ],
+        "to": [
+          41,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "77": {
+        "id": 77,
+        "from": [
+          60,
+          "out"
+        ],
+        "to": [
+          41,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "78": {
+        "id": 78,
+        "from": [
+          61,
+          "out"
+        ],
+        "to": [
+          41,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "79": {
+        "id": 79,
+        "from": [
+          61,
+          "out"
+        ],
+        "to": [
+          41,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "80": {
+        "id": 80,
+        "from": [
+          62,
+          "out"
+        ],
+        "to": [
+          46,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "81": {
+        "id": 81,
+        "from": [
+          63,
+          "out"
+        ],
+        "to": [
+          18,
+          {
+            "param": 1
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.32,
+          "range": [
+            0.2,
+            0.92
+          ],
+          "curve": "exp"
+        },
+        "muted": false
+      },
+      "82": {
+        "id": 82,
+        "from": [
+          63,
+          "out"
+        ],
+        "to": [
+          18,
+          {
+            "param": 2
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.2,
+          "range": [
+            0.4,
+            0.86
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "83": {
+        "id": 83,
+        "from": [
+          63,
+          "out"
+        ],
+        "to": [
+          18,
+          {
+            "wire_param": {
+              "wire": 19,
+              "param": 0
+            }
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.16,
+          "range": [
+            0.6,
+            0.95
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "84": {
+        "id": 84,
+        "from": [
+          63,
+          "out"
+        ],
+        "to": [
+          19,
+          {
+            "param": 1
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.26,
+          "range": [
+            0.15,
+            0.72
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "85": {
+        "id": 85,
+        "from": [
+          64,
+          "out"
+        ],
+        "to": [
+          37,
+          {
+            "param": 3
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.24,
+          "range": [
+            0.25,
+            0.78
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "86": {
+        "id": 86,
+        "from": [
+          64,
+          "out"
+        ],
+        "to": [
+          14,
+          {
+            "wire_param": {
+              "wire": 37,
+              "param": 0
+            }
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.24,
+          "range": [
+            0.55,
+            0.9
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "87": {
+        "id": 87,
+        "from": [
+          64,
+          "out"
+        ],
+        "to": [
+          15,
+          {
+            "param": 0
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.2,
+          "range": [
+            0.55,
+            0.95
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "88": {
+        "id": 88,
+        "from": [
+          65,
+          "out"
+        ],
+        "to": [
+          10,
+          {
+            "wire_param": {
+              "wire": 21,
+              "param": 0
+            }
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.24,
+          "range": [
+            0.52,
+            0.9
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "89": {
+        "id": 89,
+        "from": [
+          65,
+          "out"
+        ],
+        "to": [
+          12,
+          {
+            "wire_param": {
+              "wire": 38,
+              "param": 0
+            }
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.24,
+          "range": [
+            0.52,
+            0.9
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "90": {
+        "id": 90,
+        "from": [
+          65,
+          "out"
+        ],
+        "to": [
+          11,
+          {
+            "param": 2
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.22,
+          "range": [
+            0.3,
+            0.8
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "91": {
+        "id": 91,
+        "from": [
+          65,
+          "out"
+        ],
+        "to": [
+          13,
+          {
+            "param": 2
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.22,
+          "range": [
+            0.3,
+            0.8
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "92": {
+        "id": 92,
+        "from": [
+          66,
+          "out"
+        ],
+        "to": [
+          3,
+          {
+            "param": 5
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.22,
+          "range": [
+            0.45,
+            0.95
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "93": {
+        "id": 93,
+        "from": [
+          66,
+          "out"
+        ],
+        "to": [
+          7,
+          {
+            "param": 5
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.22,
+          "range": [
+            0.45,
+            0.95
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "94": {
+        "id": 94,
+        "from": [
+          66,
+          "out"
+        ],
+        "to": [
+          4,
+          {
+            "param": 1
+          }
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.18,
+          "range": [
+            0.1,
+            0.48
+          ],
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "95": {
+        "id": 95,
+        "from": [
+          1,
+          "activate"
+        ],
+        "to": [
+          50,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "96": {
+        "id": 96,
+        "from": [
+          48,
+          "out"
+        ],
+        "to": [
+          69,
+          "harmony_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "97": {
+        "id": 97,
+        "from": [
+          69,
+          "activate"
+        ],
+        "to": [
+          51,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "98": {
+        "id": 98,
+        "from": [
+          69,
+          "activate"
+        ],
+        "to": [
+          53,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "99": {
+        "id": 99,
+        "from": [
+          69,
+          "activate"
+        ],
+        "to": [
+          54,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "100": {
+        "id": 100,
+        "from": [
+          69,
+          "activate"
+        ],
+        "to": [
+          57,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "101": {
+        "id": 101,
+        "from": [
+          69,
+          "activate"
+        ],
+        "to": [
+          58,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "102": {
+        "id": 102,
+        "from": [
+          69,
+          "activate"
+        ],
+        "to": [
+          59,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "103": {
+        "id": 103,
+        "from": [
+          48,
+          "out"
+        ],
+        "to": [
+          70,
+          "harmony_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "104": {
+        "id": 104,
+        "from": [
+          70,
+          "activate"
+        ],
+        "to": [
+          51,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "105": {
+        "id": 105,
+        "from": [
+          70,
+          "activate"
+        ],
+        "to": [
+          53,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "106": {
+        "id": 106,
+        "from": [
+          48,
+          "out"
+        ],
+        "to": [
+          73,
+          "harmony_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "107": {
+        "id": 107,
+        "from": [
+          73,
+          "activate"
+        ],
+        "to": [
+          51,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "108": {
+        "id": 108,
+        "from": [
+          73,
+          "activate"
+        ],
+        "to": [
+          57,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "109": {
+        "id": 109,
+        "from": [
+          73,
+          "activate"
+        ],
+        "to": [
+          54,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "110": {
+        "id": 110,
+        "from": [
+          48,
+          "out"
+        ],
+        "to": [
+          74,
+          "harmony_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "111": {
+        "id": 111,
+        "from": [
+          74,
+          "activate"
+        ],
+        "to": [
+          53,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "112": {
+        "id": 112,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          67,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "113": {
+        "id": 113,
+        "from": [
+          67,
+          "out"
+        ],
+        "to": [
+          68,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "114": {
+        "id": 114,
+        "from": [
+          68,
+          "out"
+        ],
+        "to": [
+          69,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "115": {
+        "id": 115,
+        "from": [
+          69,
+          "out"
+        ],
+        "to": [
+          70,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "116": {
+        "id": 116,
+        "from": [
+          70,
+          "out"
+        ],
+        "to": [
+          71,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "117": {
+        "id": 117,
+        "from": [
+          71,
+          "out"
+        ],
+        "to": [
+          72,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "118": {
+        "id": 118,
+        "from": [
+          72,
+          "out"
+        ],
+        "to": [
+          73,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "119": {
+        "id": 119,
+        "from": [
+          73,
+          "out"
+        ],
+        "to": [
+          74,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      },
+      "120": {
+        "id": 120,
+        "from": [
+          67,
+          "activate"
+        ],
+        "to": [
+          57,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "121": {
+        "id": 121,
+        "from": [
+          68,
+          "activate"
+        ],
+        "to": [
+          54,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "122": {
+        "id": 122,
+        "from": [
+          68,
+          "activate"
+        ],
+        "to": [
+          60,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "123": {
+        "id": 123,
+        "from": [
+          68,
+          "activate"
+        ],
+        "to": [
+          61,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "124": {
+        "id": 124,
+        "from": [
+          68,
+          "activate"
+        ],
+        "to": [
+          62,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      },
+      "125": {
+        "id": 125,
+        "from": [
+          71,
+          "activate"
+        ],
+        "to": [
+          54,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": true
+        },
+        "muted": false
+      },
+      "126": {
+        "id": 126,
+        "from": [
+          71,
+          "activate"
+        ],
+        "to": [
+          56,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate",
+          "phase_offset_steps": 0,
+          "transpose_semitones": 0,
+          "suppress": false
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "Five-step Cell",
+        "scope": {
+          "kind": "poly",
+          "voices": 1,
+          "legato": true,
+          "glide_ms": 32.0
+        },
+        "kind": "voice",
+        "members": [
+          17,
+          18,
+          19,
+          20,
+          21,
+          22
+        ],
+        "folded": true,
+        "macro_pins": [
+          [
+            "c",
+            "Cutoff",
+            18,
+            1
+          ],
+          [
+            "r",
+            "Resonance",
+            18,
+            2
+          ]
+        ]
+      },
+      "2": {
+        "id": 2,
+        "name": "Pulse Source",
+        "scope": {
+          "kind": "poly",
+          "voices": 1,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "kind": "voice",
+        "members": [
+          23,
+          24,
+          25,
+          26,
+          27
+        ],
+        "folded": true
+      },
+      "3": {
+        "id": 3,
+        "name": "Harmonic Weight",
+        "scope": {
+          "kind": "poly",
+          "voices": 1,
+          "legato": true,
+          "glide_ms": 20.0
+        },
+        "kind": "voice",
+        "members": [
+          28,
+          29,
+          30,
+          31,
+          32
+        ],
+        "folded": true
+      },
+      "4": {
+        "id": 4,
+        "name": "Refracted Air",
+        "scope": {
+          "kind": "poly",
+          "voices": 6,
+          "legato": false,
+          "glide_ms": 25.0
+        },
+        "kind": "voice",
+        "members": [
+          33,
+          34,
+          35,
+          36
+        ],
+        "folded": true
+      },
+      "5": {
+        "id": 5,
+        "name": "Spark Hat",
+        "scope": {
+          "kind": "poly",
+          "voices": 2,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "kind": "voice",
+        "members": [
+          38,
+          39,
+          40
+        ],
+        "folded": true
+      },
+      "6": {
+        "id": 6,
+        "name": "Handclap",
+        "scope": {
+          "kind": "poly",
+          "voices": 4,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "kind": "voice",
+        "members": [
+          41,
+          42,
+          43
+        ],
+        "folded": true
+      },
+      "7": {
+        "id": 7,
+        "name": "Current Lift",
+        "scope": {
+          "kind": "poly",
+          "voices": 1,
+          "legato": true,
+          "glide_ms": 0.0
+        },
+        "kind": "voice",
+        "members": [
+          44,
+          45,
+          46,
+          47
+        ],
+        "folded": true
+      }
+    }
+  }
+}

@@ -1,0 +1,371 @@
+{
+  "version": 1,
+  "name": "Brass Pad",
+  "category": "Pad",
+  "graph": {
+    "nodes": {
+      "1": {
+        "id": 1,
+        "name": "VCO A",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "saw",
+            "tune_semitones": 0.0,
+            "fine_cents": -5.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.62,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.7
+          }
+        }
+      },
+      "2": {
+        "id": 2,
+        "name": "VCO B",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "pulse",
+            "tune_semitones": 0.0,
+            "fine_cents": 5.0,
+            "pulse_width": 0.46,
+            "phase_deg": 0.0,
+            "level": 0.38,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.7
+          }
+        }
+      },
+      "3": {
+        "id": 3,
+        "name": "Filter",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "low_pass",
+            "cutoff_hz": 1800.0,
+            "resonance": 0.18,
+            "drive": 0.05,
+            "key_tracking": 0.35,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "4": {
+        "id": 4,
+        "name": "VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "5": {
+        "id": 5,
+        "name": "Amp Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 55.0,
+            "hold_ms": 0.0,
+            "decay_ms": 450.0,
+            "sustain": 0.73,
+            "release_ms": 800.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
+        "name": "Filter Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 85.0,
+            "hold_ms": 0.0,
+            "decay_ms": 600.0,
+            "sustain": 0.35,
+            "release_ms": 900.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "7": {
+        "id": 7,
+        "name": "LFO",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "lfo",
+          "spec": {
+            "shape": "sine",
+            "rate_hz": 0.28,
+            "sync": false,
+            "division_steps": 16.0,
+            "retrigger": false,
+            "bipolar": true
+          }
+        }
+      }
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "2": {
+        "id": 2,
+        "from": [
+          2,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          4,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          6,
+          "out"
+        ],
+        "to": [
+          3,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "6": {
+        "id": 6,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          3,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.06,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "7": {
+        "id": 7,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          2,
+          "pw_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.4,
+          "curve": "linear"
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "Brass Pad",
+        "scope": {
+          "kind": "poly",
+          "voices": 8,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "kind": "voice",
+        "members": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "folded": true,
+        "macro_pins": [
+          [
+            "w",
+            "Wave",
+            1,
+            0
+          ],
+          [
+            "c",
+            "Cutoff",
+            3,
+            1
+          ],
+          [
+            "r",
+            "Res",
+            3,
+            2
+          ],
+          [
+            "d",
+            "Env Mod",
+            6,
+            3
+          ],
+          [
+            "i",
+            "Drive",
+            3,
+            3
+          ],
+          [
+            "a",
+            "Attack",
+            5,
+            1
+          ],
+          [
+            "e",
+            "Decay",
+            5,
+            3
+          ],
+          [
+            "s",
+            "Sustain",
+            5,
+            4
+          ],
+          [
+            "b",
+            "Release",
+            5,
+            5
+          ],
+          [
+            "g",
+            "Level",
+            4,
+            0
+          ]
+        ]
+      }
+    }
+  },
+  "entry_port": [
+    1,
+    "pitch_cv"
+  ],
+  "exit_port": [
+    4,
+    "out"
+  ]
+}

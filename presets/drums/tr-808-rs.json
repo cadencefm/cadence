@@ -1,0 +1,510 @@
+{
+  "version": 1,
+  "name": "TR-808 RS",
+  "category": "Drum",
+  "graph": {
+    "nodes": {
+      "1": {
+        "id": 1,
+        "name": "Rim Lo 468",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "sine",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 90.0,
+            "level": 1.0,
+            "pitch_tracking": "fixed",
+            "fixed_hz": 468.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 0.0,
+            "unison_width": 0.0
+          }
+        }
+      },
+      "2": {
+        "id": 2,
+        "name": "Rim Hi 1.7k",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "sine",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 90.0,
+            "level": 1.0,
+            "pitch_tracking": "fixed",
+            "fixed_hz": 1715.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 0.0,
+            "unison_width": 0.0
+          }
+        }
+      },
+      "3": {
+        "id": 3,
+        "name": "Lo Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.1,
+            "hold_ms": 0.0,
+            "decay_ms": 13.5,
+            "sustain": 0.0,
+            "release_ms": 4.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "4": {
+        "id": 4,
+        "name": "Hi Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.1,
+            "hold_ms": 0.0,
+            "decay_ms": 11.0,
+            "sustain": 0.0,
+            "release_ms": 4.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "5": {
+        "id": 5,
+        "name": "Lo VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
+        "name": "Hi VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "7": {
+        "id": 7,
+        "name": "Rim Click",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "noise",
+          "spec": {
+            "color": "white",
+            "highpass_hz": 2000.0,
+            "lowpass_hz": 15000.0,
+            "level": 1.0
+          }
+        }
+      },
+      "8": {
+        "id": 8,
+        "name": "Click Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.1,
+            "hold_ms": 0.0,
+            "decay_ms": 2.8,
+            "sustain": 0.0,
+            "release_ms": 2.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "9": {
+        "id": 9,
+        "name": "Click VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "10": {
+        "id": 10,
+        "name": "Diode Clip",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "drive",
+          "spec": {
+            "mode": "hard_clip",
+            "drive": 0.62,
+            "asymmetry": -0.3,
+            "tone_hz": 13500.0,
+            "output_db": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "11": {
+        "id": 11,
+        "name": "Rim HPF",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "high_pass",
+            "cutoff_hz": 450.0,
+            "resonance": 0.12,
+            "drive": 0.0,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "12": {
+        "id": 12,
+        "name": "Out VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.791148,
+            "bias": 0.0
+          }
+        }
+      }
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          5,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "2": {
+        "id": 2,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          5,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          2,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          4,
+          "out"
+        ],
+        "to": [
+          6,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          9,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "6": {
+        "id": 6,
+        "from": [
+          8,
+          "out"
+        ],
+        "to": [
+          9,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "7": {
+        "id": 7,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          10,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.42,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "8": {
+        "id": 8,
+        "from": [
+          6,
+          "out"
+        ],
+        "to": [
+          10,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.18,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "9": {
+        "id": 9,
+        "from": [
+          9,
+          "out"
+        ],
+        "to": [
+          10,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.58,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "10": {
+        "id": 10,
+        "from": [
+          10,
+          "out"
+        ],
+        "to": [
+          11,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "11": {
+        "id": 11,
+        "from": [
+          11,
+          "out"
+        ],
+        "to": [
+          12,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.9,
+          "curve": "linear"
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "TR-808 RS",
+        "scope": {
+          "kind": "poly",
+          "voices": 8,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "kind": "voice",
+        "members": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ],
+        "folded": true,
+        "macro_pins": [
+          [
+            "x",
+            "Lo Hz",
+            1,
+            7
+          ],
+          [
+            "i",
+            "Hi Hz",
+            2,
+            7
+          ],
+          [
+            "d",
+            "Decay",
+            3,
+            3
+          ],
+          [
+            "c",
+            "Clip",
+            10,
+            1
+          ],
+          [
+            "g",
+            "Lo Mix",
+            5,
+            0
+          ],
+          [
+            "m",
+            "Hi Mix",
+            6,
+            0
+          ],
+          [
+            "e",
+            "Level",
+            12,
+            0
+          ]
+        ]
+      }
+    }
+  },
+  "entry_port": [
+    3,
+    "trig_in"
+  ],
+  "exit_port": [
+    12,
+    "out"
+  ]
+}

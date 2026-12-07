@@ -41,7 +41,7 @@ Press **`gk`** (or **`Ctrl+k`**) to open the **Project Macros Deck**. Each proje
 
 Each target mapping defines its own **`min`** and **`max`** normalized range (`0.0..=1.0` or `0%..=100%`)—displayed inside `gk` in each target's **native units** (Hz, dB, ms, %, pan, st, BPM). Setting **`min > max`** (or pressing **`v`** on a binding row) creates an **inverted sweep** (for instance, opening a synth cutoff while pulling a reverb send dry on the same macro turn!).
 
-![Iron Circuit Project Macros deck showing M1–M8 racks with native units and active sweep indicators](../screenshots/07-macros-deck.png)
+![AdsrCurve breakpoint modulation Lens editing Rise Curve](../screenshots/06-lens-adsr-curve.png)
 
 ### Macros Deck Controls (`gk` / `Ctrl+k`)
 

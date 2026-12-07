@@ -1,0 +1,1147 @@
+{
+  "version": 1,
+  "name": "EDM Kit",
+  "category": "Kit",
+  "graph": {
+    "nodes": {
+      "1": {
+        "id": 1,
+        "name": "BD Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/01-bd.wav",
+            "root_midi": 36,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "2": {
+        "id": 2,
+        "name": "BD VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "3": {
+        "id": 3,
+        "name": "SD Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/02-sd.wav",
+            "root_midi": 37,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "4": {
+        "id": 4,
+        "name": "SD VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "5": {
+        "id": 5,
+        "name": "LT Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/03-lt.wav",
+            "root_midi": 38,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
+        "name": "LT VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "7": {
+        "id": 7,
+        "name": "MT Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/04-mt.wav",
+            "root_midi": 39,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "8": {
+        "id": 8,
+        "name": "MT VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "9": {
+        "id": 9,
+        "name": "HT Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/05-ht.wav",
+            "root_midi": 40,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "10": {
+        "id": 10,
+        "name": "HT VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "11": {
+        "id": 11,
+        "name": "RS Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/06-rs.wav",
+            "root_midi": 41,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "12": {
+        "id": 12,
+        "name": "RS VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "13": {
+        "id": 13,
+        "name": "CH Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/07-ch.wav",
+            "root_midi": 42,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "14": {
+        "id": 14,
+        "name": "CH VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "15": {
+        "id": 15,
+        "name": "CP Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/08-cp.wav",
+            "root_midi": 43,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "16": {
+        "id": 16,
+        "name": "CP VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "17": {
+        "id": 17,
+        "name": "CR Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/09-cr.wav",
+            "root_midi": 44,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "18": {
+        "id": 18,
+        "name": "CR VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "19": {
+        "id": 19,
+        "name": "RD Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/10-rd.wav",
+            "root_midi": 45,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "20": {
+        "id": 20,
+        "name": "RD VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "21": {
+        "id": 21,
+        "name": "OH Sampler",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "sampler",
+          "spec": {
+            "path": "factory-samples/edm-kit/11-oh.wav",
+            "root_midi": 46,
+            "coarse_semitones": 0,
+            "fine_cents": 0.0,
+            "sample_start": 0,
+            "sample_end": 0,
+            "loop_mode": "off",
+            "loop_start": 0,
+            "loop_end": 0,
+            "loop_xfade_ms": 4.0,
+            "one_shot": true,
+            "level": 1.0
+          }
+        }
+      },
+      "22": {
+        "id": 22,
+        "name": "OH VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "23": {
+        "id": 23,
+        "name": "EDM Kit Split",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "split",
+          "spec": {}
+        }
+      },
+      "24": {
+        "id": 24,
+        "name": "EDM Kit Bus",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "group",
+            "gain": 1.0,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0,
+            "duck_depth": 0.75
+          }
+        }
+      }
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          2,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "2": {
+        "id": 2,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          9,
+          "out"
+        ],
+        "to": [
+          10,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "6": {
+        "id": 6,
+        "from": [
+          11,
+          "out"
+        ],
+        "to": [
+          12,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "7": {
+        "id": 7,
+        "from": [
+          13,
+          "out"
+        ],
+        "to": [
+          14,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "8": {
+        "id": 8,
+        "from": [
+          15,
+          "out"
+        ],
+        "to": [
+          16,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "9": {
+        "id": 9,
+        "from": [
+          17,
+          "out"
+        ],
+        "to": [
+          18,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "10": {
+        "id": 10,
+        "from": [
+          19,
+          "out"
+        ],
+        "to": [
+          20,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "11": {
+        "id": 11,
+        "from": [
+          21,
+          "out"
+        ],
+        "to": [
+          22,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "12": {
+        "id": 12,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          1,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 36,
+          "high_midi": 36,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "13": {
+        "id": 13,
+        "from": [
+          2,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "14": {
+        "id": 14,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          3,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 37,
+          "high_midi": 37,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "15": {
+        "id": 15,
+        "from": [
+          4,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "16": {
+        "id": 16,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          5,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 38,
+          "high_midi": 38,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "17": {
+        "id": 17,
+        "from": [
+          6,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "18": {
+        "id": 18,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          7,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 39,
+          "high_midi": 39,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "19": {
+        "id": 19,
+        "from": [
+          8,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "20": {
+        "id": 20,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          9,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 40,
+          "high_midi": 40,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "21": {
+        "id": 21,
+        "from": [
+          10,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "22": {
+        "id": 22,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          11,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 41,
+          "high_midi": 41,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "23": {
+        "id": 23,
+        "from": [
+          12,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "24": {
+        "id": 24,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          13,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 42,
+          "high_midi": 42,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0,
+          "choke_group": 1
+        },
+        "muted": false
+      },
+      "25": {
+        "id": 25,
+        "from": [
+          14,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "26": {
+        "id": 26,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          15,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 43,
+          "high_midi": 43,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "27": {
+        "id": 27,
+        "from": [
+          16,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "28": {
+        "id": 28,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          17,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 44,
+          "high_midi": 44,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "29": {
+        "id": 29,
+        "from": [
+          18,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "30": {
+        "id": 30,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          19,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 45,
+          "high_midi": 45,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0
+        },
+        "muted": false
+      },
+      "31": {
+        "id": 31,
+        "from": [
+          20,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "32": {
+        "id": 32,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          21,
+          "events"
+        ],
+        "payload": {
+          "kind": "events",
+          "low_midi": 46,
+          "high_midi": 46,
+          "low_vel": 0.0,
+          "high_vel": 1.0,
+          "transpose": 0,
+          "choke_group": 1
+        },
+        "muted": false
+      },
+      "33": {
+        "id": 33,
+        "from": [
+          22,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "EDM Kit",
+        "scope": {
+          "kind": "visual"
+        },
+        "kind": "kit",
+        "members": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24
+        ],
+        "folded": true,
+        "macro_pins": [
+          [
+            "g",
+            "BD Level",
+            2,
+            0
+          ],
+          [
+            "s",
+            "SD Level",
+            4,
+            0
+          ],
+          [
+            "c",
+            "CH Level",
+            14,
+            0
+          ],
+          [
+            "o",
+            "OH Level",
+            22,
+            0
+          ]
+        ]
+      }
+    }
+  },
+  "entry_port": [
+    23,
+    "events"
+  ],
+  "exit_port": [
+    24,
+    "out"
+  ]
+}

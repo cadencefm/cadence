@@ -10,7 +10,7 @@ Cadence puts your audio interface, 24-bit audio recording, hardware MIDI control
 
 Press **`gd`** or **`Ctrl+d`** to open the `Devices` deck and configure hardware audio output, input capture, latency, and engine health without restarting Cadence. Switch between the **`Audio`** and **`MIDI`** tabs anytime with **`H`/`L`**.
 
-![Afterglow Devices Audio tab showing audio interface, stereo input meters, CPU load, and engine recovery controls](../screenshots/12-devices-audio.png)
+![Audio and MIDI Devices Sheet showing CPAL interface telemetry, live input meters, and MIDI monitor](../screenshots/11-sheet-devices.png)
 
 ### Engine Health & Active Stream Panel
 The right-hand health panel monitors your real-time audio callback continuously:
@@ -78,7 +78,7 @@ cargo run --release -- --project examples/demo/project.json \
   --midi-in "MiniLab" --midi-out "MiniLab"
 ```
 
-![Afterglow Devices MIDI tab showing Arturia MiniLab 3 DAW profile, RGB performance pads, Focused Smart Macros, MIDI monitor, and mappings](../screenshots/13-devices-midi.png)
+![Audio and MIDI Devices Sheet with Arturia MiniLab 3 DAW profile and CC binding table](../screenshots/11-sheet-devices.png)
 
 The **`MIDI`** tab presents **Performance Pads** (RGB mirrors), **Project + Smart Macros (`Knobs 1–8`)**, vertical **`DEVICE & PROFILE`** rows (`IN`, `OUT`, `Profile`, `Pads`, `Pickup`) above **`MAPPINGS`**, and a **`LIVE MIDI MONITOR`** log on the right:
 
@@ -123,7 +123,7 @@ Press **`R`** (or your hardware **Record** MMC button) to arm recording:
 
 Press **`g,`** (or **`Ctrl+,`**) to open **Settings & Live Timing**. Navigate rows with **`j`/`k`** (`w`/`b` jump groups), press **`e`** to adjust rows with **`h`/`l`** (`H`/`L` coarse, `Backspace` reset, `Esc` return to browse), press **`Enter`** for exact values or toggles, **`r`** to restore defaults, and **`Ctrl+s`** to write your user `config.json`.
 
-![Afterglow Settings overlay rendered in the Midnight Neon GPU theme](../screenshots/17-settings-neon.png)
+![Settings Sheet rendered in the Midnight Neon GPU theme](../screenshots/14-settings-neon.png)
 
 ### Built-In Semantic GPU Themes
 Switch **`GPU Theme`** instantly with zero restart—every deck, Bezier cable, 32-bit float meter, oscilloscope, visualizer, and HUD updates on the very next frame (zero hardcoded colors exist outside the theme palette):

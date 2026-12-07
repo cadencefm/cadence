@@ -10,7 +10,7 @@ Cadence's audio engine runs an **unclipped 32-bit float signal chain** with zero
 
 Press **`gm`** (or **`Ctrl+m`**, or **`z4`** for the Mix layout) to open the Mixer Console, and **`go`** (`Ctrl+o`) to toggle the bottom Output oscilloscope and peak monitor.
 
-![Afterglow 32-bit float Mixer Console with 0 dB hairline, +6 dB headroom, and gain reduction meters](../screenshots/03-mixer.png)
+![Master Soundstage and Confluence Lens with stereo medallions, aux sends, phase correlation, and Master Out Core](../screenshots/08-lens-soundstage.png)
 
 ### How Metering Works
 - **Scale & `0 dB` Hairline:** Every strip meters **`-60..+6 dBFS`** with a crisp **`0 dB` hairline** reference.
@@ -78,7 +78,7 @@ When `env_amount` is `0`, `Filter` acts as a clean static/modulated studio filte
 - **Fork to Node (`f`):** Press **`f`** (or Action Palette: **`Fork Filter Groove to Node`**) to extract any bank groove into an editable project `Node` (preserving exact step velocities, 8th/16th/32nd resolution, and `Hold`/`Ramp` attack contour) and bind it in one undoable step.
 - **Bind Any Project Node (`FilterPatch.env_node_id`):** Inside the Filter deck, select the `Source` row (or send `{"op": "set_filter_env_source", "device": ID, "node": NODE_ID}`) to drive the filter envelope directly from any `Notes`, `Rhythm`, `Euclidean`, or normalized `Values` node in your project—persisted as `FilterPatch.env_node_id` (set `"node": null` to return to the loaded groove bank). Press **`gs`** from a Filter deck to jump straight to its bound envelope node.
 
-![Iron Circuit rhythmic Filter PCF effect deck showing frequency response curve and groove envelope](../screenshots/06-fx-filter-pcf.png)
+![In-Graph Mix Focus framing Voice Groups, Mix & Returns, and Master directly on the Starfield](../screenshots/15-mix-focus.png)
 
 ---
 
@@ -93,7 +93,7 @@ Press **`gG`** (`Ctrl+g`) to inspect and patch your entire song as an interactiv
 5. **`INSTRUMENTS`** — Unified Modular `Rack` instruments (displaying `RACK` badges + zone/module counts like `16z/48m`)
 6. **`MIXER / FX`** — Audio, Group, Return, and Master buses **plus every insert FX node**
 
-![Iron Circuit interactive Signal Graph DAG with Rack badges, FX nodes, and illuminated signal cables](../screenshots/02-signal-graph.png)
+![Starfield Flash Jump SafeTag overlay across the Causal Starfield](../screenshots/03-radial-flash.png)
 
 Selecting any node illuminates its complete **upstream and downstream signal path** across all 6 cable types (Pattern, Signal, Routing, Modulation, Macro, Sidechain) and displays real-time peak/hot/clip telemetry on every audio node.
 
@@ -121,7 +121,7 @@ The Signal Graph follows sound from lanes to the master. Press **`v`** and the s
 
 Unnamed single-consumer nodes (`1` pointer) collapse compactly inline inside their consumer's card rather than cluttering the columns, while preserving both main and side wires.
 
-![Afterglow in the Composition Graph with the harmony selected and every chain that follows it lit](../screenshots/19-composition-graph.png)
+![Anchored Catch inline event provenance comparing Root A vs. Evaluated Output B](../screenshots/16-catch-provenance.png)
 
 Rows follow lane order, and a card takes its lane's color so each lane's chain reads left-to-right as one band. Solid cables carry **main inputs**; dashed cables carry **side inputs** (harmonies including Song & Section conductor harmonies, masks, shapes, per-note `Control` curves, and `Every` alternatives). Named nodes with 0 pointers dim and read `unused`; bypassed transforms show their bypassed badge. While the song plays, everything sounding at the playhead lights up back through every input.
 

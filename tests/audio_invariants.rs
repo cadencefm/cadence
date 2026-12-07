@@ -17,6 +17,7 @@ use cadence_core::{
         evaluate_events_window_with_provenance, resolve_kit_pad_labels, walk_score, EvalPitch,
         AUDITION_GATE_STEPS,
     },
+    filter_patterns::FilterGrooveCatalog,
     graph::{
         load_project, save_project, ActivationSpec, BusRole, BusSpec, CombineMode, CurveClock,
         CurveDomain, CurvePoint, CurveSpec, EuclidSpec, EventRoute, GroupKind, GroupOutputStage,
@@ -3409,5 +3410,124 @@ fn multi_section_open_graph_song_reuses_materials_routes_fx_sends_and_measures_s
     assert!(
         hall_pre.output_peak_hold[0].max(hall_pre.output_peak_hold[1]) > 0.02,
         "Pre-fader aux send off Pad Reverb must STILL drive Hall Return at Pad gain=0.0: {hall_pre:?}"
+    );
+}
+
+#[test]
+fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
+    let root = common::repo_root();
+    let groove_cfg = UserConfig {
+        preset_dirs: vec![root.join("presets").to_string_lossy().into_owned()],
+        ..UserConfig::default()
+    };
+    let grooves = FilterGrooveCatalog::discover(None, &groove_cfg);
+    let ctx = cadence_core::eval::CompileContext::with_filter_grooves(&grooves);
+    let sr = 48_000_u32;
+
+    let showcases = [
+        "examples/demo/project.json",
+        "examples/shared-ground/project.json",
+        "examples/midnight-pulse/project.json",
+        "examples/iron-circuit/project.json",
+        "examples/glass-cathedral/project.json",
+        "examples/fivefold-live/project.json",
+        "examples/material-lab/project.json",
+    ];
+
+    for rel_path in showcases {
+        let abs_path = root.join(rel_path);
+        let project =
+            load_project(&abs_path).unwrap_or_else(|e| panic!("load showcase {rel_path}: {e:#}"));
+        project
+            .validate()
+            .unwrap_or_else(|e| panic!("validate showcase {rel_path}: {e:#}"));
+        let tail = match project.meta.end_rule {
+            EndRule::Stop => TailExpectation::Decays,
+            EndRule::Loop | EndRule::Continue => TailExpectation::Looping,
+        };
+        let project_dir = abs_path.parent().unwrap();
+        let mut lib = SampleLibrary::from_roots(
+            &[
+                project_dir.to_path_buf(),
+                root.join("factory-samples"),
+                root.clone(),
+            ],
+            Some(&abs_path),
+        );
+        let load_report = load_graph_samples(&project, &mut lib);
+        load_report
+            .ensure_ready()
+            .unwrap_or_else(|e| panic!("sample readiness for {rel_path}: {e:#}"));
+        let plan =
+            cadence_core::eval::compile_execution_plan_with_context(&project, None, sr, &ctx)
+                .unwrap_or_else(|e| panic!("compile {rel_path}: {e:#}"));
+        let report = cadence_engine::audio::render_plan_measure(&plan, load_report.bank, sr)
+            .unwrap_or_else(|e| panic!("render {rel_path}: {e:#}"));
+        assert_signal_hygiene(
+            &HygieneExpectation {
+                name: rel_path,
+                tail,
+            },
+            &report,
+        );
+    }
+
+    // Verify Fivefold Live recorded performance take replays and renders cleanly.
+    let take_path = root.join("examples/fivefold-live/takes/set.take.jsonl");
+    let take = Take::load(&take_path).expect("load fivefold-live take");
+    let cfg = UserConfig {
+        sample_dirs: vec![
+            root.join("examples/fivefold-live")
+                .to_string_lossy()
+                .into_owned(),
+            root.join("factory-samples").to_string_lossy().into_owned(),
+        ],
+        ..UserConfig::default()
+    };
+    let app =
+        App::from_project_with_config((*take.header.project).clone(), cfg, Arc::new(CoreHostIo));
+    let take_rep = render_take_measure(&take, 2, &app, sr).expect("render fivefold-live take");
+    assert_signal_hygiene(
+        &HygieneExpectation {
+            name: "examples/fivefold-live/takes/set.take.jsonl",
+            tail: TailExpectation::Looping,
+        },
+        &take_rep,
+    );
+}
+
+#[test]
+fn bus_owned_filter_drive_lofi_inserts_compile_without_spurious_voice_groups() {
+    let mut project = Project::new("Owned Bus Inserts");
+    let master = project.graph.master_bus_id().unwrap();
+    let flt = add_node(
+        &mut project,
+        "Master Filter",
+        NodeBody::Filter(FilterModule {
+            cutoff_hz: 2_400.0,
+            resonance: 0.25,
+            ..FilterModule::default()
+        }),
+    );
+    let drv = add_node(
+        &mut project,
+        "Master Drive",
+        NodeBody::Drive(cadence_core::rack::DriveModule::default()),
+    );
+    if let Some(NodeBody::Bus(bus)) = project.graph.node_mut(master).map(|n| &mut n.body) {
+        bus.inserts.push(flt);
+        bus.inserts.push(drv);
+    }
+    project.validate().expect("valid project");
+    let plan = compile_execution_plan(&project, 48_000).expect("compile plan");
+    assert!(
+        plan.score.instruments.is_empty(),
+        "Bus-owned Filter/Drive inserts must NOT spawn voice instruments: {:?}",
+        plan.score.instruments.len()
+    );
+    assert_eq!(
+        plan.score.mixer.master.inserts.len(),
+        2,
+        "Master must receive both owned Filter and Drive inserts"
     );
 }

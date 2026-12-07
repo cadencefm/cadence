@@ -13,8 +13,8 @@ use super::slugify_filename;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::dsp::{db_to_lin, hann_fade_out};
 use cadence_core::graph::{
-    save_preset, BusSpec, EventRoute, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamId,
-    ProjectGraph, SafeTag, SplitSpec, SubgraphPreset, WirePayload, MAX_MACRO_PINS,
+    save_preset, BusSpec, EventRoute, GroupKind, GroupScope, InPort, NodeBody, NodeId, OutPort,
+    ParamId, ProjectGraph, SafeTag, SplitSpec, SubgraphPreset, WirePayload, MAX_MACRO_PINS,
     SUBGRAPH_PRESET_VERSION,
 };
 use cadence_core::rack::{SamplerModule, VcaModule};
@@ -229,6 +229,7 @@ fn save_kit_subgraph_preset(
 ) -> Result<PathBuf> {
     let kit_gid = graph.create_group(kit_name, GroupScope::Visual, members)?;
     if let Some(grp) = graph.group_mut(kit_gid) {
+        grp.kind = GroupKind::Kit;
         grp.folded = true;
         if !macro_pins.is_empty() {
             grp.macro_pins = macro_pins;

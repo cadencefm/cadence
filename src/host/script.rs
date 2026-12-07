@@ -177,6 +177,13 @@ mod tests {
 
         let compact = serialize_compact_state_json(&app);
         assert!(compact.get("focus_id").is_some());
+        assert!(compact.get("workspace_mode").is_some());
+        assert!(compact.get("lens_stack_depth").is_some());
+        assert_eq!(compact.get("mix_focus"), Some(&serde_json::json!(false)));
+        assert_eq!(
+            compact.get("provenance_open"),
+            Some(&serde_json::json!(false))
+        );
         assert!(compact.get("drawer_open").is_none());
     }
 

@@ -56,6 +56,18 @@ pub(crate) fn lower_audio_graph(
         }
     }
 
+    // Collect all owned `BusSpec::inserts` BEFORE classifying nodes so that `Filter`,
+    // `Drive`, or `LoFi` nodes owned as bus inserts are always treated as studio effects
+    // rather than leaking into `candidate_mod_nodes` as standalone voice rigs.
+    let mut owned_insert_owner: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for (&nid, node) in graph.nodes() {
+        if let NodeBody::Bus(bus) = &node.body {
+            for &fx_nid in &bus.inserts {
+                owned_insert_owner.insert(fx_nid, nid);
+            }
+        }
+    }
+
     let mut studio_effect_nodes = BTreeSet::new();
     let mut bus_nodes = Vec::new();
     let mut master_node_id = None;
@@ -80,6 +92,11 @@ pub(crate) fn lower_audio_graph(
             | NodeBody::Chorus(_)
             | NodeBody::Delay(_)
             | NodeBody::Reverb(_) => {
+                studio_effect_nodes.insert(nid);
+            }
+            NodeBody::Filter(_) | NodeBody::Drive(_) | NodeBody::LoFi(_)
+                if owned_insert_owner.contains_key(&nid) =>
+            {
                 studio_effect_nodes.insert(nid);
             }
             NodeBody::Filter(_) | NodeBody::Drive(_) => {
@@ -183,13 +200,6 @@ pub(crate) fn lower_audio_graph(
         apply_node_mute_solo(node, cid, &mut flags);
         channels.push(ch);
         audio_in_channels.insert(nid, ChannelRef::Channel(cid));
-    }
-
-    let mut owned_insert_owner: BTreeMap<NodeId, NodeId> = BTreeMap::new();
-    for (bid, _node, bus) in &bus_nodes {
-        for &fx_nid in &bus.inserts {
-            owned_insert_owner.insert(fx_nid, *bid);
-        }
     }
 
     let mut master_inserts: Vec<EffectDevice> = Vec::new();

@@ -21,7 +21,7 @@ cargo run --release -- --project examples/iron-circuit/project.json
 
 Press **`Space`** to start playback and **`Space`** again to pause. Press **`Home`** (or **`ts`**) to stop and return to bar 1.
 
-![Afterglow Arrange workspace with Bank launchpad and 32-bit float Output monitor](../screenshots/01-arrange.png)
+![Cadence 6-Column Causal Starfield, West Score Column, Arrangement Ribbon, and 3 Corner Moons](../screenshots/01b-starfield-fit.png)
 
 ### Discover Everything Without Leaving the App
 - Press **`:`** or **`Ctrl+Shift+p`** anywhere to open the **Fuzzy Action Palette**—search any deck, layout, workflow, FX, theme, section, node, lane, macro, or instrument by name (`↑`/`↓`/`Tab` select, `Enter` run, `Esc` close).
@@ -30,9 +30,9 @@ Press **`Space`** to start playback and **`Space`** again to pause. Press **`Hom
 - Press **`gP`** (or **`Ctrl+Shift+i`**) to open **Song Properties**—edit song Title, Tempo (BPM), **Time Signature**, Key Root, Scale (all **13** named scales), the Song Harmony and Feel every lane inherits, Length (Bars), End Rule, and Live Timing on the normal `u` undo stack.
 - Press **`g,`** (or **`Ctrl+,`**) to configure **Global Settings**—focus **GPU Theme** with `j`/`k`, press **`e`** to enter Edit mode and switch instantly between **Cadence Dark**, **Midnight Neon**, and **Studio Light** with **`h`/`l`**, press **`Esc`** to return to browse, and press **`Ctrl+s`** to save (see [Chapter 6 · Audio Devices, Recording & Hardware MIDI](06-devices-audio-and-midi.md#4-global-settings--gpu-themes-g--ctrl) for all settings and themes).
 
-![Afterglow Fuzzy Action Palette filtering effects, nodes, and modulations over Arrange](../screenshots/16-action-palette.png)
+![Fuzzy Action Palette filtering actions and nodes over the Starfield](../screenshots/12-sheet-palette.png)
 
-![Afterglow rendered in the Studio Light GPU theme](../screenshots/10-studio-light.png)
+![Master Soundstage Lens rendered in the Studio Light GPU theme](../screenshots/13-studio-light.png)
 
 ---
 

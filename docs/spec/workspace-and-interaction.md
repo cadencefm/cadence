@@ -1,6 +1,6 @@
-# Workspace Architecture, Derived Causal Starfield, Option A Lenses & Interaction
+# Workspace Architecture, 6-Column Causal Starfield, Pure Graphic Lenses & Interaction
 
-This specification defines Cadence's headless controller (`crates/app`) and native interaction model: the unidirectional `WorkspaceView` projection, the **Stationary Derived 4-Quadrant Causal Starfield** with two-stage `focus_id` (Cursor) vs. `center_id` (Living Hero) navigation, strictly orthogonal **`Map | Lens`** modes with continuous zoom and `lens_stack` exact restore, the **Slim Floating Unrolled Arrangement Ribbon**, **4 Tucked/Auto-Ghosting Corner Moons**, **Full-Stage Option A Graphic Lenses** across every node kind, **Composable 4–8 Petal Sub-Ring Radials**, **First-Class `winit` Mouse & Trackpad UX**, zero-jitter fixed-width top chrome, Earned-Split Sheets, and the **5-Tab Keyboard-Native `FileHub`**.
+This specification defines Cadence's headless controller (`crates/app`) and native interaction model: the unidirectional `WorkspaceView` projection, the **Stationary Derived 6-Column Causal Starfield** (with Column 0 far-West `§ SCORE`, living foldable Voice Groups, and two-stage `focus_id` vs. `center_id` navigation), strictly orthogonal **`Map | Lens`** modes with continuous zoom and `lens_stack` exact restore, the **Floating Unrolled Arrangement Ribbon** with windowed voice micro-lanes, **3 Non-Redundant Tucked/Auto-Ghosting Corner Moons**, **In-Graph `Mix Focus [X]`**, **`270°` Macro Performance Radial (`g m`)**, **Anchored Inline Event Provenance (`Catch [C]`)**, **Pure-Graphic Full-Stage Lenses** across every node kind, **Composable 4–8 Petal Sub-Ring Radials**, **First-Class `winit` Mouse & Trackpad UX**, zero-jitter fixed-width top chrome, Earned-Split Sheets, and the **5-Tab Keyboard-Native `FileHub`**.
 
 > **Related specifications:** [Unified Graph Model](graph-model.md) · [Slug GPU Renderer](slug-gpu-renderer.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md) · [Design Decisions](../design-decisions.md) · [Verification](../verification.md)
 
@@ -16,13 +16,15 @@ WorkspaceView
 │                                    BPM/meter/Key+Scale, active section/pass, 48k · 256 / !XRUN, CPU,
 │                                    -118.2 dB, StereoMeter, Mini Scope, !CLIP/HOT, status toast, footer_hints)
 ├── mode: WorkspaceMode             (Map | Lens(LensFrame), backed by lens_stack: Vec<SavedLensContext>)
-├── starfield: StarfieldView        (derived causal 2D world layout, Living Hero center_id faceplate,
-│                                    focus_id cursor, cam_zoom, pan_x/pan_y, Bezier wires, Flash tags, ghosts)
-├── ribbon: Option<ArrangementRibbonView>
-│                                   (slim floating ~780 × 28 px unrolled timeline w/ 2 px rig density slivers)
-├── moons: CornerMoonsView          (TL Roadmap, TR Harmony & Groove, BL Pinned & Auto-Follow, BR Macros;
+├── starfield: StarfieldView        (6-column causal layout, West § SCORE progress, Living Hero faceplate,
+│                                    focus_id cursor, cam_zoom, pan_x/pan_y, mix_focus, Bezier wires, Group halos)
+├── arrangement_ribbon: ArrangementRibbonView
+│                                   (floating up to 960 px unrolled timeline w/ stacked 1.8 px windowed micro-lanes)
+├── moons: CornerMoonsView          (TR Live Tonnetz & Groove, BL Auto-Follow & Pins, BR Macros;
 │                                    auto-ghosting in Map, tucked ~0.75× scale in Lens)
-├── lens: Option<LensView>          (full-stage ~80% W × 73% H Option A graphic lens when mode == Lens)
+├── lens: Option<LensView>          (pure-graphic full-stage ~80% W × 73% H lens when mode == Lens)
+├── provenance: Option<InlineProvenanceView>
+│                                   (anchored Catch [C] card with multi-hop chain, Root A / Out B lanes & actions)
 ├── jam_hud: Option<JamHudView>     (chromatic & scale-degree performance strip targeting Poly / Split / DSP)
 ├── radial: Option<RadialHaloView>  (composable 4–8 petal sub-ring halo, dynamic skrifa widths, moon tethers)
 ├── sheet: Option<SheetView>        (Earned-Split SinglePane | SplitPane floating glass modal)
@@ -41,20 +43,17 @@ WorkspaceView
 
 ---
 
-## 2. Stationary Derived 4-Quadrant Causal Starfield (`crates/app/src/starfield/`)
+## 2. Stationary Derived 6-Column Causal Starfield (`crates/app/src/starfield/`)
 
 ### 2.1 Purely Derived World-Space Topology (`world_x, world_y`)
-Every node's world coordinates `(world_x, world_y)` are computed deterministically from its topological causal rank and stable lane order — **zero persisted pixel coordinates and zero shadow layout state**. Any project (`--empty`, `.rbs` import, live `--ctl` or `cadence mcp` graph edit) lays out cleanly and overlap-free automatically:
+Every node's world coordinates `(world_x, world_y)` are computed deterministically from its topological causal stage and stable lane order — **zero persisted pixel coordinates and zero shadow layout state**. Any project (`--empty`, `.rbs` import, live `--ctl` or `cadence mcp` graph edit) lays out cleanly West → East automatically:
 
-- **North Horizon (Score Roadmap):** `Section` nodes lay out Left → Right along the top horizon, arching `VoltaPass` branches North and annotating `Segno`, `Coda`, `Fine`, `D.S.`, `D.C.`, `To Coda`, and `LoopBack` transitions cleanly with vector `IconId` markers.
-- **West → East Causal Signal Ranks (7 Ranks):**
-  - **Rank 0 (`Material`):** Vertical stack of root generators (`Notes`, `Euclidean`, `Curve`).
-  - **Rank 1 (`Algebra & Demux`):** `Transform` chains and `Split` key/velocity/choke demuxers.
-  - **Rank 2 (`Sources & Voices`):** Audio sources (`Vco`, `Sampler`, `Noise`, `AudioIn`) and `Poly` voice origins.
-  - **Rank 3 (`Primary Shaping`):** Primary `Filter` stages, flanked by **North Modulators** (`Lfo`, `Macro`) and **South Envelopes** (`Env`).
-  - **Rank 4 (`Post-Voice Tone & Dynamics`):** `Drive`, `LoFi`, `Resonator`, `Vca`, `Eq`, `Compressor`, `Limiter`, `Chorus`, `Delay`, `Reverb`.
-  - **Rank 5 (`Console Buses & Returns`):** `BusRole::Group` buses and **South `BusRole::Return` FX** buses.
-  - **Rank 6 (`Master Sink`):** The non-deletable `BusRole::Master` output sink.
+- **Column 0 — `§ SCORE` (Far West, Top → Bottom):** `Section` nodes stack vertically with an adjacent downward `Next` spine, staggered outward West-margin arches for `LoopBack`, `VoltaPass`, `D.S.`, `D.C.`, and `To Coda` (with opaque pill badges), `2.5 px` live pass progress sweeps + pass dots (`● ○`) on active sections, 3-state Score wire lighting (`NextExit` glowing with remaining-follow count, `Upcoming`, `Exhausted` dimmed dashed), and DoF-filtered West → East `Activate` wires whose `[start..end]` window pills sit cleanly in the open Col 0 ↔ Col 1 corridor (`t = 0.28`).
+- **Column 1 — `◆ SOURCES`:** Root material & control generators (`Notes`, `Euclidean`, `Curve`, `Lfo`, `Macro`).
+- **Column 2 — `Δ TRANSFORMS`:** Transitive event algebra chains (`Transform`, `Variation`) flowing strictly West → East with zero backward loops.
+- **Column 3 — Voice Groups & Processing:** `Split` demuxers, audio sources (`Vco`, `Sampler`, `Noise`, `AudioIn`), `Filter`, tucked `Env` modulators, `Vca`, and post-voice FX — wrapped inside clickable living `FoldedGroup` cards (with Quick Pins, live meters, and faceplates) or translucent dashed Group halos with clickable `− <Group>` fold chips when unfolded.
+- **Column 4 — `◈ MIX & RETURNS`:** `BusRole::Group` buses, `BusRole::Return` buses (with same-column `Group -> Return` aux sends routed cleanly along a dedicated West gutter `WireRouteKind::BusAuxGutter`), and transitively propagated `PostBusFx` stages.
+- **Column 5 — `✶ MASTER`:** The non-deletable `BusRole::Master` output sink.
 
 ### 2.2 Rank-Aware Wire Routing, Broadcast Hygiene & Local Hero Breathing
 1. **Rank-Aware West Margin Routing:** Same-column `Rank 0` `Material` links route smoothly along the West margin by topological rank (`rank == 0`), avoiding cross-card tangles.
@@ -93,36 +92,41 @@ Navigation strictly decouples **browsing (`focus_id`)** from **committing focus 
 
 ---
 
-## 4. Slim Floating Unrolled Arrangement Ribbon (`g r`)
+## 4. Floating Unrolled Arrangement Ribbon (`g r`)
 
-Toggled via `g -> r`, the **Slim Floating Arrangement Ribbon** (`~780 × 28 px`) floats centered directly below the slim top chrome bar — clear of the TL/TR Corner Moons and clear above the `Lens` stage (`y >= 96 px`):
+Toggled via `g -> r` or the Top Chrome `Ribbon` pill, the **Floating Arrangement Ribbon** (up to `960 × 38 px` at `1440 px` with icon-aware per-span minimum widths) floats centered directly below the top chrome bar — clear of the `TR` Corner Moon and opening full unobstructed sky above West `§ SCORE`:
 
 - **Proportional Unrolled Timeline:** Projects every unrolled `SectionSpan` emitted by `walk_score(&Project)` with exact proportional widths across mixed time signatures, pass superscripts (`¹`, `²`, `³`), BPM/meter/Capo delta badges, and nonlinear roadmap icons (`IconId::{Segno, Coda, Vamp, Loop}`).
-- **`2 px` Rig Density Slivers:** Renders stacked `2 px` domain-colored horizontal arrangement-density slivers inside each span showing which active rigs/parts play on that pass.
+- **Stacked `1.8 px` Windowed Voice Micro-Lanes:** Renders up to 5 song-wide consistent micro-lane rows inside each pass capsule, accurately clipping each part's `[start..end]` activation window bar over recessed guide tracks.
 - **Exact-Pass Vamp & Playhead:** Locks Vamp visual brackets to the exact active pass span and sweeps an emerald playhead strictly inside the playing span's visual bounds.
 - **Direct Interactive Controls:**
   - **Hover:** Cross-illuminates that section's active rigs across the Starfield.
-  - **Click:** Seeks transport to that exact unrolled pass/bar.
-  - **`Alt+Click` / Right-Click:** Toggles exact-pass Vamp lock on that span.
-  - **Double-Click:** Dives directly into the `Conductor Orbit` Option A Lens for that `Section`.
+  - **Click / Drag-Scrub:** Seeks bar-accurately within the pass (and switches an already-open `ConductorOrbit` to that Section in-place).
+  - **`Alt+Click`:** Toggles exact-pass Vamp lock on that span.
+  - **Right-Click:** Opens the Section context radial.
+  - **Double-Click:** Dives directly into the `Conductor Orbit` Lens for that `Section`.
 
 ---
 
-## 5. Four Tucked / Auto-Ghosting Symmetrical Corner Moons (`Alt+1..4` / `Tab`)
+## 5. Three Non-Redundant Corner Moons (`Alt+1..3` / `Tab`)
 
-Four compact radial moon arcs anchor the viewport's four corners for peripheral orientation and instant live performance without consuming horizontal or bottom dock real estate:
+Three compact radial moon arcs anchor the viewport's `TR`, `BL`, and `BR` corners (leaving top-left sky open for West `§ SCORE` arches without duplicating Top Chrome transport):
 
 | Chord | Corner | Domain | Live Contents & Interactive Behavior |
 | --- | --- | --- | --- |
-| **`Alt+1`** | **TL** | **Roadmap** | Active `Section` bar/beat progress arc, next nonlinear branch (`Volta` / `D.S.` / `D.C.` / `To Coda` / `Fine`), Vamp state, and live `Capo` offset. |
-| **`Alt+2`** | **TR** | **Harmony & Groove** | Live **Tonnetz Triad** readout (direct **`P` / `L` / `R`** Neo-Riemannian triad flips when focused), Mini-Orbit beat ring, and Pocket Swing indicator. |
-| **`Alt+3`** | **BL** | **Pinned & Auto-Follow (`z`)** | User-pinned parameters (`z`) plus contextually auto-followed DSP/Bus parameters. **Downstream Voice Auto-Follow:** Whenever a `Notes` or `Sampler` node is active inside `Phrase Bloom` or `Waveform` Lens, BL Auto-Follow deterministically surfaces that chain's **downstream voice `Filter`, amp `Env`, and `Group` `Bus`** for 1-click/scroll timbral sculpting without leaving the lens. |
-| **`Alt+4`** | **BR** | **Performance Macros (`gm`)** | Rotary `Macro` moons showing live modulation arcs and MIDI Learn state; pressing `Enter` dives into the `Macro` Topology Lens. |
+| **`Alt+1`** | **TR** | **Live Harmony & Tonnetz** | Live **Tonnetz Triad** readout: direct **`P` / `L` / `R`** Neo-Riemannian flips audition real finite-gate chord notes (`HostCommand::LiveNotePreview`) on the focused/active melodic voice, **`a`** commits the triad to the active Section's key/scale, plus Mini-Orbit beat ring and Pocket Swing indicator. |
+| **`Alt+2`** | **BL** | **Pinned & Auto-Follow (`z`)** | User-pinned parameters (`z`) plus contextually auto-followed DSP/Bus parameters. **Downstream Voice Auto-Follow:** Whenever a `Notes` or `Sampler` node is active inside `Phrase Bloom` or `Waveform` Lens, BL Auto-Follow deterministically surfaces that chain's **downstream voice `Filter`, amp `Env`, and `Group` `Bus`** for 1-click/scroll timbral sculpting without leaving the lens. |
+| **`Alt+3`** | **BR** | **Performance Macros (`g m`)** | Rotary `Macro` moons showing live modulation arcs and MIDI Learn state; pressing `Enter` dives into the `Macro` Topology Lens. |
 
-- **`Tab` / `Alt+1..4`:** Focuses or cycles across the four Corner Moons (`h/l` selects moon item, `k/j` or scroll wheel sculpts, `Esc` returns focus).
+- **`Tab` / `Alt+1..3`:** Focuses or cycles across the three Corner Moons (`h/l` selects moon item, `k/j` or scroll wheel sculpts, `Esc` returns focus).
 - **Auto-Ghosting in `Map`:** Whenever `focus_id`'s projected Starfield card overlaps a Corner Moon arc, that moon smoothly ghosts (`alpha -> 0.14`) so map cards stay unobstructed.
-- **Tucked Scale in `Lens`:** In `WorkspaceMode::Lens`, all four Corner Moons render at tucked scale (`~0.75×` radius) with **`0.0 px` overlap** against the centered Option A Lens stage.
+- **Tucked Scale in `Lens`:** In `WorkspaceMode::Lens`, all three Corner Moons render at tucked scale (`~0.75×` radius) with **`0.0 px` overlap** against the centered Lens stage.
 - **Sky-Clamped Corner-Moon Radials:** Opening a radial from a Corner Moon clamps the halo cleanly inside the open sky and connects it to the moon with a subtle Bezier tether.
+
+### 5.1 In-Graph `Mix Focus [X]`, `270°` Macro Radial (`g m`) & Anchored `Catch [C]` Provenance
+- **`Mix Focus` (`X` / `g x` / Chrome `Mix` pill):** Frames `Voice Groups → Mix & Returns → Master` directly on the Starfield, illuminating buses, folded groups, and audio chains while gently dimming score/material nodes (`Esc` exits cleanly).
+- **`270°` Macro Performance Radial (`g m`):** Opens a direct Starfield sculpt radial listing every project `Macro` with its qualified primary target name and illuminating its outgoing purple modulation rays across the Starfield live (`[o]` dives into the full Macro Soundstage Lens).
+- **Anchored Inline Event Provenance (`Catch [C]`):** Pressing `C` on any `Transform`, `Variation`, `Notes`, `Euclidean`, or `ConductorOrbit` part opens a Stage-Glass overlay card displaying the multi-hop provenance chain, Root Input (`A`) vs. Evaluated Output (`B`) mini-lanes, shared-consumer count, `a`/`b`/`Space` A/B audition, `k` (`Keep Here` freeze), `s` (`Edit Shared` root dive), and `Enter` (`Lens →`).
 
 ---
 
@@ -160,16 +164,22 @@ Every `NodeBody` variant in Cadence maps directly to a dedicated interactive Opt
   - **`x` (Node Ops Radial):** Contains destructive/structural node operations — **`xx`** Dissolve (removes node and heals upstream → downstream wires), **`xd`** Delete (removes node and incident wires cleanly), **`xr`** Rename, plus **`xw`** Unplug active wire.
 - **`z` Global Pin & Group Leader:** `z` stays reserved globally as the **Pin & Group Leader** (pinning parameters to the BL Corner Moon, folding/unfolding/wrapping/unwrapping `Group`s), while Sampler Zero-Snap binds cleanly to **`Z` (`Shift+Z`)**, its clickable lens pill, and the Sampler `e` radial.
 
-### 7.2 Strict Key Dispatch Precedence
-Every keyboard event dispatches top-to-bottom through one strict priority gate — the first active layer that handles or owns the key consumes it:
+### 7.2 Scoped Responder Stack (`crates/app/src/router/`)
+Every keyboard event dispatches strictly top-down through one authoritative 13-layer `RESPONDER_STACK` — overlays act as hard barriers and `Escape` always unwinds exactly one layer:
 
-1. **`Confirm` / Active `TextInput`** (dirty confirm `[s]`/`[d]`/`Esc`, exact-value input, rename box, filter query box)
-2. **Active `Radial`** (`SafeTag` petals, `h/l` rotate, `k/j` sculpt, `Esc` pop sub-ring / close)
-3. **Active `Sheet`** (`Modal Filter Law`, `Tab`/`Shift+Tab` sheet tabs, `Esc` exit filter / close)
-4. **Active `Lens` Local Keys** (e.g., `Phrase Bloom` tuplet/tie/chord editing, `Sampler` `Shift+Z` Zero-Snap, `Conductor Orbit` deltas; never leaks pan/zoom to Map)
-5. **Corner Moon Focus (`Alt+1..4` / `Tab`)** (e.g., TR Tonnetz `P`/`L`/`R` flips, BL/BR value sculpting)
-6. **Global Chord Leaders (`g`, `z`, `f`, `;`, `Space`, `:`, `?`)** (`Space` stops active audition or toggles Play/Pause; `g0`/`g1` pop back to `Map` before zooming; `g r` toggles Ribbon; `gP` opens Song Properties; `gm`/`gs`/`gd`/`go`/`g,`/`gt` open targets; `C` clears latched clips)
-7. **`Map` Mode Keys** (`hjkl` stationary cursor, `[`/`]` 1-hop ring, `Enter`/`Shift+Enter` promote/dive, `HJKL` jump-promote, `0`/`1`/`-`/`=` zoom, `c`/`Home` center, `a`/`i`/`w`/`e`/`x`/`y`/`p`/`Y`/`P`/`m`/`s`/`u`/`U`)
+1. `Confirm`
+2. `RadialValueEntry`
+3. `SheetTextCapture`
+4. `GlobalEmergency` (`Space`, panic/transport safety)
+5. `Radial` (`SafeTag` petals, `h/l` rotate, `k/j` sculpt, `=` exact value, `Backspace` reset, `Esc` pop/close)
+6. `Sheet` (`Modal Filter Law`, `Tab`/`Shift+Tab` sheet tabs, `Esc` exit filter / close)
+7. `AttachSector` (`a + h/j/k/l` directional attach)
+8. `JamHud` (`;` chromatic + degree keybed)
+9. `Provenance` (`Catch [C]`: `a`/`b`/`Space` A/B audition, `k` Keep Here, `s` Edit Shared, `Enter` Lens, `Esc` close)
+10. `CornerMoon` (`Alt+1..3` / `Tab`: TR live-auditioning `P`/`L`/`R` & `a` apply key, BL/BR value sculpting)
+11. `ActiveLens` (pure-graphic Lens local keys — e.g., `ConductorOrbit` `Shift+H`/`Shift+L`, `{`/`}` window arcs, `s` suppress; `PhraseBloom` tuplet/tie/chord; `Sampler` `Shift+Z` Zero-Snap)
+12. `GlobalLeader` (`g`, `z`, `f`, `t`, `c`, `;`, `:`, `?`)
+13. `StarfieldMap` (`hjkl`, `[`/`]`, `Enter`/`Shift+Enter`, `HJKL`, `0`/`1`/`-`/`=`, `X` Mix Focus, `C` Catch, `a`/`i`/`w`/`e`/`x`/`y`/`p`/`Y`/`P`/`m`/`s`/`u`/`U`)
 
 ---
 

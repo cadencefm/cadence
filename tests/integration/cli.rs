@@ -534,6 +534,7 @@ fn script_key_script_and_portable_cadpkg_bundle_roundtrip() {
     assert_valid_wav(&bundle_wav);
 }
 
+#[cfg(not(feature = "rbs"))]
 #[test]
 fn import_cli_fails_cleanly_in_standalone_build() {
     let dir = tempfile::tempdir().unwrap();
@@ -554,5 +555,24 @@ fn import_cli_fails_cleanly_in_standalone_build() {
     assert!(
         stderr.contains("not enabled"),
         "expected actionable standalone message: {stderr}"
+    );
+}
+
+#[cfg(feature = "rbs")]
+#[test]
+fn import_cli_rejects_malformed_rbs_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let rbs_path = dir.path().join("malformed_cli.rbs");
+    std::fs::write(&rbs_path, b"not-a-valid-rbs-file").unwrap();
+
+    let out = cadence_bin()
+        .arg("--import")
+        .arg(&rbs_path)
+        .arg("--check")
+        .output()
+        .expect("run --import");
+    assert!(
+        !out.status.success(),
+        "--import must reject malformed .rbs bytes cleanly"
     );
 }

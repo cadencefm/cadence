@@ -558,4 +558,33 @@ impl HostIo for CoreHostIo {
     ) -> Result<(Project, GraphBundleReport)> {
         bundle_graph_project(project, asset_base, library, resolved_samplers, target_dir)
     }
+    #[cfg(feature = "rbs")]
+    fn import_external(&self, path: &Path) -> Result<Project> {
+        let imported = cadence_formats::import_file(path)?;
+        Ok(imported.project)
+    }
+    #[cfg(feature = "rbs")]
+    fn import_external_with_context(
+        &self,
+        path: &Path,
+        extra_dirs: &[PathBuf],
+        config: &UserConfig,
+    ) -> Result<(Project, Option<String>)> {
+        let roots: Vec<PathBuf> = preset_search_roots(extra_dirs, path.parent(), config, true)
+            .into_iter()
+            .map(|(_, dir)| dir)
+            .collect();
+        let catalog = cadence_formats::SubgraphPresetCatalog::discover(&roots);
+        let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
+        let note = if imported.notices.is_empty() {
+            Some(imported.status_line)
+        } else {
+            Some(format!(
+                "{} ({})",
+                imported.status_line,
+                imported.notices.join("; ")
+            ))
+        };
+        Ok((imported.project, note))
+    }
 }

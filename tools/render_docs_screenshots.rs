@@ -304,7 +304,7 @@ fn main() {
     let light = Theme::studio_light();
     let neon = Theme::from_id(ThemeId::MidnightNeon);
 
-    // 1. Causal Starfield Map, Arrangement Ribbon & 4 Corner Moons (`Poly Filter` Hero).
+    // 1. Causal Starfield Map, Arrangement Ribbon & 3 Corner Moons (`Poly Filter` Hero at 1.00× and Fit).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
         let flt = find_node_by_name(&app, "Poly Filter");
@@ -317,6 +317,16 @@ fn main() {
             &mut dl,
             "01-cluster-hub.png",
             &view,
+            &dark,
+            write_pngs,
+        );
+        send_strokes(&mut app, &["0"]);
+        let fit_view = app.workspace_view(&tel);
+        render_and_verify(
+            &mut gpu,
+            &mut dl,
+            "01b-starfield-fit.png",
+            &fit_view,
             &dark,
             write_pngs,
         );
@@ -609,8 +619,46 @@ fn main() {
         );
     }
 
+    // 15. In-Graph Mix Focus (`X` framing Voice Groups -> Mix & Returns -> Master).
+    {
+        let (mut app, _) = new_showcase_app(&pad_sample);
+        send_strokes(&mut app, &["X"]);
+        let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
+        let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
+        let view = app.workspace_view(&tel);
+        assert!(view.starfield.mix_focus, "Mix Focus must be active");
+        render_and_verify(
+            &mut gpu,
+            &mut dl,
+            "15-mix-focus.png",
+            &view,
+            &dark,
+            write_pngs,
+        );
+    }
+
+    // 16. Anchored Inline Event Provenance (`Catch [C]` on `Motif Xform`).
+    {
+        let (mut app, _) = new_showcase_app(&pad_sample);
+        let xform = find_node_by_name(&app, "Motif Xform");
+        app.commit_center(xform);
+        send_strokes(&mut app, &["C"]);
+        let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
+        let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
+        let view = app.workspace_view(&tel);
+        assert!(view.provenance.is_some(), "Catch provenance must be open");
+        render_and_verify(
+            &mut gpu,
+            &mut dl,
+            "16-catch-provenance.png",
+            &view,
+            &dark,
+            write_pngs,
+        );
+    }
+
     println!(
-        "{} 14 Unified Musical Graph screenshots ({}x{}).",
+        "{} 17 Unified Musical Graph screenshots ({}x{}).",
         if write_pngs { "Wrote" } else { "Verified" },
         SHOT_W,
         SHOT_H

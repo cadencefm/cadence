@@ -161,7 +161,7 @@ Every `NoteEvent` in a `Notes` node carries rich per-event articulation directly
 
 Open any node in the **Pattern deck (`gp` / `Ctrl+p`)**. In **`NORMAL`** mode, **`hjkl` strictly navigates**; press **`e`** to enter **`EDIT`** mode for home-row sculpting (`Esc` returns to `NORMAL`), or **`i`** on editable `Notes` for **`Step Insert`**.
 
-![Afterglow Bell Shimmer Pattern Deck showing native sub-step hits, offset grid, and live voice readout](../screenshots/08-pattern-substeps.png)
+![PhraseBloom 960 PPQ rational piano roll Lens with chords, tuplets, and velocity lane](../screenshots/04-lens-phrase-bloom.png)
 
 ### 2D Polyphonic `Notes` & `Rhythm` Controls
 - **Navigate (`NORMAL` — never mutates):**

@@ -65,7 +65,7 @@ In the **Material Library** (`v`), Cadence lists all named and shared (`2+` poin
 ### Jam Mode (`gj` / `Ctrl+Shift+j`) & the Universal `Alt` Live Layer
 Press **`gj`** or **`Ctrl+Shift+j`** to toggle **Jam Mode**—framed by a glowing electric **violet** deck border and floating performance HUD (`Esc` or `Ctrl+Shift+j` leaves Jam and releases held notes).
 
-![Afterglow Jam Mode HUD with keyboard layout and Bank Launchpad](../screenshots/09-jam-perform.png)
+![Chromatic Jam HUD with scale degrees and held chord triad](../screenshots/09-jam-hud.png)
 
 - **`1–0` (number row):** Jump to Sections 1–10 in the current bank (looping the section automatically if loop is enabled!). Repeated sections cycle to their next instance from the playhead.
 - **`q w e r t y u i o p` (lane row):** Open a **Lane Layer** for Lanes 1–10:
@@ -128,7 +128,7 @@ Take recording is **explicitly armed** by default (**OFF** on launch) so everyda
 
 Press **`gt`** (`Ctrl+t`) to open the **Take Deck** below Arrange (or `zz` to zoom full-screen):
 
-![Fivefold Live Take Deck showing recorded lane overrides and Visual range marking across bars 14–17](../screenshots/15-take-deck.png)
+![Arc-Window ConductorOrbit Lens showing live section orchestration and pass roadmap](../screenshots/05-lens-conductor-orbit.png)
 
 | Keys in `gt` | Action |
 |---|---|

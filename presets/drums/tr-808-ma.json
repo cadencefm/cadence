@@ -1,0 +1,266 @@
+{
+  "version": 1,
+  "name": "TR-808 MA",
+  "category": "Drum",
+  "graph": {
+    "nodes": {
+      "1": {
+        "id": 1,
+        "name": "Shaker Noise",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "noise",
+          "spec": {
+            "color": "white",
+            "highpass_hz": 4800.0,
+            "lowpass_hz": 16000.0,
+            "level": 1.0
+          }
+        }
+      },
+      "2": {
+        "id": 2,
+        "name": "Maracas HPF",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "high_pass",
+            "cutoff_hz": 5900.0,
+            "resonance": 0.22,
+            "drive": 0.0,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "3": {
+        "id": 3,
+        "name": "Shaker Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 16.5,
+            "hold_ms": 0.0,
+            "decay_ms": 29.0,
+            "sustain": 0.0,
+            "release_ms": 8.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "4": {
+        "id": 4,
+        "name": "Shaker VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "5": {
+        "id": 5,
+        "name": "808 Tape",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "drive",
+          "spec": {
+            "mode": "tape",
+            "drive": 0.2,
+            "asymmetry": 0.0,
+            "tone_hz": 17500.0,
+            "output_db": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
+        "name": "Out VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.35912,
+            "bias": 0.0
+          }
+        }
+      }
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          2,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "2": {
+        "id": 2,
+        "from": [
+          2,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          4,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          4,
+          "out"
+        ],
+        "to": [
+          5,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.9,
+          "curve": "linear"
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "TR-808 MA",
+        "scope": {
+          "kind": "poly",
+          "voices": 8,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "kind": "voice",
+        "members": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "folded": true,
+        "macro_pins": [
+          [
+            "a",
+            "Attack",
+            3,
+            1
+          ],
+          [
+            "d",
+            "Decay",
+            3,
+            3
+          ],
+          [
+            "c",
+            "Tone HPF",
+            2,
+            1
+          ],
+          [
+            "r",
+            "Res",
+            2,
+            2
+          ],
+          [
+            "g",
+            "Level",
+            6,
+            0
+          ]
+        ]
+      }
+    }
+  },
+  "entry_port": [
+    3,
+    "trig_in"
+  ],
+  "exit_port": [
+    6,
+    "out"
+  ]
+}

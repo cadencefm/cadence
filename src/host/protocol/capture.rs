@@ -574,6 +574,15 @@ pub(super) fn insert_starfield_state_fields(
     );
     obj.insert("ribbon_visible".into(), serde_json::json!(sf.show_ribbon));
     obj.insert("focused_moon".into(), serde_json::json!(sf.focused_moon));
+    obj.insert("mix_focus".into(), serde_json::json!(sf.mix_focus));
+    obj.insert(
+        "provenance_open".into(),
+        serde_json::json!(sf.provenance.is_some()),
+    );
+    obj.insert(
+        "provenance_node".into(),
+        serde_json::json!(sf.provenance.map(|p| p.node_id)),
+    );
     obj.insert(
         "font_family".into(),
         serde_json::json!(app.config().font_family),

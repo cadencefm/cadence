@@ -12,6 +12,9 @@ mod cli;
 mod ctl_bridge;
 #[path = "integration/dsp_and_routing.rs"]
 mod dsp_and_routing;
+#[cfg(feature = "rbs")]
+#[path = "integration/external_presets.rs"]
+mod external_presets;
 #[path = "integration/graph_workflows.rs"]
 mod graph_workflows;
 #[path = "integration/live_and_midi.rs"]

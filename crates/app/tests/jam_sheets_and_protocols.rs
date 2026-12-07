@@ -707,11 +707,21 @@ fn preset_discovery_supports_cadpreset_skips_filter_grooves_and_wires_rbs_import
 
     let rbs_path = dir.path().join("synthetic.rbs");
     std::fs::write(&rbs_path, build_minimal_rbs_42()).unwrap();
-    let err = io.import_external(&rbs_path).unwrap_err().to_string();
-    assert!(
-        err.contains("not enabled"),
-        "Expected actionable standalone-build diagnostic, got: {err}"
-    );
+    #[cfg(feature = "rbs")]
+    {
+        let imported = io
+            .import_external(&rbs_path)
+            .expect("CoreHostIo must import valid synthetic .rbs when rbs feature is enabled");
+        imported.validate().expect("imported .rbs project valid");
+    }
+    #[cfg(not(feature = "rbs"))]
+    {
+        let err = io.import_external(&rbs_path).unwrap_err().to_string();
+        assert!(
+            err.contains("not enabled"),
+            "Expected actionable standalone-build diagnostic, got: {err}"
+        );
+    }
 }
 
 #[test]

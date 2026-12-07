@@ -45,7 +45,7 @@ Every `OutPort` and `InPort` declares one of four `SignalKind`s. Connections are
 
 | `SignalKind` | Payload Semantics | Accepted Targets & Boundary Coercions |
 | --- | --- | --- |
-| **`Score`** | Nonlinear section roadmap transition & activation | `Section.Out -> Section.ScoreIn` carries `WirePayload::Score(ScoreEdge)` (nonlinear roadmap flow). `Section.Activate -> Node.ScoreActivate` carries `WirePayload::Activate` to activate root event/control generators while that section plays. |
+| **`Score`** | Nonlinear section roadmap transition & activation | `Section.Out -> Section.ScoreIn` carries `WirePayload::Score(ScoreEdge)` (nonlinear roadmap flow). `Section.Activate -> Node.ScoreActivate` carries `WirePayload::Activate(ActivationSpec)` to activate root event/control generators while that section plays. |
 | **`Events`** | Discrete musical events in rational `960 PPQ` beat/tick time, unifying pitched notes, polyphonic chords, tuplets, ties, and unpitched rhythmic triggers | Feeds `Transform.{MainIn, SideIn}`, `Split.Events`, voice-chain entry `InPort::Events` (1-wire default), explicit cross-port inputs `PitchCv` (`1V/Oct` resolved in active `Harmony` + `capo`), `TrigIn` (gate/strike onset + velocity), `Choke` (voice choke trigger), and `Compressor/Bus.SidechainTrig` (rhythmic ducking). |
 | **`Control`** | Scalar modulation streams (`[0, 1]` unipolar or `[-1, 1]` bipolar) and `Harmony` scale/degree streams | Feeds **any modulatable `InPort::Param(ParamId)`** or **`InPort::WireParam { wire, param }`** on any node or wire, `Transform.SideIn` (`Follow`, `Shape`), `Section.HarmonyIn`, `Macro.Value`, and continuous `Cv` / `PitchCv` / `PwCv` / `TrigIn` ports. |
 | **`Audio`** | Stereo sample streams (`[f64; 2]` voice-rate, `[f32; 2]` stream-rate) | Feeds any processor/bus `AudioIn` port (multiple incoming `Audio` wires sum linearly) as well as audio-rate modulation ports (`Vco.FmIn` through-zero linear FM, `Filter.Cv` filter FM, `Vca.Cv` 4-quadrant ring mod, `Drive.Cv`, `Resonator.Cv`). |
@@ -66,15 +66,9 @@ Every entity in the graph is a first-class `Node { id, name, muted, solo, group:
 - **`Section(SectionSpec)`:**
   - Local conductor fields: `bars: u16`, plus inherit-aware optional overrides `bpm: Option<f64>`, `time_signature: Option<TimeSignature>`, `scale: Option<ScaleSpec>`, `swing: Option<f32>`, and **`capo: Option<i8>`** (`-12..=+12` semitones, validated at mutation and deserialization boundaries).
   - Nonlinear roadmap markers: **`is_segno: bool`** (target for `DalSegno`), **`is_coda: bool`** (target for `ToCoda`), and **`is_fine: bool`** (terminal endpoint honored on return passes).
-  - **`Δ` Section Inheritance (`base_section: Option<NodeId>`):** When set (acyclic inheritance chain capped at `MAX_SECTION_INHERITANCE_DEPTH = 8`), the section inherits its base section's resolved activations, `HarmonyIn` source, conductor overrides (including `capo`), parameter `Pin`s, mute overrides, per-node phase offsets, and per-node transpositions, layering local `deltas: Vec<SectionDelta>`:
-    1. **`SectionDelta::Activate { node: NodeId }`** — activates an additional root generator/modulator node in this section.
-    2. **`SectionDelta::Suppress { node: NodeId }`** — suppresses an inherited active node in this section.
-    3. **`SectionDelta::Swap { inherited: NodeId, replacement: NodeId }`** — atomically replaces an inherited node with `replacement` while keeping sibling activations intact.
-    4. **`SectionDelta::Pin { target: ParamTarget, norm: f32 }`** — sets a section-scoped base value for any modulatable node parameter, wire parameter, or `Macro`.
-    5. **`SectionDelta::MuteOverride { node: NodeId, muted: bool }`** — overrides a node's active mute state strictly within this section's scope.
-    6. **`SectionDelta::PhaseOffset { node: NodeId, steps: i16 }`** — shifts a root generator's playback phase within this section without duplicating the source pattern.
-    7. **`SectionDelta::Transpose { node: NodeId, semitones: i8 }`** — transposes a root generator's pitched output within this section on top of section `capo`.
-  - **Single Authoritative `resolve_section_orchestration` SPOT:** One pure function in `cadence-core` resolves the `base_section` chain, all seven `SectionDelta` variants, conductor overrides (`bpm`, `time_signature`, `scale`, `swing`, `capo`), and `HarmonyIn` source into `ResolvedSection`. Both `eval/walk.rs` / `eval/compile.rs` (audio compilation) and `crates/app` (`Conductor Orbit` Lens, Floating Arrangement Ribbon, Corner Moons) consume `resolve_section_orchestration` directly so orchestration previews and audio playback never diverge.
+  - **Unified Activation Wires (`WirePayload::Activate(ActivationSpec)`):** Section part orchestration lives directly on first-class `Section.Activate -> Node.ScoreActivate` wires carrying `ActivationSpec { window: Option<(u16, u16)>, phase_offset_steps: i16, transpose_semitones: i8, pass: Option<u8>, suppress: bool }` — enabling sub-section breaths/entrances (`window`), pass-scoped overrides (`pass`), per-part timing offsets (`phase_offset_steps`), transpositions (`transpose_semitones`), and inherited part suppression (`suppress`) directly on visible graph cables.
+  - **`Δ` Section Inheritance (`base_section: Option<NodeId>`):** When set (acyclic inheritance chain capped at `MAX_SECTION_INHERITANCE_DEPTH = 8`), the section inherits its base section's resolved activations, `HarmonyIn` source, conductor overrides (including `capo`), semantic **`pins: Vec<SectionPin>`**, and **`mute_overrides: BTreeMap<NodeId, bool>`**, layering local `Activate` wires, pins, and mute overrides on top.
+  - **Single Authoritative `resolve_section_orchestration` SPOT:** One pure function in `cadence-core` resolves the `base_section` chain, `WirePayload::Activate(ActivationSpec)` wires (with pass-scoped filtering), `pins`, `mute_overrides`, conductor overrides (`bpm`, `time_signature`, `scale`, `swing`, `capo`), and `HarmonyIn` source into `ResolvedSection`. Both `eval/walk.rs` / `eval/compile.rs` (audio compilation) and `crates/app` (Column 0 `§ SCORE`, `Conductor Orbit` Lens, Floating Arrangement Ribbon, Corner Moons) consume `resolve_section_orchestration` directly so orchestration previews and audio playback never diverge.
   - **Nonlinear `Score` Roadmap Wires (`WirePayload::Score(ScoreEdge)`):** `Section.Out -> Section.ScoreIn` carries `ScoreEdge { transition: ScoreTransition, pickup_steps: i8 }`:
     - `ScoreTransition::Next` — unconditional advance (default).
     - `ScoreTransition::VoltaPass { pass: u8 }` — conditional ending branch taken on pass `pass` (`1..=32`).
@@ -148,11 +142,12 @@ Every entity in the graph is a first-class `Node { id, name, muted, solo, group:
     ```
   - **1 wire in, 1 wire out:** A pattern connects to a kit with one wire (`Pattern -> Split`), and the kit sums cleanly through a `Bus` (`Kit Bus -> Drums Bus`).
   - **Open-modular freedom:** Any external pattern can target a single pad directly bypassing `Split`; any subset of pads can splice dedicated FX before summing; any individual pad can tap another node's `SidechainTrig` or `Cv` port; and the same `Split` node builds multi-zone pitched samplers or left/right keyboard splits.
-- **`Transform(TransformOp)` (`Events -> Events`, 16 Atomic Operators):**
-  - Each operator is an atomic node (`1` node = `1` operator) with its own `NodeId`, mute/bypass (`m`), dissolve (`x -> x`), and modulatable `ParamSpec`s, operating polymorphically over rational `960 PPQ` `Notes`, chords, triggers, and `Euclidean` streams:
-  - **Pitch & Harmony (4):** `Transpose { amount, mode: TransposeMode::{Semitones, Degrees} }`, `Fold { low_midi, high_midi }`, `Arp { mode, rate_div, octaves, gate }`, `Follow { voice_lead }`.
+- **`Transform(TransformOp)` (`Events -> Events`, 18 Atomic Operators) & `Variation(VariationSpec)`:**
+  - Each operator is an atomic node (`1` node = `1` operator) with its own `NodeId`, mute/bypass (`m`), dissolve (`x -> x`), and modulatable `ParamSpec`s, operating polymorphically over rational `960 PPQ` `Notes`, chords, triggers, and `Euclidean` streams (evaluated across arbitrary-depth chains via `evaluate_events_window_with_provenance`):
+  - **Pitch & Harmony (5):** `Transpose { amount, mode: TransposeMode::{Semitones, Degrees} }`, `Fold { low_midi, high_midi }`, `Arp { mode, rate_div, octaves, gate }`, `Follow { voice_lead }`, `ExtractContour` (derives pitched melodic contour from a polyphonic source).
   - **Dynamics (1):** `Velocity { scale }`.
-  - **Time, Groove & Combinators (11):** `TimeScale { num, den }`, `Swing { amount }`, `Rotate { steps }`, `Reverse`, `Ratchet { count, decay }`, `Degrade { prob, seed }`, `Every { period, cycle_hit, op }`, `Mask` (gates `MainIn` by `SideIn` `Events`), `Shape` (scales velocity/gate of `MainIn` by `SideIn` `Control`), `Concat`, `Stack`.
+  - **Time, Groove & Combinators (12):** `TimeScale { num, den }`, `Swing { amount }`, `Rotate { steps }`, `Reverse`, `Ratchet { count, decay }`, `Degrade { prob, seed }`, `Every { period, cycle_hit, op }`, `Mask` (gates `MainIn` by `SideIn` `Events`), `Shape` (scales velocity/gate of `MainIn` by `SideIn` `Control`), `ExtractRhythm` (strips pitch into pure trigger groove), `Concat`, `Stack`.
+  - **`Variation(VariationSpec)`:** Non-destructive musical variation node applying deterministic seeded embellishments, accents, and density shifts downstream of any shared event source.
 
 ### 3.4 Synthesis, Modulation, Studio DSP & Buses (`Audio` & `Control` Domains)
 
@@ -160,7 +155,7 @@ All DSP nodes compose `cadence_core::dsp::*` exclusively (see [DSP & Audio Engin
 - **Audio Sources (4):** `Vco`, `Sampler` (with RIFF metadata, loop crossfade, and `1..=64` slices), `Noise`, `AudioIn` (hardware input stream).
 - **Signal Modulators (2):** `Env` (`Adsr` / `HoldDecay` + multi-burst), `Lfo` (free `Hz` or tempo-synced).
 - **Processors (11 — usable inside `Poly` voice groups, `Split` pad chains, AND as continuous stream processors):** `Filter` (`Svf`, `LowPass6`, `AcidLadder`), `Drive` (`Tape`, `HardClip`, `Fold` 2× oversampled), `LoFi`, `Resonator` (32-mode modal bank), `Vca` (amp / 4-quadrant ring mod), `Eq` (HPF + 3-band), `Compressor` (soft-knee + sidechain), `Limiter` (`1.5 ms` lookahead + PDC), `Chorus`, `Delay` (`PingPong` / `Stereo`), `Reverb` (8×8 Hadamard FDN).
-- **Console Buses (1):** `Bus(BusSpec)` (`Gain` `-inf..+6 dB` console power taper, `Pan`, `Width`, `BusRole::{Group, Return, Master}`). Every project contains one non-deletable `Master` sink `Bus`. Auxiliary sends are ordinary attenuated `Audio` `SmartWire`s into `Return` or `Group` buses.
+- **Console Buses (1):** `Bus(BusSpec)` (`Gain` `-inf..+6 dB` console power taper, `Pan`, `Width`, `BusRole::{Group, Return, Master}`, plus ordered owned **`inserts: Vec<NodeId>`** chains). Every project contains one non-deletable `Master` sink `Bus`. Auxiliary sends are attenuated `Audio` `SmartWire`s (supporting both `pre_fader: true` and post-fader tapping, including secondary sends off serial FX nodes) into `Return` or `Group` buses.
 
 ### 3.5 Canonical Open-Graph Demo Project (`graph/demo.rs`)
 
@@ -177,6 +172,7 @@ pub struct SmartWire {
     pub to: (NodeId, InPort),
     pub payload: WirePayload,
     pub muted: bool,
+    pub pre_fader: bool,
 }
 
 pub struct EventRoute {
@@ -198,14 +194,15 @@ pub enum WirePayload {
     },
     Events(EventRoute),             // Key/velocity/choke/transpose/root routing on Events wires
     Score(ScoreEdge),               // Next | VoltaPass | LoopBack | DalSegno | DaCapo | ToCoda | Fine + pickup_steps
-    Activate,                       // Section.Activate -> Node.ScoreActivate
+    Activate(ActivationSpec),       // Section.Activate -> Node.ScoreActivate (window, phase, transpose, pass, suppress)
 }
 ```
 
 Every `SmartWire` payload exposes typed wire parameters sculptable directly at the cable midpoint (`w`):
-- `WirePayload::Signal`: `Amount`, `Mode`, `Curve`, `RangeMin`, `RangeMax`.
+- `WirePayload::Signal`: `Amount`, `Mode`, `Curve`, `RangeMin`, `RangeMax`, `PreFader`.
 - `WirePayload::Events`: `low_midi`, `high_midi`, `low_vel`, `high_vel`, `choke_group`, `transpose` (plus optional `root_override`).
 - `WirePayload::Score`: `Transition` (`Next` / `VoltaPass` / `LoopBack` / `DalSegno` / `DaCapo` / `ToCoda` / `Fine`), `Repeats` / `Pass`, `PickupSteps`.
+- `WirePayload::Activate`: `Win Start`, `Win End`, `Phase`, `Transpose`, `Pass`, `State` (Active / Suppressed).
 
 ### Single Parameter Evaluation Law
 
@@ -220,26 +217,20 @@ Both `cadence-core::eval` (audio compilation) and `cadence-app::view` (live UI r
 
 ---
 
-## 5. Transparent `Group` Scopes (`Visual` & `Poly`)
+## 5. Encapsulated `Group` Containers (`GroupKind`, `GroupScope` & `GroupOutputStage`)
 
-`Group` has strictly **two orthogonal, minimal roles** without encapsulating away member `NodeId`s:
+`Group` combines transparent cross-boundary node addressing with clean semantic container roles and an optional output stage:
 
 ```rust
 pub struct Group {
     pub id: GroupId,
     pub name: String,
-    pub scope: GroupScope,
+    pub kind: GroupKind,            // Visual | Voice | Kit | FxChain
+    pub scope: GroupScope,          // Visual | Poly { voices, legato, glide_ms }
+    pub output: GroupOutputStage,   // gain, pan, muted, solo
     pub members: BTreeSet<NodeId>,
     pub folded: bool,
     pub macro_pins: Vec<(SafeTag, String, NodeId, ParamId)>,
-}
-
-pub enum GroupScope {
-    /// Pure transparent visual folding + curated `macro_pins`.
-    /// Any non-`Master` node may belong (including `Split`, `Bus`, `Transform`, `Macro`, and DSP).
-    Visual,
-    /// Voice-cloned polyphonic synthesis slice (`1..=32` voices, legato, portamento glide).
-    Poly { voices: u8, legato: bool, glide_ms: f32 },
 }
 ```
 
@@ -294,10 +285,10 @@ pub enum ValueScale {
 1. **Explicit `CompileContext<'a>`:** All evaluation, compilation, offline rendering, and validation entry points receive an explicit `&CompileContext<'a>` carrying external read-only resources (resolved filter groove banks, sample metadata) with zero global mutable state.
 2. **Bounded Nonlinear `walk_score(&Project) -> ScoreTimeline`:**
    - Traverses `Score` wires starting from `start_section`, tracking per-section pass counters, return-pass state (`DalSegno` / `DaCapo` active), and bounded step/bar limits (`MAX_BARS = 2_048`) to guarantee cycle-safe termination for arbitrary combinations of `Next`, `VoltaPass { pass }`, `LoopBack { repeats }` (including self-loops), `DalSegno`, `DaCapo`, `ToCoda`, and `Fine`.
-   - Applies `pickup_steps` anacrusis overlaps, evaluates `resolve_section_orchestration` across `base_section` chains (resolving `Activate`, `Suppress`, `Swap`, `Pin`, `MuteOverride`, `PhaseOffset`, `Transpose`, `capo`, and conductor overrides), and builds the mixed-meter `BarMap`.
+   - Applies `pickup_steps` anacrusis overlaps, evaluates `resolve_section_orchestration` across `base_section` chains (resolving `WirePayload::Activate(ActivationSpec)` window/phase/transpose/pass/suppress edges, `SectionDelta::{Pin, MuteOverride}`, `capo`, and conductor overrides), and builds the mixed-meter `BarMap`.
    - Emits per-span `pass_index`, `pass_total`, meter-derived `960 PPQ` tick span length, and active rig/part density summaries consumed identically by real-time transport, offline WAV/stem rendering, `--check`, and the Floating Arrangement Ribbon.
 3. **`compile_execution_plan_with_live(&Project, &CompileContext, live_values, sample_rate)`:**
-   - **Rational `960 PPQ` Event Lowering:** Evaluates `NotesSpec` spans (`start_tick`, `dur_tick`, tuplets, ties, polyphonic `notes`, `ratchet`, `probability`, `locks`), `Euclidean` generators, `SectionDelta::{PhaseOffset, Transpose}` + `capo`, and `TransformOp` chains in exact rational beat/tick time before lowering to fractional sample offsets.
+   - **Rational `960 PPQ` Event Lowering:** Evaluates `NotesSpec` spans (`start_tick`, `dur_tick`, tuplets, ties, polyphonic `notes`, `ratchet`, `probability`, `locks`), `Euclidean` generators, `ActivationSpec::{window, phase_offset_steps, transpose_semitones}` + `capo`, and `TransformOp` / `Variation` chains in exact rational beat/tick time before lowering to fractional sample offsets.
    - **`GroupScope::Poly` & `Split` Voice Chains (1:1 Open-Graph Lowering):** Lower directly 1:1 onto native 1-zone `ScoreInstrument`s and dedicated `Audio` channels (`MAX_AUDIO_CHANNELS = 128`, `MAX_INSTRUMENTS = 128`, `MAX_GROUPS = 16`, `MAX_RETURNS = 8`, `MAX_EFFECT_DEVICES = 256`) executed on `cadence-engine`'s zero-allocation `f64` `ModularVoice` pool (`VOICES = 256`). Every pad/voice chain feeds its downstream `Bus` or FX branch naturally while preserving cross-instrument choke scoped by `(choke_scope_id, choke_group)` and explicit `InPort::Choke` triggers.
    - **Continuous & Cross-Port Nodes:** DSP and `Bus` nodes outside voice-cloned groups compile into a single Kahn-ordered stereo stream DAG (`z⁻¹` back-edges bounded via `voice_guard_f64`) with automatic `Limiter` lookahead Plugin Delay Compensation (`pdc_delay`) across parallel branches into `Bus` and `Master` nodes.
    - **Independent Port Triggers:** Events targeting `PitchCv` update pitch state without retriggering envelopes, while events targeting `TrigIn` fire onset gates without clobbering pitch, and `Choke` triggers clean voice choke fades.

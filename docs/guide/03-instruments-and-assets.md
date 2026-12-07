@@ -47,7 +47,7 @@ The **`Panel`** tab gives you instant studio ergonomics without diving into cabl
 - **GPU Visualizers (`12` Dedicated Painters):** `Quick` shows `PinnedOverview` (oscillator waveform, modulated filter response curve, primary envelope contour, and Dry Scope together); selecting any individual module pill switches to its dedicated real-time visualizer (VCO waveform + unison/FM state, Sampler 512-bin peak waveform + trim/loop markers, Noise filter tilt, Multi-Burst Env contour, LFO wave, Filter response + modulation band, Drive transfer curve, LoFi quantized staircase, Resonator 32-mode physical spectrum, VCA/RingMod transfer, or Out stereo spread/scope).
 - **Direct Panel Workflows:** **`a`** opens the **Add Module** picker (`Action::RackAddModule`), **`x`** removes the focused module (the singular mandatory `Out` module is always protected), **`p`** pins or unpins the focused control on the `Quick` faceplate (`Action::RackPinControl` / `RackUnpinControl`), **`&`** / **`gl`** opens Links, and **`e`** / **`Enter`** sculpt values directly.
 
-![Afterglow Anthem Lead Eurorack Quick Panel with visualizers and modulated cutoff sweep](../screenshots/05-rack-panel.png)
+![Living Hero Poly Filter faceplate and 1-hop voice neighborhood on the Causal Starfield](../screenshots/01-cluster-hub.png)
 
 ### All 11 Orthogonal Eurorack Modules (`1..=24` Modules per Zone)
 
@@ -73,7 +73,7 @@ Every zone executes its modules at full `f64` audio rate inside zero-allocation 
 
 Switch to **`Patchbay`** (`H`/`L`) to wire your voice directly across four color-coded signal columns—**`SOURCES`** → **`MODULATORS`** → **`PROCESSORS`** → **`VCA / OUT`**—using up to **64 patch cables per zone**.
 
-![Iron Circuit Eurorack Patchbay showing 4 module columns, live module shimmer meters, glowing signal cables, attenuverter pills, and selected dashed z-1 feedback loop](../screenshots/11-rack-patchbay.png)
+![Radial Sculpt Halo over a modular voice filter node](../screenshots/02-radial-sculpt.png)
 
 ### Bipolar Attenuverter Cables, Live Activity Telemetry & `z-1` Feedback
 - **Every cable is a first-class modulatable parameter:** Audio (`In`: `-200%..+200%`), `PitchCv` (`±48 st`), `FmIn` (`±100%`), `PwCv` (`±45%`), `TrigIn` (`-2..+2`), `Filter.Cv` (`±6 oct`), `Vca.Cv` (`±200%`), `Resonator.Cv` (`±100%`), and `Drive`/`Out.Cv` (`±100%`). Negative depths invert polarity for inverted filter sweeps, counter-phase audio cancellation, or negative FM feedback!
@@ -104,7 +104,7 @@ Every Panel, Patchbay, and Quick-Pin edit is backed by typed JSON `Action`s: `ra
 
 Switch to **`Zones`** (`H`/`L`) to build drum machines (`TR-808`, `TR-909`, `EDM Kit`) or multi-layered chromatic instruments with up to **32 zones** (`0..127` MIDI ranges, `0%..100%` velocity windows) and **8 choke groups** (e.g., Closed Hat choking Open Hat). Every zone owns its own independent Eurorack module graph—so one kit can freely combine sampled hits, pure analog/FM/modal synth pads, and hybrid layered zones!
 
-![Iron Circuit TR-808 2D Key×Velocity zone map, horizontal zone strip, Dry Scope, and Zone Inspector](../screenshots/04-rack-zones.png)
+![Arc-Window ConductorOrbit Lens orchestrating shared section parts](../screenshots/05-lens-conductor-orbit.png)
 
 ### Navigating & Editing `Zones`
 - **`h`/`l`**: move left/right across the scrollable horizontal **Zone pill strip** and synchronized **2D Key×Velocity piano-roll zone map** at the top of the deck (synced cleanly with `Panel` and `Patchbay`, so switching tabs inspects the selected zone's modules and cables!)
@@ -119,7 +119,7 @@ Every continuous Rack bus control (`gain`, `pan`, `tune`, `cutoff`, `resonance`)
 ### Dedicated Sample / Waveform & Slicer Deck (`gw`, or `W` from Rack)
 Open any `Sampler` module on its own zoomable waveform deck (`gw` globally, or **`W`** from the Instrument Rack deck):
 
-![Afterglow Brass Pad open in the Sample Waveform & Slicer Deck showing minimap, non-destructive crop brackets, Forward loop region, and 4 labeled slice markers](../screenshots/18-sample-deck.png)
+![Brass Pad open in the WaveformSlice Lens showing stereo peaks, Forward loop brackets, and labeled slice markers](../screenshots/07-lens-waveform-slice.png)
 
 - **Zoomable Waveform, Minimap & Time Ruler:** Scrub with **`h`/`l`** (fine) and **`H`/`L`** (coarse), jump markers with **`w`/`b`**, jump file edges with **`0`/`$`**, page with **`PgUp`/`PgDn`**, and zoom **`1.0×..128×`** with **`=`/`-`** / **`Ctrl+=`/`-`/`0`** (`z0` resets).
 - **Non-Destructive Crop, Loop & Zero-Crossing Snap:** In **`e`** Edit mode, set crop bounds with **`[`** / **`]`**, loop bounds with **`{`** / **`}`** (auto-enables Forward loop), cycle loop mode (`Off` → `Forward` → `PingPong`) with **`m`**, and toggle zero-crossing snap (`SNAP ZC` / `SNAP FREE`) with **`v`**.
@@ -146,10 +146,10 @@ Press **`P`** on any Instrument Rack deck (or run **Browse Instrument Presets** 
 - **Instant Preview on Scroll:** Moving with **`j`/`k`** (or `↑`/`↓`) swaps the audio engine to each highlighted Rack non-destructively from a full `Project` snapshot (so zone modulations, per-note `Control` locks, and macro bindings are preserved cleanly during preview).
 - **Search, Audition, Commit or Restore:** Press **`/`** to filter (`Enter` locks filter for `j`/`k`, `Esc` clears filter), **`A`** to audition, **`Space`** to play/pause while scrolling, **`Enter`** to commit the chosen preset as a **single undoable transaction**, or **`Esc`** to restore your exact original Rack with **zero undo entries** and unchanged `dirty()` state.
 
-![Iron Circuit 6-category Instrument Preset Browser with non-destructive audio preview and Rack summary](../screenshots/14-preset-browser.png)
+![Dual-Pane Sample and SubgraphPreset Browser with non-destructive PreviewSession](../screenshots/10-sheet-browser.png)
 
 ### External MIT `PresetCatalog` (Zero Compiled-In Patches)
-Cadence compiles **zero hardcoded sound patches** into the binary. All **63** factory presets are editable MIT `InstrumentPreset` JSON files discovered dynamically on disk:
+Cadence compiles **zero hardcoded sound patches** into the binary. All **63** factory presets are editable MIT `SubgraphPreset` JSON files discovered dynamically on disk:
 
 - **`presets/synth/` (11)** — `acid-303`, `brass-pad`, `closed-hat`, `kick`, `open-hat`, `pluck`, `pulse-lead`, `reese`, `snare`, `sub-bass`, `warm-pad`
 - **`presets/drums/` (46)** — standalone analog/FM drum patches (`analog-kick`, `analog-snare`, `analog-clap`, `analog-cowbell`, `analog-rim`, `analog-tom`, `fm-hat`, `fm-cymbal`) plus all **38** individual synthesized `tr-808-*`, `tr-909-*`, and `edm-kit-*` drum voices loadable into any single zone or standalone lane
