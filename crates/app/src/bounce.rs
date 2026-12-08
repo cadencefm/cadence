@@ -786,7 +786,7 @@ impl App {
             if stay_on_sample_deck {
                 self.sample_ui.cursor_frame = 0;
                 self.sample_ui.zoom = 1.0;
-                self.sample_ui.view_start_frame.set(0);
+                self.sample_ui.view_start_frame = 0;
                 self.open_sample_deck_for(*inst_id, z_id, mod_id)?;
             } else {
                 self.open_instrument(*inst_id)?;
@@ -932,7 +932,7 @@ impl App {
         if stay_on_sample_deck {
             self.sample_ui.cursor_frame = 0;
             self.sample_ui.zoom = 1.0;
-            self.sample_ui.view_start_frame.set(0);
+            self.sample_ui.view_start_frame = 0;
             self.open_sample_deck_for(inst_id, z_id, mod_id)?;
         } else {
             self.open_instrument(inst_id)?;

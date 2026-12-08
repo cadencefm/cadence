@@ -67,11 +67,11 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         channel: None,
     })
     .unwrap();
-    let kit_id = app.selected_instrument.expect("created kit selected");
-    assert_eq!(app.detail, Detail::Instrument(kit_id));
-    assert_eq!(app.rack_ui.zone_cursor, 0);
+    let kit_id = app.selected_instrument().expect("created kit selected");
+    assert_eq!(app.detail(), Detail::Instrument(kit_id));
+    assert_eq!(app.rack_ui().zone_cursor, 0);
     app.set_rack_tab(RackTab::Zones);
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
 
     // Verify RACK and ZONE control groups are exposed for sampled TR-808 zone 0 (BD).
     let sample_controls = app.control_descriptors();
@@ -108,14 +108,14 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
 
     // Step zones via helper API and directly via horizontal pill navigation (`h`/`l`) on Zones.
     app.step_zone_cursor(1);
-    assert_eq!(app.rack_ui.zone_cursor, 1);
+    assert_eq!(app.rack_ui().zone_cursor, 1);
     app.step_zone_cursor(-1);
-    assert_eq!(app.rack_ui.zone_cursor, 0);
+    assert_eq!(app.rack_ui().zone_cursor, 0);
 
     app.press_keys(["l"]).unwrap();
-    assert_eq!(app.rack_ui.zone_cursor, 1);
+    assert_eq!(app.rack_ui().zone_cursor, 1);
     app.press_keys(["h"]).unwrap();
-    assert_eq!(app.rack_ui.zone_cursor, 0);
+    assert_eq!(app.rack_ui().zone_cursor, 0);
 
     // Nudge MIDI Low upward in `Mode::Edit` on a single-note pad (36..36 -> pushes high up to keep low <= high!).
     app.select_control(find_control_index(&app, ZoneControl::LowMidi));
@@ -469,10 +469,10 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     );
 
     // Verify the new Sampler instrument is open in `gi` and uses the portable relative path.
-    let Detail::Instrument(bounced_inst_id) = app.detail else {
+    let Detail::Instrument(bounced_inst_id) = app.detail() else {
         panic!(
             "expected new Sampler instrument open in gi, got {:?}",
-            app.detail
+            app.detail()
         );
     };
     let inst = app.instrument(bounced_inst_id).unwrap();
@@ -640,10 +640,10 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         channel: None,
     })
     .unwrap();
-    let samp_id = app.selected_instrument.unwrap();
+    let samp_id = app.selected_instrument().unwrap();
     app.open_instrument(samp_id).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(samp_id));
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.detail(), Detail::Instrument(samp_id));
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     app.set_rack_panel_slot(1);
     let controls = app.control_descriptors();
@@ -674,7 +674,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         channel: None,
     })
     .unwrap();
-    let kit_id = app.selected_instrument.unwrap();
+    let kit_id = app.selected_instrument().unwrap();
     app.apply(Action::ZoneAdd {
         instrument: Some(kit_id),
         name: Some("BD".into()),
@@ -682,7 +682,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         sample_path: None,
     })
     .unwrap();
-    let z_idx = app.rack_ui.zone_cursor;
+    let z_idx = app.rack_ui().zone_cursor;
     let bd_zone_id = app.instrument(kit_id).unwrap().rack.zones[z_idx].id;
     app.apply(Action::ZoneSetRange {
         instrument: Some(kit_id),
@@ -715,10 +715,10 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     })
     .unwrap();
     app.open_instrument(kit_id).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(kit_id));
+    assert_eq!(app.detail(), Detail::Instrument(kit_id));
 
     app.set_rack_tab(RackTab::Zones);
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
 
     let path_idx = find_control_index(&app, ZoneControl::SamplePath);
     assert_eq!(
@@ -956,14 +956,14 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
         .any(|(k, _)| *k == module_sample_key(kit_id, z0.id, smp_mod_id)));
 
     assert!(
-        app.assets
+        app.assets()
             .library
             .visible_entries()
             .any(|(_, e)| e.path.ends_with(req.output_path.file_name().unwrap())),
         "Newly bounced WAV must be registered in SampleLibrary"
     );
     assert!(
-        app.assets
+        app.assets()
             .library
             .visible_entries()
             .all(|(_, e)| e.name != "sneaky_unscanned"),
@@ -1017,7 +1017,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     // 3. Focusing the multi-zone Rack instrument deck and pressing `tb` opens pre-filled Bounce dialog;
     //    pressing `Enter` immediately commits targeting the active zone (`tb → Enter` 2-key fast)!
     app.open_instrument(kit_id).unwrap();
-    app.rack_ui.zone_cursor = 1;
+    app.rack_ui_mut().zone_cursor = 1;
     app.press_keys(["t", "b"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let out3 = app.press_keys(["Enter"]).unwrap();
@@ -1063,7 +1063,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     })
     .unwrap();
     app.set_rack_tab(RackTab::Zones);
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
     app.press_keys(["t", "b"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let draft_view = app.authoring_view().expect("Bounce dialog view");
@@ -1177,9 +1177,9 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     let reload_outs = app.press_keys(["r"]).unwrap();
     assert!(
         reload_outs.iter().any(|o| o.samples_changed)
-            || app.status.to_ascii_lowercase().contains("sample"),
+            || app.status().to_ascii_lowercase().contains("sample"),
         "Pressing r in Assets overlay must trigger Action::ReloadSamples (status: {})",
-        app.status
+        app.status()
     );
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");

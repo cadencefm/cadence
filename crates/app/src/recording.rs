@@ -203,12 +203,12 @@ impl App {
         let (punch_in_abs_step, punch_in_song_step, punch_out_abs_step, quantized) = match mode {
             RecordingMode::Free => {
                 let song_step = self.arrange_ui.step;
-                (self.transport.next_step, song_step, None, false)
+                (self.live.next_step, song_step, None, false)
             }
             RecordingMode::Quantized | RecordingMode::CountIn => {
                 let bar_map = self.doc.project().bar_map();
                 let loop_region = self.playing_loop().filter(|(s, e)| e > s);
-                if self.transport.playing {
+                if self.live.playing {
                     let base_punch_in =
                         if let Some((ls, _)) = loop_region.filter(|_| opts.bars.is_none()) {
                             self.next_abs_step_at_song_step(u64::from(ls))
@@ -280,7 +280,7 @@ impl App {
                     let cue_out =
                         self.cue_song_with_region(cue_step as usize, true, preserve_region)?;
                     out.merge(cue_out);
-                    let start_abs = self.transport.next_step;
+                    let start_abs = self.live.next_step;
                     let punch_in = start_abs + lead_in_steps;
                     let punch_in_song =
                         self.song_position_opt(punch_in)

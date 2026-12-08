@@ -136,7 +136,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
     host.set_wake_callback(Arc::new(move || {
         let _ = proxy.send_event(GuiWake);
     }));
-    let initial_normal_size = app.config.window_dimensions();
+    let initial_normal_size = app.config().window_dimensions();
     let mut runner = GuiApp {
         app,
         host,
@@ -556,7 +556,7 @@ impl GuiApp<'_> {
             || self.app.has_pending_or_active_audition()
             || (snap.input.status == cadence_core::runtime::AudioInputStatus::Running
                 && self.app.midi_focused())
-            || self.app.recording.is_active()
+            || self.app.recording().is_active()
             || self.app.browser_busy();
         let falling_edge = self.was_active_audio && !active_audio;
         self.was_active_audio = active_audio;
@@ -657,7 +657,7 @@ impl GuiApp<'_> {
         // Keep keyboard PageUp/PageDown & Arrange paging aligned with actual GUI pane geometry.
         let viewport = Rect::new(0.0, 0.0, logical_width.max(1.0), logical_height.max(1.0));
         let metrics =
-            compute_pane_metrics_scaled(self.app.layout(), viewport, self.app.config.ui_scale);
+            compute_pane_metrics_scaled(self.app.layout(), viewport, self.app.config().ui_scale);
         self.app
             .set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
     }
@@ -871,7 +871,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         if self.gpu.is_some() {
             return;
         }
-        let (init_w, init_h) = self.app.config.window_dimensions();
+        let (init_w, init_h) = self.app.config().window_dimensions();
         self.last_normal_size = (init_w, init_h);
         let mut attrs = icon::apply_window_icon(
             WindowAttributes::default()
@@ -882,9 +882,9 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     f64::from(cadence_core::config::MIN_WINDOW_HEIGHT),
                 )),
         );
-        if self.app.config.window_fullscreen {
+        if self.app.config().window_fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
-        } else if self.app.config.window_maximized {
+        } else if self.app.config().window_maximized {
             attrs = attrs.with_maximized(true);
         }
 

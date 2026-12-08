@@ -75,7 +75,7 @@ fn harmony(app: &mut App) {
 fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
     let mut keys = app();
     harmony(&mut keys);
-    assert_eq!(keys.cursor, 56);
+    assert_eq!(keys.cursor(), 56);
     assert_eq!(keys.value_cursor().unwrap().step, 57);
     assert_eq!(
         keys.revision(),
@@ -97,7 +97,7 @@ fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
             },
         })
         .unwrap();
-    let id = typed.selected_node.unwrap();
+    let id = typed.selected_node().unwrap();
     for (step, value) in [(24, -2.0), (32, 2.0), (56, -1.0)] {
         typed
             .apply(Action::Edit {
@@ -129,9 +129,9 @@ fn source_pickers_create_moving_atomically_and_edit_preserves_identity() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    let motif = a.selected_node.unwrap();
+    let motif = a.selected_node().unwrap();
     harmony(&mut a);
-    let harmony = a.selected_node.unwrap();
+    let harmony = a.selected_node().unwrap();
     let before = a.project().clone();
     let revision = a.revision();
     a.press_keys([
@@ -152,7 +152,7 @@ fn source_pickers_create_moving_atomically_and_edit_preserves_identity() {
     a.press_keys(["Enter"]).unwrap();
     assert!(a.authoring_view().is_none());
     assert_eq!(a.revision(), revision + 1);
-    let moving = a.selected_node.unwrap();
+    let moving = a.selected_node().unwrap();
     assert_eq!(
         a.project().node(moving).unwrap().body,
         NodeBody::Apply {
@@ -193,7 +193,7 @@ fn cancelling_and_invalid_creation_preserve_score_and_navigation() {
     harmony(&mut a);
     let before = a.project().clone();
     let revision = a.revision();
-    let cursor = a.cursor;
+    let cursor = a.cursor();
     a.press_keys([
         cadence_app::KeyStep::text("ndScratch"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -209,10 +209,10 @@ fn cancelling_and_invalid_creation_preserve_score_and_navigation() {
         "transport must preserve the field"
     );
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.cursor, cursor);
+    assert_eq!(a.cursor(), cursor);
     assert_eq!(a.workspace(), Workspace::Pattern);
     assert_eq!(a.focus(), Focus::Canvas);
-    assert_eq!(a.scope, EditScope::Definition);
+    assert_eq!(a.scope(), EditScope::Definition);
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
     a.press_keys([
@@ -229,7 +229,7 @@ fn cancelling_and_invalid_creation_preserve_score_and_navigation() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let new = a.project().node(a.selected_node.unwrap()).unwrap();
+    let new = a.project().node(a.selected_node().unwrap()).unwrap();
     assert_eq!(new.name_str(), Some("Renamed"));
     assert!(matches!(new.body, NodeBody::Values { period: 32, .. }));
 }
@@ -242,15 +242,15 @@ fn value_navigation_never_creates_points_and_entry_errors_remain_editable() {
     let before = a.project().clone();
     let revision = a.revision();
     a.press_keys(["w"]).unwrap();
-    assert_eq!(a.cursor, 24);
+    assert_eq!(a.cursor(), 24);
     a.press_keys(["j"]).unwrap();
-    assert_eq!(a.cursor, 32);
+    assert_eq!(a.cursor(), 32);
     a.press_keys(["k"]).unwrap();
-    assert_eq!(a.cursor, 24);
+    assert_eq!(a.cursor(), 24);
     a.press_keys(["2", "w"]).unwrap();
-    assert_eq!(a.cursor, 56);
+    assert_eq!(a.cursor(), 56);
     a.press_keys(["2", "b"]).unwrap();
-    assert_eq!(a.cursor, 24);
+    assert_eq!(a.cursor(), 24);
     a.press_keys(["l"]).unwrap();
     let view = a.value_cursor().unwrap();
     assert!(!view.authored);
@@ -264,7 +264,7 @@ fn value_navigation_never_creates_points_and_entry_errors_remain_editable() {
     assert_eq!(a.project(), &before);
     a.press_keys(["Ctrl+u", "-", "4", "Enter"]).unwrap();
     assert!(a.value_input_view().is_none());
-    assert_eq!(a.cursor, 25);
+    assert_eq!(a.cursor(), 25);
     assert_eq!(a.value_cursor().unwrap().value, -4.0);
     assert_eq!(a.revision(), revision + 1);
     a.press_keys(["l", "Enter", "9", "Esc"]).unwrap();
@@ -335,7 +335,7 @@ fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
     assert_eq!(a.pending_count(), Some(24));
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.pending_count(), None);
-    assert_eq!(a.cursor, 56);
+    assert_eq!(a.cursor(), 56);
     a.press_keys(["m"]).unwrap();
     assert!(
         !a.flags().lane_muted(a.project().lanes[0].id),
@@ -344,9 +344,9 @@ fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
     a.press_keys(["z"]).unwrap();
     assert!(a.is_window_prefix());
     a.press_keys(["z"]).unwrap();
-    assert!(a.view_state.zoomed);
+    assert!(a.workspace_zoomed());
     a.press_keys(["z", "z"]).unwrap();
-    assert!(!a.view_state.zoomed);
+    assert!(!a.workspace_zoomed());
     a.press_keys([
         cadence_app::KeyStep::text("ndzmwjk"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -357,7 +357,7 @@ fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
     .unwrap();
     assert_eq!(
         a.project()
-            .node(a.selected_node.unwrap())
+            .node(a.selected_node().unwrap())
             .unwrap()
             .name_str(),
         Some("zmwjk")
@@ -373,7 +373,7 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     add_init_lane(&mut a, "One");
     add_init_lane(&mut a, "Two");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
-    let first = a.selected_channel;
+    let first = a.selected_channel();
     let before = a.project().clone();
     let revision = a.revision();
     // Mixer Fader in Mode::Edit: `H` drops -3 dB cleanly without muting.
@@ -389,14 +389,17 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     a.press_keys(["u", "Esc"]).unwrap();
     assert_eq!(a.mode_name(), "NORMAL");
     assert_eq!(a.project(), &before);
-    a.view_state.mixer_page_size = 2;
+    a.view_state_mut().mixer_page_size = 2;
     a.press_keys(["PageDown"]).unwrap();
-    assert_eq!(a.selected_channel, cadence_core::mixer::ChannelRef::Master);
+    assert_eq!(
+        a.selected_channel(),
+        cadence_core::mixer::ChannelRef::Master
+    );
     a.press_keys(["PageUp"]).unwrap();
-    assert_eq!(a.selected_channel, first);
+    assert_eq!(a.selected_channel(), first);
     let revision = a.revision();
     a.press_keys(["l", "h"]).unwrap();
-    assert_eq!(a.selected_channel, first);
+    assert_eq!(a.selected_channel(), first);
     assert_eq!(a.revision(), revision);
     a.apply(Action::SetParam {
         address: ParamAddress::Channel {
@@ -428,7 +431,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     let mut a = app();
     add_init_lane(&mut a, "One");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
-    let ch = a.selected_channel;
+    let ch = a.selected_channel();
     let gain = |a: &App| match ch {
         cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap().strip.gain,
         _ => panic!("expected audio channel"),
@@ -568,7 +571,7 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
     let mut a = app();
     add_init_lane(&mut a, "One");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
-    let channel = a.selected_channel;
+    let channel = a.selected_channel();
     a.press_keys(["e"]).unwrap();
     for home in [true, false] {
         a.apply(Action::SetParam {
@@ -601,8 +604,8 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
     harmony(&mut a);
     a.press_keys([cadence_app::KeyStep::text("gg24l")]).unwrap();
     assert_eq!(a.pending_count(), None);
-    assert!(a.status.contains("offset 24"));
-    assert!(!a.status.starts_with("Count 24"));
+    assert!(a.status().contains("offset 24"));
+    assert!(!a.status().starts_with("Count 24"));
 }
 
 #[test]

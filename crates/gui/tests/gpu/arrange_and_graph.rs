@@ -36,7 +36,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         })
         .unwrap();
         app.set_zoomed(true);
-        app.arrange_ui.zoom = 0.25;
+        app.arrange_ui_mut().zoom = 0.25;
         let px_over_25 = render_checked(
             gpu,
             "arrange-01-overview-25pct.png",
@@ -45,7 +45,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
 
-        app.arrange_ui.zoom = 0.5;
+        app.arrange_ui_mut().zoom = 0.5;
         app.observe_transport(128, 129, true, false);
         if let Some(lane0) = app.project().lanes.first().cloned() {
             if let Some(&entry) = lane0.launch.last() {
@@ -143,13 +143,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
 
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut roll_app = App::new_with_library(roll_project, demo_path.clone(), lib).unwrap();
-        roll_app.selected_lane = Some(lane_id);
+        roll_app.set_selected_lane(Some(lane_id));
         roll_app
             .apply(Action::SetArrangeView {
                 view: ArrangeView::Roll,
             })
             .unwrap();
-        roll_app.arrange_ui.zoom = 4.0;
+        roll_app.arrange_ui_mut().zoom = 4.0;
         roll_app.set_zoomed(true);
         roll_app.observe_transport(32, 33, true, false);
         roll_app
@@ -311,8 +311,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 .expect("LANES column");
             (inst_col, lanes_col, gv.columns[lanes_col].nodes.len())
         };
-        graph_app.view_state.graph_col = inst_col;
-        graph_app.view_state.graph_row = 0;
+        graph_app.view_state_mut().graph_col = inst_col;
+        graph_app.view_state_mut().graph_row = 0;
         let px_graph_inst = render_checked(
             gpu,
             "graph-01-offscreen-wires.png",
@@ -320,8 +320,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             &dark,
             0.20,
         );
-        graph_app.view_state.graph_col = lanes_col;
-        graph_app.view_state.graph_row = lanes_count / 2;
+        graph_app.view_state_mut().graph_col = lanes_col;
+        graph_app.view_state_mut().graph_row = lanes_count / 2;
         let px_graph_mid = render_checked(
             gpu,
             "graph-02-mid-scroll-both-edges.png",
@@ -440,8 +440,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 .expect("MACROS column");
             (ch_pos, macro_col)
         };
-        fx_app.view_state.graph_col = ch_pos.0;
-        fx_app.view_state.graph_row = ch_pos.1;
+        fx_app.view_state_mut().graph_col = ch_pos.0;
+        fx_app.view_state_mut().graph_row = ch_pos.1;
         let px_fx_cables = render_checked(
             gpu,
             "graph-03-fx-send-duck-cables.png",
@@ -450,8 +450,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
 
-        fx_app.view_state.graph_col = macro_col;
-        fx_app.view_state.graph_row = 0;
+        fx_app.view_state_mut().graph_col = macro_col;
+        fx_app.view_state_mut().graph_row = 0;
         let px_macro_cables = render_checked(
             gpu,
             "graph-04-macros-fanout.png",
@@ -790,8 +790,8 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Harmony")
             .unwrap();
-        app.view_state.composition_col = 0;
-        app.view_state.composition_row = harmony;
+        app.view_state_mut().composition_col = 0;
+        app.view_state_mut().composition_row = harmony;
         let lit = view(&mut app);
         let in_path = |col: usize, name: &str| {
             lit.columns[col]
@@ -824,8 +824,8 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Lead Swing")
             .expect("Lead Swing in STAGE 2");
-        app.view_state.composition_col = 2;
-        app.view_state.composition_row = swing_row;
+        app.view_state_mut().composition_col = 2;
+        app.view_state_mut().composition_row = swing_row;
         let before = view(&mut app);
         assert!(before.columns[2].nodes[swing_row].detail.contains("18%"));
         let swing_id = node_id_named(&app, "Lead Swing");
@@ -1661,7 +1661,7 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         // Open Bridge7 pattern in Mode::Edit focused on the 2nd sub-step triplet pill (offset 1/3).
         app.apply(Action::SelectNode { node: 2 }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
-        app.note_voice = 1;
+        app.set_note_voice(1);
         app.set_edit_mode(true).unwrap();
         let fv_pat = app.frame_view(&snap_bridge, STATUS);
         assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Edit);

@@ -413,16 +413,13 @@ impl App {
             .cursor_frame
             .min(total_frames.saturating_sub(1));
         let zoom = self.sample_ui.zoom;
-        let prev_start = if self.sample_ui.last_target.get() == Some(target) {
-            self.sample_ui.view_start_frame.get()
+        let prev_start = if self.sample_ui.last_target == Some(target) {
+            self.sample_ui.view_start_frame
         } else {
             0
         };
         let (view_start_frame, view_end_frame) =
             sample_deck_window(cursor_frame, total_frames, zoom, prev_start);
-        if self.sample_ui.last_target.get() == Some(target) {
-            self.sample_ui.view_start_frame.set(view_start_frame);
-        }
 
         let (peaks, rms_peaks, overview_peaks) = {
             let mut slot = self.sample_ui.waveform_cache.borrow_mut();

@@ -101,7 +101,7 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let moving = a.selected_node.unwrap();
+    let moving = a.selected_node().unwrap();
     let sources = a.project().nodes.clone();
     let revision = a.revision();
     a.press_keys([
@@ -206,7 +206,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
         node: existing_node,
     })
     .unwrap();
-    a.cursor = 7;
+    a.set_cursor(7);
     let before = a.project().clone();
     let revision = a.revision();
     a.press_keys([
@@ -221,7 +221,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
-    assert_eq!(a.cursor, 7);
+    assert_eq!(a.cursor(), 7);
     a.press_keys(["n", "o"]).unwrap();
     reach(&mut a, DraftField::Offset);
     a.press_keys(["Enter"]).unwrap();
@@ -229,7 +229,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.cursor, 7);
+    assert_eq!(a.cursor(), 7);
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn accepted_workflow_stops_audition_but_cancel_does_not() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    let cell = a.selected_node.unwrap();
+    let cell = a.selected_node().unwrap();
     a.apply(Action::Audition {
         node: cell,
         length: Some(5),
@@ -318,7 +318,7 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
         },
     })
     .unwrap();
-    let trigger = a.selected_node.unwrap();
+    let trigger = a.selected_node().unwrap();
     a.apply(Action::CreateLane {
         name: "Main".into(),
         instrument: id,
@@ -561,7 +561,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     a.set_preset_catalog(cadence_core::presets::PresetCatalog::from_roots(&[
         crate::common::repo_root().join("presets"),
     ]));
-    a.config = UserConfig {
+    *a.config_mut() = UserConfig {
         default_bpm: 127.0,
         default_root_midi: 62, // D4
         ..UserConfig::default()
@@ -701,7 +701,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         .iter()
         .position(|c| matches!(c.target, cadence_app::ControlTarget::Instrument(_)))
         .expect("Instrument control row in Detail::Placement");
-    demo.control_cursor = inst_row;
+    demo.set_control_cursor(inst_row);
     demo.press_keys(["r"]).unwrap();
     assert!(
         demo.picker_view().is_some_and(|pv| pv.audition),

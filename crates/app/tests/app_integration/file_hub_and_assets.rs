@@ -196,7 +196,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         orig_title,
         "Opening a preset .json must not replace the active project"
     );
-    let active_inst = app.instrument(app.selected_instrument.unwrap()).unwrap();
+    let active_inst = app.instrument(app.selected_instrument().unwrap()).unwrap();
     let loaded_cutoff = active_inst
         .rack
         .read_param_native(InstrumentParam::Module {
@@ -238,7 +238,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         channel: None,
     })
     .unwrap();
-    let kit_inst_id = app.selected_instrument.unwrap();
+    let kit_inst_id = app.selected_instrument().unwrap();
 
     // 4. Import tab surfaces `PRESET LIBRARY` entries, loads them directly, and `R` reloads.
     app.open_file_hub(FileHubTab::Import);
@@ -283,9 +283,9 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     // 5. `Action::ReloadPresets` reports preset count in status.
     app.apply(Action::ReloadPresets).unwrap();
     assert!(
-        app.status.contains("Reloaded 3 Rack presets"),
+        app.status().contains("Reloaded 3 Rack presets"),
         "expected preset count in status, got: {}",
-        app.status
+        app.status()
     );
 }
 
@@ -310,9 +310,9 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.config.sample_dirs.clear();
-    app.config.preset_dirs.clear();
-    app.settings_ui.config_dirty = false;
+    app.config_mut().sample_dirs.clear();
+    app.config_mut().preset_dirs.clear();
+    app.settings_ui_mut().config_dirty = false;
 
     app.press_keys(["g", ","]).unwrap();
     let sample_add_row = app
@@ -326,7 +326,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Sample Directories row");
-    app.settings_ui.cursor = sample_add_row;
+    app.settings_ui_mut().cursor = sample_add_row;
     app.press_keys([cadence_app::KeyStep::text("agarbage")])
         .unwrap();
     let fv_edit = app.frame_view(&AudioSnapshot::default(), "mem");
@@ -351,8 +351,8 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     let sample_dir_str = sample_dir.display().to_string();
     app.press_keys([KeyStep::text(&sample_dir_str), "Enter".into()])
         .unwrap();
-    assert_eq!(app.config.sample_dirs, vec![sample_dir_str.clone()]);
-    assert!(app.settings_ui.config_dirty);
+    assert_eq!(app.config().sample_dirs, vec![sample_dir_str.clone()]);
+    assert!(app.settings_ui().config_dirty);
 
     let preset_add_row = app
         .frame_view(&AudioSnapshot::default(), "mem")
@@ -365,11 +365,11 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Preset Directories row");
-    app.settings_ui.cursor = preset_add_row;
+    app.settings_ui_mut().cursor = preset_add_row;
     let preset_dir_str = preset_dir.display().to_string();
     app.press_keys(["a".into(), KeyStep::text(&preset_dir_str), "Enter".into()])
         .unwrap();
-    assert_eq!(app.config.preset_dirs, vec![preset_dir_str.clone()]);
+    assert_eq!(app.config().preset_dirs, vec![preset_dir_str.clone()]);
 
     // Press `s` to save config via `HostIo`.
     app.press_keys(["s"]).unwrap();
@@ -378,7 +378,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         .expect("Settings save must write UserConfig via HostIo");
     assert_eq!(saved.sample_dirs, vec![sample_dir_str.clone()]);
     assert_eq!(saved.preset_dirs, vec![preset_dir_str.clone()]);
-    assert!(!app.settings_ui.config_dirty);
+    assert!(!app.settings_ui().config_dirty);
 
     // Removing a directory row via `x` updates config cleanly.
     let sample_entry_row = app
@@ -389,10 +389,10 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("configured sample_dir entry row");
-    app.settings_ui.cursor = sample_entry_row;
+    app.settings_ui_mut().cursor = sample_entry_row;
     app.press_keys(["x"]).unwrap();
-    assert!(app.config.sample_dirs.is_empty());
-    assert!(app.settings_ui.config_dirty);
+    assert!(app.config().sample_dirs.is_empty());
+    assert!(app.settings_ui().config_dirty);
 
     // Verify `SampleLibrary::discover_with_config` & `PresetCatalog::discover` scan configured dirs.
     let cfg = cadence_core::config::UserConfig {
@@ -441,7 +441,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
 
     let proj_path = dir.path().join("demo.json");
     let mut app = hermetic_app_with_roots(Project::demo(), proj_path.clone(), &[]);
-    app.config.preset_dirs = vec![presets_dir.display().to_string()];
+    app.config_mut().preset_dirs = vec![presets_dir.display().to_string()];
     app.reload_presets();
 
     let synth_inst = &app.project().instruments[0];
@@ -467,13 +467,13 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         "Quick Open search preset load must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
-    assert_eq!(app.detail, Detail::Instrument(synth_id));
+    assert_eq!(app.detail(), Detail::Instrument(synth_id));
     assert!(
         app.deck_focused(),
         "focus must land cleanly on the instrument deck"
     );
     assert_eq!(
-        app.status,
+        app.status(),
         format!("Loaded preset Bright Lead into {synth_name}")
     );
     let Some(ModuleKind::Filter(loaded_flt)) = app.instrument(synth_id).unwrap().rack.zones[0]
@@ -499,9 +499,9 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         "Import tab preset load must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
-    assert_eq!(app.detail, Detail::Instrument(synth_id));
+    assert_eq!(app.detail(), Detail::Instrument(synth_id));
     assert_eq!(
-        app.status,
+        app.status(),
         format!("Loaded preset Bright Lead into {synth_name}")
     );
 
@@ -516,7 +516,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     );
     assert!(snap_view(&app).overlay.is_none());
     assert_eq!(
-        app.status,
+        app.status(),
         format!("Loaded preset Bright Lead into {synth_name}")
     );
 
@@ -530,7 +530,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     );
     assert!(snap_view(&app).overlay.is_none());
     assert_eq!(
-        app.status,
+        app.status(),
         format!("Loaded preset Bright Lead into {synth_name}")
     );
 
@@ -770,7 +770,10 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.config.theme, cadence_core::config::ThemeId::StudioLight);
+    assert_eq!(
+        app.config().theme,
+        cadence_core::config::ThemeId::StudioLight
+    );
     let saved_after_palette = io
         .saved_config()
         .expect("Palette SetTheme must persist UserConfig");
@@ -789,7 +792,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(!app.config.show_key_hints);
+    assert!(!app.config().show_key_hints);
     assert!(
         snap_view(&app).chrome.hints.is_empty(),
         "Disabling Contextual Key Hints must hide ChromeView.hints"
@@ -814,63 +817,63 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     };
 
     // Contextual Key Hints toggle back on via Enter.
-    app.settings_ui.cursor = find_settings_row(&app, "Contextual Key Hints");
+    app.settings_ui_mut().cursor = find_settings_row(&app, "Contextual Key Hints");
     app.press_keys(["Enter"]).unwrap();
-    assert!(app.config.show_key_hints);
+    assert!(app.config().show_key_hints);
     assert!(!snap_view(&app).chrome.hints.is_empty());
 
     // Default Tempo (BPM) clamps strictly to 20..300 (matching UserConfig::validate).
-    app.settings_ui.cursor = find_settings_row(&app, "Default Tempo");
+    app.settings_ui_mut().cursor = find_settings_row(&app, "Default Tempo");
     app.press_keys(["Enter", "2", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
-    assert!((app.config.default_bpm - 20.0).abs() < 1e-6);
+    assert!((app.config().default_bpm - 20.0).abs() < 1e-6);
     app.press_keys(["e", "H"]).unwrap(); // coarse down at lower bound must stay at 20.0
     assert_eq!(app.mode_name(), "SETTINGS · EDIT");
-    assert!((app.config.default_bpm - 20.0).abs() < 1e-6);
+    assert!((app.config().default_bpm - 20.0).abs() < 1e-6);
     app.press_keys(["Enter", "3", "0", "0", "Enter"]).unwrap();
-    assert!((app.config.default_bpm - 300.0).abs() < 1e-6);
+    assert!((app.config().default_bpm - 300.0).abs() < 1e-6);
     app.press_keys(["L"]).unwrap(); // coarse up at upper bound must stay at 300.0
-    assert!((app.config.default_bpm - 300.0).abs() < 1e-6);
-    assert!(app.config.validate().is_ok());
+    assert!((app.config().default_bpm - 300.0).abs() < 1e-6);
+    assert!(app.config().validate().is_ok());
 
     // Default Key Root clamps strictly to 24..84 (C1..C6).
-    app.settings_ui.cursor = find_settings_row(&app, "Default Key");
+    app.settings_ui_mut().cursor = find_settings_row(&app, "Default Key");
     app.press_keys(["Enter", "2", "4", "Enter"]).unwrap();
-    assert_eq!(app.config.default_root_midi, 24);
+    assert_eq!(app.config().default_root_midi, 24);
     app.press_keys(["H"]).unwrap();
-    assert_eq!(app.config.default_root_midi, 24);
+    assert_eq!(app.config().default_root_midi, 24);
     app.press_keys(["Enter", "8", "4", "Enter"]).unwrap();
-    assert_eq!(app.config.default_root_midi, 84);
+    assert_eq!(app.config().default_root_midi, 84);
     app.press_keys(["L"]).unwrap();
-    assert_eq!(app.config.default_root_midi, 84);
-    assert!(app.config.validate().is_ok());
+    assert_eq!(app.config().default_root_midi, 84);
+    assert!(app.config().validate().is_ok());
 
     // Default Scale cycles cleanly in Settings edit sub-mode and applies to `Project::empty_with_config`.
-    app.settings_ui.cursor = find_settings_row(&app, "Default Scale");
-    let orig_scale = app.config.default_scale.clone();
+    app.settings_ui_mut().cursor = find_settings_row(&app, "Default Scale");
+    let orig_scale = app.config().default_scale.clone();
     app.press_keys(["l", "Esc"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
-    assert_ne!(app.config.default_scale, orig_scale);
-    let new_proj = Project::empty_with_config(&app.config);
-    let expected_scale = cadence_core::music::named_scale(&app.config.default_scale).unwrap();
+    assert_ne!(app.config().default_scale, orig_scale);
+    let new_proj = Project::empty_with_config(app.config());
+    let expected_scale = cadence_core::music::named_scale(&app.config().default_scale).unwrap();
     assert_eq!(new_proj.scale, expected_scale);
 
     // `r` in browse mode resets Settings to defaults and advertises `Ctrl+s` to save.
     app.press_keys(["r"]).unwrap();
     assert!(
-        app.status.contains("Ctrl+s"),
+        app.status().contains("Ctrl+s"),
         "reset_config status must advertise Ctrl+s: {}",
-        app.status
+        app.status()
     );
     assert!(
-        !app.status.contains("press Enter or s"),
+        !app.status().contains("press Enter or s"),
         "reset_config status must advertise Ctrl+s rather than Enter/s: {}",
-        app.status
+        app.status()
     );
     // `Ctrl+s` saves config via HostIo cleanly.
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(!app.settings_ui.config_dirty);
+    assert!(!app.settings_ui().config_dirty);
     app.press_keys(["Esc"]).unwrap();
 
     // 4. `WorkflowOutcome::BrowseFolder` emits `FileDialogRequest::PickWorkflowSampleFolder`

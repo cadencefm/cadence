@@ -887,15 +887,15 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         App::new_with_host_io(project, PathBuf::from("/virtual/project.json"), io).unwrap();
 
     app.open_instrument(10).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     // Cycle 3 Eurorack tabs cleanly with zero-pinky `L` / `H`: Panel -> Patchbay -> Zones -> Panel!
     app.press_keys(["L"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
     app.press_keys(["L"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
     app.press_keys(["L"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     // Step from Rack overview (pill 0) -> VCO (pill 1) -> Filter (pill 2) on BD zone (`z1`) and verify Drive control!
     app.press_keys(["l", "l"]).unwrap();
@@ -951,10 +951,10 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
 
     // Switch to Zones tab (`H`), move to SMP zone (`l`), switch to Panel (`L`) on SMP zone!
     app.press_keys(["H"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
     app.press_keys(["l", "L"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
-    assert_eq!(app.rack_ui.zone_cursor, 1);
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
+    assert_eq!(app.rack_ui().zone_cursor, 1);
 
     // Collect every ModuleParam exposed across all 5 module pills (slots 1..=5 after pill 0 Rack overview) of SMP (`Sampler`, `Filter`, `VCA`, `Amp Env`, `Out`).
     let mut exposed = Vec::new();
@@ -992,7 +992,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
 
     // `H` cycles cleanly back from Panel -> Zones.
     app.press_keys(["H"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
 }
 
 #[test]
@@ -1333,7 +1333,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         channel: ChannelRef::Channel(ch2),
         target: ret_ch,
     };
-    app.config.midi_mappings.push(MidiMapping {
+    app.config_mut().midi_mappings.push(MidiMapping {
         id: 501,
         label: "Ch2 Send".into(),
         source: MidiSource::Cc {

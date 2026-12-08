@@ -106,8 +106,8 @@ pub fn start_audio_with_config(
         Ok(mut engine) => {
             engine.set_rack_activity_watch(app.active_patchbay_target());
             // Softly open persisted audio input stream if configured (never fails startup if unplugged).
-            if !silent && app.config.audio_input_device.is_some() {
-                let _ = engine.configure_input(app.config.audio_input_request());
+            if !silent && app.config().audio_input_device.is_some() {
+                let _ = engine.configure_input(app.config().audio_input_request());
             }
             let warning = (!silent).then(|| engine.last_error()).flatten();
             Ok((engine, warning))
@@ -161,7 +161,7 @@ pub fn execute_export_request(
             let (start_step, steps) = take.render_step_span(2)?;
             (scores, start_step, steps)
         };
-        let segment_banks = load_take_samples(&scores, &mut app.assets.library)?;
+        let segment_banks = load_take_samples(&scores, app.sample_library_mut())?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
         let report = cadence_engine::audio::render_schedule_segments_report(
             &schedule,
@@ -306,26 +306,26 @@ fn sync_audio_runtime(
         match res {
             Ok(()) => {
                 reconfigured = true;
-                app.status = format!("Audio active · {}", engine.description());
+                app.set_status(format!("Audio active · {}", engine.description()));
             }
             Err(err) => {
-                app.status = format!("Audio switch failed: {err:#}");
+                app.set_status(format!("Audio switch failed: {err:#}"));
                 record_err(&mut first_error, err);
             }
         }
     } else if out.audio_restart {
         let res = engine.restart_device(app.audio_project().clone(), app.sample_bank());
-        if res.is_ok() && app.config.audio_input_device.is_some() {
-            let _ = engine.configure_input(app.config.audio_input_request());
+        if res.is_ok() && app.config().audio_input_device.is_some() {
+            let _ = engine.configure_input(app.config().audio_input_request());
         }
         app.set_audio_inventory(engine.enumerate_inventory());
         match res {
             Ok(()) => {
                 reconfigured = true;
-                app.status = format!("Audio restarted · {}", engine.description());
+                app.set_status(format!("Audio restarted · {}", engine.description()));
             }
             Err(err) => {
-                app.status = format!("Audio restart failed: {err:#}");
+                app.set_status(format!("Audio restart failed: {err:#}"));
                 record_err(&mut first_error, err);
             }
         }
@@ -335,7 +335,7 @@ fn sync_audio_runtime(
         let res = engine.configure_input(in_req.clone());
         app.set_audio_inventory(engine.enumerate_inventory());
         if let Err(err) = res {
-            app.status = format!("Audio input error: {err:#}");
+            app.set_status(format!("Audio input error: {err:#}"));
             record_err(&mut first_error, err);
         }
     }
@@ -347,11 +347,11 @@ fn sync_audio_runtime(
         let silent = inv.silent_mode;
         app.set_audio_inventory(inv);
         if !out.midi_rescan {
-            app.status = if silent {
+            app.set_status(if silent {
                 "Silent audio mode · no hardware devices".into()
             } else {
                 format!("Audio devices: {out_count} out · {in_count} in")
-            };
+            });
         }
     }
 
@@ -504,7 +504,7 @@ fn apply_outcome_inner(
         match execute_export_request(app, export) {
             Ok(summary) => app.record_export_summary(summary),
             Err(err) => {
-                app.status = format!("Export failed: {err:#}");
+                app.set_status(format!("Export failed: {err:#}"));
                 record_err(err);
             }
         }
@@ -516,12 +516,12 @@ fn apply_outcome_inner(
                 if let Err(err) =
                     apply_outcome_inner(app, audio.as_deref_mut(), &follow_up, hooks, depth + 1)
                 {
-                    app.status = format!("Bounce audio sync failed: {err:#}");
+                    app.set_status(format!("Bounce audio sync failed: {err:#}"));
                     record_err(err);
                 }
             }
             Err(err) => {
-                app.status = format!("Bounce failed: {err:#}");
+                app.set_status(format!("Bounce failed: {err:#}"));
                 record_err(err);
             }
         }
@@ -535,21 +535,21 @@ fn apply_outcome_inner(
                         if let Err(err) =
                             apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1)
                         {
-                            app.status = format!("File action error: {err:#}");
+                            app.set_status(format!("File action error: {err:#}"));
                             record_err(err);
                         }
                     }
                     Err(err) => {
-                        app.status = format!("File error: {err:#}");
+                        app.set_status(format!("File error: {err:#}"));
                         record_err(err);
                     }
                 }
             } else {
-                app.status = "File dialog cancelled".into();
+                app.set_status("File dialog cancelled");
             }
         } else {
             let err = anyhow!("Interactive file dialog is unavailable in headless mode");
-            app.status = format!("{err:#}");
+            app.set_status(format!("{err:#}"));
             record_err(err);
         }
     }

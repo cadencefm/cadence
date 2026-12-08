@@ -158,7 +158,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    let source = app.selected_node.unwrap();
+    let source = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Chords".into()),
         body: NodeBody::Values {
@@ -178,7 +178,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    let chords = app.selected_node.unwrap();
+    let chords = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Lift".into()),
         body: NodeBody::Apply {
@@ -189,14 +189,14 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    let derived = app.selected_node.unwrap();
+    let derived = app.selected_node().unwrap();
     app.apply(Action::CreateInstrument {
         name: "Lead".into(),
         sound: SoundChoice::Template(RackTemplate::Synth),
         channel: None,
     })
     .unwrap();
-    let lead = app.selected_instrument.unwrap();
+    let lead = app.selected_instrument().unwrap();
     app.apply(Action::CreateLane {
         name: "A".into(),
         instrument: lead,
@@ -214,12 +214,12 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let placement = app.selected_placement.unwrap();
+    let placement = app.selected_placement().unwrap();
     app.apply(Action::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
-    assert_eq!(app.scope, EditScope::Placement(placement));
+    assert_eq!(app.scope(), EditScope::Placement(placement));
     let before = app.current_value(0).unwrap();
     app.apply(Action::Edit {
         edit: Edit::SetException {
@@ -282,7 +282,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         },
     })
     .unwrap();
-    let motif = app.selected_node.unwrap();
+    let motif = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Chords".into()),
         body: NodeBody::Values {
@@ -302,7 +302,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         },
     })
     .unwrap();
-    let degrees = app.selected_node.unwrap();
+    let degrees = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Lift".into()),
         body: NodeBody::Apply {
@@ -313,12 +313,12 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         },
     })
     .unwrap();
-    let derived = app.selected_node.unwrap();
+    let derived = app.selected_node().unwrap();
     // L selects the second source chip directly in the derived Pattern deck; Enter opens it.
     app.press_keys(["L", "Enter"]).unwrap();
-    assert_eq!(app.selected_node, Some(degrees));
+    assert_eq!(app.selected_node(), Some(degrees));
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.selected_node, Some(derived));
+    assert_eq!(app.selected_node(), Some(derived));
     app.apply(Action::ForkNode {
         source: derived,
         name: Some("Branch".into()),
@@ -338,7 +338,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         length: 21,
     })
     .unwrap();
-    let frozen = app.selected_node.unwrap();
+    let frozen = app.selected_node().unwrap();
     assert!(matches!(
         app.node(frozen).unwrap().body,
         NodeBody::Notes { .. }
@@ -369,7 +369,7 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
         },
     })
     .unwrap();
-    let id = app.selected_node.unwrap();
+    let id = app.selected_node().unwrap();
     let original = app.project().clone();
     app.observe_transport(37, 38, false, false);
     let out = app
@@ -415,7 +415,7 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
         },
     })
     .unwrap();
-    let id = app.selected_node.unwrap();
+    let id = app.selected_node().unwrap();
     app.observe_transport(23, 24, false, false);
     app.apply(Action::Audition {
         node: id,
@@ -458,7 +458,7 @@ fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     app.open_deck(DeckKind::Arrange).unwrap();
-    let lane = app.selected_lane.unwrap();
+    let lane = app.selected_lane().unwrap();
     let node = app.project().nodes[0].id;
     alt(&mut app, 'm', KeyEventKind::Press);
     alt(&mut app, 'm', KeyEventKind::Repeat);
@@ -491,7 +491,7 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
         channel: None,
     })
     .unwrap();
-    let first = app.selected_instrument.unwrap();
+    let first = app.selected_instrument().unwrap();
     app.set_jam_mode(true);
     let on = key(&mut app, 'z', KeyEventKind::Press);
     assert_eq!(on.live_notes_on[0].instrument_id, first);
@@ -505,7 +505,7 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
         channel: None,
     })
     .unwrap();
-    let second = app.selected_instrument.unwrap();
+    let second = app.selected_instrument().unwrap();
     assert_ne!(first, second);
     let off = key(&mut app, 'z', KeyEventKind::Release);
     assert_eq!(off.live_notes_off[0].instrument_id, first);
@@ -524,19 +524,19 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
         .unwrap();
     assert_eq!(app.workspace(), Workspace::Mixer);
     assert!(!app.deck_focused());
-    assert!(!app.view_state.deck_zoomed);
+    assert!(!app.deck_zoomed());
     assert_eq!(app.focus(), Focus::Canvas);
     // The sound's deck is one step back along the trail, still zoomed.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(lead));
-    assert!(app.deck_focused() && app.view_state.deck_zoomed);
+    assert_eq!(app.detail(), Detail::Instrument(lead));
+    assert!(app.deck_focused() && app.deck_zoomed());
     app.press_keys(["Tab"]).unwrap();
     assert!(
-        !app.view_state.zoomed && !app.view_state.deck_zoomed,
+        !app.workspace_zoomed() && !app.deck_zoomed(),
         "moving focus ends a zoom"
     );
-    app.view_state.tips = false;
-    assert!(!app.view_state.tips);
+    app.view_state_mut().tips = false;
+    assert!(!app.view_state().tips);
     app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
     assert!(!app.hints().is_empty());
     app.press_keys([
@@ -544,7 +544,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
         cadence_app::KeyStep::text("gpgi"),
     ])
     .unwrap();
-    assert!(matches!(app.detail, Detail::Instrument(_)));
+    assert!(matches!(app.detail(), Detail::Instrument(_)));
 }
 #[test]
 fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() {
@@ -555,7 +555,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         channel: None,
     })
     .unwrap();
-    let inst_id = app.selected_instrument.unwrap();
+    let inst_id = app.selected_instrument().unwrap();
     app.open_instrument(inst_id).unwrap();
     app.set_rack_tab(RackTab::Panel);
     app.set_rack_panel_slot(1); // focus VCO 1 module panel
@@ -617,7 +617,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
         },
     })
     .unwrap();
-    let pan_node = app.selected_node.unwrap();
+    let pan_node = app.selected_node().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Control {
@@ -794,7 +794,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
         }),
     })
     .unwrap();
-    let placement = app.selected_placement.unwrap();
+    let placement = app.selected_placement().unwrap();
     app.apply(Action::OpenLocalScope {
         placement: Some(placement),
     })
@@ -842,7 +842,7 @@ fn palette_clear_and_search_keep_hidden_focus_reachable() {
     assert_eq!(app.project().title, "Cleared");
     app.press_keys([cadence_app::KeyStep::text("gpZ/")])
         .unwrap();
-    assert!(!app.view_state.zoomed);
+    assert!(!app.workspace_zoomed());
     assert_eq!(app.focus(), Focus::Library);
     assert!(app.search_line().is_some());
 }
@@ -882,7 +882,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         },
     })
     .unwrap();
-    let pan_node = app.selected_node.unwrap();
+    let pan_node = app.selected_node().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Control {
@@ -909,7 +909,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         channel: None,
     })
     .unwrap();
-    let other = app.selected_instrument.unwrap();
+    let other = app.selected_instrument().unwrap();
     app.apply(Action::UpdateLane {
         lane,
         instrument: Some(other),
@@ -931,7 +931,7 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
         },
     })
     .unwrap();
-    let id = app.selected_node.unwrap();
+    let id = app.selected_node().unwrap();
     let step = note(&app, id, 0)
         .unwrap()
         .with_condition(StepCondition { turn: 2, every: 3 });
@@ -947,15 +947,15 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     assert_eq!(app.current_value(0).unwrap(), NodeValue::Notes(vec![step]));
     assert!(note(&app, id, 0).is_none());
     app.press_keys(["$", "k"]).unwrap();
-    assert_eq!(app.cursor, 4);
+    assert_eq!(app.cursor(), 4);
 }
 
 #[test]
 fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let node = app.selected_node.unwrap();
-    let placement = app.selected_placement.unwrap();
+    let node = app.selected_node().unwrap();
+    let placement = app.selected_placement().unwrap();
     let source = note(&app, node, 0)
         .unwrap()
         .with_condition(StepCondition { turn: 1, every: 2 });
@@ -992,7 +992,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
 fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 1, 1, 1]);
-    let id = app.selected_node.unwrap();
+    let id = app.selected_node().unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
     app.press_keys(["i"]).unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
@@ -1018,7 +1018,7 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     app.open_deck(DeckKind::Arrange).unwrap();
-    let lane = app.selected_lane.unwrap();
+    let lane = app.selected_lane().unwrap();
     let original = app.lane(lane).unwrap().placements[0].clone();
     app.press_keys(["y", "p"]).unwrap();
     let placements = &app.lane(lane).unwrap().placements;
@@ -1030,7 +1030,7 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
         original.start_step + original.length_steps as i32
     );
     assert_eq!(
-        app.selected_placement,
+        app.selected_placement(),
         Some(copy.id),
         "the cursor moves onto the copy"
     );
@@ -1038,9 +1038,9 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     assert_eq!(app.lane(lane).unwrap().placements.len(), 1);
     let node = app.project().lanes[0].placements[0].node;
     app.apply(Action::SelectNode { node }).unwrap();
-    assert_eq!(app.selected_node, Some(node));
+    assert_eq!(app.selected_node(), Some(node));
     let first = note(&app, node, 0).unwrap();
     app.press_keys(["y", "p"]).unwrap();
-    assert_eq!(app.cursor, 1);
+    assert_eq!(app.cursor(), 1);
     assert_eq!(note(&app, node, 1).unwrap().pitch, first.pitch);
 }

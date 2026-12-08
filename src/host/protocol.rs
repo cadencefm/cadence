@@ -935,7 +935,7 @@ fn finish_state_response(
     ));
     let active_step = snapshot
         .as_ref()
-        .map_or(app.transport.step, |snap| snap.absolute_step);
+        .map_or(app.transport_step(), |snap| snap.absolute_step);
     response["active_time_signature"] = serde_json::json!(app
         .project()
         .time_signature_at(app.song_position(active_step))
@@ -952,7 +952,7 @@ fn finish_state_response(
     }
 
     if opts.had_export {
-        if let Some(summary) = &app.last_export_summary {
+        if let Some(summary) = &app.last_export_summary() {
             response["export"] = serde_json::json!({
                 "target": summary.target,
                 "files_written": summary.files_written,
@@ -1047,7 +1047,7 @@ pub(crate) fn dispatch_pointer_on_frame(
     let metrics = cadence_gui::layout::compute_pane_metrics_scaled(
         app.layout(),
         viewport,
-        app.config.ui_scale,
+        app.config().ui_scale,
     );
     app.set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
     let frame_view = app.frame_view(snapshot, audio_status);
@@ -1253,7 +1253,7 @@ pub fn execute_host_request(
                         "mode": app.mode_name(),
                         "workspace": app.workspace(),
                         "focused_deck": focused_deck_label(app),
-                        "status": app.status,
+                        "status": app.status(),
                     },
                 }),
                 mutated: false,
@@ -1380,8 +1380,8 @@ pub fn execute_host_request(
             } else {
                 let empty = AudioSnapshot::default();
                 (
-                    app.transport.playing,
-                    app.transport.step,
+                    app.playing(),
+                    app.transport_step(),
                     effective_bpm(app, Some(&empty), None, false),
                     Vec::new(),
                     Vec::new(),
@@ -1400,7 +1400,7 @@ pub fn execute_host_request(
                 "active_bpm": active_bpm,
                 "time_signature": app.project().time_signature.label(),
                 "active_time_signature": app.project().time_signature_at(app.song_position(step)).label(),
-                "status": app.status,
+                "status": app.status(),
                 "dirty": app.dirty(),
                 "channel_meters": channel_meters,
                 "effect_meters": effect_meters,
@@ -1608,7 +1608,7 @@ fn tick_live(app: &mut App, audio: &mut AudioRuntime) -> Result<()> {
     let mut hooks = HeadlessOutcomeHooks;
     match app.poll_browser_updates() {
         Ok(outcome) => apply_outcome_with_hooks(app, Some(audio), &outcome, &mut hooks)?,
-        Err(error) => app.status = format!("{error:#}"),
+        Err(error) => app.set_status(format!("{error:#}")),
     }
     let snapshot = audio.snapshot();
     let observed = app.observe_snapshot(&snapshot);
@@ -1717,10 +1717,10 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
         match app.poll_browser_updates() {
             Ok(outcome) => {
                 if let Err(error) = apply_outcome_with_hooks(app, None, &outcome, &mut hooks) {
-                    app.status = format!("{error:#}");
+                    app.set_status(format!("{error:#}"));
                 }
             }
-            Err(error) => app.status = format!("{error:#}"),
+            Err(error) => app.set_status(format!("{error:#}")),
         }
         let response = match read_request_line(&mut input, &mut line)? {
             RequestLine::Eof => break,
@@ -1965,8 +1965,8 @@ mod tests {
         assert_eq!(rescan_resp["active_bpm"], app.project().bpm);
         assert_eq!(rescan_resp["transport"]["active_bpm"], app.project().bpm);
         assert_eq!(rescan_resp["transport"]["health"]["status"], "silent");
-        assert!(app.devices.inventory.silent_mode);
-        assert_eq!(app.devices.inventory.active_sample_rate, 48_000);
+        assert!(app.devices().inventory.silent_mode);
+        assert_eq!(app.devices().inventory.active_sample_rate, 48_000);
 
         let panic_res = execute_host_request(
             &mut app,
@@ -2124,11 +2124,11 @@ mod tests {
         let mut hooks = FailingRecordingHooks;
 
         // Configure a virtual audio input so `ToggleAudioRecord` emits `recording_command`.
-        app.devices.inventory.silent_mode = false;
-        app.devices.inventory.active_input = Some("Virtual Mic".into());
-        app.devices.inventory.active_input_sample_rate = 48_000;
-        app.devices.inventory.active_input_channels = 2;
-        app.devices.inventory.inputs = vec![cadence_core::runtime::AudioDeviceInfo {
+        app.devices_mut().inventory.silent_mode = false;
+        app.devices_mut().inventory.active_input = Some("Virtual Mic".into());
+        app.devices_mut().inventory.active_input_sample_rate = 48_000;
+        app.devices_mut().inventory.active_input_channels = 2;
+        app.devices_mut().inventory.inputs = vec![cadence_core::runtime::AudioDeviceInfo {
             name: "Virtual Mic".into(),
             is_default: true,
             default_sample_rate: 48_000,
@@ -2137,7 +2137,7 @@ mod tests {
             max_buffer_frames: Some(2048),
             channels: 2,
         }];
-        app.config.audio_input_device = Some("Virtual Mic".into());
+        app.config_mut().audio_input_device = Some("Virtual Mic".into());
 
         // 1. Failing `recording_command` via `Action` flips `ok: false` and sets `error`.
         let rec_act = execute_host_request(

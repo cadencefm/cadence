@@ -428,7 +428,7 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
 #[test]
 fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros() {
     let mut app = app_demo();
-    app.config.midi_pickup = false;
+    app.config_mut().midi_pickup = false;
     app.apply(Action::SetMidiProfile {
         profile: "minilab3_daw".into(),
     })
@@ -508,7 +508,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     app.open_deck(DeckKind::Macros).unwrap();
     assert!(app.macros_focused());
     app.set_macro_slot(1);
-    assert_eq!(app.view_state.macro_cursor, 1);
+    assert_eq!(app.view_state().macro_cursor, 1);
     app.apply(Action::SetMacro {
         index: 1,
         value: 0.10,
@@ -516,16 +516,16 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     .unwrap();
     assert!((app.project().macro_control(1).unwrap().value - 0.10).abs() < 1e-4);
     app.toggle_midi_learn();
-    assert_eq!(app.midi.learn, Some(MidiTarget::ProjectMacro { slot: 1 }));
+    assert_eq!(app.midi().learn, Some(MidiTarget::ProjectMacro { slot: 1 }));
     app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 75,
         value: 64,
     })
     .unwrap();
-    assert!(app.midi.learn.is_none());
+    assert!(app.midi().learn.is_none());
     assert!(app
-        .config
+        .config()
         .midi_mappings
         .iter()
         .any(|m| m.target == MidiTarget::ProjectMacro { slot: 1 }));
@@ -541,7 +541,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     // 4. Arm MIDI Record during playback and twist MiniLab 3 CC 86 (M1) across steps 0, 4, 8!
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
-    assert!(app.midi.record);
+    assert!(app.midi().record);
 
     app.handle_midi(MidiMessage::Control {
         channel: 0,
@@ -749,12 +749,12 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     }
 
     // Pressing Enter on a Macro node in Signal Graph opens the Macros deck on that macro!
-    app.view_state.graph_col = macro_col_idx;
-    app.view_state.graph_row = 0;
+    app.view_state_mut().graph_col = macro_col_idx;
+    app.view_state_mut().graph_row = 0;
     app.press_keys(["Enter"]).unwrap();
     assert!(app.deck_visible_kind(DeckKind::Macros));
     assert!(app.macros_focused());
-    assert_eq!(app.view_state.macro_cursor, 0);
+    assert_eq!(app.view_state().macro_cursor, 0);
 }
 
 #[test]
@@ -1074,7 +1074,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
     .unwrap();
 
     // 1. Rapid MIDI CC updates to a ProjectMacro coalesce into 1 Document undo step.
-    app.config.midi_mappings.push(MidiMapping {
+    app.config_mut().midi_mappings.push(MidiMapping {
         id: 502,
         label: "M1".into(),
         source: MidiSource::Cc {
@@ -1147,7 +1147,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
 
     let selected_target = |app: &App| {
         app.control_descriptors()
-            .get(app.control_cursor)
+            .get(app.control_cursor())
             .map(|c| c.target.clone())
     };
 
@@ -1213,7 +1213,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.project().macro_control(4).unwrap().bindings.len(), 1);
-    assert_eq!(app.view_state.macro_binding_cursor, Some(0));
+    assert_eq!(app.view_state().macro_binding_cursor, Some(0));
 
     app.press_keys([
         cadence_app::KeyStep::text("a/ch lead pan"),
@@ -1234,10 +1234,10 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     ])
     .unwrap();
     assert_eq!(app.project().macro_control(4).unwrap().bindings.len(), 4);
-    assert_eq!(app.view_state.macro_binding_cursor, Some(3));
+    assert_eq!(app.view_state().macro_binding_cursor, Some(3));
 
     // 3. In `Mode::Edit`: `v` invert, `h`/`l` min adjust, `H`/`L` max adjust, `Backspace` reset, and `J`/`K` reorder.
-    app.view_state.macro_binding_cursor = Some(0);
+    app.view_state_mut().macro_binding_cursor = Some(0);
     app.press_keys(["e", "v"]).unwrap();
     let b0 = app.project().macro_control(4).unwrap().bindings[0];
     assert!(b0.is_inverted());
@@ -1258,7 +1258,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     let first_target = app.project().macro_control(4).unwrap().bindings[0].target;
     let second_target = app.project().macro_control(4).unwrap().bindings[1].target;
     app.press_keys(["J"]).unwrap();
-    assert_eq!(app.view_state.macro_binding_cursor, Some(1));
+    assert_eq!(app.view_state().macro_binding_cursor, Some(1));
     assert_eq!(
         app.project().macro_control(4).unwrap().bindings[0].target,
         second_target
@@ -1268,7 +1268,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         first_target
     );
     app.press_keys(["K"]).unwrap();
-    assert_eq!(app.view_state.macro_binding_cursor, Some(0));
+    assert_eq!(app.view_state().macro_binding_cursor, Some(0));
     assert_eq!(
         app.project().macro_control(4).unwrap().bindings[0].target,
         first_target
@@ -1276,7 +1276,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
 
     // 4. Dial header sculpting inside `Mode::Edit` (`l`/`L`, `Backspace`, and `Enter` ValueInput).
     app.press_keys(["k"]).unwrap(); // back to Dial header while staying in EDIT
-    assert_eq!(app.view_state.macro_binding_cursor, None);
+    assert_eq!(app.view_state().macro_binding_cursor, None);
     app.press_keys(["l"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.01).abs() < 1e-4);
     app.press_keys(["L"]).unwrap();
@@ -1289,10 +1289,10 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
 
     // 5. `Enter` on binding rows jumps directly to bound target parameter's deck & control!
     // Binding 0: Saw Filter Cutoff -> Detail::Instrument(saw_id), RackTab::Panel, exact control.
-    app.view_state.macro_binding_cursor = Some(0);
+    app.view_state_mut().macro_binding_cursor = Some(0);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(saw_id));
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.detail(), Detail::Instrument(saw_id));
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
     assert!(matches!(
         selected_target(&app),
         Some(ControlTarget::Param(t)) if t == first_target
@@ -1300,9 +1300,9 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
 
     // Binding 1: Lead Pan -> Detail::Channel(Lead), exact Pan control.
     app.press_keys(["g", "k", "5"]).unwrap();
-    app.view_state.macro_binding_cursor = Some(1);
+    app.view_state_mut().macro_binding_cursor = Some(1);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Channel(ChannelRef::Channel(lead_ch)));
+    assert_eq!(app.detail(), Detail::Channel(ChannelRef::Channel(lead_ch)));
     assert!(matches!(
         selected_target(&app),
         Some(ControlTarget::Param(t)) if t == second_target
@@ -1311,9 +1311,9 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     // Binding 2: Delay Mix -> Detail::Effect(delay_id), exact Mix control.
     app.press_keys(["g", "k", "5"]).unwrap();
     let fx_target = app.project().macro_control(4).unwrap().bindings[2].target;
-    app.view_state.macro_binding_cursor = Some(2);
+    app.view_state_mut().macro_binding_cursor = Some(2);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Effect(delay_id));
+    assert_eq!(app.detail(), Detail::Effect(delay_id));
     assert!(matches!(
         selected_target(&app),
         Some(ControlTarget::Param(t)) if t == fx_target
@@ -1326,16 +1326,16 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     else {
         panic!("expected Cable target at binding 3");
     };
-    app.view_state.macro_binding_cursor = Some(3);
+    app.view_state_mut().macro_binding_cursor = Some(3);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(saw_id));
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
-    assert_eq!(app.rack_ui.patchbay_cable_id, Some(cab_id));
+    assert_eq!(app.detail(), Detail::Instrument(saw_id));
+    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
+    assert_eq!(app.rack_ui().patchbay_cable_id, Some(cab_id));
 
     // 6. `&` / `gl` on Macro Dial header attaches driving Modulation, jumps to its Values node,
     // and `X` on automated Macro atomically unlinks modulation + clears slot in one Undo step!
     app.press_keys(["g", "k", "5"]).unwrap();
-    assert_eq!(app.view_state.macro_binding_cursor, None);
+    assert_eq!(app.view_state().macro_binding_cursor, None);
     app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     // Single action when unautomated: attach song-clock Modulation.

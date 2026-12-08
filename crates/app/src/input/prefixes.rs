@@ -68,7 +68,7 @@ impl App {
         match deck {
             layout::DeckKind::Output => {
                 return self.apply(Action::SetMonitor {
-                    visible: !self.view_state.monitor_visible,
+                    visible: !self.monitor_visible(),
                 });
             }
             layout::DeckKind::Arrange => {

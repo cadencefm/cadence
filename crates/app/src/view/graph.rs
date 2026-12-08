@@ -7,9 +7,8 @@
 use super::composition::{
     is_visible_node, lane_nodes, visible_upstream_inputs, walk_inline_input, CompositionEdgeKind,
 };
-use crate::{kind_label, Action, App, Outcome};
-use anyhow::Result;
-use cadence_core::material::{Edit, Id, Node, NodeBody, Project};
+use crate::{kind_label, App};
+use cadence_core::material::{Id, Node, NodeBody, Project};
 use cadence_core::mixer::{ChannelKind, ChannelRef, EffectKind};
 use cadence_core::params::ParamAddress;
 use cadence_core::runtime::AudioSnapshot;
@@ -65,21 +64,21 @@ impl GraphEdgeKind {
     }
 }
 
-struct SignalGraphEdgeRecord {
-    from: GraphTarget,
-    to: GraphTarget,
-    from_col: usize,
-    from_row: usize,
-    to_col: usize,
-    to_row: usize,
-    kind: GraphEdgeKind,
-    color_index: usize,
+pub(crate) struct SignalGraphEdgeRecord {
+    pub(crate) from: GraphTarget,
+    pub(crate) to: GraphTarget,
+    pub(crate) from_col: usize,
+    pub(crate) from_row: usize,
+    pub(crate) to_col: usize,
+    pub(crate) to_row: usize,
+    pub(crate) kind: GraphEdgeKind,
+    pub(crate) color_index: usize,
 }
 
-struct SignalGraphTopology {
-    cols: Vec<Vec<GraphTarget>>,
-    raw_edges: Vec<(GraphTarget, GraphTarget, GraphEdgeKind)>,
-    edges: Vec<SignalGraphEdgeRecord>,
+pub(crate) struct SignalGraphTopology {
+    pub(crate) cols: Vec<Vec<GraphTarget>>,
+    pub(crate) raw_edges: Vec<(GraphTarget, GraphTarget, GraphEdgeKind)>,
+    pub(crate) edges: Vec<SignalGraphEdgeRecord>,
 }
 
 #[derive(Clone, Debug)]
@@ -273,7 +272,7 @@ impl App {
         Some(list[self.view_state.graph_row.min(list.len() - 1)])
     }
 
-    fn graph_target_label(&self, target: GraphTarget) -> String {
+    pub(crate) fn graph_target_label(&self, target: GraphTarget) -> String {
         let project = self.project();
         match target {
             GraphTarget::Node(id) => project
@@ -298,7 +297,7 @@ impl App {
 
     /// Single source of truth for Signal Graph columns and indexed cables, shared by
     /// `build_graph_view` and `PointerOp::SelectSignalCable`.
-    fn collect_signal_graph_topology(&self) -> SignalGraphTopology {
+    pub(crate) fn collect_signal_graph_topology(&self) -> SignalGraphTopology {
         let project = self.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
@@ -498,21 +497,6 @@ impl App {
             raw_edges,
             edges: resolved,
         }
-    }
-
-    /// Focus the Signal Graph on the cable at `index` (matching `GraphDeckView::edges` order),
-    /// lighting its connected signal path and updating status with its source → target summary.
-    pub(crate) fn select_signal_graph_cable(&mut self, index: usize) {
-        self.view_state.graph_mode = crate::GraphMode::Signal;
-        let topology = self.collect_signal_graph_topology();
-        let Some(edge) = topology.edges.get(index) else {
-            return;
-        };
-        self.view_state.graph_col = edge.from_col;
-        self.view_state.graph_row = edge.from_row;
-        let from_name = self.graph_target_label(edge.from);
-        let to_name = self.graph_target_label(edge.to);
-        self.status = format!("{} cable · {from_name} → {to_name}", edge.kind.label());
     }
 
     pub(super) fn build_graph_view(&self, snapshot: &AudioSnapshot) -> GraphDeckView {
@@ -1104,163 +1088,6 @@ impl App {
         target: GraphTarget,
     ) -> Vec<(GraphCable, String, String)> {
         self.graph_editable_cables(target)
-    }
-
-    pub(crate) fn unlink_graph_cable(&mut self, cable: GraphCable) -> Result<Outcome> {
-        match cable {
-            GraphCable::Send { source, target, .. } => self.apply(Action::SetChannelSend {
-                channel: source,
-                target,
-                amount: None,
-            }),
-            GraphCable::Modulation(id) => {
-                let name = self
-                    .project()
-                    .modulations
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map_or_else(|| format!("#{id}"), |m| m.name.clone());
-                self.commit(
-                    vec![Edit::RemoveModulation { id }],
-                    format!("Unlinked modulation '{name}' · u restores"),
-                )
-            }
-            GraphCable::Duck(id) => {
-                let name = self
-                    .project()
-                    .ducks
-                    .iter()
-                    .find(|d| d.id == id)
-                    .map_or_else(|| format!("#{id}"), |d| d.name.clone());
-                self.commit(
-                    vec![Edit::RemoveDuck { id }],
-                    format!("Unlinked duck '{name}' · u restores"),
-                )
-            }
-            GraphCable::FilterEnv { device, .. } => {
-                let edit = self.effect_edit(device, |d| {
-                    if let EffectKind::Filter(fp) = &mut d.kind {
-                        fp.env_node_id = None;
-                    }
-                    Ok(())
-                })?;
-                self.commit(
-                    vec![edit],
-                    "Unlinked filter envelope trigger node · u restores".into(),
-                )
-            }
-            GraphCable::BusRoute { channel, .. } => self.apply(Action::SetChannelOutput {
-                channel,
-                output: ChannelRef::Master,
-            }),
-            GraphCable::MacroBinding { index, binding } => self.apply(Action::UnbindMacro {
-                index,
-                binding: Some(binding),
-            }),
-        }
-    }
-
-    pub(crate) fn unlink_all_graph_cables(&mut self, target: GraphTarget) -> Result<Outcome> {
-        let cables = self.graph_removable_cables(target);
-        if cables.is_empty() {
-            self.status = "No removable cables attached to selected node".into();
-            return Ok(Outcome::default());
-        }
-        if cables.len() == 1 {
-            return self.unlink_graph_cable(cables[0].0);
-        }
-        let mut edits: Vec<Edit> = Vec::new();
-        let mut mod_ids: HashSet<Id> = HashSet::new();
-        let mut duck_ids: HashSet<Id> = HashSet::new();
-        let mut send_removals: HashMap<Id, HashSet<Id>> = HashMap::new();
-        let mut bus_resets: HashSet<Id> = HashSet::new();
-        let mut filter_env_devs: HashSet<Id> = HashSet::new();
-        let mut macro_binding_removals: HashMap<u8, Vec<usize>> = HashMap::new();
-
-        for (cable, _, _) in &cables {
-            match *cable {
-                GraphCable::Modulation(id) => {
-                    mod_ids.insert(id);
-                }
-                GraphCable::Duck(id) => {
-                    duck_ids.insert(id);
-                }
-                GraphCable::Send { source, target, .. } => {
-                    send_removals.entry(source).or_default().insert(target);
-                    for m in &self.project().modulations {
-                        if matches!(
-                            m.target,
-                            ParamAddress::Send {
-                                channel: ChannelRef::Channel(ch),
-                                target: ret,
-                            } if ch == source && ret == target
-                        ) {
-                            mod_ids.insert(m.id);
-                        }
-                    }
-                }
-                GraphCable::BusRoute { channel, .. } => {
-                    bus_resets.insert(channel);
-                }
-                GraphCable::FilterEnv { device, .. } => {
-                    filter_env_devs.insert(device);
-                }
-                GraphCable::MacroBinding { index, binding } => {
-                    macro_binding_removals
-                        .entry(index)
-                        .or_default()
-                        .push(binding);
-                }
-            }
-        }
-        for id in mod_ids {
-            edits.push(Edit::RemoveModulation { id });
-        }
-        for id in duck_ids {
-            edits.push(Edit::RemoveDuck { id });
-        }
-        let mut touched_channels: HashSet<Id> = send_removals.keys().copied().collect();
-        touched_channels.extend(bus_resets.iter().copied());
-        for ch_id in touched_channels {
-            if let Some(ch) = self.channel(ch_id) {
-                let sends = send_removals.get(&ch_id).map(|targets| {
-                    ch.sends
-                        .iter()
-                        .filter(|s| !targets.contains(&s.target))
-                        .cloned()
-                        .collect()
-                });
-                let output = bus_resets.contains(&ch_id).then_some(ChannelRef::Master);
-                edits.push(Edit::UpdateChannelMeta {
-                    id: ch_id,
-                    name: None,
-                    output,
-                    sends,
-                });
-            }
-        }
-        for dev_id in filter_env_devs {
-            edits.push(self.effect_edit(dev_id, |d| {
-                if let EffectKind::Filter(fp) = &mut d.kind {
-                    fp.env_node_id = None;
-                }
-                Ok(())
-            })?);
-        }
-        for (index, mut bindings) in macro_binding_removals {
-            if let Some(mut mac) = self.project().macro_control(index).cloned() {
-                bindings.sort_unstable();
-                bindings.dedup();
-                for b_idx in bindings.into_iter().rev() {
-                    if b_idx < mac.bindings.len() {
-                        mac.bindings.remove(b_idx);
-                    }
-                }
-                edits.push(Edit::PutMacro { macro_control: mac });
-            }
-        }
-        let n = cables.len();
-        self.commit(edits, format!("Unlinked {n} cables · u restores"))
     }
 }
 

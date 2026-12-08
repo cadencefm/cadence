@@ -124,7 +124,7 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
 
     // Universal MMC Play / Stop works cleanly!
     let play_out = app.handle_midi(MidiMessage::Mmc { command: 0x02 }).unwrap();
-    assert!(app.transport.playing);
+    assert!(app.playing());
     assert!(play_out.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::TransportLed {
@@ -133,7 +133,7 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
         }
     )));
     let stop_out = app.handle_midi(MidiMessage::Mmc { command: 0x01 }).unwrap();
-    assert!(!app.transport.playing);
+    assert!(!app.playing());
     assert!(stop_out.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::TransportLed {

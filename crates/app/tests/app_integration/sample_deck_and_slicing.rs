@@ -225,13 +225,16 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::PingPong);
 
     // Toolbar parameter navigation + snap toggle (`v`) + scalar adjust (`l`) inside Mode::Edit
-    assert!(app.sample_ui.snap_zero);
+    assert!(app.sample_ui().snap_zero);
     app.press_keys(["v"]).unwrap();
-    assert!(!app.sample_ui.snap_zero);
+    assert!(!app.sample_ui().snap_zero);
     app.press_keys(["j"]).unwrap();
-    assert_eq!(app.sample_ui.toolbar_field, SampleToolbarField::Sensitivity);
+    assert_eq!(
+        app.sample_ui().toolbar_field,
+        SampleToolbarField::Sensitivity
+    );
     app.press_keys(["l", "Esc"]).unwrap();
-    assert!((app.sample_ui.sensitivity - 0.60).abs() < 1e-4);
+    assert!((app.sample_ui().sensitivity - 0.60).abs() < 1e-4);
 
     // 3. Explicit lossless RIFF WAV write-back (`W`)!
     let pre_write_view = find_sample_view(&app);
@@ -268,7 +271,7 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
         .unwrap();
 
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
     assert_eq!(app.project().instruments.len(), inst_count_before + 1);
     assert_eq!(app.project().nodes.len(), node_count_before + 1);
     assert_eq!(app.project().lanes.len(), lane_count_before + 1);
@@ -562,7 +565,7 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.config.audio_input_device = Some("Studio Interface".into());
+    app.config_mut().audio_input_device = Some("Studio Interface".into());
     app.apply(Action::CreateInstrument {
         name: "VocalSlot".into(),
         sound: SoundChoice::Template(RackTemplate::Sampler),

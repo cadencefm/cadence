@@ -831,7 +831,7 @@ impl App {
             KeyCode::Char('i') => return self.follow_arrangement_instrument(),
             KeyCode::Char(' ') => {
                 return self.apply(Action::Play {
-                    playing: !self.transport.playing,
+                    playing: !self.live.playing,
                 })
             }
             _ => {}

@@ -121,7 +121,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         let chord_id = node_id_named(&app, "ChordVisual");
         app.apply(Action::SelectNode { node: chord_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
-        app.note_voice = 1;
+        app.set_note_voice(1);
         app.set_edit_mode(true).unwrap();
         let fv_edit = app.frame_view(&snap, STATUS);
         assert_eq!(fv_edit.chrome.mode_kind, UiModeKind::Edit);
@@ -562,10 +562,10 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         take_app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
         take_app.apply(Action::Advance { steps: 64 }).unwrap();
         take_app.open_deck(DeckKind::Take).unwrap();
-        take_app.takes.visual_anchor = Some(1);
-        take_app.takes.cursor_bar = 3;
-        take_app.takes.mark_start = Some(1);
-        take_app.takes.mark_end = Some(3);
+        take_app.takes_mut().visual_anchor = Some(1);
+        take_app.takes_mut().cursor_bar = 3;
+        take_app.takes_mut().mark_start = Some(1);
+        take_app.takes_mut().mark_end = Some(3);
         render_checked(
             gpu,
             "ov-17-take-rec-visual-mark.png",
@@ -645,7 +645,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         )
         .unwrap();
         app.reload_presets();
-        app.config.recent_projects = vec!["/virtual/studio/session.json".into()];
+        app.config_mut().recent_projects = vec!["/virtual/studio/session.json".into()];
         let snap = build_snapshot(app.project(), 24);
 
         app.open_file_hub(FileHubTab::Quick);
@@ -717,16 +717,16 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         );
 
         // 3. Settings: Key Hints / Monitoring (Dark & Light), Live Timing, Asset Directories editor
-        app.config.sample_dirs = vec!["/Users/studio/Samples/Drums".into()];
-        app.config.preset_dirs = vec!["/Users/studio/Presets/Analog".into()];
+        app.config_mut().sample_dirs = vec!["/Users/studio/Samples/Drums".into()];
+        app.config_mut().preset_dirs = vec!["/Users/studio/Presets/Analog".into()];
         app.open_settings_view();
-        app.settings_ui.cursor = 2;
+        app.settings_ui_mut().cursor = 2;
         let fv_set = app.frame_view(&snap, STATUS);
         assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
         render_checked(gpu, "ov-25-settings-dark.png", &fv_set, &dark, 0.20);
         render_checked(gpu, "ov-26-settings-light.png", &fv_set, &light, 0.20);
 
-        app.settings_ui.cursor = 15;
+        app.settings_ui_mut().cursor = 15;
         app.press_keys([cadence_app::KeyStep::text("a/Users/studio/Samples/Pads")])
             .unwrap();
         render_checked(

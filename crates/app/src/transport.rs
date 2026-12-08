@@ -8,15 +8,15 @@ use cadence_core::live::Change;
 use cadence_core::music::EndRule;
 use cadence_core::timeline::Segment;
 
-/// Single source of truth for transport playback state, observed ring cursor,
-/// loop brackets, and parked position during solo audition.
+/// Transport viewport & loop state (`step`, `loop_region`, `parked`).
+///
+/// Authoritative playback status (`playing`) and trigger clock (`next_step`) live exclusively
+/// on [`App::live`] (`cadence_core::live::Performance`) so transport and live performance
+/// never duplicate or drift out of sync.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Transport {
-    pub playing: bool,
     /// Last observed transport step on the unbounded ring clock.
     pub step: u64,
-    /// Next step the engine will trigger on the unbounded ring clock.
-    pub next_step: u64,
     /// Remembered loop brackets `(start_step, end_step)` in song steps.
     pub loop_region: Option<(u32, u32)>,
     /// Saved song state while solo-auditioning from stopped transport:
@@ -26,7 +26,7 @@ pub struct Transport {
 
 impl App {
     pub fn playing(&self) -> bool {
-        self.transport.playing
+        self.live.playing
     }
 
     pub fn transport_step(&self) -> u64 {
@@ -34,7 +34,14 @@ impl App {
     }
 
     pub fn transport_next(&self) -> u64 {
-        self.transport.next_step
+        self.live.next_step
+    }
+
+    /// Atomically update the single shared transport + live clock state.
+    pub(crate) fn set_clock(&mut self, step: u64, next_step: u64, playing: bool) {
+        self.transport.step = step;
+        self.live.next_step = next_step;
+        self.live.playing = playing;
     }
 
     /// The remembered loop brackets, as a half-open range of song steps.
@@ -84,7 +91,7 @@ impl App {
     /// Exit any active loop and play the song linearly from the current position.
     pub(super) fn disable_loop(&mut self) -> Result<Outcome> {
         self.live.cancel_pending_timeline();
-        let now = self.transport.next_step;
+        let now = self.live.next_step;
         let song = self.song_position(now);
         let segment = Segment::new(now, song, None, self.end_rule());
         self.live.set_segment(segment);
@@ -129,14 +136,14 @@ impl App {
         let start = u64::from(region.0);
         let end = u64::from(region.1);
         let len = end - start;
-        let now = self.transport.next_step;
+        let now = self.live.next_step;
         let cur_song = self.song_position_opt(now);
         let bar_map = self.doc.project().bar_map();
         let start_bar = bar_map.bar_at_step(start).bar + 1;
         let end_bar = bar_map.bars_covering(end).max(start_bar);
         let label = format!("Looping bars {start_bar}–{end_bar}");
 
-        if !self.transport.playing {
+        if !self.live.playing {
             self.live.cancel_pending_timeline();
             let song = cur_song
                 .filter(|&s| (start..end).contains(&s))

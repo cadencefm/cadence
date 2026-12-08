@@ -208,7 +208,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         channel: None,
     })
     .unwrap();
-    let solo_id = app.selected_instrument.unwrap();
+    let solo_id = app.selected_instrument().unwrap();
     let (_, _, _, p) = app
         .instrument(solo_id)
         .unwrap()
@@ -230,7 +230,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         channel: None,
     })
     .unwrap();
-    let two_id = app.selected_instrument.unwrap();
+    let two_id = app.selected_instrument().unwrap();
     app.apply(Action::ZoneSetSample {
         instrument: Some(two_id),
         path: "./orch/OSTR C4.wav".into(),
@@ -254,7 +254,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         channel: None,
     })
     .unwrap();
-    let kit_id = app.selected_instrument.unwrap();
+    let kit_id = app.selected_instrument().unwrap();
     app.apply(Action::ZoneSetSample {
         instrument: Some(kit_id),
         path: "./orch/OSTR C4.wav".into(),

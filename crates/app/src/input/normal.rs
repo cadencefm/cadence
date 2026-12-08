@@ -141,7 +141,7 @@ impl App {
         match verb {
             NormalVerb::ToggleFromHere => {
                 self.from_here = !self.from_here;
-                let step = if self.transport.playing {
+                let step = if self.live.playing {
                     self.song_step_heard()
                 } else {
                     u64::from(self.arrange_ui.step)
@@ -1556,7 +1556,6 @@ mod tests {
         record(&app, NormalScope::DetailInstrumentZones);
 
         // 26. Global (when focused deck is Output monitor, which has no specialized scope)
-        app.view_state.monitor_visible = true;
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Output));
         record(&app, NormalScope::Global);
 

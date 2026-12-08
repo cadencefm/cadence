@@ -397,10 +397,10 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Launch;
-        app.arrange_ui.zoom = 1.0;
+        app.view_state_mut().bank_mode = BankMode::Launch;
+        app.arrange_ui_mut().zoom = 1.0;
         let step = 404; // Bar 26.2.1 — heart of Drop 1
-        app.arrange_ui.step = step as u32;
+        app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap(); // Enable Follow so Arrange tracks Drop 1 playhead cleanly
         app.observe_transport(step, step + 1, true, false);
@@ -461,8 +461,8 @@ fn main() {
         for (c, col) in gv.columns.iter().enumerate() {
             for (r, node) in col.nodes.iter().enumerate() {
                 if node.target == GraphTarget::Channel(ChannelRef::Channel(rhythm_ch_id)) {
-                    app.view_state.graph_col = c;
-                    app.view_state.graph_row = r;
+                    app.view_state_mut().graph_col = c;
+                    app.view_state_mut().graph_row = r;
                     found = true;
                 }
             }
@@ -584,7 +584,7 @@ fn main() {
         );
         app.press_keys([cadence_app::KeyStep::text("gmzz")])
             .unwrap();
-        app.selected_channel = ChannelRef::Master;
+        app.set_selected_channel(ChannelRef::Master);
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let mv = fv
@@ -627,7 +627,7 @@ fn main() {
             zone: "CH".into(),
         })
         .unwrap();
-        app.rack_ui.tab = RackTab::Zones;
+        app.rack_ui_mut().tab = RackTab::Zones;
         app.press_keys(["z", "z"]).unwrap();
         // Focus the ZONE Choke Group / Zone Gain inspector row cleanly.
         let zone_row = app
@@ -639,7 +639,7 @@ fn main() {
                 _ => None,
             })
             .unwrap_or(0);
-        app.control_cursor = zone_row;
+        app.set_control_cursor(zone_row);
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let iv = fv
@@ -682,8 +682,8 @@ fn main() {
             &afterglow_scopes,
         );
         open_instrument_by_name(&mut app, "Anthem Lead");
-        app.rack_ui.tab = RackTab::Panel;
-        app.rack_ui.panel_slot = 0;
+        app.rack_ui_mut().tab = RackTab::Panel;
+        app.rack_ui_mut().panel_slot = 0;
         app.press_keys(["z", "z"]).unwrap();
         // Highlight the live-modulated Cutoff row in the balanced 2-column Overview layout.
         let cutoff_row = app
@@ -695,7 +695,7 @@ fn main() {
                 _ => None,
             })
             .unwrap_or(0);
-        app.control_cursor = cutoff_row;
+        app.set_control_cursor(cutoff_row);
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert_eq!(fv.chrome.mode_kind, UiModeKind::Normal);
@@ -751,7 +751,7 @@ fn main() {
         if !app.layout().zoomed() {
             app.press_keys(["z", "z"]).unwrap();
         }
-        app.control_cursor = 1; // Focus Cutoff (live-modulated parameter)
+        app.set_control_cursor(1); // Focus Cutoff (live-modulated parameter)
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let ev = fv
@@ -859,9 +859,9 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Launch;
+        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
-        app.arrange_ui.step = step as u32;
+        app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap(); // Follow on so Drop 1 + playhead frame the live Jam surface
 
@@ -920,10 +920,10 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.config.theme = ThemeId::StudioLight;
-        app.view_state.bank_mode = BankMode::Launch;
+        app.config_mut().theme = ThemeId::StudioLight;
+        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
-        app.arrange_ui.step = step as u32;
+        app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap(); // Follow on so Drop 1 + playhead are centered
         app.observe_transport(step, step + 1, true, false);
@@ -945,7 +945,7 @@ fn main() {
             .find(|c| c.name == "Drums")
             .expect("Drums group channel in Afterglow")
             .id;
-        app.selected_channel = ChannelRef::Channel(drums_id);
+        app.set_selected_channel(ChannelRef::Channel(drums_id));
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert_eq!(fv.chrome.mode_kind, UiModeKind::Normal);
@@ -1100,8 +1100,8 @@ fn main() {
         let mut app = App::new_with_library(project, iron_path, library).unwrap();
         app.observe_transport(step, step + 1, true, false);
         open_instrument_by_name(&mut app, "Acid 303");
-        app.rack_ui.tab = RackTab::Patchbay;
-        app.rack_ui.patchbay_cable_id = Some(fb_cable_id);
+        app.rack_ui_mut().tab = RackTab::Patchbay;
+        app.rack_ui_mut().patchbay_cable_id = Some(fb_cable_id);
         app.press_keys(["z", "z"]).unwrap();
 
         let mut snap =
@@ -1198,17 +1198,17 @@ fn main() {
             last_error: None,
             input_last_error: None,
         });
-        app.config.audio_output_device = Some("Focusrite Scarlett 4i4".into());
-        app.config.audio_sample_rate = Some(48_000);
-        app.config.audio_buffer_size = Some(256);
-        app.config.audio_input_device = Some("Focusrite Scarlett 4i4 In".into());
-        app.config.audio_input_mode = AudioInputMode::Stereo;
-        app.config.audio_input_monitor = InputMonitorMode::Auto;
-        app.config.audio_input_latency_ms = 2.5;
+        app.config_mut().audio_output_device = Some("Focusrite Scarlett 4i4".into());
+        app.config_mut().audio_sample_rate = Some(48_000);
+        app.config_mut().audio_buffer_size = Some(256);
+        app.config_mut().audio_input_device = Some("Focusrite Scarlett 4i4 In".into());
+        app.config_mut().audio_input_mode = AudioInputMode::Stereo;
+        app.config_mut().audio_input_monitor = InputMonitorMode::Auto;
+        app.config_mut().audio_input_latency_ms = 2.5;
         app.open_devices_tab(DevicesTab::Audio);
         app.press_keys(["z", "z"]).unwrap();
         // Focus Input Monitor row cleanly inside AUDIO INPUT & RECORDING.
-        app.devices.cursor = 6;
+        app.devices_mut().cursor = 6;
 
         let mut snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1272,19 +1272,19 @@ fn main() {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.midi.in_ports = vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()];
-        app.midi.out_ports = vec!["Arturia MiniLab 3 DAW".into()];
-        app.midi.port = Some("Arturia MiniLab 3 MIDI".into());
-        app.midi.out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
-        app.config.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config.midi_pad_mode = MidiPadMode::Sections;
-        app.config.midi_pickup = true;
+        app.midi_mut().in_ports = vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()];
+        app.midi_mut().out_ports = vec!["Arturia MiniLab 3 DAW".into()];
+        app.midi_mut().port = Some("Arturia MiniLab 3 MIDI".into());
+        app.midi_mut().out_port = Some("Arturia MiniLab 3 DAW".into());
+        app.config_mut().midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
+        app.config_mut().midi_out_port = Some("Arturia MiniLab 3 DAW".into());
+        app.config_mut().midi_pad_mode = MidiPadMode::Sections;
+        app.config_mut().midi_pickup = true;
         app.apply(Action::SetMidiProfile {
             profile: "minilab3_daw".into(),
         })
         .unwrap();
-        app.config.midi_mappings.push(MidiMapping::new(
+        app.config_mut().midi_mappings.push(MidiMapping::new(
             701,
             MidiSource::Cc {
                 channel: Some(0),
@@ -1293,7 +1293,7 @@ fn main() {
             MidiValueMode::Absolute,
             MidiTarget::ProjectMacro { slot: 2 },
         ));
-        app.config.midi_mappings.push(MidiMapping::new(
+        app.config_mut().midi_mappings.push(MidiMapping::new(
             702,
             MidiSource::Cc {
                 channel: Some(0),
@@ -1353,7 +1353,7 @@ fn main() {
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
         open_instrument_by_name(&mut app, "Acid 303");
-        app.rack_ui.tab = RackTab::Panel;
+        app.rack_ui_mut().tab = RackTab::Panel;
         app.press_keys([cadence_app::KeyStep::text("zzPj")])
             .unwrap();
 
@@ -1373,7 +1373,7 @@ fn main() {
         let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
         app.apply(Action::LoadTake { path: take_path }).unwrap();
         let step = 15 * 16 + 4; // Bar 16.2 — peak of Clap Build + Noise Lift into Prism
-        app.arrange_ui.step = step as u32;
+        app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, false, false);
@@ -1407,9 +1407,9 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Launch;
+        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404;
-        app.arrange_ui.step = step as u32;
+        app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, true, false);
@@ -1434,17 +1434,17 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.config.theme = ThemeId::MidnightNeon;
-        app.config.sample_dirs = vec!["~/Music/Studio Samples".into()];
-        app.config.preset_dirs = vec!["~/.config/cadence/presets".into()];
-        app.view_state.bank_mode = BankMode::Launch;
+        app.config_mut().theme = ThemeId::MidnightNeon;
+        app.config_mut().sample_dirs = vec!["~/Music/Studio Samples".into()];
+        app.config_mut().preset_dirs = vec!["~/.config/cadence/presets".into()];
+        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404;
-        app.arrange_ui.step = step as u32;
+        app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, true, false);
         app.press_keys(["g", ","]).unwrap();
-        app.settings_ui.cursor = 0; // Highlight GPU Theme: Midnight Neon
+        app.settings_ui_mut().cursor = 0; // Highlight GPU Theme: Midnight Neon
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1594,8 +1594,8 @@ fn main() {
                     .map(|row| (col, row))
             })
             .expect("Afterglow has a Harmony node");
-        app.view_state.composition_col = col;
-        app.view_state.composition_row = row;
+        app.view_state_mut().composition_col = col;
+        app.view_state_mut().composition_row = row;
         let lit = view(&app);
         assert!(
             lit.columns

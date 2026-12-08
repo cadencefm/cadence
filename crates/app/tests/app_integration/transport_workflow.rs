@@ -26,8 +26,8 @@ fn app() -> App {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    app.arrange_ui.step = 64;
-    app.cursor = 3;
+    app.arrange_ui_mut().step = 64;
+    app.set_cursor(3);
     app.observe_transport(43, 44, true, false);
     app
 }
@@ -84,7 +84,7 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         let project = a.project().clone();
         let revision = a.revision();
         a.apply(Action::Audition {
-            node: a.selected_node.unwrap(),
+            node: a.selected_node().unwrap(),
             length: Some(5),
         })
         .unwrap();
@@ -118,7 +118,7 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         assert!(!a.playing());
         assert_eq!(a.playing_loop(), None);
         assert_eq!(a.transport_step(), 0);
-        assert_eq!((a.arrange_ui.step, a.cursor), (64, 3));
+        assert_eq!((a.arrange_ui().step, a.cursor()), (64, 3));
         assert_eq!(a.project(), &project);
         assert_eq!(a.revision(), revision);
         assert!(a.release_held().live_notes_off.is_empty());
@@ -216,7 +216,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
     // Solo audition restart keeps parked song position intact
     a.observe_transport(37, 38, false, false);
     a.apply(Action::Audition {
-        node: a.selected_node.unwrap(),
+        node: a.selected_node().unwrap(),
         length: Some(5),
     })
     .unwrap();
@@ -242,7 +242,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
 fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit() {
     let mut a = app();
     a.open_deck(DeckKind::Pattern).unwrap();
-    a.cursor = 3;
+    a.set_cursor(3);
     a.observe_transport(43, 44, false, false);
     let before = a.project().clone();
     let revision = a.revision();
@@ -255,7 +255,7 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
         ]
     );
     assert_eq!(a.song_step_heard(), 64);
-    assert_eq!(a.cursor, 3);
+    assert_eq!(a.cursor(), 3);
     let out = a.press_keys(["t", "p"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
@@ -267,7 +267,7 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
     assert!(a.playing());
     a.observe_transport(44, 45, false, false);
     a.apply(Action::Audition {
-        node: a.selected_node.unwrap(),
+        node: a.selected_node().unwrap(),
         length: Some(5),
     })
     .unwrap();
@@ -291,7 +291,7 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
     assert!(!a.is_auditioning());
     assert_eq!(a.song_step_heard(), 112);
     assert_eq!(a.playing_loop(), None);
-    assert_eq!(a.arrange_ui.step, 64);
+    assert_eq!(a.arrange_ui().step, 64);
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
 }
@@ -342,15 +342,15 @@ fn monitor_keys_and_actions_are_session_preferences() {
     let before = a.project().clone();
     let revision = a.revision();
     let dirty = a.dirty();
-    assert!(a.view_state.monitor_visible);
+    assert!(a.monitor_visible());
     a.press_keys(["g", "o"]).unwrap();
-    assert!(!a.view_state.monitor_visible);
+    assert!(!a.monitor_visible());
     a.apply(Action::SetMonitor { visible: true }).unwrap();
-    assert!(a.view_state.monitor_visible);
+    assert!(a.monitor_visible());
     a.apply(Action::SetMonitor { visible: false }).unwrap();
-    assert!(!a.view_state.monitor_visible);
+    assert!(!a.monitor_visible());
     a.apply(Action::SetMonitor { visible: true }).unwrap();
-    assert!(a.view_state.monitor_visible);
+    assert!(a.monitor_visible());
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
     assert_eq!(a.dirty(), dirty);
@@ -372,7 +372,10 @@ fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
     a.apply(Action::Play { playing: true }).unwrap();
     a.apply(Action::Advance { steps: 20 }).unwrap(); // bar 2, step 4 (outside 64..128)
     a.press_keys(["\\"]).unwrap();
-    let (at, seg) = a.live.pending_timeline().expect("pending loop transition");
+    let (at, seg) = a
+        .live()
+        .pending_timeline()
+        .expect("pending loop transition");
     assert_eq!(at, 32, "lands on next bar boundary");
     assert_eq!((seg.song, seg.region), (64, Some((64, 64))));
     a.apply(Action::Advance { steps: 16 }).unwrap();
@@ -385,7 +388,7 @@ fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
     let seed = section_id(&a, "Seed");
     a.apply(Action::LoopSection { section: seed }).unwrap();
     let (_, seg) = a
-        .live
+        .live()
         .pending_timeline()
         .expect("LoopSection from outside region queues on launch boundary");
     assert_eq!((seg.song, seg.region), (0, Some((0, 64))));
@@ -450,18 +453,18 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     a.observe_transport(20, 21, true, false);
     // 1st press in song mode inside Seed (0..64) queues Coda (192) at end of Seed (64)
     a.press_keys(["Alt+3"]).unwrap();
-    let (at, seg) = a.live.pending_timeline().expect("pending timeline remap");
+    let (at, seg) = a.live().pending_timeline().expect("pending timeline remap");
     assert_eq!(at, 64, "end of Seed");
     assert_eq!((seg.from, seg.song, seg.region), (64, 192, None));
 
     // Backspace cancels the pending section jump cleanly
     a.press_keys(["Backspace"]).unwrap();
-    assert!(a.live.pending_timeline().is_none(), "Backspace cancels");
+    assert!(a.live().pending_timeline().is_none(), "Backspace cancels");
 
     // 2nd press of the same section key brings it forward to the next launch boundary (bar 3 = 32)
     a.press_keys(["Alt+3"]).unwrap();
     a.press_keys(["Alt+3"]).unwrap();
-    let (at, seg) = a.live.pending_timeline().expect("brought forward");
+    let (at, seg) = a.live().pending_timeline().expect("brought forward");
     assert_eq!(at, 32, "next bar boundary");
     assert_eq!(seg.song, 192);
 
@@ -474,7 +477,7 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     })
     .unwrap();
     b.press_keys(["Alt+1"]).unwrap();
-    let (at, seg) = b.live.pending_timeline().expect("outside section -> bar");
+    let (at, seg) = b.live().pending_timeline().expect("outside section -> bar");
     assert_eq!(at, b.transport_next().div_ceil(16) * 16);
     assert_eq!(seg.song, 0);
 }
@@ -488,7 +491,7 @@ fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
     a.press_keys(["Alt+q", "1"]).unwrap();
     a.press_keys(["Alt+2"]).unwrap();
     let remap = a
-        .live
+        .live()
         .pending
         .iter()
         .find_map(|p| match p.change {

@@ -6,7 +6,7 @@ impl App {
         let mut out = Outcome::default();
         if playing && !self.is_solo_auditioning() {
             let song_len = self.doc.project().arrangement_steps() as u64;
-            let now = self.transport.next_step;
+            let now = self.live.next_step;
             if self
                 .live
                 .timeline()
@@ -27,7 +27,6 @@ impl App {
         if !playing {
             self.handle_recording_on_transport_stop(&mut out);
         }
-        self.transport.playing = playing;
         self.live.playing = playing;
         out.transport.push(TransportIntent::Play { playing });
         Ok(out)
@@ -49,13 +48,13 @@ impl App {
         let loop_region = self.playing_loop();
         let cur_song = self.song_position_opt(self.transport.step);
         if let Some((start, end)) = loop_region.filter(|(start, _)| {
-            self.transport.playing
+            self.live.playing
                 || cur_song != Some(u64::from(*start))
                 || self.live.pending_timeline().is_some()
         }) {
             // First Home inside a loop pauses at loop start, preserving loop + overrides.
             self.live.cancel_pending_timeline();
-            let now = self.transport.next_step;
+            let now = self.live.next_step;
             let seg = cadence_core::timeline::Segment::new(
                 now,
                 u64::from(start),
@@ -66,11 +65,7 @@ impl App {
             if let Some(take) = &mut self.takes.active {
                 take.record_segment(now, seg, "loop start");
             }
-            self.transport.step = now;
-            self.transport.next_step = now;
-            self.transport.playing = false;
-            self.live.next_step = now;
-            self.live.playing = false;
+            self.set_clock(now, now, false);
             self.refresh_audio()?;
             let start_bar = self
                 .doc
@@ -106,11 +101,7 @@ impl App {
                 None,
                 self.end_rule(),
             ));
-            self.live.next_step = 0;
-            self.live.playing = false;
-            self.transport.playing = false;
-            self.transport.step = 0;
-            self.transport.next_step = 0;
+            self.set_clock(0, 0, false);
             self.transport.parked = None;
             self.refresh_audio()?;
             self.status = "Stopped · song start · Space resumes".into();
@@ -125,7 +116,6 @@ impl App {
         let mut out = self.release_held();
         if self.is_solo_auditioning() {
             self.transport.step = 0;
-            self.transport.next_step = 0;
             self.live.next_step = 0;
             self.refresh_audio()?;
             self.status = "Restarted audition · play/pause preserved".into();
@@ -137,14 +127,13 @@ impl App {
         let loop_region = self.playing_loop();
         let target = loop_region.map_or(0, |(start, _)| u64::from(start));
         let region = loop_region.map(|(s, e)| (u64::from(s), u64::from(e - s)));
-        let now = self.transport.next_step;
+        let now = self.live.next_step;
         let seg = cadence_core::timeline::Segment::new(now, target, region, self.end_rule());
         self.live.set_segment(seg);
         if let Some(take) = &mut self.takes.active {
             take.record_segment(now, seg, "restart");
         }
         self.transport.step = now;
-        self.transport.next_step = now;
         self.live.next_step = now;
         self.refresh_audio()?;
         self.status = "Restarted active loop · play/pause preserved".into();
@@ -157,10 +146,10 @@ impl App {
         ensure!(bar < self.doc.project().bars, "Bar out of range");
         let bar_map = self.doc.project().bar_map();
         let target_step = bar_map.bar_start(bar);
-        if !self.transport.playing || self.is_solo_auditioning() {
+        if !self.live.playing || self.is_solo_auditioning() {
             return self.cue_song(target_step as usize, false);
         }
-        let now = self.transport.next_step;
+        let now = self.live.next_step;
         let at = bar_map.snap_bar_up(now);
         let seg = cadence_core::timeline::Segment::new(at, target_step, None, self.end_rule());
         let label = format!("Cue bar {}", bar + 1);
@@ -211,8 +200,8 @@ impl App {
         if looping {
             self.transport.loop_region = Some(target.region());
         }
-        let now = self.transport.next_step;
-        if !self.transport.playing {
+        let now = self.live.next_step;
+        if !self.live.playing {
             self.live.cancel_pending_timeline();
             self.arrange_ui.step = target.start_step;
             self.select_at_cursor();
@@ -227,7 +216,6 @@ impl App {
                 take.record_segment(now, segment, &format!("section {}", target.name));
             }
             self.transport.step = now;
-            self.transport.next_step = now;
             self.live.next_step = now;
             self.refresh_audio()?;
             self.status = format!("{} · Space plays it", target.name);

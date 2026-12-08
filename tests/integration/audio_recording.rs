@@ -105,9 +105,9 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let no_input_out = app.apply(Action::ToggleAudioRecord).unwrap();
     assert!(no_input_out.recording_command.is_none());
     assert!(
-        app.status.contains("Select an Audio Input") || app.status.contains("Ctrl+d"),
+        app.status().contains("Select an Audio Input") || app.status().contains("Ctrl+d"),
         "expected actionable no-input guidance, got {:?}",
-        app.status
+        app.status()
     );
 
     // 2. Configure input device, channel mode, software monitor, and latency trim.
@@ -123,7 +123,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert_eq!(
-        app.config.audio_input_device.as_deref(),
+        app.config().audio_input_device.as_deref(),
         Some("Test Interface")
     );
 
@@ -136,14 +136,14 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(app.config.audio_input_mode, AudioInputMode::Stereo);
+    assert_eq!(app.config().audio_input_mode, AudioInputMode::Stereo);
 
     // CycleInputMonitor cycles Off -> Auto -> On -> Off without disturbing output.
     let out = app.apply(Action::CycleInputMonitor).unwrap();
     assert!(out.audio_reconfigure.is_none());
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(app.config.audio_input_monitor, InputMonitorMode::Auto);
+    assert_eq!(app.config().audio_input_monitor, InputMonitorMode::Auto);
 
     let out = app
         .apply(Action::ConfigureAudioInput {
@@ -154,7 +154,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert!((app.config.audio_input_latency_ms - 2.5).abs() < 1e-4);
+    assert!((app.config().audio_input_latency_ms - 2.5).abs() < 1e-4);
 
     // Prime synthetic input stream so telemetry reports Running at 48 kHz.
     let chunk = synthetic_stereo_sine(512, 48_000, 440.0, 0.55);
@@ -187,7 +187,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         &chunk,
         Duration::from_secs(6),
     );
-    assert_eq!(app.recording.phase, CapturePhase::Idle);
+    assert_eq!(app.recording().phase, CapturePhase::Idle);
 
     // 4. Verify 24-bit stereo WAV on disk, Sampler Rack + trigger Node + Lane Placement at step 0.
     let rec_dir = dir.path().join("samples").join("recordings");
@@ -681,9 +681,9 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         dispatch(&mut app, &mut engine, &mut hooks, o);
     }
     assert!(
-        app.status.contains("all zeros") && app.status.contains("Microphone"),
+        app.status().contains("all zeros") && app.status().contains("Microphone"),
         "expected actionable all-zeros microphone permission warning, got {:?}",
-        app.status
+        app.status()
     );
     // `B` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
     let _ = press_merged(&mut app, ["B"]);

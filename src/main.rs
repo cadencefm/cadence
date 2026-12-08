@@ -821,7 +821,7 @@ fn run() -> Result<()> {
     }
     let mut has_custom_status = false;
     if let Some(status) = import_status {
-        app.status = status;
+        app.set_status(status);
         has_custom_status = true;
     }
     let batch_mode = args.script.is_some()
@@ -845,9 +845,9 @@ fn run() -> Result<()> {
         app.apply_config(user_config);
         app.set_config_persist_on_change(!config_corrupt_on_disk);
         if let Some(opened) = args.project.as_ref().or(args.import_rbs.as_ref()) {
-            app.config.record_recent_project(opened);
+            app.config_mut().record_recent_project(opened);
             if !config_corrupt_on_disk {
-                if let Err(err) = app.config.save_default() {
+                if let Err(err) = app.config().save_default() {
                     let msg = format!("Could not save recent project to config: {err:#}");
                     eprintln!("cadence: warning: {msg}");
                     if startup_warning.is_none() {
@@ -872,16 +872,16 @@ fn run() -> Result<()> {
                 .context("No crash-recovery snapshot found for this project")?;
             app.restore_recovered_snapshot(rec_project, rec_flags)?;
         } else if dir.has_recovery() {
-            app.status = "Crash-recovery snapshot found · restart with --recover to restore".into();
+            app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
             has_custom_status = true;
         }
         session_dir = Some(dir);
     }
     if let Some(warning) = startup_warning.take() {
         if has_custom_status {
-            app.status = format!("{warning} · {}", app.status);
+            app.set_status(format!("{warning} · {}", app.status()));
         } else {
-            app.status = warning;
+            app.set_status(warning);
             has_custom_status = true;
         }
     }
@@ -931,7 +931,7 @@ fn run() -> Result<()> {
         let take = cadence_core::take::Take::load(take_path)?;
         let grooves = app.filter_grooves().compiled_bank();
         let scores = take.compile_with_grooves(args.take_tail_bars, grooves)?;
-        let segment_banks = host::load_take_samples(&scores, &mut app.assets.library)?;
+        let segment_banks = host::load_take_samples(&scores, app.sample_library_mut())?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
         let (start_step, steps) = take.render_step_span(args.take_tail_bars)?;
         let report = audio::render_schedule_segments_report(
@@ -1020,9 +1020,9 @@ fn run() -> Result<()> {
     }
     if let Some(warning) = warning {
         if has_custom_status {
-            app.status = format!("{warning} · {}", app.status);
+            app.set_status(format!("{warning} · {}", app.status()));
         } else {
-            app.status = warning;
+            app.set_status(warning);
         }
     }
     #[cfg(feature = "gui")]

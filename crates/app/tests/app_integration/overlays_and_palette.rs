@@ -768,7 +768,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
             )
         })
         .expect("Cutoff control");
-    app.control_cursor = cutoff_idx;
+    app.set_control_cursor(cutoff_idx);
     app.press_keys(["Enter", "1"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert_eq!(app.command_line(), None, "Must NOT open Mode::Palette");
@@ -830,9 +830,9 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
         channel: None,
     })
     .unwrap();
-    let kit_id = app.selected_instrument.unwrap();
+    let kit_id = app.selected_instrument().unwrap();
     app.press_keys(["H"]).unwrap(); // Panel -> Zones
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
     let low_idx = app
         .control_descriptors()
         .iter()
@@ -846,15 +846,15 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
             )
         })
         .expect("LowMidi control");
-    app.control_cursor = low_idx;
+    app.set_control_cursor(low_idx);
     app.press_keys(["Enter", "C", "2", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.instrument(kit_id).unwrap().rack.zones[0].low_midi, 36);
 
     // 4. Mixer Fader & Pan via unified ValueInput!
     app.press_keys(["g", "m"]).unwrap();
-    app.selected_channel = ch0;
-    app.view_state.mixer_slot = MixerSlot::Fader;
+    app.set_selected_channel(ch0);
+    app.view_state_mut().mixer_slot = MixerSlot::Fader;
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("-6db"),
@@ -870,7 +870,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     );
     assert!((gain_db - (-6.0)).abs() < 0.15, "gain_db={gain_db}");
 
-    app.view_state.mixer_slot = MixerSlot::Pan;
+    app.view_state_mut().mixer_slot = MixerSlot::Pan;
     app.press_keys(["Enter", "R", "5", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     let pan = app
@@ -939,7 +939,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     assert_eq!(app.mode_name(), "NORMAL");
 
     // 3. Fuzzy search `"reverb"` -> executes Add Effect: Reverb!
-    let ch = app.selected_channel;
+    let ch = app.selected_channel();
     let fx_before = match ch {
         ChannelRef::Master => app.project().mixer.master.inserts.len(),
         ChannelRef::Channel(id) => app.channel(id).unwrap().inserts.len(),
@@ -961,13 +961,13 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     assert!(matches!(added.kind, EffectKind::Reverb(_)));
 
     // 4. Fuzzy search `"arm take"` -> arms take recording!
-    assert!(!app.takes.armed);
+    assert!(!app.takes().armed);
     app.press_keys([
         cadence_app::KeyStep::text(":arm take"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app.takes.armed);
+    assert!(app.takes().armed);
 
     // 5. Dynamic project section jump from Action Palette!
     let motion_id = app
@@ -994,7 +994,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     ])
     .unwrap();
     assert_eq!(
-        app.arrange_ui.step,
+        app.arrange_ui().step,
         8 * 16,
         "Jump Section: Bridge must move arrange cursor to bar 9"
     );
@@ -1008,7 +1008,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.project().bpm, bpm_before);
-    assert!(app.status.contains("No matching action"));
+    assert!(app.status().contains("No matching action"));
 
     // 7. Palette from Jam mode (`:` / `Ctrl+Shift+p`) returns cleanly to Jam on `Esc`!
     app.press_keys(["g", "j"]).unwrap();
@@ -1133,14 +1133,17 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(matches!(app.detail, cadence_app::Detail::Effect(_)));
+    assert!(matches!(app.detail(), cadence_app::Detail::Effect(_)));
 
     app.press_keys([
         cadence_app::KeyStep::text(":Open Channel: Master"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.detail, cadence_app::Detail::Channel(ChannelRef::Master));
+    assert_eq!(
+        app.detail(),
+        cadence_app::Detail::Channel(ChannelRef::Master)
+    );
 
     app.press_keys([
         cadence_app::KeyStep::text(":Open Modulation: LeadGainMod"),
@@ -1156,12 +1159,12 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         "Enter".into(),
     ])
     .unwrap();
-    assert!(matches!(app.detail, cadence_app::Detail::Lane(_)));
+    assert!(matches!(app.detail(), cadence_app::Detail::Lane(_)));
 
     app.press_keys([
         cadence_app::KeyStep::text(format!(":Open Lane: {first_lane_name}")),
         "Enter".into(),
     ])
     .unwrap();
-    assert_eq!(app.selected_lane, Some(app.project().lanes[0].id));
+    assert_eq!(app.selected_lane(), Some(app.project().lanes[0].id));
 }

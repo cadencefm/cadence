@@ -406,11 +406,11 @@ impl App {
 
     /// The song step being heard while playing, otherwise the Arrange cursor.
     fn position_for_sections(&self) -> u64 {
-        if self.transport.playing {
+        if self.live.playing {
             let song_len = self.doc.project().arrangement_steps().max(1) as u64;
             self.live
                 .timeline()
-                .song_step(self.transport.next_step, song_len)
+                .song_step(self.live.next_step, song_len)
                 .unwrap_or(u64::from(self.arrange_ui.step))
         } else {
             u64::from(self.arrange_ui.step)
@@ -453,8 +453,8 @@ impl App {
         if looping {
             self.transport.loop_region = Some(region);
         }
-        let now = self.transport.next_step;
-        if !self.transport.playing {
+        let now = self.live.next_step;
+        if !self.live.playing {
             self.live.cancel_pending_timeline();
             self.arrange_ui.step = target.start_step;
             self.select_at_cursor();
@@ -465,7 +465,7 @@ impl App {
                 take.record_segment(now, segment, &format!("section {}", target.name));
             }
             self.transport.step = now;
-            self.transport.next_step = now;
+            self.live.next_step = now;
             self.live.next_step = now;
             self.refresh_audio()?;
             self.status = format!("{} · Space plays it", target.name);

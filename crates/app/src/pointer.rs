@@ -496,9 +496,9 @@ impl App {
                 } else {
                     raw_pan.min(-1)
                 };
-                let cur_start = self.sample_ui.view_start_frame.get().min(max_start);
+                let cur_start = self.sample_ui.view_start_frame.min(max_start);
                 let new_start = step_clamped(cur_start, pan_frames, max_start + 1);
-                self.sample_ui.view_start_frame.set(new_start);
+                self.sample_ui.view_start_frame = new_start;
                 let margin = (vis / 10).min(vis / 3);
                 let safe_lo = new_start.saturating_add(margin).min(frames - 1);
                 let safe_hi = new_start
@@ -754,6 +754,12 @@ impl App {
 
     /// Apply one typed [`PointerOp`] through the session's authoritative controller paths.
     pub fn apply_pointer_op(&mut self, op: PointerOp) -> Result<Outcome> {
+        let res = self.apply_pointer_op_inner(op);
+        self.sync_viewports();
+        res
+    }
+
+    fn apply_pointer_op_inner(&mut self, op: PointerOp) -> Result<Outcome> {
         if !is_coalesced_drag_op(&op) && !self.pointer_drag.active {
             self.doc.break_coalesce();
         }
@@ -793,7 +799,7 @@ impl App {
                 self.set_arrange_cursor(None, clamped);
                 self.apply(Action::CueSong {
                     step: clamped as usize,
-                    play: self.transport.playing,
+                    play: self.live.playing,
                 })
             }
             PointerOp::SelectArrangeSection { instance_id } => {
@@ -1144,9 +1150,9 @@ impl App {
                                 clamped,
                                 sample.frames,
                                 self.sample_ui.zoom,
-                                self.sample_ui.view_start_frame.get(),
+                                self.sample_ui.view_start_frame,
                             );
-                            self.sample_ui.view_start_frame.set(vs);
+                            self.sample_ui.view_start_frame = vs;
                             self.update_sample_deck_status(inst, zone, module);
                             return Ok(Outcome::default());
                         }
@@ -1185,9 +1191,9 @@ impl App {
                         clamped,
                         frames,
                         self.sample_ui.zoom,
-                        self.sample_ui.view_start_frame.get(),
+                        self.sample_ui.view_start_frame,
                     );
-                    self.sample_ui.view_start_frame.set(vs);
+                    self.sample_ui.view_start_frame = vs;
                 }
                 self.update_sample_deck_status(inst, zone, module);
                 Ok(Outcome::default())
@@ -2106,9 +2112,9 @@ impl App {
                 next_frame,
                 frames,
                 self.sample_ui.zoom,
-                self.sample_ui.view_start_frame.get(),
+                self.sample_ui.view_start_frame,
             );
-            self.sample_ui.view_start_frame.set(nvs);
+            self.sample_ui.view_start_frame = nvs;
         }
         let time_str = format_sample_time(next_frame, sr);
         let key = self.pointer_coalesce_key(CoalesceKey::SampleSliceMove {

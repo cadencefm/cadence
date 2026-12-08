@@ -117,7 +117,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         },
     })
     .unwrap();
-    let gate = app.selected_node.unwrap();
+    let gate = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Answer".into()),
         body: NodeBody::Notes {
@@ -126,7 +126,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         },
     })
     .unwrap();
-    let answer = app.selected_node.unwrap();
+    let answer = app.selected_node().unwrap();
 
     // Typed Action::Wrap connects the site's current node as main input for multi-source transforms (`Mask`, `Every`).
     app.apply(Action::Wrap {
@@ -214,7 +214,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         app.project().node(swing).is_some(),
         "Echo still plays the transform"
     );
-    assert!(app.status.contains("still used elsewhere"));
+    assert!(app.status().contains("still used elsewhere"));
 
     app.apply(Action::Unwrap {
         site: ChainSite::Placement(echo_pl),
@@ -245,7 +245,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         app.project().node(saved_swing).is_some(),
         "named transform remains unused in the Bank after unwrap"
     );
-    assert!(app.status.contains("kept unused in Bank"));
+    assert!(app.status().contains("kept unused in Bank"));
 
     let source = app
         .apply(Action::Unwrap {
@@ -284,7 +284,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let line = app.selected_node.unwrap();
+    let line = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Gate".into()),
         body: NodeBody::Rhythm {
@@ -292,7 +292,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let gate = app.selected_node.unwrap();
+    let gate = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Played".into()),
         body: NodeBody::Apply {
@@ -307,7 +307,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let played = app.selected_node.unwrap();
+    let played = app.selected_node().unwrap();
     app.apply(Action::UpdatePlacement {
         placement,
         node: Some(played),
@@ -345,7 +345,7 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
     })
     .unwrap();
     app.open_lane(lane).unwrap();
-    assert_eq!(app.detail, Detail::Lane(lane));
+    assert_eq!(app.detail(), Detail::Lane(lane));
     assert_eq!(
         chain_rows(&app),
         [
@@ -372,15 +372,15 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app.authoring_view().is_none(), "{:?}", app.status);
+    assert!(app.authoring_view().is_none(), "{:?}", app.status());
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Swing 30%", "Chance 25%"]
     );
-    assert_eq!(app.detail, Detail::Lane(lane), "still on the Lane deck");
+    assert_eq!(app.detail(), Detail::Lane(lane), "still on the Lane deck");
 
     // The cursor is on the new row: nudge it, then remove it.
-    let focused = app.control_descriptors()[app.control_cursor].clone();
+    let focused = app.control_descriptors()[app.control_cursor()].clone();
     assert_eq!(focused.label, "Chance 25%");
     assert_eq!(focused.display, "Chance 25%");
     app.press_keys(["e", "l", "Esc"]).unwrap();
@@ -392,13 +392,16 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
     app.press_keys(["x"]).unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
     assert_eq!(
-        app.control_descriptors()[app.control_cursor].label,
+        app.control_descriptors()[app.control_cursor()].label,
         "Swing 30%"
     );
 
     // On a lower row `d` adds between that row and the one above it.
     app.press_keys(["k"]).unwrap();
-    assert_eq!(app.control_descriptors()[app.control_cursor].label, "Notes");
+    assert_eq!(
+        app.control_descriptors()[app.control_cursor()].label,
+        "Notes"
+    );
     app.press_keys(["d", "r", "3", "Enter"]).unwrap();
     assert_eq!(
         chain_names(&app, placement),
@@ -528,8 +531,8 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     // Empty name, Transpose, the selected node as its notes, +12.
     app.press_keys(["Enter", "t", "Enter", "1", "2", "Enter"])
         .unwrap();
-    assert!(app.authoring_view().is_none(), "{:?}", app.status);
-    let created = app.selected_node.unwrap();
+    assert!(app.authoring_view().is_none(), "{:?}", app.status());
+    let created = app.selected_node().unwrap();
     let node = app.project().node(created).unwrap();
     assert_eq!(node.name_str(), Some("Pad motif transpose"));
     assert_eq!(
@@ -546,7 +549,7 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     app.apply(Action::SelectNode { node: motif }).unwrap();
     app.press_keys(["d", "Enter", "t", "Enter", "7", "Enter"])
         .unwrap();
-    let second = app.selected_node.unwrap();
+    let second = app.selected_node().unwrap();
     assert_eq!(
         app.project().node(second).unwrap().name_str(),
         Some("Pad motif transpose 2")

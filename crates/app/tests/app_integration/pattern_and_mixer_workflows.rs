@@ -957,14 +957,14 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         },
     })
     .unwrap();
-    let euc_id = app.selected_node.unwrap();
+    let euc_id = app.selected_node().unwrap();
     let expected_first4: Vec<bool> = (0..4)
         .map(|s| match app.resolve_node(euc_id, s).unwrap() {
             NodeValue::Rhythm(on) => on,
             _ => panic!("expected rhythm"),
         })
         .collect();
-    app.cursor = 0;
+    app.set_cursor(0);
     app.press_keys(["4", "y"]).unwrap();
 
     app.apply(Action::CreateNode {
@@ -974,9 +974,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         },
     })
     .unwrap();
-    let lit_rhy_id = app.selected_node.unwrap();
+    let lit_rhy_id = app.selected_node().unwrap();
     let before_rev = app.revision();
-    app.cursor = 2;
+    app.set_cursor(2);
     app.press_keys(["P"]).unwrap();
     assert_eq!(
         app.revision(),
@@ -989,21 +989,21 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         panic!("expected literal Rhythm");
     }
     // Single step y/p: empty cell (step 0 is a rest) pastes in place; occupied step pastes after!
-    app.cursor = 2;
+    app.set_cursor(2);
     app.press_keys(["y"]).unwrap();
     assert!(
-        app.status
+        app.status()
             .contains("p pastes here/after, P overwrites here"),
         "expected updated yank hint, got: {}",
-        app.status
+        app.status()
     );
-    app.cursor = 0;
+    app.set_cursor(0);
     app.press_keys(["p"]).unwrap(); // step 0 is empty (rest) -> pastes at step 0
-    assert_eq!(app.cursor, 0);
+    assert_eq!(app.cursor(), 0);
     assert!(
-        app.status.contains("Pasted rhythm hit at step 1"),
+        app.status().contains("Pasted rhythm hit at step 1"),
         "expected informative rhythm paste status, got: {}",
-        app.status
+        app.status()
     );
     if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert_eq!(steps[0], expected_first4[0]);
@@ -1011,7 +1011,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     }
     // Step 0 is now occupied (hit), so pressing `p` again pastes after at step 1.
     app.press_keys(["p"]).unwrap();
-    assert_eq!(app.cursor, 1);
+    assert_eq!(app.cursor(), 1);
     if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert_eq!(steps[1], expected_first4[0]);
     }
@@ -1053,17 +1053,17 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         },
     })
     .unwrap();
-    let env_id = app.selected_node.unwrap();
-    app.cursor = 0;
+    let env_id = app.selected_node().unwrap();
+    app.set_cursor(0);
     app.press_keys(["4", "y"]).unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
     let rev_before_val_paste = app.revision();
-    app.cursor = 8;
+    app.set_cursor(8);
     app.press_keys(["P"]).unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
     assert_eq!(app.revision(), rev_before_val_paste + 1);
     assert!(
-        app.status.contains("Pasted 2 value points at step 9"),
+        app.status().contains("Pasted 2 value points at step 9"),
         "expected informative value paste status, got: {}",
-        app.status
+        app.status()
     );
     if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
@@ -1089,11 +1089,11 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 
     // Values `p` empty-cell vs occupied-cell: step 4 has no explicit point -> lands at step 4;
     // pressing `p` again while step 4 now has an explicit point advances to step 5.
-    app.cursor = 0;
+    app.set_cursor(0);
     app.press_keys(["y"]).unwrap();
-    app.cursor = 4;
+    app.set_cursor(4);
     app.press_keys(["p"]).unwrap();
-    assert_eq!(app.cursor, 4);
+    assert_eq!(app.cursor(), 4);
     if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
             .iter()
@@ -1101,7 +1101,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         assert!(!points.iter().any(|p| p.step == 5));
     }
     app.press_keys(["p"]).unwrap();
-    assert_eq!(app.cursor, 5);
+    assert_eq!(app.cursor(), 5);
     if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
             .iter()
@@ -1128,7 +1128,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         },
     })
     .unwrap();
-    let deg_id = app.selected_node.unwrap();
+    let deg_id = app.selected_node().unwrap();
     assert!(app.press_keys(["P"]).is_err());
 
     // 3. Action::SetValueMode + UI `mh`/`mr`/`mm` + undo!
@@ -1140,7 +1140,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         .is_err());
 
     // Set value mode on Env while focused on another node (`Degs`).
-    assert_eq!(app.selected_node, Some(deg_id));
+    assert_eq!(app.selected_node(), Some(deg_id));
     app.apply(Action::SetValueMode {
         node: env_id,
         mode: ValueMode::Ramp,
@@ -1332,11 +1332,11 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx0))
         .unwrap();
-    app.control_cursor = fx0_ctrl_idx;
+    app.set_control_cursor(fx0_ctrl_idx);
     app.press_keys(["e", "J"]).unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts[1].id, fx0);
     assert!(matches!(
-        app.control_descriptors()[app.control_cursor].target,
+        app.control_descriptors()[app.control_cursor()].target,
         ControlTarget::Effect(id) if id == fx0
     ));
     app.press_keys(["K", "Esc"]).unwrap();
@@ -1367,13 +1367,13 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
 
     // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectChannel` inside EDIT + delete via `X`.
     app.open_effect(fx0).unwrap();
-    assert_eq!(app.detail, Detail::Effect(fx0));
+    assert_eq!(app.detail(), Detail::Effect(fx0));
     let ch_ctrl = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::EffectChannel(id) if id == fx0))
         .expect("EffectChannel control in Detail::Effect");
-    app.control_cursor = ch_ctrl;
+    app.set_control_cursor(ch_ctrl);
     let owner_before = app.effect(fx0).unwrap().0;
     app.press_keys(["e", "l", "Esc"]).unwrap();
     assert_ne!(app.effect(fx0).unwrap().0, owner_before);
@@ -1414,11 +1414,11 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         channel: ChannelRef::Channel(extra_ch_id),
     })
     .unwrap();
-    app.control_cursor = 0;
+    app.set_control_cursor(0);
     app.press_keys(["w"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(
-        app.control_cursor > 0,
+        app.control_cursor() > 0,
         "w on Detail::Channel must jump to next control group instead of opening Send workflow"
     );
     app.press_keys([
@@ -1462,7 +1462,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
             )
         })
         .expect("Send control on AuxAudio");
-    app.control_cursor = send_ctrl;
+    app.set_control_cursor(send_ctrl);
     app.press_keys(["x"]).unwrap();
     assert!(app.channel(extra_ch_id).unwrap().sends.is_empty());
     assert!(!app
@@ -1499,7 +1499,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::DuckDepth(id) if id == duck_id))
         .expect("DuckDepth control");
-    app.control_cursor = depth_idx;
+    app.set_control_cursor(depth_idx);
     let rev_before_duck_nudge = app.revision();
     app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
@@ -1653,7 +1653,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(bridge.length_steps, 4 * 16);
     // Arrange cursor is now at Bridge's start; edit via `r` (`WorkflowKind::EditSection`):
     // the form renames and resizes the section and moves the instance under the cursor.
-    app.arrange_ui.step = 8 * 16;
+    app.arrange_ui_mut().step = 8 * 16;
     app.press_keys([
         cadence_app::KeyStep::text("rBridgeOut"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1674,7 +1674,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
     // Delete via `X` in Arrange (Confirm guarded) + undo!
-    app.arrange_ui.step = 9 * 16;
+    app.arrange_ui_mut().step = 9 * 16;
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["y"]).unwrap();
@@ -1710,7 +1710,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     let pl_id = app.project().lanes[0].placements[0].id;
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
-    assert_eq!(app.detail, Detail::Placement(pl_id));
+    assert_eq!(app.detail(), Detail::Placement(pl_id));
     let phase_idx = app
         .control_descriptors()
         .iter()
@@ -1723,12 +1723,12 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         .expect("PlacementOffset control");
 
     let phase_before = app.placement(pl_id).unwrap().1.phase;
-    app.control_cursor = phase_idx;
+    app.set_control_cursor(phase_idx);
     app.press_keys(["e", "l"]).unwrap();
     assert_ne!(app.placement(pl_id).unwrap().1.phase, phase_before);
 
     let offset_before = app.placement(pl_id).unwrap().1.offset_steps;
-    app.control_cursor = offset_idx;
+    app.set_control_cursor(offset_idx);
     app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
         .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
@@ -1799,7 +1799,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     // Settings overlay (`g,`) exposes Appearance rows (0..=2), Contextual Key Hints (4),
     // Monitoring rows (5..=8), Auto-Record Takes (10), Default Scale (13), and LiveTiming
     // rows 14, 15, 16 without marking global `config_dirty`!
-    app.settings_ui.config_dirty = false;
+    app.settings_ui_mut().config_dirty = false;
     app.press_keys(["g", ","]).unwrap();
     let fv_settings = app.frame_view(&AudioSnapshot::default(), "silent");
     let Some(OverlayView::Settings(sv)) = fv_settings.overlay else {
@@ -1837,7 +1837,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(app.mode_name(), "SETTINGS · EDIT");
     assert_eq!(app.project().timing.late_tolerance_steps, 2);
     assert!(
-        !app.settings_ui.config_dirty,
+        !app.settings_ui().config_dirty,
         "Project LiveTiming edits in Settings must NOT dirty global config.json"
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
@@ -1857,7 +1857,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         },
     })
     .unwrap();
-    let notes_id = app.selected_node.unwrap();
+    let notes_id = app.selected_node().unwrap();
 
     app.apply(Action::ResizeNode {
         node: notes_id,
@@ -1921,7 +1921,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         .find(|n| n.name_str() == Some("SeedDeg"))
         .unwrap()
         .id;
-    app.selected_node = Some(seed_id);
+    app.set_selected_node(Some(seed_id));
     let pview = pattern_view(&mut app);
     assert!(!pview.editable_literal);
     assert!(!pview.is_placement_scope);
@@ -1956,7 +1956,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         .find(|n| n.name_str() == Some("ShiftedDeg"))
         .unwrap()
         .id;
-    app.selected_node = Some(shifted_id);
+    app.set_selected_node(Some(shifted_id));
     let pview2 = pattern_view(&mut app);
     assert!(!pview2.editable_literal);
     assert!(!pview2.is_placement_scope);
@@ -2091,7 +2091,7 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
 fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
     let mut app = demo_app();
     app.press_keys(["g", "m"]).unwrap();
-    let ch0 = app.selected_channel;
+    let ch0 = app.selected_channel();
 
     // 1. `C` in Mixer clears focused channel's peak/clip hold.
     let out = app.press_keys(["C"]).unwrap();
@@ -2100,15 +2100,15 @@ fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
     // 2. Count prefix in Mixer advertises `j/k row` (matching the vertical detail stack).
     app.press_keys(["3"]).unwrap();
     assert!(
-        app.status.contains("j/k row"),
+        app.status().contains("j/k row"),
         "expected 'j/k row' in Mixer count status, got: {}",
-        app.status
+        app.status()
     );
     app.press_keys(["Esc"]).unwrap();
 
     // 3. `C` in `Detail::Channel` clears that channel's peak/clip hold.
     app.press_keys(["o"]).unwrap();
-    assert_eq!(app.detail, Detail::Channel(ch0));
+    assert_eq!(app.detail(), Detail::Channel(ch0));
     let out_detail = app.press_keys(["C"]).unwrap();
     assert_eq!(
         out_detail.last().unwrap().clear_mixer_meters,
@@ -2189,7 +2189,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .iter()
         .position(|d| d.id == fx_id)
         .unwrap();
-    app.view_state.mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
+    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
     app.press_keys([
         cadence_app::KeyStep::text("rPunch EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2204,7 +2204,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row in Detail::Channel");
-    app.control_cursor = fx_row;
+    app.set_control_cursor(fx_row);
     app.press_keys([
         cadence_app::KeyStep::text("rFinal EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2230,7 +2230,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
     // 1. Mixer `gm`: `b` toggles bypass (and ignores repeat); `v` opens MoveEffect.
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
     app.press_keys(["g", "m"]).unwrap();
-    app.view_state.mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
+    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
     app.press_keys(["b"]).unwrap();
     assert!(app.effect(fx_id).unwrap().1.bypassed);
@@ -2251,13 +2251,13 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
     // 2. Detail::Channel: `b` toggles bypass on focused ControlTarget::Effect, `v` opens MoveEffect,
     //    and `b` still jumps control group backward on non-Effect rows!
     app.press_keys(["o"]).unwrap();
-    assert_eq!(app.detail, Detail::Channel(ch0));
+    assert_eq!(app.detail(), Detail::Channel(ch0));
     let fx_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row");
-    app.control_cursor = fx_row;
+    app.set_control_cursor(fx_row);
     app.press_keys(["b"]).unwrap();
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
     app.press_keys(["v"]).unwrap();
@@ -2270,9 +2270,12 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
         .iter()
         .position(|c| c.group == "ROUTING")
         .expect("ROUTING row");
-    app.control_cursor = routing_row;
+    app.set_control_cursor(routing_row);
     app.press_keys(["b"]).unwrap();
-    assert_eq!(app.control_descriptors()[app.control_cursor].group, "STRIP");
+    assert_eq!(
+        app.control_descriptors()[app.control_cursor()].group,
+        "STRIP"
+    );
 }
 
 #[test]
@@ -2361,7 +2364,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .contains(&cadence_app::MixerSlot::Output));
 
     // 2. Focus synthetic Mod-only send (index 1) in gm: MIDI-learnable via `M`!
-    app.view_state.mixer_slot = cadence_app::MixerSlot::Send(1);
+    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Send(1);
     let learn = app.learn_target_from_focus().expect("MIDI learn target");
     assert_eq!(
         learn.0,
@@ -2382,12 +2385,12 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     let revision = app.revision();
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     app.press_keys(["e", "l"]).unwrap();
-    assert_eq!(app.live.live_value(throw), Some(0.51));
+    assert_eq!(app.live().live_value(throw), Some(0.51));
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     assert_eq!(app.revision(), revision);
-    assert_eq!(app.view_state.mixer_slot, cadence_app::MixerSlot::Send(1));
+    assert_eq!(app.view_state().mixer_slot, cadence_app::MixerSlot::Send(1));
     app.press_keys(["Backspace", "Esc"]).unwrap();
-    assert_eq!(app.live.live_value(throw), None);
+    assert_eq!(app.live().live_value(throw), None);
 
     //    Writing that send materializes an explicit ChannelSend AND re-anchors `mixer_slot`
     //    to the newly materialized send (which moved to index 0)!
@@ -2401,7 +2404,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     assert_eq!(sends[0].target, ret_mod_id);
     assert!((sends[0].amount - 0.01).abs() < 1e-4);
     assert_eq!(
-        app.view_state.mixer_slot,
+        app.view_state().mixer_slot,
         cadence_app::MixerSlot::Send(0),
         "focus must follow materialized send when it shifts into explicit sends"
     );
@@ -2417,7 +2420,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == macro_send_addr))
         .expect("Macro-only synthetic send in Detail::Channel");
-    app.control_cursor = send_row;
+    app.set_control_cursor(send_row);
     let detail_learn = app
         .learn_target_from_focus()
         .expect("MIDI learn target in Detail::Channel");
@@ -2495,19 +2498,19 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
     })
     .unwrap();
     let fx_id = app.project().mixer.master.inserts[0].id;
-    assert_eq!(app.detail, Detail::Effect(fx_id));
+    assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     let src_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::FilterEnvSource(id) if id == fx_id))
         .expect("FilterEnvSource row");
-    app.control_cursor = src_row;
+    app.set_control_cursor(src_row);
 
     // 1. Pressing `gs` while on Groove Bank keeps us on Filter with an informative status.
     app.press_keys(["g", "s"]).unwrap();
-    assert_eq!(app.detail, Detail::Effect(fx_id));
-    assert!(app.status.contains("Groove Bank"));
+    assert_eq!(app.detail(), Detail::Effect(fx_id));
+    assert!(app.status().contains("Groove Bank"));
 
     // 2. Pressing `Enter` opens searchable Picker containing LongSweep (period 128) and excluding HarmDeg.
     app.press_keys(["Enter"]).unwrap();
@@ -2537,7 +2540,7 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
 
     // 3. Pressing `gs` from Detail::Effect jumps directly to the linked LongSweep node!
     app.press_keys(["g", "s"]).unwrap();
-    assert_eq!(app.selected_node, Some(long_id));
+    assert_eq!(app.selected_node(), Some(long_id));
 }
 
 #[test]
@@ -2569,7 +2572,7 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::ChannelOutput(id) if id == ch0_id))
         .expect("ChannelOutput control");
-    app.control_cursor = out_row;
+    app.set_control_cursor(out_row);
     app.press_keys(["Enter"]).unwrap();
     let pv = app.picker_view().expect("bus route picker open");
     assert!(pv.items.iter().any(|(name, _, _)| name == "SubBus"));
@@ -2601,7 +2604,7 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::DuckDepth(id) if id == duck_id))
         .expect("DuckDepth control");
-    app.control_cursor = depth_row;
+    app.set_control_cursor(depth_row);
     app.press_keys(["Enter", "7", "2", "%", "Enter"]).unwrap();
     let duck = app
         .project()
@@ -2616,7 +2619,7 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::DuckRecovery(id) if id == duck_id))
         .expect("DuckRecovery control");
-    app.control_cursor = rec_row;
+    app.set_control_cursor(rec_row);
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("320ms"),
@@ -2642,7 +2645,7 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .filter(|d| d.target == ch0_ref)
         .position(|d| d.id == duck_id)
         .unwrap();
-    app.view_state.mixer_slot = cadence_app::MixerSlot::Duck(duck_idx);
+    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Duck(duck_idx);
     app.press_keys(["Enter", "5", "5", "%", "Enter"]).unwrap();
     let duck = app
         .project()
@@ -2689,7 +2692,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
         },
     })
     .unwrap();
-    let hats = app.selected_node.unwrap();
+    let hats = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Loose".into()),
         body: NodeBody::Apply {
@@ -2703,7 +2706,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
         },
     })
     .unwrap();
-    let loose = app.selected_node.unwrap();
+    let loose = app.selected_node().unwrap();
 
     // The header names the parameter, Normal hints advertise `e edit`, and Mode::Edit hints offer `h/l H/L parameter`.
     assert_eq!(pattern_view(&mut app).kind_label, "Chance 70%");
@@ -2804,7 +2807,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
         },
     })
     .unwrap();
-    let hats = app.selected_node.unwrap();
+    let hats = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Fast".into()),
         body: NodeBody::Apply {
@@ -2815,7 +2818,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
         },
     })
     .unwrap();
-    let fast = app.selected_node.unwrap();
+    let fast = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Kit".into()),
         body: NodeBody::Apply {
@@ -2826,7 +2829,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
         },
     })
     .unwrap();
-    let kit = app.selected_node.unwrap();
+    let kit = app.selected_node().unwrap();
     let count = app.project().nodes.len();
 
     // Redefining a derived node in place via Edit::PutNode preserves ID and downstream consumers.
@@ -3023,13 +3026,13 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     .unwrap();
     let node_id = app.project().lanes[0].placements[0].node;
     app.apply(Action::SelectNode { node: node_id }).unwrap();
-    app.cursor = 0;
+    app.set_cursor(0);
     app.press_keys(["4", "y"]).unwrap();
     // Moving to empty bar-2 downbeat (0-based step 16 = step 17) and pressing `p` lands at step 17!
-    app.cursor = 16;
+    app.set_cursor(16);
     app.press_keys(["p"]).unwrap();
-    assert_eq!(app.cursor, 16);
-    assert_eq!(app.status, "Pasted 4 note steps at step 17");
+    assert_eq!(app.cursor(), 16);
+    assert_eq!(app.status(), "Pasted 4 note steps at step 17");
     if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
         assert!(events
             .iter()
@@ -3042,23 +3045,23 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
         panic!("expected Notes node");
     }
     // Pressing `p` while on occupied step 16 advances to step 17 and pastes after.
-    app.cursor = 0;
+    app.set_cursor(0);
     app.press_keys(["y"]).unwrap();
-    app.cursor = 16;
+    app.set_cursor(16);
     app.press_keys(["p"]).unwrap();
-    assert_eq!(app.cursor, 17);
-    assert_eq!(app.status, "Pasted note step at step 18");
+    assert_eq!(app.cursor(), 17);
+    assert_eq!(app.status(), "Pasted note step at step 18");
     if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
         assert!(events
             .iter()
             .any(|e| e.step == 17 && e.pitch == Pitch::degree(1)));
     }
     // `P` always overwrites at the cursor even when occupied.
-    app.cursor = 2;
+    app.set_cursor(2);
     app.press_keys(["y"]).unwrap();
-    app.cursor = 16;
+    app.set_cursor(16);
     app.press_keys(["P"]).unwrap();
-    assert_eq!(app.cursor, 16);
+    assert_eq!(app.cursor(), 16);
     if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
         assert!(events
             .iter()
@@ -3066,33 +3069,35 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     }
 
     // 2. `w`/`b` point jump omits "navigation only" in Mode::Edit and includes it in Mode::Normal.
-    app.cursor = 0;
+    app.set_cursor(0);
     app.press_keys(["w"]).unwrap();
     assert!(
-        app.status.contains("navigation only"),
+        app.status().contains("navigation only"),
         "Normal mode point jump must note navigation-only, got: {}",
-        app.status
+        app.status()
     );
     app.press_keys(["e", "w"]).unwrap();
     assert!(
-        !app.status.contains("navigation only") && app.status.contains("Step "),
+        !app.status().contains("navigation only") && app.status().contains("Step "),
         "Edit mode point jump must omit navigation-only, got: {}",
-        app.status
+        app.status()
     );
     app.press_keys(["Esc"]).unwrap();
 
     // 3. Arrange placement paste sets an informative label rather than "Committed musical transaction".
     app.press_keys(["g", "a"]).unwrap();
     app.press_keys(["y", "p"]).unwrap();
-    assert_eq!(app.status, "Pasted 'Notes' at bar 3");
+    assert_eq!(app.status(), "Pasted 'Notes' at bar 3");
 
     // 4. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
     app.press_keys(["g", "m"]).unwrap();
     app.press_keys(["j", "k"]).unwrap(); // Pan -> Fader
     assert!(
-        app.status.contains("Fader") && app.status.contains("dB") && !app.status.contains("dB dB"),
+        app.status().contains("Fader")
+            && app.status().contains("dB")
+            && !app.status().contains("dB dB"),
         "Mixer Fader status must not duplicate dB unit: {}",
-        app.status
+        app.status()
     );
 
     // 5. Dynamic Link Menu picker count (`1–{count}`, never hardcoded `1–9` when fewer items exist).
@@ -3105,9 +3110,9 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     );
     let expected_token = format!("1–{link_items} / Enter");
     assert!(
-        app.status.contains(&expected_token),
+        app.status().contains(&expected_token),
         "Link menu status must report dynamic count '{expected_token}' for {link_items} items, got: {}",
-        app.status
+        app.status()
     );
     app.press_keys(["Esc"]).unwrap();
 
@@ -3116,7 +3121,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert_eq!(app.status, "Cancelled");
+    assert_eq!(app.status(), "Cancelled");
 
     // 7. `PlacementStart` ValueInput preserves bar-1 negative pickup and shows section/pickup preview.
     let mut project = Project::demo();
@@ -3149,7 +3154,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
         .iter()
         .position(|c| matches!(c.target, ControlTarget::PlacementStart(_)))
         .expect("Starts control");
-    pickup_app.control_cursor = start_idx;
+    pickup_app.set_control_cursor(start_idx);
     pickup_app.press_keys(["Enter"]).unwrap();
     let view = pickup_app.value_input_view().expect("PlacementStart modal");
     assert_eq!(

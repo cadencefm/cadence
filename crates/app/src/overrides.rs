@@ -40,7 +40,7 @@ impl App {
         if snapshot.playing {
             snapshot.absolute_step
         } else {
-            self.transport.next_step
+            self.live.next_step
         }
     }
 
@@ -174,7 +174,7 @@ impl App {
             self.arrange_ui.zoom =
                 (default_bars as f32 / target_bars as f32).clamp(min_zoom, max_zoom);
             self.arrange_ui.page_steps = None;
-            let _ = self.arrange_view_page(self.transport.step, self.arrange_visible_bars());
+            self.sync_arrange_viewport();
             let pct = self.arrange_ui.zoom * 100.0;
             let unit = if target_bars == 1 { "bar" } else { "bars" };
             if target_bars == song_bars {
@@ -238,7 +238,7 @@ impl App {
                 self.arrange_ui.zoom = snap_unity((cur * factor).clamp(min_zoom, max_zoom));
                 self.arrange_ui.page_steps = None;
                 let visible = self.arrange_visible_bars();
-                let _ = self.arrange_view_page(self.transport.step, visible);
+                self.sync_arrange_viewport();
                 let pct = self.arrange_ui.zoom * 100.0;
                 let unit = if visible == 1 { "bar" } else { "bars" };
                 self.status = if visible == song_bars {
@@ -302,7 +302,7 @@ impl App {
                         self.sample_ui.zoom,
                         ideal_start,
                     );
-                    self.sample_ui.view_start_frame.set(vs);
+                    self.sample_ui.view_start_frame = vs;
                 }
                 self.status = format!("Sample zoom {:.1}×", self.sample_ui.zoom);
             }
@@ -433,7 +433,7 @@ impl App {
                 self.arrange_ui.v_zoom = 1.0;
                 self.arrange_ui.page_steps = None;
                 let visible = self.arrange_visible_bars();
-                let _ = self.arrange_view_page(self.transport.step, visible);
+                self.sync_arrange_viewport();
                 let song_bars = self.doc.project().bars.max(1);
                 let unit = if visible == 1 { "bar" } else { "bars" };
                 self.status = if visible == song_bars {
@@ -795,7 +795,7 @@ impl App {
             instances,
         ));
         let out = self.apply(Action::Transaction { edits })?;
-        if in_song && self.transport.playing {
+        if in_song && self.live.playing {
             self.takes.growing_keeps = new_growing;
             self.takes.growing_keep_revision = Some(self.doc.revision());
         } else {
@@ -805,7 +805,7 @@ impl App {
 
         if summary.len() == 1 {
             let (node_name, lane_name, b0, b1) = &summary[0];
-            self.status = if in_song && self.transport.playing {
+            self.status = if in_song && self.live.playing {
                 format!("Keeping {node_name} on {lane_name} from bar {b0} (growing…)")
             } else {
                 format!("Kept {node_name} on {lane_name} in bars {b0}–{b1}")
@@ -818,7 +818,7 @@ impl App {
             self.status = format!(
                 "Kept {} lane overrides in one edit{}",
                 summary.len(),
-                if in_song && self.transport.playing {
+                if in_song && self.live.playing {
                     " (growing…)"
                 } else {
                     ""

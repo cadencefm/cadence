@@ -436,29 +436,52 @@ impl App {
         }
     }
 
-    /// Derive the context-deck fields from the layout.
-    pub(super) fn sync_view(&mut self) {
-        self.follow_selection();
-        let focused = self.layout.focused().copied();
-        // The context deck is the focused object deck, else the working one,
-        // else a pinned one.
+    /// Authoritative context object deck `(spot, deck)` derived directly from [`Layout`]:
+    /// focused object deck, else working object deck, else first pinned object deck.
+    fn context_object_spot(&self) -> Option<(Spot, Deck)> {
         let object = |spot: Spot| {
             self.layout
                 .deck(spot)
                 .filter(|d| d.kind.is_object())
                 .map(|d| (spot, *d))
         };
-        let context = object(self.layout.focus())
+        object(self.layout.focus())
             .or_else(|| object(Spot::Working))
-            .or_else(|| (0..self.layout.pinned().len()).find_map(|i| object(Spot::Pinned(i))));
-        self.detail = context.map_or(Detail::None, |(_, deck)| Self::deck_detail(&deck));
-        self.view_state.deck_visible = context.is_some();
-        self.view_state.deck_pinned = context.is_some_and(|(spot, _)| self.layout.is_pinned(spot));
-        let zoomed = self.layout.zoomed();
-        let object_focused = focused.is_some_and(|d| d.kind.is_object());
-        self.view_state.deck_zoomed = zoomed && object_focused;
-        self.view_state.zoomed = zoomed && !object_focused;
-        self.view_state.monitor_visible = self.layout.find_kind(DeckKind::Output).is_some();
+            .or_else(|| (0..self.layout.pinned().len()).find_map(|i| object(Spot::Pinned(i))))
+    }
+
+    /// Whether an object inspector deck (`Instrument`, `Effect`, `Lane`, `Placement`, `Channel`) is visible.
+    pub fn deck_visible(&self) -> bool {
+        self.context_object_spot().is_some()
+    }
+
+    /// Whether the active context object deck is pinned in the split layout.
+    pub fn deck_pinned(&self) -> bool {
+        self.context_object_spot()
+            .is_some_and(|(spot, _)| self.layout.is_pinned(spot))
+    }
+
+    /// Whether an object inspector deck is zoomed full-screen (`zz`).
+    pub fn deck_zoomed(&self) -> bool {
+        self.layout.zoomed() && self.layout.focused().is_some_and(|d| d.kind.is_object())
+    }
+
+    /// Whether a non-object workspace deck (`Arrange`, `Pattern`, `Mixer`, `Bank`, `Sample`, etc.) is zoomed full-screen.
+    pub fn workspace_zoomed(&self) -> bool {
+        self.layout.zoomed() && !self.layout.focused().is_some_and(|d| d.kind.is_object())
+    }
+
+    /// Whether the Output Monitor bar is currently present in [`Layout`].
+    pub fn monitor_visible(&self) -> bool {
+        self.layout.find_kind(DeckKind::Output).is_some()
+    }
+
+    /// Derive the context-deck `detail` cursor from [`Layout`].
+    pub(super) fn sync_view(&mut self) {
+        self.follow_selection();
+        self.detail = self
+            .context_object_spot()
+            .map_or(Detail::None, |(_, deck)| Self::deck_detail(&deck));
     }
 
     /// Drop decks whose objects were deleted.

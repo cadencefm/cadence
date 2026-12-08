@@ -452,7 +452,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     let initial_rack = app.project().instrument(inst_id).unwrap().rack.clone();
     // Move to Cutoff on Quick Panel (index 1: Wave, Cutoff, Res, ...) and enter Mode::Edit
     app.set_rack_tab(RackTab::Panel);
-    app.control_cursor = 1;
+    app.set_control_cursor(1);
     app.press_keys(["e"]).unwrap();
     let press =
         KeyEvent::new_with_kind(KeyCode::Char('l'), KeyModifiers::NONE, KeyEventKind::Press);
@@ -489,7 +489,7 @@ fn keys_in_graph_take_midi_and_macros_never_leak_into_arrange_pattern_or_mixer()
         |app: &App| -> usize { app.project().lanes.iter().map(|l| l.placements.len()).sum() };
 
     app.press_keys(["g", "a"]).unwrap();
-    assert!(app.selected_placement.is_some());
+    assert!(app.selected_placement().is_some());
     let initial_placements = total_placements(&app);
     let initial_rev = app.revision();
     let initial_flags = app.flags().clone();
@@ -590,7 +590,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             )
         })
         .unwrap();
-    app.control_cursor = tr_row;
+    app.set_control_cursor(tr_row);
     app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
@@ -631,7 +631,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             )
         })
         .unwrap();
-    app.control_cursor = dyn_row;
+    app.set_control_cursor(dyn_row);
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('h'),
         KeyModifiers::NONE,
@@ -657,7 +657,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         channel: None,
     })
     .unwrap();
-    let samp_id = app.selected_instrument.unwrap();
+    let samp_id = app.selected_instrument().unwrap();
     app.press_keys(["l"]).unwrap();
     let loop_row = app
         .control_descriptors()
@@ -672,7 +672,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             )
         })
         .unwrap();
-    app.control_cursor = loop_row;
+    app.set_control_cursor(loop_row);
     app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),

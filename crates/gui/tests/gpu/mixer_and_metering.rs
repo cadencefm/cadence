@@ -223,9 +223,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                 kind: kind.into(),
             });
         }
-        app.selected_channel = mid_ch;
-        app.view_state.mixer_page_size = 10;
-        app.view_state.mixer_scroll.set(2);
+        app.set_selected_channel(mid_ch);
+        app.view_state_mut().mixer_page_size = 10;
+        app.view_state_mut().mixer_scroll = 2;
         let fv_scrolled = app.frame_view(&snap_hot, STATUS);
         let px_scr_dark = render_checked(
             gpu,
@@ -246,7 +246,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
         app.open_deck(DeckKind::Arrange).unwrap();
         app.apply(Action::SetMonitor { visible: false }).unwrap();
-        app.config.show_arrange_lane_meters = true;
+        app.config_mut().show_arrange_lane_meters = true;
         let snap_compact = AudioSnapshot {
             health: AudioHealth {
                 cpu_load: 0.18,
@@ -401,7 +401,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
 
         auto_app.open_deck(DeckKind::Mixer).unwrap();
         auto_app.set_zoomed(true);
-        auto_app.selected_channel = ChannelRef::Channel(ch_ids[0]);
+        auto_app.set_selected_channel(ChannelRef::Channel(ch_ids[0]));
         let fv_fader = auto_app.frame_view(&auto_snap, STATUS);
         let mv = fv_fader
             .decks

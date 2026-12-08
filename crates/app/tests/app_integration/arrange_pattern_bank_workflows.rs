@@ -51,7 +51,7 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     // Toggle Phase from Song -> Restart (`j<Enter>`), then enter offset `4<Enter>`.
     app.press_keys(["j", "Enter", "4", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    let edited_slot = app.view_state.bank_launch_idx;
+    let edited_slot = app.view_state().bank_launch_idx;
     let entry = app.project().lanes[0].launch[edited_slot];
     assert_eq!(entry.phase, PhaseMode::Restart);
     assert_eq!(entry.offset_steps, 4);
@@ -157,7 +157,7 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
         placement: Some(pl_id),
     })
     .unwrap();
-    assert_eq!(app.scope, EditScope::Placement(pl_id));
+    assert_eq!(app.scope(), EditScope::Placement(pl_id));
     app.press_keys(["0"]).unwrap();
     // Create two local exceptions at steps 0 and 1.
     app.press_keys(["e", "k", "Esc", "l", "e", "k"]).unwrap();
@@ -165,21 +165,21 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
 
     // `Backspace` in Edit mode on step 1 removes only step 1's exception while staying in Placement scope.
     app.press_keys(["Backspace"]).unwrap();
-    assert_eq!(app.scope, EditScope::Placement(pl_id));
+    assert_eq!(app.scope(), EditScope::Placement(pl_id));
     let remaining = &app.placement(pl_id).unwrap().1.exceptions;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].step, 0);
 
     // Pressing `Backspace` again on an already-inherited step keeps scope cleanly.
     app.press_keys(["Backspace", "Esc"]).unwrap();
-    assert_eq!(app.scope, EditScope::Placement(pl_id));
+    assert_eq!(app.scope(), EditScope::Placement(pl_id));
 
     // 3. `X` on `Detail::Placement` clears all remaining local exceptions (undoable with `u`).
     app.press_keys(["Esc"]).unwrap();
     app.press_keys(["g", "a"]).unwrap();
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
-    assert_eq!(app.detail, Detail::Placement(pl_id));
+    assert_eq!(app.detail(), Detail::Placement(pl_id));
     app.press_keys(["X"]).unwrap();
     assert!(app.placement(pl_id).unwrap().1.exceptions.is_empty());
     app.press_keys(["u"]).unwrap();
@@ -304,7 +304,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.project().nodes.len(), count_before_freeze + 1);
-    let frozen_id = app.selected_node.unwrap();
+    let frozen_id = app.selected_node().unwrap();
     assert!(
         matches!(
             app.node(frozen_id).unwrap().body,
@@ -361,7 +361,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
         .unwrap();
     // Row 0 on Detail::Placement is Lane -> press Enter to open Detail::Lane.
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Lane(lane0_id));
+    assert_eq!(app.detail(), Detail::Lane(lane0_id));
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     match snap_view(&app).overlay {
@@ -379,7 +379,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     app.apply(Action::SetBars { bars: 24 }).unwrap();
     app.press_keys(["g", "a", "$"]).unwrap(); // Move past both Seed (bars 1-4) and Motion (bars 5-16) sections.
     let lane_count = app.project().lanes.len();
-    let del_lane_id = app.selected_lane.unwrap();
+    let del_lane_id = app.selected_lane().unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["y"]).unwrap();
@@ -401,7 +401,7 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
     let orig_inst = app.lane(lane0).unwrap().instrument;
     app.apply(Action::SelectPlacement { placement: pl0 })
         .unwrap();
-    assert_eq!(app.detail, Detail::Placement(pl0));
+    assert_eq!(app.detail(), Detail::Placement(pl0));
 
     // Row 1 = Node -> `r` opens Replace Node picker, `j<Enter>` rebinds to another Notes node.
     app.press_keys(["j", "r"]).unwrap();
@@ -411,7 +411,7 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
 
     // Row 0 = Lane -> `k<Enter>` opens Detail::Lane(lane0).
     app.press_keys(["k", "Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Lane(lane0));
+    assert_eq!(app.detail(), Detail::Lane(lane0));
 
     // Row 0 = Instrument -> `r` opens Replace Instrument picker, `j<Enter>` rebinds instrument.
     app.press_keys(["r"]).unwrap();
@@ -446,7 +446,7 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
     app.press_keys(["g", "a", "$"]).unwrap();
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
-    app.selected_lane = Some(lane0_id);
+    app.set_selected_lane(Some(lane0_id));
     app.press_keys([
         cadence_app::KeyStep::text("rSynthLead"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -599,9 +599,9 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(
-        app.status.starts_with("Saved take:"),
+        app.status().starts_with("Saved take:"),
         "Ctrl+s in Take deck must save the active take: {}",
-        app.status
+        app.status()
     );
     assert_eq!(
         count_takes(),

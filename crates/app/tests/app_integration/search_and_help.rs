@@ -56,7 +56,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         channel: None,
     })
     .unwrap();
-    let samp_id = app.selected_instrument.unwrap();
+    let samp_id = app.selected_instrument().unwrap();
     app.press_keys(["B"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
 
@@ -474,14 +474,15 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         .unwrap()
         .id;
     app.open_instrument(synth_id).unwrap();
-    app.control_cursor = 5;
+    app.set_control_cursor(5);
     app.press_keys([
         cadence_app::KeyStep::text("?jjj"),
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
     assert_eq!(
-        app.control_cursor, 5,
+        app.control_cursor(),
+        5,
         "Scrolling Help overlay must not clobber control_cursor"
     );
     app.open_palette_view("Inspect Pattern Dependencies");
@@ -493,7 +494,8 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
     ])
     .unwrap();
     assert_eq!(
-        app.control_cursor, 5,
+        app.control_cursor(),
+        5,
         "Scrolling Inspect overlay must not clobber control_cursor"
     );
 
@@ -501,7 +503,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
     app.press_keys([cadence_app::KeyStep::text("?/graph")])
         .unwrap();
     assert_eq!(app.mode_name(), "HELP");
-    assert_eq!(app.help_ui.query, "graph");
+    assert_eq!(app.help_ui().query, "graph");
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
@@ -510,7 +512,8 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         "Ctrl-u in Help search must not close Help"
     );
     assert_eq!(
-        app.help_ui.query, "",
+        app.help_ui().query,
+        "",
         "Ctrl-u in Help search must clear query"
     );
     app.press_keys(["Esc", "Esc"]).unwrap();

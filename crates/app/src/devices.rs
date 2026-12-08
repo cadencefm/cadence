@@ -428,7 +428,7 @@ impl App {
         }
         out.merge(self.stop_preview_audition_silent());
         let step = self.transport.step;
-        self.transport.playing = false;
+        self.live.playing = false;
         self.live.playing = false;
         self.devices.last_overloaded = false;
         if self.recording.is_active() {

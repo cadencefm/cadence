@@ -3562,7 +3562,7 @@ fn context_menu_target_for_hit(
         HitTarget::Pattern(h) => {
             let node_id = find_pattern_view(frame)
                 .and_then(|p| p.node_id)
-                .or(app.selected_node);
+                .or(app.selected_node());
             match h {
                 PatternHit::SourceChip { node_id } => {
                     Some(ContextMenuTarget::PatternStep { node_id, step: 0 })
@@ -3580,7 +3580,7 @@ fn context_menu_target_for_hit(
                     node_id
                         .map(|id| ContextMenuTarget::PatternStep {
                             node_id: id,
-                            step: app.cursor,
+                            step: app.cursor(),
                         })
                         .or(Some(ContextMenuTarget::DeckGeneric {
                             deck: DeckKind::Pattern,
@@ -3703,14 +3703,14 @@ fn context_menu_target_for_hit(
                 slot_idx: Some(slot_idx),
             }),
             BankHit::MaterialRow(_) => app
-                .selected_node
+                .selected_node()
                 .map(|node_id| ContextMenuTarget::PatternStep { node_id, step: 0 })
                 .or(Some(ContextMenuTarget::Bank {
-                    lane_idx: app.view_state.bank_lane_idx,
+                    lane_idx: app.view_state().bank_lane_idx,
                     slot_idx: None,
                 })),
             BankHit::SectionPill(_) => Some(ContextMenuTarget::Bank {
-                lane_idx: app.view_state.bank_lane_idx,
+                lane_idx: app.view_state().bank_lane_idx,
                 slot_idx: None,
             }),
         },
@@ -4858,7 +4858,7 @@ mod tests {
     #[test]
     fn non_destructive_param_bar_click_piano_roll_zoom_hit_shift_wheel_and_hover_layer_sync() {
         let mut app = demo_app();
-        let ch = app.selected_channel;
+        let ch = app.selected_channel();
         let gain_addr = ParamAddress::Channel {
             channel: ch,
             param: ChannelParam::Gain,
@@ -4901,7 +4901,7 @@ mod tests {
         );
 
         // 2. Pinch & Ctrl+Wheel are blocked while an overlay is open, and closing the overlay never renders stale Overlay hover halo on Base.
-        let zoom_before = app.arrange_ui.zoom;
+        let zoom_before = app.arrange_ui().zoom;
         ctrl.handle_event(
             PointerEvent::Pinch {
                 x: 400.0,
@@ -4913,7 +4913,7 @@ mod tests {
             &frame,
             dl.hits(),
         );
-        assert!((app.arrange_ui.zoom - zoom_before).abs() < 1e-6);
+        assert!((app.arrange_ui().zoom - zoom_before).abs() < 1e-6);
 
         app.press_keys(["Esc"]).unwrap();
         let base_frame = snapshot_frame(&app);
@@ -4955,7 +4955,7 @@ mod tests {
             })
             .unwrap();
         let [ax, ay] = arrange_hit.shape.anchor_point();
-        let step0 = app.arrange_ui.step;
+        let step0 = app.arrange_ui().step;
         ctrl.handle_event(
             PointerEvent::Wheel {
                 x: ax,
@@ -4971,7 +4971,7 @@ mod tests {
             &base_frame,
             base_dl.hits(),
         );
-        assert!(app.arrange_ui.step > step0);
+        assert!(app.arrange_ui().step > step0);
 
         // 5. PianoRollPitchLayout matches zoomed & scrolled row geometry for pattern_midi_at_y.
         let grid = Rect::new(100.0, 200.0, 400.0, 100.0);

@@ -708,7 +708,7 @@ mod tests {
             .position(|m| m.module_id == Some(3))
             .expect("Env slot");
 
-        app.rack_ui.panel_slot = filter_slot;
+        app.rack_ui_mut().panel_slot = filter_slot;
         let dl_filter = build_dl(&app.frame_view(&snap, STATUS));
         for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
             assert_target_topmost(&dl_filter, HitTarget::Rack(RackHit::Tab(tab)));
@@ -722,7 +722,7 @@ mod tests {
         assert!(matches!(filter_handle.shape, HitShape::Circle { .. }));
         assert_target_topmost(&dl_filter, filter_handle.target);
 
-        app.rack_ui.panel_slot = env_slot;
+        app.rack_ui_mut().panel_slot = env_slot;
         let dl_env = build_dl(&app.frame_view(&snap, STATUS));
         let env_pt = dl_env
             .hits()
@@ -985,7 +985,7 @@ mod tests {
             .expect("Bank LaunchSlot");
         assert_target_topmost(&dl_bank_launch, slot_hit.target);
 
-        app.view_state.bank_mode = BankMode::Material;
+        app.view_state_mut().bank_mode = BankMode::Material;
         let dl_bank_mat = build_dl(&app.frame_view(&snap, STATUS));
         let mat_row = *dl_bank_mat
             .hits()

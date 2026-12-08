@@ -84,9 +84,9 @@ impl App {
     }
 
     pub fn arrange_view_page(&self, observed_step: u64, visible_bars: usize) -> FollowPage {
-        let prev = self.arrange_ui.viewport_start_step.get();
+        let prev = self.arrange_ui.viewport_start_step;
         let bar_map = self.doc.project().bar_map();
-        let page = arrange_page(
+        arrange_page(
             self.follow.mode(),
             self.playback_clock(observed_step),
             self.arrange_ui.step as usize,
@@ -95,9 +95,14 @@ impl App {
             self.doc.project().bars,
             &bar_map,
         )
-        .expect("validated project and observed integer transport");
-        self.arrange_ui.viewport_start_step.set(page.start);
-        page
+        .expect("validated project and observed integer transport")
+    }
+
+    /// Commit the Arrange horizontal scrolloff anchor from current cursor/follow state (`&mut self`).
+    pub(crate) fn sync_arrange_viewport(&mut self) {
+        let visible_bars = self.arrange_visible_bars();
+        let page = self.arrange_view_page(self.transport.step, visible_bars);
+        self.arrange_ui.viewport_start_step = page.start;
     }
 
     pub(super) fn describe_follow(&mut self) {

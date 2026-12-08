@@ -11,7 +11,7 @@ use cadence_core::material::Id;
 use cadence_core::mixer::ChannelRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::sampler::{SampleData, SampleLibrary};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -756,7 +756,7 @@ pub struct SampleDeckUiState {
     /// Vertical waveform amplitude magnification (`0.5..=4.0`, default `1.0`).
     pub v_zoom: f32,
     /// Leftmost visible frame index for smooth horizontal scrolloff.
-    pub view_start_frame: Cell<usize>,
+    pub view_start_frame: usize,
     /// Transient detector sensitivity (`0.05..=1.0`, higher detects softer hits).
     pub sensitivity: f32,
     /// Minimum refractory gap between transient slices in milliseconds (`10..=500`).
@@ -768,7 +768,7 @@ pub struct SampleDeckUiState {
     /// Active bottom-toolbar control (`j`/`k` cycles).
     pub toolbar_field: SampleToolbarField,
     /// Last projected `(instrument, zone, module)` target so switching targets resets zoom/cursor cleanly.
-    pub last_target: Cell<Option<(Id, u16, u16)>>,
+    pub last_target: Option<(Id, u16, u16)>,
     pub(crate) waveform_cache: RefCell<Option<SampleWaveformCache>>,
 }
 
@@ -778,13 +778,13 @@ impl Default for SampleDeckUiState {
             cursor_frame: 0,
             zoom: 1.0,
             v_zoom: 1.0,
-            view_start_frame: Cell::new(0),
+            view_start_frame: 0,
             sensitivity: 0.55,
             min_gap_ms: 50.0,
             grid_divisions: 8,
             snap_zero: true,
             toolbar_field: SampleToolbarField::Cursor,
-            last_target: Cell::new(None),
+            last_target: None,
             waveform_cache: RefCell::new(None),
         }
     }
@@ -829,7 +829,7 @@ pub struct ArrangeUiState {
     pub v_zoom: f32,
     pub step: u32,
     /// Bar-aligned horizontal viewport anchor used for smooth scrolloff in Arrange.
-    pub(crate) viewport_start_step: std::cell::Cell<usize>,
+    pub(crate) viewport_start_step: usize,
     pub event: Option<EventKey>,
     /// Parked pitch-bank anchor; observed transport never changes it.
     pub pitch_anchor: Option<u8>,
@@ -848,7 +848,7 @@ impl ArrangeUiState {
             zoom: 1.0,
             v_zoom: 1.0,
             step: 0,
-            viewport_start_step: std::cell::Cell::new(0),
+            viewport_start_step: 0,
             event: None,
             pitch_anchor: None,
             pitch_lane: selected_lane,
@@ -879,11 +879,11 @@ pub struct ViewState {
     /// Number of visible detail rows in the Mixer's fixed-height inspector stack, supplied by the frontend.
     pub mixer_detail_rows: usize,
     /// Leftmost visible bank channel strip index for smooth horizontal Mixer scrolling.
-    pub mixer_scroll: Cell<usize>,
+    pub mixer_scroll: usize,
     /// Top visible detail row index for smooth vertical scrolling inside the Mixer detail stack.
-    pub mixer_detail_scroll: Cell<usize>,
-    /// Last channel whose Mixer detail stack was projected, so switching channels resets detail scroll cleanly.
-    pub mixer_detail_channel: Cell<Option<ChannelRef>>,
+    pub mixer_detail_scroll: usize,
+    /// Last channel whose Mixer detail stack was synced, so switching channels resets detail scroll cleanly.
+    pub mixer_detail_channel: Option<ChannelRef>,
     pub bank_mode: BankMode,
     pub bank_lane_idx: usize,
     pub bank_launch_idx: usize,
@@ -899,12 +899,7 @@ pub struct ViewState {
     pub macro_cursor: usize,
     /// Focused binding row inside the selected macro (`None` = Macro Dial, `Some(i)` = Binding row `i`).
     pub macro_binding_cursor: Option<usize>,
-    pub zoomed: bool,
-    pub deck_visible: bool,
-    pub deck_pinned: bool,
-    pub deck_zoomed: bool,
     pub tips: bool,
-    pub monitor_visible: bool,
 }
 
 impl Default for ViewState {
@@ -918,9 +913,9 @@ impl Default for ViewState {
             mixer_slot: MixerSlot::Fader,
             mixer_page_size: 4,
             mixer_detail_rows: 3,
-            mixer_scroll: Cell::new(0),
-            mixer_detail_scroll: Cell::new(0),
-            mixer_detail_channel: Cell::new(None),
+            mixer_scroll: 0,
+            mixer_detail_scroll: 0,
+            mixer_detail_channel: None,
             bank_mode: BankMode::Material,
             bank_lane_idx: 0,
             bank_launch_idx: 0,
@@ -931,12 +926,7 @@ impl Default for ViewState {
             composition_row: 0,
             macro_cursor: 0,
             macro_binding_cursor: None,
-            zoomed: false,
-            deck_visible: false,
-            deck_pinned: false,
-            deck_zoomed: false,
             tips: true,
-            monitor_visible: true,
         }
     }
 }

@@ -118,7 +118,7 @@ impl App {
             }
             HelpVerb::TogglePlay => {
                 return self.apply(Action::Play {
-                    playing: !self.transport.playing,
+                    playing: !self.live.playing,
                 });
             }
             HelpVerb::ScrollDown => {

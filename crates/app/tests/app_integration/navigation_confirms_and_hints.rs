@@ -53,9 +53,9 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     .unwrap();
 
     // Focus the trailing placement in Arrange and press `d`.
-    app.selected_lane = Some(lane0_id);
-    app.arrange_ui.step = with_exc.start_step as u32;
-    app.selected_placement = Some(with_exc.id);
+    app.set_selected_lane(Some(lane0_id));
+    app.arrange_ui_mut().step = with_exc.start_step as u32;
+    app.set_selected_placement(Some(with_exc.id));
 
     let count_before = app.lane(lane0_id).unwrap().placements.len();
     let bars_before = app.project().bars;
@@ -74,9 +74,9 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     assert_eq!(dup.phase, with_exc.phase);
     assert_eq!(dup.offset_steps, with_exc.offset_steps);
     assert_eq!(dup.exceptions, with_exc.exceptions);
-    assert_eq!(app.selected_placement, Some(dup.id));
-    assert_eq!(app.arrange_ui.step as i32, dup.start_step);
-    assert!(app.status.contains("Duplicated"));
+    assert_eq!(app.selected_placement(), Some(dup.id));
+    assert_eq!(app.arrange_ui().step as i32, dup.start_step);
+    assert!(app.status().contains("Duplicated"));
     assert!(
         app.project().bars > bars_before,
         "duplicating trailing placement past end of song must auto-extend bars"
@@ -90,8 +90,8 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     // Duplicating a placement whose next bar is already occupied rejects cleanly without mutating state.
     if app.lane(lane0_id).unwrap().placements.len() >= 2 {
         let first = app.lane(lane0_id).unwrap().placements[0].clone();
-        app.arrange_ui.step = first.start_step as u32;
-        app.selected_placement = Some(first.id);
+        app.arrange_ui_mut().step = first.start_step as u32;
+        app.set_selected_placement(Some(first.id));
         let rev_before = app.revision();
         assert!(app.press_keys(["d"]).is_err());
         assert_eq!(app.revision(), rev_before);
@@ -100,11 +100,11 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     // On an empty bar with no placement under cursor, `d` reports a helpful status and does not fail.
     app.apply(Action::SetBars { bars: 64 }).unwrap();
     app.press_keys(["$"]).unwrap();
-    assert_eq!(app.selected_placement, None);
+    assert_eq!(app.selected_placement(), None);
     let rev_before = app.revision();
     app.press_keys(["d"]).unwrap();
     assert_eq!(app.revision(), rev_before);
-    assert!(app.status.contains("No placement under cursor"));
+    assert!(app.status().contains("No placement under cursor"));
 }
 
 #[test]
@@ -115,23 +115,23 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["g", "G"]).unwrap();
     assert!(app.graph_focused());
     app.press_keys(["$"]).unwrap();
-    let graph_end = app.view_state.graph_row;
+    let graph_end = app.view_state().graph_row;
     assert!(
         graph_end > 0,
         "expected multiple rows in Signal Graph column 0"
     );
     app.press_keys(["0"]).unwrap();
-    assert_eq!(app.view_state.graph_row, 0);
+    assert_eq!(app.view_state().graph_row, 0);
     app.press_keys(["g", "e"]).unwrap();
-    assert_eq!(app.view_state.graph_row, graph_end);
+    assert_eq!(app.view_state().graph_row, graph_end);
     app.press_keys(["g", "g"]).unwrap();
-    assert_eq!(app.view_state.graph_row, 0);
+    assert_eq!(app.view_state().graph_row, 0);
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
-    assert!(app.view_state.graph_row > 0);
+    assert!(app.view_state().graph_row > 0);
     app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.view_state.graph_row, 0);
+    assert_eq!(app.view_state().graph_row, 0);
 
     // 2. Take deck: gg / ge / 0 / $ / PgDn / PgUp.
     app.press_keys([cadence_app::KeyStep::text("tr ")]).unwrap();
@@ -139,15 +139,15 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["t", "r", "Home", "g", "t"]).unwrap();
     assert!(app.take_focused());
     app.press_keys(["g", "e"]).unwrap();
-    assert!(app.takes.cursor_bar >= 7);
+    assert!(app.takes().cursor_bar >= 7);
     app.press_keys(["g", "g"]).unwrap();
-    assert_eq!(app.takes.cursor_bar, 0);
+    assert_eq!(app.takes().cursor_bar, 0);
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.takes.cursor_bar, 4);
+    assert_eq!(app.takes().cursor_bar, 4);
     app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.takes.cursor_bar, 0);
+    assert_eq!(app.takes().cursor_bar, 0);
 
     // 3. Macros deck: gg / ge + PgDn / PgUp across bindings + Mode::Edit J / K reorder!
     let lead_ch = app.project().mixer.channels[0].id;
@@ -175,13 +175,13 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     }
     app.press_keys(["g", "k"]).unwrap();
     app.press_keys(["g", "e"]).unwrap();
-    assert_eq!(app.view_state.macro_cursor, 7);
+    assert_eq!(app.view_state().macro_cursor, 7);
     app.press_keys(["g", "g"]).unwrap();
-    assert_eq!(app.view_state.macro_cursor, 0);
-    assert_eq!(app.view_state.macro_binding_cursor, None);
+    assert_eq!(app.view_state().macro_cursor, 0);
+    assert_eq!(app.view_state().macro_binding_cursor, None);
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.view_state.macro_binding_cursor, Some(2));
+    assert_eq!(app.view_state().macro_binding_cursor, Some(2));
     // Reorder binding 2 up in Mode::Edit with K -> moves earlier to index 1.
     app.press_keys(["e", "K"]).unwrap();
     assert_eq!(
@@ -196,7 +196,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     );
     app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.view_state.macro_binding_cursor, None);
+    assert_eq!(app.view_state().macro_binding_cursor, None);
 
     // 4. Song Properties: 0 / $ / G / End / PgUp / PgDn + Enter ValueInput on Late Tolerance + printable title guard.
     app.press_keys(["g", "P"]).unwrap();
@@ -231,16 +231,16 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["?"]).unwrap();
     assert_eq!(app.mode_name(), "HELP");
     app.press_keys(["$"]).unwrap();
-    let help_end = app.help_ui.overlay_scroll;
+    let help_end = app.help_ui().overlay_scroll;
     assert!(help_end > 0);
     app.press_keys(["0"]).unwrap();
-    assert_eq!(app.help_ui.overlay_scroll, 0);
+    assert_eq!(app.help_ui().overlay_scroll, 0);
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
-    assert!(app.help_ui.overlay_scroll > 0);
+    assert!(app.help_ui().overlay_scroll > 0);
     app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.help_ui.overlay_scroll, 0);
+    assert_eq!(app.help_ui().overlay_scroll, 0);
     app.press_keys(["Esc"]).unwrap();
 
     // Inspect overlay clamps scroll against inspect_overlay_lines()!
@@ -252,14 +252,14 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         other => panic!("expected Inspect overlay, got {other:?}"),
     };
     app.press_keys(["G"]).unwrap();
-    assert_eq!(app.help_ui.overlay_scroll, total_lines.saturating_sub(1));
+    assert_eq!(app.help_ui().overlay_scroll, total_lines.saturating_sub(1));
     // Pressing `j` and `PageDown` at bottom MUST stay clamped and never overflow!
     app.press_keys(["j", "j", "j"]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.help_ui.overlay_scroll, total_lines.saturating_sub(1));
+    assert_eq!(app.help_ui().overlay_scroll, total_lines.saturating_sub(1));
     app.press_keys(["0"]).unwrap();
-    assert_eq!(app.help_ui.overlay_scroll, 0);
+    assert_eq!(app.help_ui().overlay_scroll, 0);
     app.press_keys(["Esc"]).unwrap();
 
     // FileHub edge & page nav on Save tab (6 rows: 0..=5).
@@ -340,7 +340,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 3. `X` on Arrange Section enters Mode::Confirm with section name & bar range.
     app.press_keys(["g", "a", "0"]).unwrap();
     let sec = app.project().sections[0].clone();
-    app.arrange_ui.step = app.project().instances_of(sec.id)[0].start_step;
+    app.arrange_ui_mut().step = app.project().instances_of(sec.id)[0].start_step;
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let prompt = app.confirm_detail().unwrap();
@@ -441,14 +441,14 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     let pl_id = app.project().lanes[0].placements.last().unwrap().id;
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
-    assert_eq!(app.detail, Detail::Placement(pl_id));
+    assert_eq!(app.detail(), Detail::Placement(pl_id));
 
     let start_idx = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::PlacementStart(id) if id == pl_id))
         .expect("PlacementStart control");
-    app.control_cursor = start_idx;
+    app.set_control_cursor(start_idx);
     app.press_keys(["Enter", "2", "0", "b", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.placement(pl_id).unwrap().1.start_step, 19 * 16);
@@ -458,13 +458,13 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::PlacementLength(id) if id == pl_id))
         .expect("PlacementLength control");
-    app.control_cursor = len_idx;
+    app.set_control_cursor(len_idx);
     app.press_keys(["Enter", "2", "4", "s", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.placement(pl_id).unwrap().1.length_steps, 24);
 
     // Rejects length < 4 steps and keeps ValueInput open with error.
-    app.control_cursor = len_idx;
+    app.set_control_cursor(len_idx);
     app.press_keys(["Enter", "2", "s", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     app.press_keys(["Esc"]).unwrap();
@@ -498,7 +498,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     );
     app.press_keys(["j", "j", "s"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
-    assert!(app.status.contains("Save Filter Groove"));
+    assert!(app.status().contains("Save Filter Groove"));
     assert!(
         matches!(app.effect(filter_id).unwrap().1.kind, EffectKind::Filter(fp) if fp.env_pattern == orig_groove),
         "GrooveBrowser `s` must restore untouched original groove before saving"
@@ -527,7 +527,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
                 cadence_app::KeyStep::stroke("Enter"),
             ])
             .unwrap();
-            app.selected_node.unwrap()
+            app.selected_node().unwrap()
         });
     app.apply(Action::SelectNode { node: rhythm_id }).unwrap();
     let rhy_hints = app.hints();
@@ -582,7 +582,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     let saw_id = app.project().instruments[0].id;
     app.open_instrument(saw_id).unwrap();
     for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
-        app.rack_ui.tab = tab;
+        app.rack_ui_mut().tab = tab;
         let h = app.hints();
         assert!(
             h.iter().any(|(k, d)| k == "e" && d == "edit"),
@@ -650,7 +650,7 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
         "PICK",
         "out-of-range digit in Picker must keep Picker open"
     );
-    assert!(app.status.contains("out of range"));
+    assert!(app.status().contains("out of range"));
     // Picker edge/page nav works while open.
     app.press_keys(["G"]).unwrap();
     assert_eq!(app.picker_view().unwrap().cursor, item_count - 1);
@@ -721,8 +721,8 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     // 4. MIDI deck key-repeat guard in Mode::Edit prevents cycling device/profile/toggle rows on repeat.
     app.press_keys(["g", "d"]).unwrap();
     assert!(app.midi_focused());
-    app.midi.cursor = 4; // Pickup row (boolean toggle)
-    let pickup_before = app.config.midi_pickup;
+    app.midi_mut().cursor = 4; // Pickup row (boolean toggle)
+    let pickup_before = app.config().midi_pickup;
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     app.handle_key(KeyEvent::new_with_kind(
@@ -732,7 +732,8 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     ))
     .unwrap();
     assert_eq!(
-        app.config.midi_pickup, pickup_before,
+        app.config().midi_pickup,
+        pickup_before,
         "repeated `l` in MIDI deck Edit mode must not toggle row"
     );
     app.handle_key(KeyEvent::new_with_kind(
@@ -742,16 +743,18 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     ))
     .unwrap();
     assert_eq!(
-        app.config.midi_pickup, pickup_before,
+        app.config().midi_pickup,
+        pickup_before,
         "repeated `h` in MIDI deck Edit mode must not toggle row"
     );
     app.press_keys(["l"]).unwrap();
     assert_ne!(
-        app.config.midi_pickup, pickup_before,
+        app.config().midi_pickup,
+        pickup_before,
         "single-press `l` in MIDI deck Edit mode must toggle Pickup"
     );
     app.press_keys(["h", "Esc"]).unwrap();
-    assert_eq!(app.config.midi_pickup, pickup_before);
+    assert_eq!(app.config().midi_pickup, pickup_before);
     assert_eq!(app.mode_name(), "NORMAL");
 }
 
@@ -770,7 +773,7 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         .iter()
         .position(|r| r.label == "Launch Quantize")
         .expect("Launch Quantize row");
-    app.settings_ui.cursor = launch_row;
+    app.settings_ui_mut().cursor = launch_row;
     app.press_keys(["e"]).unwrap();
     let out_adj = app
         .handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
@@ -789,14 +792,14 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
     app.press_keys(["Esc", "Esc"]).unwrap();
 
     // 2. Audio Panic resets recording stats/peaks and stops live audition with changed=true.
-    app.recording.phase = cadence_core::runtime::CapturePhase::Recording;
-    app.recording.captured_frames = 4096;
-    app.recording.dropped_frames = 12;
-    app.recording.live_peaks = vec![(0.5, 0.5)];
+    app.recording_mut().phase = cadence_core::runtime::CapturePhase::Recording;
+    app.recording_mut().captured_frames = 4096;
+    app.recording_mut().dropped_frames = 12;
+    app.recording_mut().live_peaks = vec![(0.5, 0.5)];
     let panic_out = app.apply(Action::AudioPanic).unwrap();
-    assert_eq!(app.recording.captured_frames, 0);
-    assert_eq!(app.recording.dropped_frames, 0);
-    assert!(app.recording.live_peaks.is_empty());
+    assert_eq!(app.recording().captured_frames, 0);
+    assert_eq!(app.recording().dropped_frames, 0);
+    assert!(app.recording().live_peaks.is_empty());
     assert!(panic_out.recording_command.is_some());
 }
 
@@ -891,10 +894,10 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     let inst0 = app.project().instruments[0].id;
     let inst1 = app.project().instruments[1].id;
     app.open_instrument(inst0).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(inst0));
+    assert_eq!(app.detail(), Detail::Instrument(inst0));
     app.press_keys(["X", "y"]).unwrap();
     assert_eq!(
-        app.detail,
+        app.detail(),
         Detail::Instrument(inst1),
         "deleting active instrument must switch layout deck to next surviving instrument"
     );
@@ -928,7 +931,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     app.press_keys(["g", "P", "j", "e", "l", "Esc", "Esc"])
         .unwrap();
     assert!(
-        app.live.live_value(tempo_addr).is_some(),
+        app.live().live_value(tempo_addr).is_some(),
         "nudging modulated Tempo in SongProperties must ride live value"
     );
     assert_eq!(app.revision(), rev_before);
@@ -1005,12 +1008,12 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_normal_and_edit_modes() {
 
     // 1. Normal mode: Esc cancels armed MIDI Learn and emits OLED "Learn cancelled".
     app.press_keys(["M"]).unwrap();
-    assert!(app.midi.learn.is_some());
+    assert!(app.midi().learn.is_some());
     let out_norm = app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
-    assert!(app.midi.learn.is_none());
-    assert_eq!(app.status, "MIDI Learn cancelled");
+    assert!(app.midi().learn.is_none());
+    assert_eq!(app.status(), "MIDI Learn cancelled");
     assert!(out_norm.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line2, .. } if line2 == "Learn cancelled"
@@ -1019,11 +1022,11 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_normal_and_edit_modes() {
     // 2. Edit mode: Esc cancels armed MIDI Learn first (staying in Edit) and emits OLED feedback.
     app.press_keys(["e", "M"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
-    assert!(app.midi.learn.is_some());
+    assert!(app.midi().learn.is_some());
     let out_edit = app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
-    assert!(app.midi.learn.is_none());
+    assert!(app.midi().learn.is_none());
     assert_eq!(app.mode_name(), "EDIT");
     assert!(out_edit.midi_feedback.iter().any(|f| matches!(
         f,

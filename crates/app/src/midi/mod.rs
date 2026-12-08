@@ -243,7 +243,7 @@ impl App {
                 0x02 | 0x03 => self.apply(Action::Play { playing: true })?,
                 0x06 => self.toggle_midi_record(),
                 0x09 => self.apply(Action::Play {
-                    playing: !self.transport.playing,
+                    playing: !self.live.playing,
                 })?,
                 _ => Outcome::default(),
             };

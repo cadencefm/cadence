@@ -66,7 +66,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         },
     })
     .unwrap();
-    let root_node = app.selected_node.unwrap();
+    let root_node = app.selected_node().unwrap();
 
     // Section A: 4 bars (64 steps), placed at bar 1 (step 0) and bar 9 (step 128).
     // Key = E major (root 64), tempo = 148 BPM, feel = 0.25.
@@ -323,7 +323,7 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
         },
     })
     .unwrap();
-    let motif_id = app.selected_node.unwrap();
+    let motif_id = app.selected_node().unwrap();
 
     // 1. Song-sheet placement on SongLane straddling bar 3 (bars 1..5 -> steps 0..64).
     app.apply(Action::PlaceNode {
@@ -387,8 +387,8 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     let edited_midi = pitch_midi(app.project().root_midi, &app.project().scale, 5, 0, 0);
 
     // Position Arrange cursor at bar 3 (step 32), arm `from_here`, and edit SharedMotif step 0 -> degree 5.
-    app.arrange_ui.step = 32;
-    app.from_here = true;
+    app.arrange_ui_mut().step = 32;
+    app.set_from_here(true);
     app.apply(Action::SetNote {
         node: motif_id,
         step: 0,
@@ -396,8 +396,8 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     })
     .unwrap();
 
-    assert!(!app.from_here, "from_here must disarm after commit");
-    let forked_id = app.selected_node.unwrap();
+    assert!(!app.from_here(), "from_here must disarm after commit");
+    let forked_id = app.selected_node().unwrap();
     assert_ne!(forked_id, motif_id);
 
     // Original node is untouched; forked node carries degree 5.
@@ -531,7 +531,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         },
     })
     .unwrap();
-    let cut_curve_id = app.selected_node.unwrap();
+    let cut_curve_id = app.selected_node().unwrap();
     app.apply(Action::AddModulation {
         name: "CutMod".into(),
         target: cutoff_addr,
@@ -553,7 +553,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         },
     })
     .unwrap();
-    let tr_curve_id = app.selected_node.unwrap();
+    let tr_curve_id = app.selected_node().unwrap();
     app.apply(Action::AddModulation {
         name: "TrMod".into(),
         target: node_tr_addr,
@@ -586,23 +586,23 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         &proj_before,
         "LiveValue must not mutate Project"
     );
-    assert_eq!(app.live.live_value(cutoff_addr), Some(0.85));
-    assert_eq!(app.live.live_value(tempo_addr), Some(tempo_norm_150));
+    assert_eq!(app.live().live_value(cutoff_addr), Some(0.85));
+    assert_eq!(app.live().live_value(tempo_addr), Some(tempo_norm_150));
     assert_eq!(snap_view(&app).chrome.live_values, 2);
     assert!(
-        (app.project().tempo_at(0, app.live.live_values()) - 150.0).abs() < 0.05,
+        (app.project().tempo_at(0, app.live().live_values()) - 150.0).abs() < 0.05,
         "live tempo must be reflected immediately"
     );
 
     // ReleaseLiveValues restores everything cleanly with zero revision change.
     app.apply(Action::ReleaseLiveValues).unwrap();
-    assert!(app.live.live_values().is_empty());
+    assert!(app.live().live_values().is_empty());
     assert_eq!(app.revision(), rev_before);
     assert_eq!(snap_view(&app).chrome.live_values, 0);
 
     // 2. `KeepLiveValue { flatten: false }` on a driven curve inserts/updates a breakpoint at the
     //    current song step non-destructively (modulation stays intact) and releases the live value.
-    app.arrange_ui.step = 4;
+    app.arrange_ui_mut().step = 4;
     app.apply(Action::LiveValue {
         target: cutoff_addr,
         value: Some(0.77),
@@ -613,7 +613,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         flatten: false,
     })
     .unwrap();
-    assert_eq!(app.live.live_value(cutoff_addr), None);
+    assert_eq!(app.live().live_value(cutoff_addr), None);
     assert!(
         app.project().driver(cutoff_addr).is_some(),
         "flatten: false must keep the driving Modulation intact"
@@ -648,7 +648,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         flatten: true,
     })
     .unwrap();
-    assert_eq!(app.live.live_value(cutoff_addr), None);
+    assert_eq!(app.live().live_value(cutoff_addr), None);
     assert!(
         app.project().driver(cutoff_addr).is_none(),
         "flatten: true must remove the driving Modulation"
@@ -670,7 +670,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     //    Lane Dynamics & Song Tempo) live values in ONE atomic undoable transaction.
     let pre_keep_all = app.project().clone();
     let dyn_norm = VoiceSlotParam::Dynamics.normalize(0.50);
-    app.arrange_ui.step = 12;
+    app.arrange_ui_mut().step = 12;
     app.apply(Action::LiveValue {
         target: cutoff_addr,
         value: Some(0.91),
@@ -686,11 +686,11 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         value: Some(tempo_norm_150),
     })
     .unwrap();
-    assert_eq!(app.live.live_values().len(), 3);
+    assert_eq!(app.live().live_values().len(), 3);
 
     app.apply(Action::KeepAllLiveValues { flatten: false })
         .unwrap();
-    assert!(app.live.live_values().is_empty());
+    assert!(app.live().live_values().is_empty());
     assert!(app.project().driver(cutoff_addr).is_some());
     assert!((app.project().bpm - 150.0).abs() < 0.05);
     assert!((app.lane(lane0_id).unwrap().voice.dynamics.unwrap() - 0.50).abs() < 0.02);
@@ -724,7 +724,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     .unwrap();
     app.apply(Action::KeepAllLiveValues { flatten: true })
         .unwrap();
-    assert!(app.live.live_values().is_empty());
+    assert!(app.live().live_values().is_empty());
     assert!(app.project().driver(cutoff_addr).is_none());
     assert!(app.project().driver(node_tr_addr).is_none());
     assert_eq!(
@@ -764,7 +764,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         },
     })
     .unwrap();
-    let motif = app.selected_node.unwrap();
+    let motif = app.selected_node().unwrap();
 
     app.apply(Action::CreateNode {
         name: Some("Answer".into()),
@@ -774,14 +774,14 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         },
     })
     .unwrap();
-    let answer = app.selected_node.unwrap();
+    let answer = app.selected_node().unwrap();
 
     app.apply(Action::VaryNode {
         base: motif,
         name: Some("ChorusHook".into()),
     })
     .unwrap();
-    let hook = app.selected_node.unwrap();
+    let hook = app.selected_node().unwrap();
 
     app.apply(Action::CreateNode {
         name: Some("FilterContour".into()),
@@ -796,7 +796,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         },
     })
     .unwrap();
-    let curve = app.selected_node.unwrap();
+    let curve = app.selected_node().unwrap();
 
     // Place Motif in bar 1..5 wrapped in Every(4, Answer) -> Control(Cutoff, FilterContour),
     // and ChorusHook in bar 5..9 wrapped in Control(Cutoff, FilterContour).
@@ -811,7 +811,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let p1 = app.selected_placement.unwrap();
+    let p1 = app.selected_placement().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(p1),
         transform: TransformOp::Every { interval: 4 },
@@ -840,7 +840,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let p2 = app.selected_placement.unwrap();
+    let p2 = app.selected_placement().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(p2),
         transform: TransformOp::Control {
@@ -890,13 +890,13 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
     .unwrap();
 
     // Open ChorusHook in the Pattern deck and jump to Section 2 (`Alt+2`) while stopped.
-    app.selected_node = Some(hook);
+    app.set_selected_node(Some(hook));
     app.open_deck(cadence_app::DeckKind::Pattern).unwrap();
     assert_eq!(
         app.focused_deck_kind(),
         Some(cadence_app::DeckKind::Pattern)
     );
-    assert_eq!(app.selected_node, Some(hook));
+    assert_eq!(app.selected_node(), Some(hook));
     let _ = app
         .handle_key(cadence_app::KeyEvent::new(
             cadence_app::KeyCode::Char('2'),
@@ -904,20 +904,20 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         ))
         .unwrap();
     assert_eq!(
-        app.selected_node,
+        app.selected_node(),
         Some(hook),
         "jumping sections while focused on Pattern deck must not overwrite selected_node with outer wrapper"
     );
-    assert_eq!(app.arrange_ui.step, 64);
+    assert_eq!(app.arrange_ui().step, 64);
 
     // Inspecting a lane updates the status line cleanly.
-    app.status = "Stale status".into();
+    app.set_status("Stale status");
     app.open_lane(lane_id).unwrap();
     let lane_name = app.lane(lane_id).unwrap().name.clone();
     let inst_name = app.instrument(inst_id).unwrap().name.clone();
     assert!(
-        app.status.contains(&lane_name) && app.status.contains(&inst_name),
+        app.status().contains(&lane_name) && app.status().contains(&inst_name),
         "open_lane must report lane and instrument in status, got: {}",
-        app.status
+        app.status()
     );
 }

@@ -901,8 +901,7 @@ impl App {
         }
         self.normalize_arrangement_event();
         if !self.follow.active() {
-            let visible_bars = self.arrange_visible_bars();
-            let _ = self.arrange_view_page(self.transport.step, visible_bars);
+            self.sync_arrange_viewport();
         }
         self.follow_deck();
     }

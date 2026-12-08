@@ -26,13 +26,17 @@ impl App {
     /// Handle an interactive keyboard event where `KeyEventKind::Release` follows `Press`,
     /// sustaining held Jam notes until key release.
     pub fn handle_key(&mut self, raw: KeyEvent) -> Result<Outcome> {
-        self.dispatch_key(raw, true)
+        let res = self.dispatch_key(raw, true);
+        self.sync_viewports();
+        res
     }
 
     /// Handle a scripted press-only keyboard event without `KeyEventKind::Release`,
     /// firing Jam notes as finite one-shots rather than holding them indefinitely.
     pub fn handle_script_key(&mut self, raw: KeyEvent) -> Result<Outcome> {
-        self.dispatch_key(raw, false)
+        let res = self.dispatch_key(raw, false);
+        self.sync_viewports();
+        res
     }
 
     fn dispatch_key(&mut self, raw: KeyEvent, sustain_notes: bool) -> Result<Outcome> {

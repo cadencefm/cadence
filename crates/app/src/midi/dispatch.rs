@@ -256,7 +256,7 @@ impl App {
         };
 
         let (mut out, short_name, val_str) = if self.midi.record
-            && self.transport.playing
+            && self.live.playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -318,7 +318,7 @@ impl App {
         };
 
         let (mut out, short_name, val_str) = if self.midi.record
-            && self.transport.playing
+            && self.live.playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -462,7 +462,7 @@ impl App {
         }
         let mut out = match action {
             MidiTransportAction::PlayPause => self.apply(Action::Play {
-                playing: !self.transport.playing,
+                playing: !self.live.playing,
             })?,
             MidiTransportAction::Stop => self.apply(Action::Stop)?,
             MidiTransportAction::Record => self.toggle_midi_record(),
@@ -502,7 +502,7 @@ impl App {
                     self.open_current()?
                 } else {
                     self.apply(Action::Play {
-                        playing: !self.transport.playing,
+                        playing: !self.live.playing,
                     })?
                 }
             }

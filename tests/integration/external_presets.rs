@@ -150,9 +150,9 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     .expect("missing sample inside preset must load non-fatally");
     assert!(!app.sample_issues().is_empty());
     assert!(
-        app.status.contains("missing sample"),
+        app.status().contains("missing sample"),
         "status should surface missing sample notice: {}",
-        app.status
+        app.status()
     );
 
     // 4. Missing filter_grooves.json falls back cleanly to a valid neutral 1-step pulse!
@@ -188,9 +188,9 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
         app.apply(Action::ImportExternal { path: rbs_path })
             .expect("Action::ImportExternal must survive empty PresetCatalog");
         assert!(
-            app.status.contains("missing"),
-            "app.status after RBS import with empty presets: {}",
-            app.status
+            app.status().contains("missing"),
+            "app.status() after RBS import with empty presets: {}",
+            app.status()
         );
     }
 }
@@ -209,7 +209,7 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         channel: None,
     })
     .unwrap();
-    let synth_id = app.selected_instrument.unwrap();
+    let synth_id = app.selected_instrument().unwrap();
     app.apply(Action::CreateInstrument {
         name: "ClavSamp".into(),
         sound: SoundChoice::Sampler {
@@ -219,14 +219,14 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         channel: None,
     })
     .unwrap();
-    let sampler_id = app.selected_instrument.unwrap();
+    let sampler_id = app.selected_instrument().unwrap();
     app.apply(Action::CreateInstrument {
         name: "Kit808".into(),
         sound: SoundChoice::Preset("tr-808".into()),
         channel: None,
     })
     .unwrap();
-    let kit_id = app.selected_instrument.unwrap();
+    let kit_id = app.selected_instrument().unwrap();
 
     // 1. Save all three as unified InstrumentPreset JSON files.
     let synth_path = dir.path().join("acid.preset.json");
@@ -1293,14 +1293,14 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
         channel: None,
     })
     .unwrap();
-    let samp_id = app.selected_instrument.unwrap();
+    let samp_id = app.selected_instrument().unwrap();
     app.apply(Action::CreateInstrument {
         name: "TestKit".into(),
         sound: SoundChoice::Preset("tr-808".into()),
         channel: None,
     })
     .unwrap();
-    let kit_id = app.selected_instrument.unwrap();
+    let kit_id = app.selected_instrument().unwrap();
 
     // 1. `Action::SetRack` validates structural Rack invariants (rejects empty zones).
     let invalid_rack = RackPatch {
@@ -1384,7 +1384,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
         channel: None,
     })
     .unwrap();
-    let unloaded_kit = app.selected_instrument.unwrap();
+    let unloaded_kit = app.selected_instrument().unwrap();
     app.open_instrument(unloaded_kit).unwrap();
     app.set_jam_mode(true);
     assert!(app.is_jam(), "set_jam_mode(true) must enter Jam mode");

@@ -588,51 +588,51 @@ pub struct App {
     last_edit: Option<Vec<Edit>>,
     preview_patch: RackPatch,
     /// Persisted global user preferences (`g,` or `Ctrl+,`).
-    pub config: cadence_core::config::UserConfig,
+    pub(crate) config: cadence_core::config::UserConfig,
 
     // ── Live Transport, Compiled Score, Staging & Status ──
-    pub transport: Transport,
+    pub(crate) transport: Transport,
     follow: FollowState,
     /// Live performance state: timeline, overrides, pending changes, audition.
-    pub live: cadence_core::live::Performance,
+    pub(crate) live: cadence_core::live::Performance,
     /// Always-current compiled ring window published to the audio engine.
     audio_score: ScoreWindow,
     staging: Option<Vec<cadence_core::live::StagedChange>>,
     pub(crate) preview_audition: Option<preview::PreviewAuditionState>,
     pub(crate) last_audition_generation: u32,
-    pub status: String,
-    pub from_here: bool,
+    pub(crate) status: String,
+    pub(crate) from_here: bool,
     /// Most recent WAV / Stem export telemetry for display inside File Hub.
-    pub last_export_summary: Option<ExportSummary>,
+    pub(crate) last_export_summary: Option<ExportSummary>,
 
     // ── Cohesive Domain & UI Sub-States ──
-    pub devices: AudioDevicesState,
-    pub recording: RecordingState,
-    pub midi: MidiState,
-    pub takes: TakeSession,
-    pub assets: AssetCatalogs,
-    pub settings_ui: SettingsUiState,
-    pub help_ui: HelpUiState,
-    pub rack_ui: RackUiState,
-    pub sample_ui: SampleDeckUiState,
-    pub arrange_ui: ArrangeUiState,
-    pub view_state: ViewState,
+    pub(crate) devices: AudioDevicesState,
+    pub(crate) recording: RecordingState,
+    pub(crate) midi: MidiState,
+    pub(crate) takes: TakeSession,
+    pub(crate) assets: AssetCatalogs,
+    pub(crate) settings_ui: SettingsUiState,
+    pub(crate) help_ui: HelpUiState,
+    pub(crate) rack_ui: RackUiState,
+    pub(crate) sample_ui: SampleDeckUiState,
+    pub(crate) arrange_ui: ArrangeUiState,
+    pub(crate) view_state: ViewState,
     pub(crate) pointer_drag: PointerDragSession,
 
     // ── Primary Musical Selection & Editing Cursors ──
-    pub detail: Detail,
-    pub scope: EditScope,
-    pub selected_node: Option<Id>,
-    pub selected_lane: Option<Id>,
-    pub selected_placement: Option<Id>,
-    pub selected_instrument: Option<Id>,
-    pub selected_channel: ChannelRef,
-    pub cursor: usize,
+    pub(crate) detail: Detail,
+    pub(crate) scope: EditScope,
+    pub(crate) selected_node: Option<Id>,
+    pub(crate) selected_lane: Option<Id>,
+    pub(crate) selected_placement: Option<Id>,
+    pub(crate) selected_instrument: Option<Id>,
+    pub(crate) selected_channel: ChannelRef,
+    pub(crate) cursor: usize,
     /// Visually ordered voice index (`0` = lowest pitch .. `N-1` = highest pitch) at `cursor` in Pattern Notes.
-    pub note_voice: usize,
-    pub control_cursor: usize,
-    pub source_cursor: usize,
-    pub query: String,
+    pub(crate) note_voice: usize,
+    pub(crate) control_cursor: usize,
+    pub(crate) source_cursor: usize,
+    pub(crate) query: String,
 }
 
 impl App {
@@ -782,11 +782,265 @@ impl App {
         self.arrange_ui.page_steps = None;
         let page_steps = self.arrange_page_steps();
         self.set_arrange_page_size(page_steps);
+        self.sync_viewports();
+    }
+
+    pub(crate) fn sync_viewports(&mut self) {
+        self.sync_arrange_viewport();
+        self.sync_mixer_scroll();
     }
 
     /// Update the status banner message from the host/frontend without mutating `App::status` directly.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status = msg.into();
+    }
+
+    /// Current status banner text.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// Prepend a startup/host warning onto the active status banner cleanly.
+    pub fn prepend_status_warning(&mut self, warning: impl Into<String>) {
+        let w = warning.into();
+        if self.status.is_empty() {
+            self.status = w;
+        } else {
+            self.status = format!("{w} · {}", self.status);
+        }
+    }
+
+    pub fn config(&self) -> &cadence_core::config::UserConfig {
+        &self.config
+    }
+
+    pub fn config_mut(&mut self) -> &mut cadence_core::config::UserConfig {
+        &mut self.config
+    }
+
+    pub fn transport(&self) -> &Transport {
+        &self.transport
+    }
+
+    pub fn live(&self) -> &cadence_core::live::Performance {
+        &self.live
+    }
+
+    pub fn live_mut(&mut self) -> &mut cadence_core::live::Performance {
+        &mut self.live
+    }
+
+    pub fn from_here(&self) -> bool {
+        self.from_here
+    }
+
+    pub fn set_from_here(&mut self, enabled: bool) {
+        self.from_here = enabled;
+    }
+
+    pub fn last_export_summary(&self) -> Option<&ExportSummary> {
+        self.last_export_summary.as_ref()
+    }
+
+    pub fn set_last_export_summary(&mut self, summary: Option<ExportSummary>) {
+        self.last_export_summary = summary;
+    }
+
+    pub fn devices(&self) -> &AudioDevicesState {
+        &self.devices
+    }
+
+    pub fn devices_mut(&mut self) -> &mut AudioDevicesState {
+        &mut self.devices
+    }
+
+    pub fn recording(&self) -> &RecordingState {
+        &self.recording
+    }
+
+    pub fn recording_mut(&mut self) -> &mut RecordingState {
+        &mut self.recording
+    }
+
+    pub fn midi(&self) -> &MidiState {
+        &self.midi
+    }
+
+    pub fn midi_mut(&mut self) -> &mut MidiState {
+        &mut self.midi
+    }
+
+    pub fn set_midi_in_port(&mut self, port: Option<String>) {
+        self.midi.port = port;
+    }
+
+    pub fn set_midi_out_port(&mut self, port: Option<String>) {
+        self.midi.out_port = port;
+    }
+
+    pub fn takes(&self) -> &TakeSession {
+        &self.takes
+    }
+
+    pub fn takes_mut(&mut self) -> &mut TakeSession {
+        &mut self.takes
+    }
+
+    pub fn assets(&self) -> &AssetCatalogs {
+        &self.assets
+    }
+
+    pub fn assets_mut(&mut self) -> &mut AssetCatalogs {
+        &mut self.assets
+    }
+
+    pub fn sample_library_mut(&mut self) -> &mut SampleLibrary {
+        &mut self.assets.library
+    }
+
+    pub fn settings_ui(&self) -> &SettingsUiState {
+        &self.settings_ui
+    }
+
+    pub fn settings_ui_mut(&mut self) -> &mut SettingsUiState {
+        &mut self.settings_ui
+    }
+
+    pub fn help_ui(&self) -> &HelpUiState {
+        &self.help_ui
+    }
+
+    pub fn help_ui_mut(&mut self) -> &mut HelpUiState {
+        &mut self.help_ui
+    }
+
+    pub fn rack_ui(&self) -> &RackUiState {
+        &self.rack_ui
+    }
+
+    pub fn rack_ui_mut(&mut self) -> &mut RackUiState {
+        &mut self.rack_ui
+    }
+
+    pub fn sample_ui(&self) -> &SampleDeckUiState {
+        &self.sample_ui
+    }
+
+    pub fn sample_ui_mut(&mut self) -> &mut SampleDeckUiState {
+        &mut self.sample_ui
+    }
+
+    pub fn arrange_ui(&self) -> &ArrangeUiState {
+        &self.arrange_ui
+    }
+
+    pub fn arrange_ui_mut(&mut self) -> &mut ArrangeUiState {
+        &mut self.arrange_ui
+    }
+
+    pub fn view_state(&self) -> &ViewState {
+        &self.view_state
+    }
+
+    pub fn view_state_mut(&mut self) -> &mut ViewState {
+        &mut self.view_state
+    }
+
+    pub fn detail(&self) -> Detail {
+        self.detail
+    }
+
+    pub fn set_detail(&mut self, detail: Detail) {
+        self.detail = detail;
+    }
+
+    pub fn scope(&self) -> EditScope {
+        self.scope
+    }
+
+    pub fn set_scope(&mut self, scope: EditScope) {
+        self.scope = scope;
+    }
+
+    pub fn selected_node(&self) -> Option<Id> {
+        self.selected_node
+    }
+
+    pub fn set_selected_node(&mut self, node: Option<Id>) {
+        self.selected_node = node;
+    }
+
+    pub fn selected_lane(&self) -> Option<Id> {
+        self.selected_lane
+    }
+
+    pub fn set_selected_lane(&mut self, lane: Option<Id>) {
+        self.selected_lane = lane;
+    }
+
+    pub fn selected_placement(&self) -> Option<Id> {
+        self.selected_placement
+    }
+
+    pub fn set_selected_placement(&mut self, placement: Option<Id>) {
+        self.selected_placement = placement;
+    }
+
+    pub fn selected_instrument(&self) -> Option<Id> {
+        self.selected_instrument
+    }
+
+    pub fn set_selected_instrument(&mut self, instrument: Option<Id>) {
+        self.selected_instrument = instrument;
+    }
+
+    pub fn selected_channel(&self) -> ChannelRef {
+        self.selected_channel
+    }
+
+    pub fn set_selected_channel(&mut self, channel: ChannelRef) {
+        self.selected_channel = channel;
+        self.sync_mixer_scroll();
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn set_cursor(&mut self, cursor: usize) {
+        self.cursor = cursor;
+    }
+
+    pub fn note_voice(&self) -> usize {
+        self.note_voice
+    }
+
+    pub fn set_note_voice(&mut self, note_voice: usize) {
+        self.note_voice = note_voice;
+    }
+
+    pub fn control_cursor(&self) -> usize {
+        self.control_cursor
+    }
+
+    pub fn set_control_cursor(&mut self, control_cursor: usize) {
+        self.control_cursor = control_cursor;
+    }
+
+    pub fn source_cursor(&self) -> usize {
+        self.source_cursor
+    }
+
+    pub fn set_source_cursor(&mut self, source_cursor: usize) {
+        self.source_cursor = source_cursor;
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn set_query(&mut self, query: impl Into<String>) {
+        self.query = query.into();
     }
 
     /// Configure a directory for streaming auto-recorded session take journals.
@@ -1177,7 +1431,7 @@ impl App {
         self.input.mode == Mode::Window
     }
     pub fn deck_active(&self) -> bool {
-        self.view_state.deck_visible && self.detail != Detail::None
+        self.deck_visible() && self.detail != Detail::None
     }
     /// Whether the Take deck currently has focus.
     pub fn take_focused(&self) -> bool {
@@ -1802,7 +2056,7 @@ impl App {
                 })?);
                 self.status = format!(
                     "Output monitor: {}",
-                    if self.view_state.monitor_visible {
+                    if self.monitor_visible() {
                         "on"
                     } else {
                         "hidden"

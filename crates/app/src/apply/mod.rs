@@ -41,6 +41,12 @@ pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<Instrum
 
 impl App {
     pub fn apply(&mut self, action: Action) -> Result<Outcome> {
+        let res = self.apply_inner(action);
+        self.sync_viewports();
+        res
+    }
+
+    fn apply_inner(&mut self, action: Action) -> Result<Outcome> {
         match action {
             Action::GetState => Ok(Outcome::default()),
             Action::SetArrangeView { view } => self.set_arrange_view(view),

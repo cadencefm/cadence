@@ -161,11 +161,11 @@ impl App {
     /// `Space` handler: when stopped with an active preview audition, stops the preview cleanly
     /// instead of launching song playback; otherwise toggles transport play/pause normally.
     pub(crate) fn toggle_play_or_stop_preview(&mut self) -> Result<Outcome> {
-        if !self.transport.playing && self.has_preview_audition() {
+        if !self.live.playing && self.has_preview_audition() {
             return Ok(self.stop_preview_audition());
         }
         self.apply(Action::Play {
-            playing: !self.transport.playing,
+            playing: !self.live.playing,
         })
     }
 
@@ -353,17 +353,14 @@ impl App {
         if pending {
             return Outcome::default();
         }
-        let was_playing = self.transport.playing;
-        self.transport.step = step;
-        self.transport.next_step = next_step;
-        self.transport.playing = playing;
-        self.live.playing = playing;
-        self.live.next_step = next_step;
+        let was_playing = self.live.playing;
+        self.set_clock(step, next_step, playing);
         let landed = self.live.land_due();
         self.record_landed(landed);
         if let Some(take) = &mut self.takes.active {
             take.advance_to(next_step);
         }
+        self.sync_arrange_viewport();
         let mut out = Outcome::default();
         if playing && !self.takes.growing_keeps.is_empty() && self.grow_active_keeps() {
             out.changed = true;
@@ -396,10 +393,7 @@ impl App {
             let visible_bars = self.arrange_visible_bars();
             let _ = self.arrange_view_page(step, visible_bars);
         }
-        if self.follow.active()
-            && self.workspace() == Workspace::Pattern
-            && !self.view_state.deck_zoomed
-        {
+        if self.follow.active() && self.workspace() == Workspace::Pattern && !self.deck_zoomed() {
             if let Some(request) = self.playback_request(step) {
                 let live = cadence_core::playback::LiveProjection {
                     transport_step: step,
@@ -466,9 +460,9 @@ impl App {
         }
         out.live_notes_off
             .extend(self.release_held().live_notes_off);
-        let playing = play || self.transport.playing;
+        let playing = play || self.live.playing;
         self.live.cancel_pending_timeline();
-        let now = self.transport.next_step;
+        let now = self.live.next_step;
         let segment = Segment::new(now, step as u64, region, self.end_rule());
         self.live.set_segment(segment);
         if let Some(take) = &mut self.takes.active {
@@ -477,11 +471,7 @@ impl App {
         if playing {
             self.ensure_take_open()?;
         }
-        self.transport.step = now;
-        self.transport.next_step = now;
-        self.transport.playing = playing;
-        self.live.next_step = now;
-        self.live.playing = playing;
+        self.set_clock(now, now, playing);
         self.refresh_audio()?;
         out.changed = true;
         out.transport.push(TransportIntent::Seek { step: now });
@@ -558,11 +548,11 @@ impl App {
         self.instrument_samples_ready(instrument)?;
         self.preview_audition = None;
         self.stop_pending_browser_audition();
-        if !self.transport.playing || self.is_solo_auditioning() {
+        if !self.live.playing || self.is_solo_auditioning() {
             if self.transport.parked.is_none() {
                 self.transport.parked = Some((
                     self.transport.step,
-                    self.transport.next_step,
+                    self.live.next_step,
                     self.live.heard_segment(),
                 ));
             }
@@ -573,11 +563,7 @@ impl App {
                 length,
                 solo: true,
             });
-            self.transport.step = 0;
-            self.transport.next_step = 0;
-            self.transport.playing = true;
-            self.live.next_step = 0;
-            self.live.playing = true;
+            self.set_clock(0, 0, true);
             self.refresh_audio()?;
             self.status = format!("AUDITION (SOLO) · {length} steps · {AUDITION_STOP_HINT}");
             let mut out = self.release_held();
@@ -631,11 +617,7 @@ impl App {
                     .parked
                     .take()
                     .unwrap_or((0, 0, self.live.heard_segment()));
-            self.transport.step = step;
-            self.transport.next_step = next_step;
-            self.transport.playing = false;
-            self.live.next_step = next_step;
-            self.live.playing = false;
+            self.set_clock(step, next_step, false);
             self.live.set_segment(segment);
             self.refresh_audio()?;
             out.changed = true;

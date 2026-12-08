@@ -39,8 +39,8 @@ fn select_graph_target(app: &mut App, target: GraphTarget) {
     for (c, col) in g.columns.iter().enumerate() {
         for (r, node) in col.nodes.iter().enumerate() {
             if node.target == target {
-                app.view_state.graph_col = c;
-                app.view_state.graph_row = r;
+                app.view_state_mut().graph_col = c;
+                app.view_state_mut().graph_row = r;
                 return;
             }
         }
@@ -103,19 +103,19 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     assert!(fx_node.is_effect);
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Effect(fx_id));
+    assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     // Return to Signal Graph and verify GraphTarget::Channel(lead_ch) Enter opens Detail::Channel.
     app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Channel(ChannelRef::Channel(lead_ch)));
+    assert_eq!(app.detail(), Detail::Channel(ChannelRef::Channel(lead_ch)));
 
     // Also Master channel opens Detail::Channel(Master).
     app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Master));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Channel(ChannelRef::Master));
+    assert_eq!(app.detail(), Detail::Channel(ChannelRef::Master));
 
     // 2. Route Channel output (`o`) from gG -> MusicGrp, then Undo restores original output.
     app.press_keys(["g", "G"]).unwrap();
@@ -313,7 +313,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         },
     })
     .unwrap();
-    let harmony_id = app.selected_node.unwrap();
+    let harmony_id = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Pulse".into()),
         body: NodeBody::Rhythm {
@@ -321,7 +321,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         },
     })
     .unwrap();
-    let pulse_id = app.selected_node.unwrap();
+    let pulse_id = app.selected_node().unwrap();
 
     // Add a Filter insert on Master and open its Effect deck.
     app.apply(Action::AddEffect {
@@ -336,16 +336,16 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Filter insert row on Master channel");
-    app.control_cursor = fx_row;
+    app.set_control_cursor(fx_row);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Effect(fx_id));
+    assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     let src_row = app
         .control_descriptors()
         .iter()
         .position(|c| c.group == "ENVELOPE" && c.label == "Source")
         .expect("Filter env Source control");
-    app.control_cursor = src_row;
+    app.set_control_cursor(src_row);
 
     // Cycle through every candidate in Mode::Edit with `l` — never errors and skips Values(Degrees).
     app.press_keys(["e"]).unwrap();
@@ -387,10 +387,10 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     // Pressing `e` on Filter FX node edits the FilterEnv cable cleanly (opens Detail::Effect on FilterEnvSource).
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
     app.press_keys(["e"]).unwrap();
-    assert_eq!(app.detail, Detail::Effect(fx_id));
+    assert_eq!(app.detail(), Detail::Effect(fx_id));
     assert!(matches!(
         app.control_descriptors()
-            .get(app.control_cursor)
+            .get(app.control_cursor())
             .map(|c| c.target.clone()),
         Some(ControlTarget::FilterEnvSource(id)) if id == fx_id
     ));
@@ -482,8 +482,8 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     ])
     .unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state.macro_cursor, 0);
-    assert_eq!(app.view_state.macro_binding_cursor, Some(1));
+    assert_eq!(app.view_state().macro_cursor, 0);
+    assert_eq!(app.view_state().macro_binding_cursor, Some(1));
 
     // Return to gG on M1 -> `x` unbinds one binding; `X` unlinks all remaining cables atomically.
     app.open_deck(DeckKind::Graph).unwrap();
@@ -519,7 +519,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     );
     select_graph_target(&mut app, GraphTarget::Lane(lead_lane));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Lane(lead_lane));
+    assert_eq!(app.detail(), Detail::Lane(lead_lane));
 
     // 3. Non-Master `BusRoute` on Lead (-> Music) is editable via `e` -> opens bus route picker!
     app.open_deck(DeckKind::Graph).unwrap();
@@ -603,8 +603,8 @@ fn select_composition_node(app: &mut App, name: &str) {
     let view = composition_view(app);
     for (col, column) in view.columns.iter().enumerate() {
         if let Some(row) = column.nodes.iter().position(|n| n.name == name) {
-            app.view_state.composition_col = col;
-            app.view_state.composition_row = row;
+            app.view_state_mut().composition_col = col;
+            app.view_state_mut().composition_row = row;
             return;
         }
     }
@@ -632,7 +632,7 @@ fn composition_song() -> App {
         },
     })
     .unwrap();
-    let harmony = app.selected_node.unwrap();
+    let harmony = app.selected_node().unwrap();
     app.apply(Action::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
@@ -724,7 +724,7 @@ fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
     use cadence_app::view::CompositionEdgeKind;
     let mut app = composition_song();
     assert_eq!(
-        app.view_state.graph_mode,
+        app.view_state().graph_mode,
         cadence_app::GraphMode::Composition
     );
     let view = composition_view(&mut app);
@@ -879,9 +879,9 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     app.press_keys(["d"]).unwrap();
     assert!(app.authoring_view().is_none());
     assert!(
-        app.status.contains("Harmony is only a side input"),
+        app.status().contains("Harmony is only a side input"),
         "{}",
-        app.status
+        app.status()
     );
     assert_eq!(app.project(), &before);
 
@@ -891,14 +891,14 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         .iter()
         .position(|c| c.title == "LANES")
         .unwrap();
-    app.view_state.composition_col = lane_col;
-    app.view_state.composition_row = 1;
+    app.view_state_mut().composition_col = lane_col;
+    app.view_state_mut().composition_row = 1;
     app.press_keys(["Enter"]).unwrap();
     let bass_lane = app.project().lanes[1].id;
-    assert_eq!(app.detail, Detail::Lane(bass_lane));
-    assert_eq!(app.selected_lane, Some(bass_lane));
+    assert_eq!(app.detail(), Detail::Lane(bass_lane));
+    assert_eq!(app.selected_lane(), Some(bass_lane));
     app.press_keys(["g", "G", "v"]).unwrap();
-    assert_eq!(app.view_state.graph_mode, cadence_app::GraphMode::Signal);
+    assert_eq!(app.view_state().graph_mode, cadence_app::GraphMode::Signal);
 }
 
 #[test]

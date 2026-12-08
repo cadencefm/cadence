@@ -361,7 +361,7 @@ impl App {
     }
 
     pub(crate) fn current_section_index(&self) -> Option<usize> {
-        let step = if self.transport.playing {
+        let step = if self.live.playing {
             self.song_step_heard() as u32
         } else {
             self.arrange_ui.step
@@ -461,8 +461,8 @@ impl App {
         }
         let transport_states = [
             (TransportLedKind::Loop, self.playing_loop().is_some()),
-            (TransportLedKind::Stop, !self.transport.playing),
-            (TransportLedKind::Play, self.transport.playing),
+            (TransportLedKind::Stop, !self.live.playing),
+            (TransportLedKind::Play, self.live.playing),
             (TransportLedKind::Record, self.midi.record),
             (TransportLedKind::Tap, !self.midi.tap_instants.is_empty()),
         ];

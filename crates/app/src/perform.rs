@@ -525,7 +525,7 @@ impl App {
         entries: Vec<(ParamAddress, f32)>,
         flatten: bool,
     ) -> Result<Outcome> {
-        let song_step = if self.transport.playing {
+        let song_step = if self.live.playing {
             self.song_step_heard()
         } else {
             u64::from(self.arrange_ui.step)
@@ -682,7 +682,7 @@ impl App {
 
     /// What drives `target` at the position being heard, or at the cursor when stopped.
     pub(crate) fn driven_now(&self, target: ParamAddress) -> Option<crate::view::Driven> {
-        let query_time = if self.transport.playing {
+        let query_time = if self.live.playing {
             self.song_step_heard()
         } else {
             self.arrange_ui.step as u64
@@ -743,7 +743,7 @@ impl App {
     }
 
     pub(super) fn describe_landing(&self, label: &str, pending_id: u64) -> String {
-        if !self.transport.playing {
+        if !self.live.playing {
             return label.to_string();
         }
         let Some(pending) = self.live.pending.iter().find(|p| p.id == pending_id) else {
@@ -760,17 +760,15 @@ impl App {
     /// Headless clock for scripts and tests: advance the transport as if it
     /// had played `steps` sixteenths, respecting `EndRule::Stop`.
     pub fn advance(&mut self, steps: u64) -> Outcome {
-        if !self.transport.playing {
+        if !self.live.playing {
             return Outcome::default();
         }
-        let target = self.transport.next_step + steps;
+        let target = self.live.next_step + steps;
         let stop = if self.is_solo_auditioning() {
             None
         } else {
             let song_len = self.doc.project().arrangement_steps() as u64;
-            self.live
-                .timeline()
-                .stop_at(self.transport.next_step, song_len)
+            self.live.timeline().stop_at(self.live.next_step, song_len)
         };
         let (step, next, playing) = match stop {
             Some(stop) if target >= stop => (stop, stop, false),
@@ -1058,19 +1056,19 @@ impl App {
         }
         let landed = self.live.land_due();
         self.record_landed(landed);
-        if !self.transport.playing {
+        if !self.live.playing {
             if let Some(start_step) = landed_section_start {
                 self.arrange_ui.step = start_step;
                 self.select_at_cursor();
                 self.transport.step = at;
-                self.transport.next_step = at;
+                self.live.next_step = at;
                 self.live.next_step = at;
                 out.transport
                     .push(cadence_core::runtime::TransportIntent::Seek { step: at });
             }
         }
         self.refresh_audio()?;
-        self.status = if self.transport.playing {
+        self.status = if self.live.playing {
             let bar_map = self.project().bar_map();
             format!(
                 "The staged change lands at {} (in {} beats)",
@@ -1260,7 +1258,7 @@ impl App {
     pub(crate) fn set_take_armed(&mut self, armed: bool) -> Result<Outcome> {
         self.takes.armed = armed;
         if armed {
-            if self.transport.playing && !self.is_solo_auditioning() {
+            if self.live.playing && !self.is_solo_auditioning() {
                 self.ensure_take_open()?;
                 self.status = "Take recording started · tr disarms & seals".into();
             } else {
@@ -1322,7 +1320,7 @@ impl App {
         self.takes.mark_end = None;
         self.takes.visual_anchor = None;
         self.takes.saved = false;
-        if had_active && self.transport.playing {
+        if had_active && self.live.playing {
             self.takes.armed = false;
         }
         self.status = if had_active || had_last {
@@ -1458,9 +1456,9 @@ impl App {
     pub fn live_state_json(&self) -> serde_json::Value {
         let live = &self.live;
         serde_json::json!({
-            "playing": self.transport.playing,
+            "playing": self.live.playing,
             "step": self.transport.step,
-            "next_step": self.transport.next_step,
+            "next_step": self.live.next_step,
             "sequence": live.sequence,
             "active": live.active(),
             "live_values": live.live_values().iter().map(|(target, value)| serde_json::json!({

@@ -748,7 +748,7 @@ impl App {
             return Ok(None);
         };
         let bar_map = project.bar_map();
-        let from_step = if self.transport.playing {
+        let from_step = if self.live.playing {
             let at = self
                 .live
                 .boundary(project, project.timing.launch)
@@ -1369,7 +1369,7 @@ impl App {
         let mut out = self.release_held();
         out.live_notes_off
             .extend(self.release_midi().live_notes_off);
-        self.transport.playing = false;
+        self.live.playing = false;
         self.live.playing = false;
         out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
@@ -1384,7 +1384,7 @@ impl App {
         self.arrange_ui.v_zoom = 1.0;
         self.arrange_ui.page_steps = None;
         self.arrange_ui.step = 0;
-        self.arrange_ui.viewport_start_step.set(0);
+        self.arrange_ui.viewport_start_step = 0;
         self.arrange_ui.event = None;
         self.arrange_ui.pitch_anchor = None;
         self.arrange_ui.pitch_lane = None;
@@ -1397,9 +1397,9 @@ impl App {
         self.view_state.graph_zoom = 1.0;
         self.view_state.graph_v_zoom = 1.0;
         self.view_state.mixer_slot = MixerSlot::Fader;
-        self.view_state.mixer_scroll.set(0);
-        self.view_state.mixer_detail_scroll.set(0);
-        self.view_state.mixer_detail_channel.set(None);
+        self.view_state.mixer_scroll = 0;
+        self.view_state.mixer_detail_scroll = 0;
+        self.view_state.mixer_detail_channel = None;
         self.view_state.bank_lane_idx = 0;
         self.view_state.bank_launch_idx = 0;
         self.view_state.graph_col = 0;

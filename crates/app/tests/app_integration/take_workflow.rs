@@ -16,10 +16,10 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     app.set_session_takes_dir(takes_dir.clone());
 
     assert!(
-        !app.config.auto_record_takes,
+        !app.config().auto_record_takes,
         "auto_record_takes must default to false"
     );
-    assert!(!app.takes.armed, "take_armed must default to false");
+    assert!(!app.takes().armed, "take_armed must default to false");
 
     // Start playback, loop, mute/unmute, edit BPM, Undo, Redo — all while unarmed.
     app.apply(Action::Play { playing: true }).unwrap();
@@ -85,7 +85,7 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 
     // Arm while stopped via `tr`: TAKE ARM badge (take_armed=true, take_recording=None).
     app.press_keys(["t", "r"]).unwrap();
-    assert!(app.takes.armed);
+    assert!(app.takes().armed);
     assert!(app.take_recording().is_none());
     let fv_arm = snap_view(&app);
     assert!(fv_arm.chrome.take_armed);
@@ -93,14 +93,14 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 
     // Disarm via `tr`: badge disappears.
     app.press_keys(["t", "r"]).unwrap();
-    assert!(!app.takes.armed);
+    assert!(!app.takes().armed);
 
     // Start playing UNARMED, advance 1 bar, then arm mid-playback via `tr`.
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     assert!(app.take_recording().is_none());
     app.press_keys(["t", "r"]).unwrap();
-    assert!(app.takes.armed);
+    assert!(app.takes().armed);
     assert!(
         app.take_recording().is_some(),
         "arming while playing must immediately open a TakeJournal"
@@ -119,7 +119,7 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 
     // Disarm while playing seals the active take cleanly.
     app.press_keys(["t", "r"]).unwrap();
-    assert!(!app.takes.armed);
+    assert!(!app.takes().armed);
     assert!(app.take_recording().is_none());
     assert!(
         app.current_take().is_some(),
@@ -142,9 +142,9 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app.current_take().is_none());
     assert!(app.last_sealed_take_path().is_none());
-    assert_eq!(app.takes.mark_start, None);
-    assert_eq!(app.takes.mark_end, None);
-    assert_eq!(app.takes.visual_anchor, None);
+    assert_eq!(app.takes().mark_start, None);
+    assert_eq!(app.takes().mark_end, None);
+    assert_eq!(app.takes().visual_anchor, None);
 
     let fv_empty = snap_view(&app);
     let tv = fv_empty
@@ -159,14 +159,14 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 
     // Typed take arming and discard actions work identically.
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    assert!(app.takes.armed);
+    assert!(app.takes().armed);
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     assert!(app.take_recording().is_some());
     app.apply(Action::DiscardTake).unwrap();
     assert!(app.current_take().is_none());
     assert!(
-        !app.takes.armed,
+        !app.takes().armed,
         "discarding an active playing take disarms cleanly"
     );
     app.apply(Action::Stop).unwrap();
@@ -187,14 +187,14 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     }
     app.press_keys(["e", "l"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS · EDIT");
-    assert!(app.config.auto_record_takes);
-    assert!(app.takes.armed);
+    assert!(app.config().auto_record_takes);
+    assert!(app.takes().armed);
     app.press_keys(["h", "Esc"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(!app.config.auto_record_takes);
-    assert!(!app.takes.armed);
+    assert!(!app.config().auto_record_takes);
+    assert!(!app.takes().armed);
 }
 
 #[test]
@@ -213,15 +213,15 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
 
     // Move to bar 2 (0-based index 2 = B03) and press `v` to enter visual marking.
     app.press_keys(["l", "l", "v"]).unwrap();
-    assert_eq!(app.takes.visual_anchor, Some(2));
-    assert_eq!(app.takes.mark_start, Some(2));
-    assert_eq!(app.takes.mark_end, Some(2));
+    assert_eq!(app.takes().visual_anchor, Some(2));
+    assert_eq!(app.takes().mark_start, Some(2));
+    assert_eq!(app.takes().mark_end, Some(2));
 
     // Sweep forward 2 bars (`ll`) → B03–B05 (indices 2..=4).
     app.press_keys(["l", "l"]).unwrap();
-    assert_eq!(app.takes.cursor_bar, 4);
-    assert_eq!(app.takes.mark_start, Some(2));
-    assert_eq!(app.takes.mark_end, Some(4));
+    assert_eq!(app.takes().cursor_bar, 4);
+    assert_eq!(app.takes().mark_start, Some(2));
+    assert_eq!(app.takes().mark_end, Some(4));
 
     let fv_vis = snap_view(&app);
     let tv_vis = fv_vis
@@ -238,20 +238,20 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     // Sweep backward past anchor (`hhhh`) → cursor at 0, range 0..=2!
     app.press_keys([cadence_app::KeyStep::text("hhhh")])
         .unwrap();
-    assert_eq!(app.takes.cursor_bar, 0);
-    assert_eq!(app.takes.mark_start, Some(0));
-    assert_eq!(app.takes.mark_end, Some(2));
+    assert_eq!(app.takes().cursor_bar, 0);
+    assert_eq!(app.takes().mark_start, Some(0));
+    assert_eq!(app.takes().mark_end, Some(2));
 
     // Press `v` again to lock the range cleanly.
     app.press_keys(["v"]).unwrap();
-    assert_eq!(app.takes.visual_anchor, None);
-    assert_eq!(app.takes.mark_start, Some(0));
-    assert_eq!(app.takes.mark_end, Some(2));
+    assert_eq!(app.takes().visual_anchor, None);
+    assert_eq!(app.takes().mark_start, Some(0));
+    assert_eq!(app.takes().mark_end, Some(2));
 
     // Esc clears range marks first without leaving Take deck!
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.takes.mark_start, None);
-    assert_eq!(app.takes.mark_end, None);
+    assert_eq!(app.takes().mark_start, None);
+    assert_eq!(app.takes().mark_end, None);
 
     // Visual mark bars 1..=2 (`vl`) and keep (`Enter`) into arrangement.
     let rev_before = app.revision();
@@ -260,7 +260,7 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
         app.revision() > rev_before,
         "Enter must keep visually marked take range"
     );
-    assert_eq!(app.takes.visual_anchor, None);
+    assert_eq!(app.takes().visual_anchor, None);
 
     // Verify Take deck hints advertise `v`, `X`, and `tr`.
     let fv_hints = snap_view(&app);

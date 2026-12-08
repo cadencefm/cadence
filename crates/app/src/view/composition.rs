@@ -794,7 +794,7 @@ impl App {
         // What is sounding at the playhead, traced back through every active input (walking
         // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
-        if self.transport.playing {
+        if self.live.playing {
             let heard = self.song_step_heard();
             for (lane_id, inst_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
             {

@@ -575,7 +575,7 @@ impl App {
             }
             if key.code == KeyCode::Char(' ') && key.kind != KeyEventKind::Repeat {
                 return self.apply(Action::Play {
-                    playing: !self.transport.playing,
+                    playing: !self.live.playing,
                 });
             }
             return self.handle_file_hub_export_key(hub, key);
@@ -602,7 +602,7 @@ impl App {
             }
             KeyCode::Char(' ') if key.kind != KeyEventKind::Repeat => {
                 return self.apply(Action::Play {
-                    playing: !self.transport.playing,
+                    playing: !self.live.playing,
                 });
             }
             KeyCode::Char('0') => {

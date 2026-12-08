@@ -108,7 +108,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         let slice2_frame = (44_100 * 2) / 4;
 
         app.open_sample_deck_view().unwrap();
-        app.sample_ui.cursor_frame = slice2_frame;
+        app.sample_ui_mut().cursor_frame = slice2_frame;
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
 
         let snap = AudioSnapshot {
@@ -152,8 +152,8 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
             loop_xfade_ms: None,
         })
         .unwrap();
-        app.sample_ui.cursor_frame = slice2_frame;
-        app.sample_ui.view_start_frame.set(0);
+        app.sample_ui_mut().cursor_frame = slice2_frame;
+        app.sample_ui_mut().view_start_frame = 0;
         let fv_zoomed = app.frame_view(&snap, STATUS);
         let sv_z = fv_zoomed
             .decks
@@ -201,8 +201,8 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
 
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
         let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-        app.config.audio_input_device = Some("Focusrite Scarlett 4i4".into());
-        app.config.audio_input_monitor = InputMonitorMode::Auto;
+        app.config_mut().audio_input_device = Some("Focusrite Scarlett 4i4".into());
+        app.config_mut().audio_input_monitor = InputMonitorMode::Auto;
         app.apply(Action::CreateInstrument {
             name: "BreakLoop".into(),
             sound: SoundChoice::Sampler {

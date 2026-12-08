@@ -915,7 +915,7 @@ impl App {
         if labels.is_empty() {
             return None;
         }
-        let query_step = if self.transport.playing {
+        let query_step = if self.live.playing {
             self.song_step_heard()
         } else {
             u64::from(self.arrange_ui.step)

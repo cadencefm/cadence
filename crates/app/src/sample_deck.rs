@@ -281,14 +281,14 @@ impl App {
         let frames = self
             .loaded_sample_for(instrument, zone, module)
             .map_or(0, |s| s.frames);
-        if self.sample_ui.last_target.get() != Some(target) {
-            self.sample_ui.last_target.set(Some(target));
+        if self.sample_ui.last_target != Some(target) {
+            self.sample_ui.last_target = Some(target);
             let start = self
                 .sampler_module_at(instrument, zone, module)
                 .map_or(0, |s| s.sample_start);
             self.sample_ui.cursor_frame = if frames > 0 { start.min(frames - 1) } else { 0 };
             self.sample_ui.zoom = 1.0;
-            self.sample_ui.view_start_frame.set(0);
+            self.sample_ui.view_start_frame = 0;
         }
         self.go_to_deck(Deck::new(
             DeckKind::Sample,
@@ -395,7 +395,7 @@ impl App {
                 self.sample_ui.zoom,
                 ideal_start,
             );
-            self.sample_ui.view_start_frame.set(vs);
+            self.sample_ui.view_start_frame = vs;
         }
         self.status = format!("Sample zoom {:.1}×", self.sample_ui.zoom);
     }
@@ -404,7 +404,7 @@ impl App {
     pub(crate) fn zoom_sample_deck_reset(&mut self) {
         self.sample_ui.zoom = 1.0;
         self.sample_ui.v_zoom = 1.0;
-        self.sample_ui.view_start_frame.set(0);
+        self.sample_ui.view_start_frame = 0;
         self.status = "Sample zoom 1.0× · full waveform".into();
     }
 
@@ -425,9 +425,9 @@ impl App {
             self.sample_ui.cursor_frame,
             frames,
             self.sample_ui.zoom,
-            self.sample_ui.view_start_frame.get(),
+            self.sample_ui.view_start_frame,
         );
-        self.sample_ui.view_start_frame.set(vs);
+        self.sample_ui.view_start_frame = vs;
         self.update_sample_deck_status(inst, zone, module);
     }
 
@@ -447,7 +447,7 @@ impl App {
             self.sample_ui.cursor_frame,
             frames,
             self.sample_ui.zoom,
-            self.sample_ui.view_start_frame.get(),
+            self.sample_ui.view_start_frame,
         );
         let vis = ve.saturating_sub(vs).max(1);
         let stride = (vis / 2).max(1).saturating_mul(count.max(1));
@@ -461,7 +461,7 @@ impl App {
         };
         let (nvs, _) =
             sample_deck_window(self.sample_ui.cursor_frame, frames, self.sample_ui.zoom, vs);
-        self.sample_ui.view_start_frame.set(nvs);
+        self.sample_ui.view_start_frame = nvs;
         self.update_sample_deck_status(inst, zone, module);
     }
 
@@ -481,7 +481,7 @@ impl App {
             self.sample_ui.cursor_frame,
             frames,
             self.sample_ui.zoom,
-            self.sample_ui.view_start_frame.get(),
+            self.sample_ui.view_start_frame,
         );
         let vis = ve.saturating_sub(vs).max(1);
         let base = if coarse {
@@ -500,7 +500,7 @@ impl App {
         };
         let (nvs, _) =
             sample_deck_window(self.sample_ui.cursor_frame, frames, self.sample_ui.zoom, vs);
-        self.sample_ui.view_start_frame.set(nvs);
+        self.sample_ui.view_start_frame = nvs;
         self.update_sample_deck_status(inst, zone, module);
     }
 
@@ -620,9 +620,9 @@ impl App {
             cur,
             frames,
             self.sample_ui.zoom,
-            self.sample_ui.view_start_frame.get(),
+            self.sample_ui.view_start_frame,
         );
-        self.sample_ui.view_start_frame.set(vs);
+        self.sample_ui.view_start_frame = vs;
         self.update_sample_deck_status(inst, zone, module);
         Outcome::default()
     }
@@ -1196,7 +1196,7 @@ impl App {
             self.sample_ui.cursor_frame,
             frames,
             self.sample_ui.zoom,
-            self.sample_ui.view_start_frame.get(),
+            self.sample_ui.view_start_frame,
         );
         let vis = ve.saturating_sub(vs).max(1);
         let step = if coarse {
@@ -1242,7 +1242,7 @@ impl App {
         }
         self.sample_ui.cursor_frame = next_frame;
         let (nvs, _) = sample_deck_window(next_frame, frames, self.sample_ui.zoom, vs);
-        self.sample_ui.view_start_frame.set(nvs);
+        self.sample_ui.view_start_frame = nvs;
         let time_str = format_sample_time(next_frame, sample.sample_rate);
         self.commit_sampler_edit(
             inst,
@@ -2041,7 +2041,7 @@ impl App {
         if reset_viewport {
             self.sample_ui.cursor_frame = 0;
             self.sample_ui.zoom = 1.0;
-            self.sample_ui.view_start_frame.set(0);
+            self.sample_ui.view_start_frame = 0;
         } else {
             self.sample_ui.cursor_frame = self
                 .sample_ui

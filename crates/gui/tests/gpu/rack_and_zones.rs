@@ -413,7 +413,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                     })
                     .unwrap_or_else(|| panic!("module pill '{mod_name}' missing"))
             };
-            app.rack_ui.panel_slot = slot;
+            app.rack_ui_mut().panel_slot = slot;
             let fv = app.frame_view(&snap, STATUS);
             if mod_name == "VCO 1" {
                 let is_fm = fv.decks.iter().any(|d| match &d.view {
@@ -435,8 +435,8 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         }
 
         // 3. Eurorack Patchbay with live module/cable activity + selected dashed `z-1` feedback cable (Dark & Light).
-        app.rack_ui.tab = RackTab::Patchbay;
-        app.rack_ui.patchbay_cable_id = Some(13);
+        app.rack_ui_mut().tab = RackTab::Patchbay;
+        app.rack_ui_mut().patchbay_cable_id = Some(13);
         let mut pb_snap = snap.clone();
         if let Some((inst_id, zone_id)) = app.active_patchbay_target() {
             let mut tel = cadence_core::runtime::RackActivityTelemetry::for_zone(inst_id, zone_id);
@@ -508,7 +508,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                 profile: "minilab3_daw".into(),
             })
             .unwrap();
-        midi_app.config.midi_pickup = false;
+        midi_app.config_mut().midi_pickup = false;
         let _ = midi_app.handle_midi(MidiMessage::Control {
             channel: 0,
             controller: 86,

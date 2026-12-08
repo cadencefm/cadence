@@ -464,17 +464,16 @@ impl App {
             selected_bank_idx,
             bank_len,
             self.view_state.mixer_page_size.max(1),
-            self.view_state.mixer_scroll.get(),
+            self.view_state.mixer_scroll,
         );
-        self.view_state.mixer_scroll.set(bank_scroll);
 
         // Smooth vertical detail scroll (reset whenever switching selected channel).
-        if self.view_state.mixer_detail_channel.get() != Some(self.selected_channel) {
-            self.view_state
-                .mixer_detail_channel
-                .set(Some(self.selected_channel));
-            self.view_state.mixer_detail_scroll.set(0);
-        }
+        let prev_detail_scroll =
+            if self.view_state.mixer_detail_channel == Some(self.selected_channel) {
+                self.view_state.mixer_detail_scroll
+            } else {
+                0
+            };
         let detail_scroll = if let Some(sel_ch) = channels.get(selected_index) {
             let has_out = !matches!(sel_ch.role, MixerRole::Master | MixerRole::Return);
             let ins = sel_ch.inserts.len();
@@ -490,14 +489,12 @@ impl App {
                     (i < sel_ch.ducks.len()).then_some(ins + snd + out + i)
                 }
             };
-            let next = mixer_detail_scroll_window(
+            mixer_detail_scroll_window(
                 focused_row,
                 total_rows,
                 self.view_state.mixer_detail_rows.max(1),
-                self.view_state.mixer_detail_scroll.get(),
-            );
-            self.view_state.mixer_detail_scroll.set(next);
-            next
+                prev_detail_scroll,
+            )
         } else {
             0
         };
@@ -511,6 +508,75 @@ impl App {
             pending: snapshot.pending,
             solo_audition,
         }
+    }
+
+    /// Commit Mixer horizontal bank scroll and vertical detail scroll anchors in `&mut self`.
+    pub(crate) fn sync_mixer_scroll(&mut self) {
+        let all = self.channels();
+        if all.is_empty() {
+            self.view_state.mixer_scroll = 0;
+            self.view_state.mixer_detail_scroll = 0;
+            self.view_state.mixer_detail_channel = None;
+            return;
+        }
+        let selected_index = all
+            .iter()
+            .position(|c| *c == self.selected_channel)
+            .unwrap_or(0);
+        let has_master = all.last() == Some(&ChannelRef::Master);
+        let bank_len = if has_master {
+            all.len().saturating_sub(1)
+        } else {
+            all.len()
+        };
+        let selected_bank_idx = if has_master && selected_index >= bank_len {
+            None
+        } else {
+            Some(selected_index)
+        };
+        self.view_state.mixer_scroll = mixer_bank_scroll_window(
+            selected_bank_idx,
+            bank_len,
+            self.view_state.mixer_page_size.max(1),
+            self.view_state.mixer_scroll,
+        );
+        if self.view_state.mixer_detail_channel != Some(self.selected_channel) {
+            self.view_state.mixer_detail_channel = Some(self.selected_channel);
+            self.view_state.mixer_detail_scroll = 0;
+        }
+        let sel_ch = all[selected_index];
+        let ducks = self
+            .project()
+            .ducks
+            .iter()
+            .filter(|d| d.target == sel_ch)
+            .count();
+        let (has_out, ins, snd) = match sel_ch {
+            ChannelRef::Master => (false, self.project().mixer.master.inserts.len(), 0usize),
+            ChannelRef::Channel(id) => match self.channel(id) {
+                Some(c) => (
+                    c.kind != ChannelKind::Return,
+                    c.inserts.len(),
+                    self.channel_send_targets(id).len(),
+                ),
+                None => (false, 0, 0),
+            },
+        };
+        let out = usize::from(has_out);
+        let total_rows = ins + snd + out + ducks;
+        let focused_row = match self.view_state.mixer_slot {
+            crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
+            crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
+            crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
+            crate::MixerSlot::Output => has_out.then_some(ins + snd),
+            crate::MixerSlot::Duck(i) => (i < ducks).then_some(ins + snd + out + i),
+        };
+        self.view_state.mixer_detail_scroll = mixer_detail_scroll_window(
+            focused_row,
+            total_rows,
+            self.view_state.mixer_detail_rows.max(1),
+            self.view_state.mixer_detail_scroll,
+        );
     }
 }
 

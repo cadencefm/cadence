@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 fn setup_macro_showcase_app() -> App {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("macros_gpu.json")).unwrap();
-    app.config.midi_pickup = false;
+    app.config_mut().midi_pickup = false;
     app.apply(Action::SetMidiProfile {
         profile: "minilab3_daw".into(),
     })
@@ -407,7 +407,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         let bank_snap = build_snapshot(&bank_proj, 12);
         let mut bank_app = App::new_in_memory(bank_proj, PathBuf::from("bank_32.json")).unwrap();
         bank_app.open_deck(DeckKind::Bank).unwrap();
-        bank_app.view_state.bank_launch_idx = 14;
+        bank_app.view_state_mut().bank_launch_idx = 14;
         let px_compact = render_checked(
             gpu,
             "stage-03-bank-32slot-compact.png",
@@ -426,7 +426,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         assert_ne!(px_compact, px_zoomed);
 
         bank_app.set_zoomed(false);
-        bank_app.view_state.bank_mode = BankMode::Material;
+        bank_app.view_state_mut().bank_mode = BankMode::Material;
         let fv_mat = bank_app.frame_view(&bank_snap, STATUS);
         let has_ptr_badge = fv_mat.decks.iter().any(|d| match &d.view {
             DeckView::Bank(b) => b.patterns.iter().any(|p| p.pointer_badge.is_some()),
@@ -575,7 +575,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         .unwrap();
         app.open_deck(DeckKind::Macros).unwrap();
         app.set_macro_slot(6);
-        app.view_state.macro_binding_cursor = Some(9);
+        app.view_state_mut().macro_binding_cursor = Some(9);
         let px_scroll = render_checked(
             gpu,
             "macros-04-deep-bindings-scroll.png",
@@ -621,19 +621,19 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("devices_gpu.json")).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.midi.in_ports = vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()];
-        app.midi.out_ports = vec!["Arturia MiniLab 3 DAW".into()];
-        app.midi.port = Some("Arturia MiniLab 3 MIDI".into());
-        app.midi.out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
-        app.config.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config.midi_pad_mode = MidiPadMode::Sections;
-        app.config.midi_pickup = false;
+        app.midi_mut().in_ports = vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()];
+        app.midi_mut().out_ports = vec!["Arturia MiniLab 3 DAW".into()];
+        app.midi_mut().port = Some("Arturia MiniLab 3 MIDI".into());
+        app.midi_mut().out_port = Some("Arturia MiniLab 3 DAW".into());
+        app.config_mut().midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
+        app.config_mut().midi_out_port = Some("Arturia MiniLab 3 DAW".into());
+        app.config_mut().midi_pad_mode = MidiPadMode::Sections;
+        app.config_mut().midi_pickup = false;
         app.apply(Action::SetMidiProfile {
             profile: "minilab3_daw".into(),
         })
         .unwrap();
-        app.config.midi_mappings.push(MidiMapping::new(
+        app.config_mut().midi_mappings.push(MidiMapping::new(
             501,
             MidiSource::Cc {
                 channel: Some(0),
@@ -647,7 +647,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
                 },
             },
         ));
-        app.midi.record = true;
+        app.midi_mut().record = true;
         app.set_midi_out_error(Some("MiniLab 3 DAW output port disconnected".into()));
         app.set_audio_inventory(AudioInventory {
             outputs: vec![
@@ -731,7 +731,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_midi_dark, px_midi_light);
 
         // 2. MIDI Mappings + Learn armed
-        app.midi.cursor = 5;
+        app.midi_mut().cursor = 5;
         app.toggle_midi_learn();
         let px_learn = render_checked(
             gpu,
@@ -745,10 +745,10 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         app.set_zoomed(false);
 
         // 3. Devices · Audio (Healthy Dark & Light with active `● REC` & input monitoring)
-        app.config.audio_input_device = Some("Focusrite Scarlett 4i4 In".into());
-        app.config.audio_input_mode = AudioInputMode::Stereo;
-        app.config.audio_input_monitor = InputMonitorMode::Auto;
-        app.config.audio_input_latency_ms = 2.5;
+        app.config_mut().audio_input_device = Some("Focusrite Scarlett 4i4 In".into());
+        app.config_mut().audio_input_mode = AudioInputMode::Stereo;
+        app.config_mut().audio_input_monitor = InputMonitorMode::Auto;
+        app.config_mut().audio_input_latency_ms = 2.5;
         app.open_devices_tab(DevicesTab::Audio);
         app.set_zoomed(true);
         let mut healthy_snap = build_snapshot(app.project(), 24);
@@ -838,7 +838,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         overload_snap.input.peak = [0.98, 0.91];
         overload_snap.input.peak_hold = [1.0, 0.96];
         app.observe_snapshot(&overload_snap);
-        app.devices.cursor = 8;
+        app.devices_mut().cursor = 8;
         let fv_overload = app.frame_view(&overload_snap, "CoreAudio · 48 kHz");
         assert!(fv_overload.chrome.audio_health.overloaded);
         assert!(fv_overload.chrome.status_alert);
@@ -852,7 +852,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_overload, px_audio_dark);
 
         // 5. STREAM ERROR alert (`!AUDIO ERR` + OS error box)
-        let mut err_inv = app.devices.inventory.clone();
+        let mut err_inv = app.devices().inventory.clone();
         err_inv.last_error = Some(
             "CoreAudio output device 'Focusrite Scarlett 4i4' disconnected during playback".into(),
         );
@@ -874,7 +874,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             ..AudioHealth::default()
         };
         app.observe_snapshot(&failed_snap);
-        app.devices.cursor = 9;
+        app.devices_mut().cursor = 9;
         let fv_failed = app.frame_view(&failed_snap, "CoreAudio · error");
         assert!(fv_failed.chrome.audio_health.failed);
         let px_failed = render_checked(
@@ -887,7 +887,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_failed, px_overload);
 
         // 6. Active input delivering pure 0.0 digital silence (OS mic permission hint)
-        let mut sil_inv = app.devices.inventory.clone();
+        let mut sil_inv = app.devices().inventory.clone();
         sil_inv.last_error = None;
         app.set_audio_inventory(sil_inv);
         let mut sil_snap = build_snapshot(app.project(), 24);

@@ -86,8 +86,8 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
         let mut a = app();
         let before = a.project().clone();
         let revision = a.revision();
-        a.cursor = 3;
-        a.arrange_ui.step = 64;
+        a.set_cursor(3);
+        a.arrange_ui_mut().step = 64;
         a.observe_transport(51, 51 + 1, true, false);
         a.press_keys([cadence_app::KeyStep::text(":title unfinished")])
             .unwrap();
@@ -100,7 +100,7 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
             ]
         );
         assert_eq!(a.command_line(), Some("title unfinished"));
-        assert_eq!((a.cursor, a.arrange_ui.step), (3, 64));
+        assert_eq!((a.cursor(), a.arrange_ui().step), (3, 64));
         assert_eq!(a.playing_loop(), None);
         assert!(!a.playing());
         assert_eq!(a.project(), &before);
@@ -123,36 +123,39 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     let before = a.project().clone();
     let revision = a.revision();
     a.press_keys(["G"]).unwrap();
-    assert_eq!(a.cursor, 4);
+    assert_eq!(a.cursor(), 4);
     a.press_keys(["g", "g"]).unwrap();
-    assert_eq!(a.cursor, 0);
+    assert_eq!(a.cursor(), 0);
     a.press_keys(["g", "e"]).unwrap();
-    assert_eq!(a.cursor, 4);
+    assert_eq!(a.cursor(), 4);
     a.press_keys(["0", "$"]).unwrap();
-    assert_eq!(a.cursor, 4);
+    assert_eq!(a.cursor(), 4);
     a.press_keys(["g", "a", "G"]).unwrap();
-    assert_eq!(a.arrange_ui.step, (a.project().bars as u32 - 1) * 16);
+    assert_eq!(a.arrange_ui().step, (a.project().bars as u32 - 1) * 16);
     a.press_keys(["g", "g"]).unwrap();
-    assert_eq!(a.arrange_ui.step, 0);
+    assert_eq!(a.arrange_ui().step, 0);
     a.press_keys([
         cadence_app::KeyStep::text("/"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("G"),
     ])
     .unwrap();
-    assert_eq!(a.selected_node, a.project().nodes.last().map(|n| n.id));
+    assert_eq!(a.selected_node(), a.project().nodes.last().map(|n| n.id));
     a.press_keys(["g", "g"]).unwrap();
-    assert_eq!(a.selected_node, a.project().nodes.first().map(|n| n.id));
+    assert_eq!(a.selected_node(), a.project().nodes.first().map(|n| n.id));
     a.press_keys(["g", "m", "G"]).unwrap();
-    assert_eq!(a.selected_channel, cadence_core::mixer::ChannelRef::Master);
+    assert_eq!(
+        a.selected_channel(),
+        cadence_core::mixer::ChannelRef::Master
+    );
     a.press_keys(["g", "g"]).unwrap();
-    assert_eq!(a.selected_channel, a.channels()[0]);
+    assert_eq!(a.selected_channel(), a.channels()[0]);
     let one = instrument(&a, "One sound");
     a.open_instrument(one).unwrap();
     a.press_keys(["G"]).unwrap();
-    assert_eq!(a.control_cursor, a.control_descriptors().len() - 1);
+    assert_eq!(a.control_cursor(), a.control_descriptors().len() - 1);
     a.press_keys(["g", "g"]).unwrap();
-    assert_eq!(a.control_cursor, 0);
+    assert_eq!(a.control_cursor(), 0);
     assert_eq!(a.transport_step(), 33);
     assert!(a.playing());
     assert_eq!(a.project(), &before);
@@ -166,7 +169,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     let revision = a.revision();
     let one = instrument(&a, "One sound");
     a.open_instrument(one).unwrap();
-    let target = a.detail;
+    let target = a.detail();
     assert!(matches!(target, Detail::Instrument(_)));
     assert_eq!(a.focus(), Focus::Inspector);
     a.press_keys(["Ctrl+w"]).unwrap();
@@ -174,7 +177,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     assert_eq!(a.mode_name(), "WINDOW");
     a.press_keys(["p"]).unwrap();
     assert!(
-        a.view_state.deck_pinned,
+        a.deck_pinned(),
         "the instrument deck is pinned to its sound"
     );
     a.press_keys(["g", "p"]).unwrap();
@@ -182,9 +185,9 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         (a.workspace(), a.focus()),
         (Workspace::Pattern, Focus::Canvas)
     );
-    assert_eq!(a.detail, target, "the pinned deck keeps its sound");
+    assert_eq!(a.detail(), target, "the pinned deck keeps its sound");
     a.press_keys(["l"]).unwrap();
-    assert_eq!(a.cursor, 1);
+    assert_eq!(a.cursor(), 1);
     // Tab visits every deck on screen and comes back.
     let mut seen = Vec::new();
     for _ in 0..4 {
@@ -207,18 +210,18 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         a.layout().pinned()[3].target
     );
     a.press_keys(["Ctrl+w", "z"]).unwrap();
-    assert!(a.view_state.deck_zoomed && !a.view_state.zoomed);
+    assert!(a.deck_zoomed() && !a.workspace_zoomed());
     a.press_keys(["Esc"]).unwrap();
-    assert!(!a.view_state.deck_zoomed && a.deck_active());
+    assert!(!a.deck_zoomed() && a.deck_active());
     a.press_keys(["Ctrl+w", "x"]).unwrap();
-    assert!(!a.view_state.deck_visible);
+    assert!(!a.deck_visible());
     assert!(
         !a.deck_active() && !a.deck_focused(),
         "closing the deck detaches inspector focus"
     );
     a.apply(Action::SetDeck { visible: true }).unwrap();
     assert!(a.deck_active());
-    assert_eq!(a.detail, target);
+    assert_eq!(a.detail(), target);
     a.press_keys(["Ctrl+w", "Esc"]).unwrap();
     assert!(!a.is_window_prefix());
     a.press_keys([
@@ -250,8 +253,8 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.apply(Action::SelectLane { lane: two_lane }).unwrap();
     a.press_keys(["g", "p"]).unwrap();
-    assert_eq!(a.selected_instrument, Some(two));
-    assert_eq!(a.detail, Detail::Instrument(one));
+    assert_eq!(a.selected_instrument(), Some(two));
+    assert_eq!(a.detail(), Detail::Instrument(one));
     assert_eq!(a.scope_instrument(), Some(one));
     assert!(a.chain().contains("Two motif"));
     assert!(a
@@ -285,7 +288,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     let rack = &a.project().instrument(one).unwrap().rack;
     let cutoff_param = InstrumentParam::parse_for_rack("cutoff", rack, false).unwrap();
     assert!((rack.read_param_native(cutoff_param).unwrap() - 2400.0).abs() < 0.1);
-    assert_eq!(a.selected_instrument, Some(two));
+    assert_eq!(a.selected_instrument(), Some(two));
     a.press_keys(["g", "j"]).unwrap();
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
@@ -304,76 +307,77 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
 fn nested_back_restores_complete_canvas_and_control_context() {
     let mut a = app();
     let one = instrument(&a, "One sound");
-    a.cursor = 3;
-    a.arrange_ui.step = 48;
-    a.source_cursor = 1;
-    a.query = "motif".into();
+    a.set_cursor(3);
+    a.arrange_ui_mut().step = 48;
+    a.set_source_cursor(1);
+    a.set_query("motif");
     a.press_keys(["z", "z"]).unwrap();
-    assert!(a.view_state.zoomed);
+    assert!(a.workspace_zoomed());
     let initial = (
         a.workspace(),
         a.focus(),
-        a.scope,
-        a.selected_node,
-        a.selected_lane,
-        a.selected_placement,
-        a.selected_instrument,
-        a.selected_channel,
-        a.cursor,
-        a.arrange_ui.step,
-        a.query.clone(),
+        a.scope(),
+        a.selected_node(),
+        a.selected_lane(),
+        a.selected_placement(),
+        a.selected_instrument(),
+        a.selected_channel(),
+        a.cursor(),
+        a.arrange_ui().step,
+        a.query().to_string(),
     );
     a.apply(Action::SelectInstrument { instrument: one })
         .unwrap();
     assert!(
-        !a.view_state.zoomed && !a.view_state.deck_zoomed,
+        !a.workspace_zoomed() && !a.deck_zoomed(),
         "opening from a zoomed deck shows the new deck unzoomed"
     );
     a.press_keys([cadence_app::KeyStep::text("zzzz")]).unwrap();
-    assert!(!a.view_state.deck_zoomed);
-    a.rack_ui.tab = RackTab::Panel;
+    assert!(!a.deck_zoomed());
+    a.rack_ui_mut().tab = RackTab::Panel;
     a.press_keys(["l"]).unwrap(); // focus VCO 1 module pill
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.press_keys(["z", "z"]).unwrap();
-    assert!(a.view_state.deck_zoomed);
-    a.control_cursor = a
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::Output(_)))
-        .unwrap();
-    let control = a.control_cursor;
+    assert!(a.deck_zoomed());
+    a.set_control_cursor(
+        a.control_descriptors()
+            .iter()
+            .position(|c| matches!(c.target, ControlTarget::Output(_)))
+            .unwrap(),
+    );
+    let control = a.control_cursor();
     a.press_keys(["Enter"]).unwrap();
-    assert!(matches!(a.detail, Detail::Channel(_)));
+    assert!(matches!(a.detail(), Detail::Channel(_)));
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.detail, Detail::Instrument(one));
-    assert_eq!(a.control_cursor, control);
-    assert_eq!(a.rack_ui.tab, RackTab::Panel);
-    assert!(a.view_state.deck_pinned && a.view_state.deck_zoomed);
+    assert_eq!(a.detail(), Detail::Instrument(one));
+    assert_eq!(a.control_cursor(), control);
+    assert_eq!(a.rack_ui().tab, RackTab::Panel);
+    assert!(a.deck_pinned() && a.deck_zoomed());
     a.press_keys(["Esc"]).unwrap();
-    assert!(!a.view_state.deck_zoomed);
+    assert!(!a.deck_zoomed());
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(
         (
             a.workspace(),
             a.focus(),
-            a.scope,
-            a.selected_node,
-            a.selected_lane,
-            a.selected_placement,
-            a.selected_instrument,
-            a.selected_channel,
-            a.cursor,
-            a.arrange_ui.step,
-            a.query.clone()
+            a.scope(),
+            a.selected_node(),
+            a.selected_lane(),
+            a.selected_placement(),
+            a.selected_instrument(),
+            a.selected_channel(),
+            a.cursor(),
+            a.arrange_ui().step,
+            a.query().to_string()
         ),
         initial
     );
-    assert!(a.view_state.zoomed);
+    assert!(a.workspace_zoomed());
     assert!(
-        !a.view_state.deck_visible,
+        !a.deck_visible(),
         "the pin came after this point in the trail"
     );
-    assert_eq!(a.source_cursor, 1);
+    assert_eq!(a.source_cursor(), 1);
 }
 
 #[test]
@@ -389,12 +393,12 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
         placement: Some(placement),
     })
     .unwrap();
-    assert_eq!(a.scope, EditScope::Placement(placement));
-    assert_eq!(a.detail, Detail::Instrument(one));
+    assert_eq!(a.scope(), EditScope::Placement(placement));
+    assert_eq!(a.detail(), Detail::Instrument(one));
     assert!(a.deck_active());
     a.press_keys(["g", "s"]).unwrap();
-    assert_eq!(a.scope, EditScope::Definition);
-    assert_eq!(a.detail, Detail::Instrument(one));
+    assert_eq!(a.scope(), EditScope::Definition);
+    assert_eq!(a.detail(), Detail::Instrument(one));
     a.apply(Action::CreateInstrument {
         name: "Unused".into(),
         sound: SoundChoice::Template(RackTemplate::Synth),
@@ -417,7 +421,7 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
             .any(|d| d.target == Target::Instrument(unused))
     };
     assert!(!shows_unused(&a), "the deleted sound's deck is gone");
-    assert_eq!(a.detail, Detail::Instrument(one), "the other pin remains");
+    assert_eq!(a.detail(), Detail::Instrument(one), "the other pin remains");
     a.press_keys(["Esc"]).unwrap();
     assert!(!shows_unused(&a), "back never returns to a deleted object");
 }
@@ -450,11 +454,11 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             placement: Some(placement),
         })
         .unwrap();
-        a.cursor = 37;
+        a.set_cursor(37);
         let before = a.project().clone();
         let revision = a.revision();
         a.press_keys(keys.clone()).unwrap();
-        assert_eq!(a.scope, EditScope::Definition, "{keys:?}");
+        assert_eq!(a.scope(), EditScope::Definition, "{keys:?}");
         assert_eq!(
             a.selected_node_object().unwrap().name_str(),
             Some("Two motif")
@@ -469,12 +473,12 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             "new header/selection must read the new definition"
         );
         a.press_keys(["Esc"]).unwrap();
-        assert_eq!(a.scope, EditScope::Placement(placement));
+        assert_eq!(a.scope(), EditScope::Placement(placement));
         assert_eq!(
             a.selected_node_object().unwrap().name_str(),
             Some("One motif")
         );
-        assert_eq!(a.cursor, 37);
+        assert_eq!(a.cursor(), 37);
         assert_eq!(a.current_length(), a.project().bars * 16);
         assert_eq!(a.project(), &before);
         assert_eq!(a.revision(), revision);
@@ -486,7 +490,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     })
     .unwrap();
     a.press_keys(["Tab", "g", "g"]).unwrap();
-    assert_eq!(a.scope, EditScope::Definition);
+    assert_eq!(a.scope(), EditScope::Definition);
     assert_eq!(
         a.selected_node_object().unwrap().name_str(),
         Some("One motif")
@@ -497,11 +501,11 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     .unwrap();
     a.press_keys([cadence_app::KeyStep::text("/no matches anywhere")])
         .unwrap();
-    assert_eq!(a.scope, EditScope::Definition);
-    assert!(a.selected_node.is_none());
+    assert_eq!(a.scope(), EditScope::Definition);
+    assert!(a.selected_node().is_none());
     assert!(a.current_value(0).is_err());
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.scope, EditScope::Placement(placement));
+    assert_eq!(a.scope(), EditScope::Placement(placement));
 }
 
 #[test]
@@ -531,7 +535,7 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
         },
     })
     .unwrap();
-    let harmony = a.selected_node.unwrap();
+    let harmony = a.selected_node().unwrap();
     a.apply(Action::CreateNode {
         name: Some("Moving".into()),
         body: NodeBody::Apply {
@@ -542,31 +546,31 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
         },
     })
     .unwrap();
-    let moving = a.selected_node.unwrap();
+    let moving = a.selected_node().unwrap();
     let revision = a.revision();
     // Derived node immediately shows source 0 selected; j/k do not move horizontal chips,
     // while L/H cycle SOURCES chips and Enter opens the selected source.
     a.press_keys(["j"]).unwrap();
-    assert_eq!(a.source_cursor, 0);
+    assert_eq!(a.source_cursor(), 0);
     a.press_keys(["L", "Enter"]).unwrap();
-    assert_eq!(a.selected_node, Some(harmony));
+    assert_eq!(a.selected_node(), Some(harmony));
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.selected_node, Some(moving));
-    assert_eq!(a.source_cursor, 1);
+    assert_eq!(a.selected_node(), Some(moving));
+    assert_eq!(a.source_cursor(), 1);
     a.press_keys(["H"]).unwrap();
-    assert_eq!(a.source_cursor, 0);
+    assert_eq!(a.source_cursor(), 0);
     // {/} jump prev/next bar across pattern views; w/b step across evaluated active events.
-    assert_eq!(a.cursor, 0);
+    assert_eq!(a.cursor(), 0);
     a.press_keys(["}"]).unwrap();
-    assert_eq!(a.cursor, 16);
+    assert_eq!(a.cursor(), 16);
     a.press_keys(["{"]).unwrap();
-    assert_eq!(a.cursor, 0);
+    assert_eq!(a.cursor(), 0);
     a.press_keys(["w"]).unwrap();
-    assert!(a.cursor > 0, "w must jump to next evaluated active step");
-    let jumped = a.cursor;
+    assert!(a.cursor() > 0, "w must jump to next evaluated active step");
+    let jumped = a.cursor();
     a.press_keys(["b"]).unwrap();
     assert!(
-        a.cursor < jumped,
+        a.cursor() < jumped,
         "b must jump back to previous evaluated active step"
     );
     assert_eq!(a.revision(), revision);
@@ -622,8 +626,8 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let Detail::Placement(id) = a.detail else {
-        panic!("Enter opens the placement deck, got {:?}", a.detail)
+    let Detail::Placement(id) = a.detail() else {
+        panic!("Enter opens the placement deck, got {:?}", a.detail())
     };
     assert!(a.deck_focused());
     let node_of = |a: &App| a.placement(id).unwrap().1.node;
@@ -699,9 +703,9 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         .iter()
         .position(|c| c.label == "Length")
         .unwrap();
-    a.control_cursor = start_idx;
+    a.set_control_cursor(start_idx);
     a.press_keys(["e", "H"]).unwrap();
-    a.control_cursor = len_idx;
+    a.set_control_cursor(len_idx);
     a.press_keys(["H", "Esc"]).unwrap();
     let p = a.placement(id).unwrap().1;
     assert_eq!((p.start_step, p.length_steps), (start - 16, length - 16));
@@ -719,29 +723,29 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     let mut a = demo_app();
     a.press_keys(["g", "i"]).unwrap();
     assert!(a.deck_focused());
-    assert!(matches!(a.detail, Detail::Instrument(_)));
-    let Detail::Instrument(inst_id) = a.detail else {
+    assert!(matches!(a.detail(), Detail::Instrument(_)));
+    let Detail::Instrument(inst_id) = a.detail() else {
         unreachable!()
     };
 
     // Switch Rack tabs with zero-pinky H / L in NORMAL (Panel -> Patchbay -> Zones).
-    assert_eq!(a.rack_ui.tab, RackTab::Panel);
+    assert_eq!(a.rack_ui().tab, RackTab::Panel);
     a.press_keys(["L"]).unwrap();
-    assert_eq!(a.rack_ui.tab, RackTab::Patchbay);
+    assert_eq!(a.rack_ui().tab, RackTab::Patchbay);
     a.press_keys(["L"]).unwrap();
-    assert_eq!(a.rack_ui.tab, RackTab::Zones);
+    assert_eq!(a.rack_ui().tab, RackTab::Zones);
     a.press_keys(["H"]).unwrap();
-    assert_eq!(a.rack_ui.tab, RackTab::Patchbay);
+    assert_eq!(a.rack_ui().tab, RackTab::Patchbay);
     a.press_keys(["H"]).unwrap();
-    assert_eq!(a.rack_ui.tab, RackTab::Panel);
+    assert_eq!(a.rack_ui().tab, RackTab::Panel);
 
     // w / b jump between parameter groups on Quick Panel (QUICK -> RACK -> ROUTING).
-    let start_group = a.control_descriptors()[a.control_cursor].group;
+    let start_group = a.control_descriptors()[a.control_cursor()].group;
     assert_eq!(start_group, "QUICK");
     a.press_keys(["w"]).unwrap();
-    assert_eq!(a.control_descriptors()[a.control_cursor].group, "RACK");
+    assert_eq!(a.control_descriptors()[a.control_cursor()].group, "RACK");
     a.press_keys(["b"]).unwrap();
-    assert_eq!(a.control_descriptors()[a.control_cursor].group, "QUICK");
+    assert_eq!(a.control_descriptors()[a.control_cursor()].group, "QUICK");
 
     // Cycle Panel module pills with h / l: Quick -> VCO A (1) -> VCO B (2) -> Sub (3).
     a.press_keys(["l", "l", "l"]).unwrap();
@@ -759,7 +763,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("Sub module Level control visible");
-    a.control_cursor = sub_level_idx;
+    a.set_control_cursor(sub_level_idx);
 
     // Set Sub Level to 0% and verify Edit-mode h/l step 1% and H/L step 5%.
     let sub_param = InstrumentParam::Module {
@@ -814,7 +818,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("VCO A Fine control visible");
-    a.control_cursor = fine_idx;
+    a.set_control_cursor(fine_idx);
     let fine_param = InstrumentParam::Module {
         zone: 1,
         module: 1,
@@ -877,7 +881,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     })
     .unwrap();
     a.press_keys(["g", "b"]).unwrap();
-    assert_eq!(a.view_state.bank_mode, BankMode::Launch);
+    assert_eq!(a.view_state().bank_mode, BankMode::Launch);
     a.press_keys(["Enter"]).unwrap();
     assert!(
         a.overriding(),
@@ -889,9 +893,9 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         "x in Bank launchpad releases the lane's override"
     );
     a.press_keys(["v"]).unwrap();
-    assert_eq!(a.view_state.bank_mode, BankMode::Material);
+    assert_eq!(a.view_state().bank_mode, BankMode::Material);
     a.press_keys(["v"]).unwrap();
-    assert_eq!(a.view_state.bank_mode, BankMode::Launch);
+    assert_eq!(a.view_state().bank_mode, BankMode::Launch);
 
     // 2. Layout presets z1..z4 switch deck layouts cleanly.
     a.press_keys(["z", "1"]).unwrap();
@@ -918,10 +922,10 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         .unwrap()
         .id;
     // Place cursor at bar 9 (inside Motion bars 5..16, steps 64..256).
-    b.arrange_ui.step = 8 * 16;
-    b.selected_node = Some(harmony_id);
+    b.arrange_ui_mut().step = 8 * 16;
+    b.set_selected_node(Some(harmony_id));
     b.press_keys(["'"]).unwrap();
-    assert!(b.from_here);
+    assert!(b.from_here());
     b.apply(Action::Edit {
         edit: Edit::SetValue {
             node: harmony_id,
@@ -930,7 +934,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         },
     })
     .unwrap();
-    assert!(!b.from_here, "from_here disarms automatically after edit");
+    assert!(!b.from_here(), "from_here disarms automatically after edit");
     assert!(
         b.project().nodes.len() > baseline.nodes.len(),
         "from_here forked Harmony and its dependent derived nodes"
@@ -951,8 +955,8 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     c.press_keys(["g", "t"]).unwrap();
     assert!(c.take_focused());
     c.press_keys([cadence_app::KeyStep::text("0lvlv")]).unwrap();
-    assert_eq!(c.takes.mark_start, Some(1));
-    assert_eq!(c.takes.mark_end, Some(2));
+    assert_eq!(c.takes().mark_start, Some(1));
+    assert_eq!(c.takes().mark_end, Some(2));
     let rev_before = c.revision();
     c.press_keys(["Enter"]).unwrap();
     assert!(
@@ -1018,7 +1022,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         channel: None,
     })
     .unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
     let panel_hints = app.hints();
     assert!(panel_hints.iter().any(|(k, v)| *k == "H/L" && *v == "tab"));
     assert!(panel_hints
@@ -1027,7 +1031,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
     assert!(panel_hints.iter().any(|(k, v)| *k == "B" && *v == "sample"));
 
     app.press_keys(["L"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
     let pb_hints = app.hints();
     assert!(pb_hints.iter().any(|(k, v)| *k == "H/L" && *v == "tab"));
     assert!(pb_hints.iter().any(|(k, v)| *k == "hjkl" && *v == "node"));
@@ -1036,7 +1040,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         .any(|(k, v)| *k == "c/C/x" && *v == "patch/amt/cut"));
 
     app.press_keys(["L"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
     let zone_hints = app.hints();
     assert!(zone_hints.iter().any(|(k, v)| *k == "H/L" && *v == "tab"));
     assert!(zone_hints.iter().any(|(k, v)| *k == "h/l" && *v == "zone"));
@@ -1152,7 +1156,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     })
     .unwrap();
     app.press_keys(["g", "b"]).unwrap();
-    app.view_state.bank_lane_idx = 0; // Keep lane 1 unselected.
+    app.view_state_mut().bank_lane_idx = 0; // Keep lane 1 unselected.
     let fv_bank = app.frame_view(&snap, "ok");
     let bank = fv_bank
         .decks

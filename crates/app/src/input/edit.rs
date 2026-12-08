@@ -139,7 +139,7 @@ impl App {
             EditVerb::RepeatLast => Some(self.repeat_last()),
             EditVerb::ToggleFromHere => {
                 self.from_here = !self.from_here;
-                let step = if self.transport.playing {
+                let step = if self.live.playing {
                     self.song_step_heard()
                 } else {
                     u64::from(self.arrange_ui.step)

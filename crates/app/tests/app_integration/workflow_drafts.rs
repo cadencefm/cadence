@@ -741,7 +741,7 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
 
     let mut app = App::new_in_memory(Project::demo(), "fader-db.json".into()).unwrap();
     app.press_keys([KeyStep::text("gm")]).unwrap();
-    app.selected_channel = ChannelRef::Master;
+    app.set_selected_channel(ChannelRef::Master);
 
     let enter_fader = |app: &mut App, raw: &str| {
         app.press_keys([
@@ -778,18 +778,18 @@ fn mixer_shortcut_follows_active_lane_channel_and_cursor_syncs_section_blocks() 
     app.press_keys([KeyStep::text("ga")]).unwrap();
     app.set_arrange_cursor(Some(2), 0); // Lane 2 (Bass -> ch 2)
     app.press_keys([KeyStep::text("gm")]).unwrap();
-    assert_eq!(app.selected_channel, ChannelRef::Channel(2));
+    assert_eq!(app.selected_channel(), ChannelRef::Channel(2));
 
     // Pressing `g m` while already in Mixer preserves the current channel (including Master).
-    app.selected_channel = ChannelRef::Master;
+    app.set_selected_channel(ChannelRef::Master);
     app.press_keys([KeyStep::text("gm")]).unwrap();
-    assert_eq!(app.selected_channel, ChannelRef::Master);
+    assert_eq!(app.selected_channel(), ChannelRef::Master);
 
     // Back to Arrange on Lane 3 (Drums -> ch 3): `g m` focuses channel 3.
     app.press_keys([KeyStep::text("ga")]).unwrap();
     app.set_arrange_cursor(Some(3), 0);
     app.press_keys([KeyStep::text("gm")]).unwrap();
-    assert_eq!(app.selected_channel, ChannelRef::Channel(3));
+    assert_eq!(app.selected_channel(), ChannelRef::Channel(3));
 
     // Capturing Section 2 (`Motion`, steps 64..256) turns Bass into a `§` section block;
     // landing the Arrange cursor on that `§` block syncs lane, node, and instrument.
@@ -799,18 +799,18 @@ fn mixer_shortcut_follows_active_lane_channel_and_cursor_syncs_section_blocks() 
         at_step: Some(64),
     })
     .unwrap();
-    app.selected_lane = None;
-    app.selected_node = None;
-    app.selected_instrument = None;
+    app.set_selected_lane(None);
+    app.set_selected_node(None);
+    app.set_selected_instrument(None);
     app.set_arrange_cursor(Some(2), 64);
     let bass_lane = app.project().lane(2).unwrap();
-    assert_eq!(app.selected_lane, Some(bass_lane.id));
-    assert_eq!(app.selected_node, Some(5)); // Bass notes
-    assert_eq!(app.selected_instrument, Some(bass_lane.instrument));
+    assert_eq!(app.selected_lane(), Some(bass_lane.id));
+    assert_eq!(app.selected_node(), Some(5)); // Bass notes
+    assert_eq!(app.selected_instrument(), Some(bass_lane.instrument));
     // And `g m` from a `§` section block also focuses the section block's channel.
-    app.selected_channel = ChannelRef::Master;
+    app.set_selected_channel(ChannelRef::Master);
     app.press_keys([KeyStep::text("gm")]).unwrap();
-    assert_eq!(app.selected_channel, ChannelRef::Channel(2));
+    assert_eq!(app.selected_channel(), ChannelRef::Channel(2));
 }
 
 #[test]
@@ -822,37 +822,37 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
     app.press_keys([KeyStep::text("gm")]).unwrap();
 
     // Audio channel (`Lead`, ch 1) has 4 choices (`1–4`).
-    app.selected_channel = ChannelRef::Channel(1);
+    app.set_selected_channel(ChannelRef::Channel(1));
     app.press_keys(["a"]).unwrap();
     assert!(
-        app.status.contains("1–4"),
+        app.status().contains("1–4"),
         "Audio channel Add-to-mixer picker should advertise 1–4, got: {}",
-        app.status
+        app.status()
     );
     app.press_keys(["Esc"]).unwrap();
 
     // Master has no Send option -> 3 choices (`1–3`).
-    app.selected_channel = ChannelRef::Master;
+    app.set_selected_channel(ChannelRef::Master);
     app.press_keys(["a"]).unwrap();
     assert!(
-        app.status.contains("1–3") && !app.status.contains("1–4"),
+        app.status().contains("1–3") && !app.status().contains("1–4"),
         "Master Add-to-mixer picker should advertise 1–3, got: {}",
-        app.status
+        app.status()
     );
 
-    // Launching `ADD EFFECT` (`1`) clears the stale picker prompt from `app.status`.
+    // Launching `ADD EFFECT` (`1`) clears the stale picker prompt from `app.status()`.
     app.press_keys(["1"]).unwrap();
     let draft = app.authoring_view().expect("ADD EFFECT workflow active");
     assert_eq!(draft.title, "ADD EFFECT");
     assert!(
-        !app.status.contains("Add to mixer"),
+        !app.status().contains("Add to mixer"),
         "stale picker status leaked into workflow draft: {}",
-        app.status
+        app.status()
     );
     assert!(
-        app.status.contains("ADD EFFECT"),
+        app.status().contains("ADD EFFECT"),
         "expected workflow title in status, got: {}",
-        app.status
+        app.status()
     );
 }
 

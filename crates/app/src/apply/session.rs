@@ -225,9 +225,9 @@ impl App {
                 "scope": self.scope,
                 "deck": {
                     "target": self.detail,
-                    "visible": self.view_state.deck_visible,
-                    "pinned": self.view_state.deck_pinned,
-                    "zoomed": self.view_state.deck_zoomed,
+                    "visible": self.deck_visible(),
+                    "pinned": self.deck_pinned(),
+                    "zoomed": self.deck_zoomed(),
                 }
             },
             "inspection": inspection,
@@ -251,7 +251,7 @@ impl App {
             "ok": true,
             "revision": self.doc.revision(),
             "mode": self.mode_name(),
-            "playing": self.transport.playing,
+            "playing": self.live.playing,
             "step": self.transport.step,
             "bpm": self.doc.project().bpm,
             "time_signature": self.doc.project().time_signature.label(),

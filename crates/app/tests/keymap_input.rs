@@ -222,7 +222,7 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_sco
 
     // 1. ArrangePlacements
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui.view = ArrangeView::Placements;
+    app.arrange_ui_mut().view = ArrangeView::Placements;
     assert_editable_roundtrip(&mut app, "ArrangePlacements");
 
     // 2-6. PatternNotes, PatternValues, PatternRhythm, PatternDerived, PatternGenerator
@@ -300,23 +300,23 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_sco
     // 1. ArrangeEvaluated: `e` stays in NORMAL with read-only notice
     app.open_deck(DeckKind::Arrange).unwrap();
     app.press_keys(["v", "o"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Overview);
+    assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("read-only"));
+    assert!(app.status().contains("read-only"));
 
     // 2. BankMaterial: `e` stays in NORMAL
     app.open_deck(DeckKind::Bank).unwrap();
     app.set_bank_mode(BankMode::Material);
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Bank Material"));
+    assert!(app.status().contains("Bank Material"));
 
     // 4. Take: `e` stays in NORMAL
     app.open_deck(DeckKind::Take).unwrap();
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Take deck"));
+    assert!(app.status().contains("Take deck"));
 
     // 5. GraphSignal: `e` never enters Mode::Edit
     app.open_deck(DeckKind::Graph).unwrap();
@@ -586,9 +586,13 @@ fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_
     app.open_deck(DeckKind::Macros).unwrap();
     app.set_macro_slot(0);
     send_repeat(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
-    assert_eq!(app.view_state.macro_cursor, 1, "Macros `l` must repeat");
+    assert_eq!(app.view_state().macro_cursor, 1, "Macros `l` must repeat");
     send_repeat(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
-    assert_eq!(app.view_state.macro_cursor, 1, "Macros `1` must NOT repeat");
+    assert_eq!(
+        app.view_state().macro_cursor,
+        1,
+        "Macros `1` must NOT repeat"
+    );
     app.set_macro_slot(0);
     assert!(app.project().macro_control(0).is_some());
     send_repeat(&mut app, KeyCode::Char('X'), KeyModifiers::NONE);
@@ -602,17 +606,17 @@ fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_
     app.set_graph_mode(GraphMode::Signal);
     send_repeat(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
     assert_eq!(
-        app.view_state.graph_mode,
+        app.view_state().graph_mode,
         GraphMode::Signal,
         "Graph `v` must NOT repeat"
     );
 
     // Devices: `j` repeats, `r` rescan does NOT repeat.
     app.open_devices_tab(DevicesTab::Audio);
-    let cursor_before = app.devices.cursor;
+    let cursor_before = app.devices().cursor;
     send_repeat(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
     assert_eq!(
-        app.devices.cursor,
+        app.devices().cursor,
         cursor_before + 1,
         "Devices `j` must repeat"
     );
@@ -625,21 +629,21 @@ fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_
     // BankLaunch: `j` repeats, `v` toggle and `m` mute do NOT repeat.
     app.open_deck(DeckKind::Bank).unwrap();
     app.set_bank_mode(BankMode::Launch);
-    let lane_idx_before = app.view_state.bank_lane_idx;
+    let lane_idx_before = app.view_state().bank_lane_idx;
     send_repeat(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
     assert_eq!(
-        app.view_state.bank_lane_idx,
+        app.view_state().bank_lane_idx,
         (lane_idx_before + 1).min(app.project().lanes.len() - 1)
     );
     send_repeat(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-    assert_eq!(app.view_state.bank_mode, BankMode::Launch);
+    assert_eq!(app.view_state().bank_mode, BankMode::Launch);
 
     // Rack: `H`/`L` repeats tab cycling, `a` add module picker does NOT repeat.
     let inst_id = app.project().instruments[0].id;
     app.open_instrument(inst_id).unwrap();
     app.set_rack_tab(RackTab::Panel);
     send_repeat(&mut app, KeyCode::Char('L'), KeyModifiers::NONE);
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
     send_repeat(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
     assert_eq!(app.mode_name(), "NORMAL", "Rack `a` must NOT repeat");
 
@@ -692,9 +696,9 @@ fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_
     app.open_settings_view();
     send_repeat(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
     assert_eq!(app.mode_name(), "SETTINGS", "Settings `e` must NOT repeat");
-    let sc_before = app.settings_ui.cursor;
+    let sc_before = app.settings_ui().cursor;
     send_repeat(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
-    assert_eq!(app.settings_ui.cursor, sc_before + 1);
+    assert_eq!(app.settings_ui().cursor, sc_before + 1);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 }
 
@@ -716,7 +720,7 @@ fn prefix_modes_handle_valid_invalid_and_escape_transitions_cleanly() {
     assert_eq!(app.mode_name(), "TRANSPORT");
     app.press_keys(["z"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Transport cancelled"));
+    assert!(app.status().contains("Transport cancelled"));
     let stop_out = app.press_keys(["t", "s"]).unwrap().pop().unwrap();
     assert!(!stop_out.transport.is_empty());
 
@@ -725,7 +729,7 @@ fn prefix_modes_handle_valid_invalid_and_escape_transitions_cleanly() {
     assert_eq!(app.mode_name(), "WINDOW");
     app.press_keys(["q"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Deck action cancelled"));
+    assert!(app.status().contains("Deck action cancelled"));
     app.press_keys(["z", "z"]).unwrap();
     assert!(app.layout().zoomed());
     app.press_keys(["z", "z"]).unwrap();
@@ -738,11 +742,11 @@ fn prefix_modes_handle_valid_invalid_and_escape_transitions_cleanly() {
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     app.press_keys(["v", "o"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Overview);
+    assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
     app.press_keys(["v", "r"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Roll);
+    assert_eq!(app.arrange_ui().view, ArrangeView::Roll);
     app.press_keys(["v", "p"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Placements);
+    assert_eq!(app.arrange_ui().view, ArrangeView::Placements);
 
     assert_eq!(app.revision(), rev);
 }
@@ -766,13 +770,13 @@ fn composition_graph_edit_macros_digits_and_declarative_overlays_work_end_to_end
     app.open_deck(DeckKind::Macros).unwrap();
     for slot in 1..=8usize {
         app.press_key(&slot.to_string()).unwrap();
-        assert_eq!(app.view_state.macro_cursor, slot - 1);
+        assert_eq!(app.view_state().macro_cursor, slot - 1);
     }
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     for slot in (1..=8usize).rev() {
         app.press_key(&slot.to_string()).unwrap();
-        assert_eq!(app.view_state.macro_cursor, slot - 1);
+        assert_eq!(app.view_state().macro_cursor, slot - 1);
     }
     app.press_keys(["Esc"]).unwrap();
 
@@ -822,7 +826,7 @@ fn arrange_fold_edit_section_chain_keys_and_detail_lane_reorder_hints_stay_confl
     // 1. Arrange Normal hints clarify `r sec/lane`, `d/x/X dup/del/del sec`, `y/p yank/paste`,
     //    and `f` fold across Placements & Overview.
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui.view = ArrangeView::Placements;
+    app.arrange_ui_mut().view = ArrangeView::Placements;
     let arrange_norm_hints = app.hints();
     assert!(
         arrange_norm_hints
@@ -851,10 +855,10 @@ fn arrange_fold_edit_section_chain_keys_and_detail_lane_reorder_hints_stay_confl
 
     // `f` is non-repeatable in Normal mode (toggle protection).
     send_repeat(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
-    assert!(app.arrange_ui.folded_instruments.is_empty());
+    assert!(app.arrange_ui().folded_instruments.is_empty());
 
     app.press_keys(["v", "o"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Overview);
+    assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
     let eval_hints = app.hints();
     assert!(
         eval_hints.iter().any(|(k, d)| k == "r" && d == "sec/lane"),
@@ -886,7 +890,7 @@ fn arrange_fold_edit_section_chain_keys_and_detail_lane_reorder_hints_stay_confl
         );
     }
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui.view = ArrangeView::Placements;
+    app.arrange_ui_mut().view = ArrangeView::Placements;
 
     // 2. Arrange Mode::Edit advertises `s`, `o/c/D`, `w`, and preserves global `u/U` undo/redo.
     app.press_keys(["e"]).unwrap();
@@ -966,7 +970,7 @@ fn derived_yank_file_hub_edit_dynamic_picker_digits_and_shortcut_labels_stay_acc
 
     // 3. Mode::Pick bottom hint bar reflects dynamic visible item count (`1–{n}/Enter`, `1/Enter`, `1–9, 0/Enter`).
     app.open_deck(DeckKind::Mixer).unwrap();
-    app.selected_channel = ChannelRef::Master;
+    app.set_selected_channel(ChannelRef::Master);
     app.press_keys(["a"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let master_pick_hints = app.hints();
@@ -992,7 +996,7 @@ fn derived_yank_file_hub_edit_dynamic_picker_digits_and_shortcut_labels_stay_acc
 
     // Audio channel Add-to-mixer picker has 4 items -> `1–4/Enter`.
     let audio_ch = app.project().mixer.channels[0].id;
-    app.selected_channel = ChannelRef::Channel(audio_ch);
+    app.set_selected_channel(ChannelRef::Channel(audio_ch));
     app.press_keys(["a"]).unwrap();
     assert_eq!(
         app.hints()[0],
@@ -1016,9 +1020,9 @@ fn derived_yank_file_hub_edit_dynamic_picker_digits_and_shortcut_labels_stay_acc
     app.open_deck(DeckKind::Arrange).unwrap();
     app.press_keys(["&"]).unwrap();
     assert!(
-        app.status.contains("press & for links") && !app.status.contains("press e for links"),
+        app.status().contains("press & for links") && !app.status().contains("press e for links"),
         "Links fallback status must advertise `&`, got: {}",
-        app.status
+        app.status()
     );
 
     // 5. Palette offline sample actions advertise `"Sample: E"` (never stale `"Sample: e"`).

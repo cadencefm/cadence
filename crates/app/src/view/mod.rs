@@ -601,7 +601,7 @@ impl App {
             output_observed: output_observed(snapshot),
             show_dsp_cpu: self.config.show_top_bar_cpu,
             show_compact_meter: match self.config.top_bar_meter {
-                cadence_core::config::TopBarMeterMode::Auto => !self.view_state.monitor_visible,
+                cadence_core::config::TopBarMeterMode::Auto => !self.monitor_visible(),
                 cadence_core::config::TopBarMeterMode::Always => true,
                 cadence_core::config::TopBarMeterMode::Off => false,
             },

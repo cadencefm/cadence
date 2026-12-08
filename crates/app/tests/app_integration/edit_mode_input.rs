@@ -100,7 +100,7 @@ fn assert_normal_navigation_and_unassigned_keys_never_mutate(app: &mut App, cont
     assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
     let rev_before = app.revision();
     let proj_before = serde_json::to_string(app.project()).unwrap();
-    let cfg_before = serde_json::to_string(&app.config).unwrap();
+    let cfg_before = serde_json::to_string(&app.config()).unwrap();
 
     let non_mutating_events = [
         (KeyCode::Char('h'), KeyModifiers::NONE),
@@ -147,7 +147,7 @@ fn assert_normal_navigation_and_unassigned_keys_never_mutate(app: &mut App, cont
             "{context}: key ({code:?}, {mods:?}) mutated project state in NORMAL!"
         );
         assert_eq!(
-            serde_json::to_string(&app.config).unwrap(),
+            serde_json::to_string(&app.config()).unwrap(),
             cfg_before,
             "{context}: key ({code:?}, {mods:?}) mutated config in NORMAL!"
         );
@@ -192,7 +192,7 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
         },
     })
     .unwrap();
-    let sweep_id = app.selected_node.unwrap();
+    let sweep_id = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("HatRhy".into()),
         body: NodeBody::Rhythm {
@@ -200,7 +200,7 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
         },
     })
     .unwrap();
-    let hat_id = app.selected_node.unwrap();
+    let hat_id = app.selected_node().unwrap();
     app.apply(Action::CreateInstrument {
         name: "Kit".into(),
         sound: SoundChoice::Template(RackTemplate::Kit),
@@ -216,7 +216,7 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
     })
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: app.selected_channel,
+        channel: app.selected_channel(),
         kind: "filter".into(),
     })
     .unwrap();
@@ -247,15 +247,17 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
     assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Mixer");
 
     app.press_keys(["o"]).unwrap();
-    let cc_before = app.control_cursor;
+    let cc_before = app.control_cursor();
     send_key(&mut app, KeyCode::Char('l'));
     assert_eq!(
-        app.control_cursor, cc_before,
+        app.control_cursor(),
+        cc_before,
         "bare l must not move control_cursor on Detail::Channel"
     );
     send_key(&mut app, KeyCode::Char('h'));
     assert_eq!(
-        app.control_cursor, cc_before,
+        app.control_cursor(),
+        cc_before,
         "bare h must not move control_cursor on Detail::Channel"
     );
     assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Detail::Channel");
@@ -316,7 +318,7 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
     // Settings overlay browse mode: navigation and unassigned Alt/comma/dot keys never mutate config.
     app.press_keys(["g", ","]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
-    let cfg_before = serde_json::to_string(&app.config).unwrap();
+    let cfg_before = serde_json::to_string(&app.config()).unwrap();
     for (code, mods) in [
         (KeyCode::Char('h'), KeyModifiers::NONE),
         (KeyCode::Char('l'), KeyModifiers::NONE),
@@ -333,7 +335,7 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
     ] {
         send_mod(&mut app, code, mods);
         assert_eq!(
-            serde_json::to_string(&app.config).unwrap(),
+            serde_json::to_string(&app.config()).unwrap(),
             cfg_before,
             "Settings browse: ({code:?}, {mods:?}) must not mutate config"
         );
@@ -559,7 +561,7 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     );
 
     // `@` repeats last edit on step 1.
-    assert_eq!(app.cursor, 1);
+    assert_eq!(app.cursor(), 1);
     assert!(read_events(&app, 1).is_empty());
     app.press_keys(["@"]).unwrap();
     assert!(
@@ -581,10 +583,10 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
         panic!("expected Notes");
     };
     let root_visual_idx = steps[0].voices.iter().position(|v| v.is_root).unwrap();
-    while app.note_voice < root_visual_idx {
+    while app.note_voice() < root_visual_idx {
         app.press_keys(["k"]).unwrap();
     }
-    while app.note_voice > root_visual_idx {
+    while app.note_voice() > root_visual_idx {
         app.press_keys(["j"]).unwrap();
     }
     app.press_keys(["x"]).unwrap();
@@ -686,11 +688,14 @@ fn edit_mode_key_repeat_coalesces_into_single_undo_and_respects_from_here_fork()
 
     // 3. `'` From-Here arms a non-coalesced fork on a coalesced edit inside Mode::Edit!
     app.press_keys(["'"]).unwrap();
-    assert!(app.from_here);
+    assert!(app.from_here());
     send_key(&mut app, KeyCode::Char('k'));
-    assert!(!app.from_here, "From-Here consumes on first coalesced edit");
+    assert!(
+        !app.from_here(),
+        "From-Here consumes on first coalesced edit"
+    );
     send_key(&mut app, KeyCode::Char('k'));
-    let active_node = app.selected_node.unwrap();
+    let active_node = app.selected_node().unwrap();
     let active_deg = match &app.project().node(active_node).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().pitch,
         _ => panic!("expected Notes"),
@@ -767,7 +772,7 @@ fn edit_mode_mixer_sculpting_reorder_reset_exact_value_and_row_walking() {
     while app
         .channels()
         .iter()
-        .position(|c| *c == app.selected_channel)
+        .position(|c| *c == app.selected_channel())
         != Some(target_idx)
     {
         app.press_keys(["l"]).unwrap();
@@ -912,7 +917,7 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     // --- Rack Panel: H/L tabs, `e` EDIT (L/h adjust, Backspace reset, Enter exact -> EDIT),
     //     `&` and `gl` Links menu, `S` global Stage, `d` does NOT delete module ---
     app.press_keys(["g", "i"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     // `S` on Rack triggers global Stage (NOT Save Preset).
     assert!(app.staging().is_none());
@@ -994,12 +999,12 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     // --- Rack Patchbay: `e` auto-selects a cable if none selected and enters EDIT;
     //     `l`/`h` adjust amount, `j`/`k` cycle cables, `Backspace` resets, `p` pins cleanly ---
     app.press_keys(["L"]).unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
-    assert!(app.rack_ui.patchbay_cable_id.is_none());
+    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
+    assert!(app.rack_ui().patchbay_cable_id.is_none());
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     let cid = app
-        .rack_ui
+        .rack_ui()
         .patchbay_cable_id
         .expect("`e` on Patchbay must select a cable when none is selected");
     let amt0 = app.project().instrument(inst_id).unwrap().rack.zones[0]
@@ -1018,26 +1023,26 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     // `p` pins cable without paste error!
     app.press_keys(["p"]).unwrap();
     assert!(
-        !app.status.to_ascii_lowercase().contains("nothing yanked"),
+        !app.status().to_ascii_lowercase().contains("nothing yanked"),
         "Patchbay `p` must pin, never leak paste error: {}",
-        app.status
+        app.status()
     );
     // `j` cycles cables inside Patchbay EDIT; `k` returns to `cid`.
     app.press_keys(["j", "k"]).unwrap();
-    assert_eq!(app.rack_ui.patchbay_cable_id, Some(cid));
+    assert_eq!(app.rack_ui().patchbay_cable_id, Some(cid));
     // `Backspace` resets cable amount cleanly.
     app.press_keys(["Backspace"]).unwrap();
     // First `Esc` leaves EDIT -> NORMAL; `0`/`G` stay in Patchbay without clobbering control_cursor.
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "NORMAL");
-    let cc_saved = app.control_cursor;
+    let cc_saved = app.control_cursor();
     app.press_keys(["G", "0"]).unwrap();
-    assert_eq!(app.control_cursor, cc_saved);
+    assert_eq!(app.control_cursor(), cc_saved);
     // Second `Esc` deselects cable, then `Enter` on module jumps straight to `Panel`!
     send_key(&mut app, KeyCode::Esc);
-    assert!(app.rack_ui.patchbay_cable_id.is_none());
+    assert!(app.rack_ui().patchbay_cable_id.is_none());
     send_key(&mut app, KeyCode::Enter);
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     // --- Rack Zones: `h/l` switches zone in Normal, `j/k` controls, `d` duplicates zone,
     //     `e` + `K` reorders zone, `A` auditions, `x` removes zone ---
@@ -1063,13 +1068,17 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     .unwrap();
     app.open_instrument(kit_id).unwrap();
     app.press_keys(["H"]).unwrap(); // Panel -> Zones
-    assert_eq!(app.rack_ui.tab, RackTab::Zones);
-    let z0 = app.rack_ui.zone_cursor;
+    assert_eq!(app.rack_ui().tab, RackTab::Zones);
+    let z0 = app.rack_ui().zone_cursor;
     app.press_keys(["j"]).unwrap(); // step vertical control
     app.press_keys(["h"]).unwrap(); // switch zone horizontally
-    assert_ne!(app.rack_ui.zone_cursor, z0, "Zones `h` switches zone");
+    assert_ne!(app.rack_ui().zone_cursor, z0, "Zones `h` switches zone");
     app.press_keys(["l"]).unwrap();
-    assert_eq!(app.rack_ui.zone_cursor, z0, "Zones `l` switches zone back");
+    assert_eq!(
+        app.rack_ui().zone_cursor,
+        z0,
+        "Zones `l` switches zone back"
+    );
 
     // `d` duplicates zone; `e` + `K` reorders zone!
     let zcount = app.project().instrument(kit_id).unwrap().rack.zones.len();
@@ -1080,11 +1089,11 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
         "Zones `d` must duplicate focused zone"
     );
     let focused_zid =
-        app.project().instrument(kit_id).unwrap().rack.zones[app.rack_ui.zone_cursor].id;
-    let pos_before = app.rack_ui.zone_cursor;
+        app.project().instrument(kit_id).unwrap().rack.zones[app.rack_ui().zone_cursor].id;
+    let pos_before = app.rack_ui().zone_cursor;
     if pos_before > 0 {
         app.press_keys(["e", "K", "Esc"]).unwrap();
-        assert_eq!(app.rack_ui.zone_cursor, pos_before - 1);
+        assert_eq!(app.rack_ui().zone_cursor, pos_before - 1);
         assert_eq!(
             app.project().instrument(kit_id).unwrap().rack.zones[pos_before - 1].id,
             focused_zid,
@@ -1193,8 +1202,8 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     .unwrap();
     let pl_id = app.project().lane(lane_a).unwrap().placements[0].id;
     app.press_keys(["g", "a"]).unwrap();
-    app.selected_lane = Some(lane_a);
-    app.selected_placement = Some(pl_id);
+    app.set_selected_lane(Some(lane_a));
+    app.set_selected_placement(Some(pl_id));
     let st0 = app.project().placement(pl_id).unwrap().1.start_step;
     let len0 = app.project().placement(pl_id).unwrap().1.length_steps;
 
@@ -1222,11 +1231,11 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     send_key(&mut app, KeyCode::Enter);
     app.press_keys(["R"]).unwrap();
     assert!(
-        !app.status.to_ascii_lowercase().contains("replace"),
+        !app.status().to_ascii_lowercase().contains("replace"),
         "`R` on Detail::Placement must NOT shadow global MIDI Record: {}",
-        app.status
+        app.status()
     );
-    if app.midi.record {
+    if app.midi().record {
         app.press_keys(["R"]).unwrap();
     }
 
@@ -1265,7 +1274,8 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     assert!(v_after > 0.25);
     app.press_keys(["l", "Esc"]).unwrap();
     assert_eq!(
-        app.cursor, 1,
+        app.cursor(),
+        1,
         "Values `l` in Edit slides breakpoint +1 step"
     );
 
@@ -1293,12 +1303,12 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS · EDIT");
     assert_eq!(app.ui_mode_kind(), UiModeKind::Edit);
-    let theme0 = app.config.theme;
+    let theme0 = app.config().theme;
     app.press_keys(["l"]).unwrap();
-    assert_ne!(app.config.theme, theme0);
+    assert_ne!(app.config().theme, theme0);
     app.press_keys(["Backspace"]).unwrap();
     assert_eq!(
-        app.config.theme,
+        app.config().theme,
         cadence_core::config::UserConfig::default().theme
     );
     send_key(&mut app, KeyCode::Esc);
@@ -1414,7 +1424,7 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_alt_live_layer_and_bank_isolation() {
     // Alt live-performance layer stays active and collision-free inside Mode::Edit!
     app.press_keys(["g", "m", "e"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
-    let selected_ch = app.selected_channel;
+    let selected_ch = app.selected_channel();
     assert!(!app.flags().channel_muted(selected_ch));
     app.press_keys(["Alt+m"]).unwrap();
     assert!(
@@ -1455,20 +1465,21 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_alt_live_layer_and_bank_isolation() {
     // Bank Launch: `0`/`G` navigate lanes without mutating Material cursor, and `Shift+Enter` launches immediately!
     send_mod(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
     assert!(app.bank_focused());
-    let node_before = app.selected_node;
+    let node_before = app.selected_node();
     app.press_keys(["G", "0"]).unwrap();
-    assert_eq!(app.selected_node, node_before);
+    assert_eq!(app.selected_node(), node_before);
     send_mod(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
     let lane0 = app.project().lanes[0].id;
     assert!(
-        app.live.lane_state(lane0).is_some() || app.live.pending_for_lane(lane0).next().is_some(),
+        app.live().lane_state(lane0).is_some()
+            || app.live().pending_for_lane(lane0).next().is_some(),
         "Bank Launch Shift+Enter must launch slot immediately"
     );
 
     // `Alt+c` keeps live override cleanly.
     app.press_keys(["Alt+c"]).unwrap();
     assert!(
-        !app.status.is_empty(),
+        !app.status().is_empty(),
         "Alt+c must execute Keep Override cleanly"
     );
 }
@@ -1485,21 +1496,23 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
     app.apply(cadence_app::Action::SelectInstrument { instrument: inst0 })
         .unwrap();
     app.press_keys(["l", "j", "j"]).unwrap();
-    let slot_on_inst0 = app.rack_ui.panel_slot;
-    let cursor_on_inst0 = app.control_cursor;
+    let slot_on_inst0 = app.rack_ui().panel_slot;
+    let cursor_on_inst0 = app.control_cursor();
     assert!(slot_on_inst0 > 0 || cursor_on_inst0 > 0);
     app.apply(cadence_app::Action::SelectInstrument { instrument: inst0 })
         .unwrap();
-    assert_eq!(app.rack_ui.panel_slot, slot_on_inst0);
-    assert_eq!(app.control_cursor, cursor_on_inst0);
+    assert_eq!(app.rack_ui().panel_slot, slot_on_inst0);
+    assert_eq!(app.control_cursor(), cursor_on_inst0);
     app.apply(cadence_app::Action::SelectInstrument { instrument: inst1 })
         .unwrap();
     assert_eq!(
-        app.rack_ui.panel_slot, 0,
+        app.rack_ui().panel_slot,
+        0,
         "Switching to a different instrument must reset rack_ui.panel_slot to 0"
     );
     assert_eq!(
-        app.control_cursor, 0,
+        app.control_cursor(),
+        0,
         "Switching to a different instrument must reset control_cursor to 0"
     );
 

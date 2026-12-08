@@ -224,7 +224,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         },
     })
     .unwrap();
-    let base_id = app.selected_node.unwrap();
+    let base_id = app.selected_node().unwrap();
 
     // 1. VaryNode creates a NodeBody::Variation following BaseLead.
     app.apply(Action::VaryNode {
@@ -232,7 +232,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         name: Some("Lead Var".into()),
     })
     .unwrap();
-    let var_id = app.selected_node.unwrap();
+    let var_id = app.selected_node().unwrap();
     assert!(matches!(
         app.node(var_id).unwrap().body,
         NodeBody::Variation { base, ref changes } if base == base_id && changes.is_empty()
@@ -269,7 +269,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     // Interactive Edit-mode pitch nudge on Variation preserves probability (0.50) & retrigger (4)!
     app.apply(Action::SelectNode { node: var_id }).unwrap();
     app.press_keys(["g", "p"]).unwrap();
-    app.cursor = 0;
+    app.set_cursor(0);
     app.press_keys(["e", "k", "Esc"]).unwrap(); // pitch +1 degree (4 -> 5)
 
     let var_val0 = app
@@ -295,7 +295,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         name: Some("Lead Flat".into()),
     })
     .unwrap();
-    let flat_id = app.selected_node.unwrap();
+    let flat_id = app.selected_node().unwrap();
     match &app.node(flat_id).unwrap().body {
         NodeBody::Notes {
             length_steps,
@@ -364,7 +364,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let pl_a = app.selected_placement.unwrap();
+    let pl_a = app.selected_placement().unwrap();
     app.apply(Action::PlaceNode {
         lane: lane_id,
         node: flat_id,
@@ -376,7 +376,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let _pl_b = app.selected_placement.unwrap();
+    let _pl_b = app.selected_placement().unwrap();
 
     // Override step 2 on pl_a to a fixed MIDI note (MIDI 76) and silence step 0 on pl_a.
     app.apply(Action::SetException {
@@ -397,7 +397,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         placement: Some(pl_a),
     })
     .unwrap();
-    assert_eq!(app.scope, EditScope::Placement(pl_a));
+    assert_eq!(app.scope(), EditScope::Placement(pl_a));
     assert!(app
         .value_of(Some(flat_id), EditScope::Placement(pl_a), 0)
         .unwrap()
@@ -521,7 +521,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         },
     })
     .unwrap();
-    let curve_id = app.selected_node.unwrap();
+    let curve_id = app.selected_node().unwrap();
 
     app.apply(Action::Wrap {
         site: ChainSite::Placement(pl_id),

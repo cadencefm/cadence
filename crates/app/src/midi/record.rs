@@ -54,7 +54,7 @@ impl App {
             self.midi.feedback_cache.cc_rec.last_target_label = None;
         }
         self.status = if self.midi.record {
-            if self.transport.playing {
+            if self.live.playing {
                 "● REC · NOTE+CC ON · play notes or move MIDI CCs to record automation".into()
             } else {
                 "● MIDI STEP REC ON · play notes to enter · press Space to record CCs live".into()
@@ -70,7 +70,7 @@ impl App {
                 "MIDI REC OFF"
             }
             .into(),
-            line2: if self.transport.playing {
+            line2: if self.live.playing {
                 "Live Notes + CC"
             } else {
                 "Step Entry"
@@ -349,7 +349,7 @@ impl App {
 
         let vel = (f32::from(velocity) / 127.0).clamp(0.05, 1.0);
 
-        let (step_idx, step_events, label) = if !self.transport.playing {
+        let (step_idx, step_events, label) = if !self.live.playing {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
             let pitch = self.pitch_for_midi(midi);
             let idx = self.cursor % node_len;

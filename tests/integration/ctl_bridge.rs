@@ -572,10 +572,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     assert!(stems_dir.join("01-Bass.wav").is_file());
     assert!(stems_dir.join("02-Lead.wav").is_file());
     assert_eq!(
-        stem_app
-            .last_export_summary
-            .as_ref()
-            .map(|s| s.files_written),
+        stem_app.last_export_summary().map(|s| s.files_written),
         Some(3)
     );
 }
@@ -1717,7 +1714,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert_eq!(resp2["playing"], false);
 
     // 2. Ctrl+Wheel over Arrange timeline zooms Arrange horizontally.
-    let h_zoom_before = app.arrange_ui.zoom;
+    let h_zoom_before = app.arrange_ui().zoom;
     let (h_resp, h_mutated) = run_ptr(
         &mut app,
         &mut ctx,
@@ -1743,14 +1740,14 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert!(h_mutated);
     assert_eq!(h_resp["pointer"]["redraw"], true);
     assert!(
-        app.arrange_ui.zoom > h_zoom_before,
+        app.arrange_ui().zoom > h_zoom_before,
         "Ctrl+Wheel must zoom Arrange horizontally ({} -> {})",
         h_zoom_before,
-        app.arrange_ui.zoom
+        app.arrange_ui().zoom
     );
 
     // 3. Alt/Option+Wheel over Arrange timeline zooms Arrange vertically.
-    let v_zoom_before = app.arrange_ui.v_zoom;
+    let v_zoom_before = app.arrange_ui().v_zoom;
     let (v_resp, v_mutated) = run_ptr(
         &mut app,
         &mut ctx,
@@ -1776,10 +1773,10 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert!(v_mutated);
     assert_eq!(v_resp["pointer"]["redraw"], true);
     assert!(
-        app.arrange_ui.v_zoom > v_zoom_before,
+        app.arrange_ui().v_zoom > v_zoom_before,
         "Alt+Wheel must zoom Arrange vertically ({} -> {})",
         v_zoom_before,
-        app.arrange_ui.v_zoom
+        app.arrange_ui().v_zoom
     );
 
     // 4. Right-click over Arrange timeline populates context_menu_target metadata.

@@ -535,7 +535,7 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            if self.transport.playing {
+            if self.live.playing {
                 "Pause Playback"
             } else {
                 "Play Song"
@@ -2349,7 +2349,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::ToggleOutputMonitor => self.apply(Action::SetMonitor {
-                visible: !self.view_state.monitor_visible,
+                visible: !self.monitor_visible(),
             }),
             PaletteAction::ToggleJam => Ok(if self.is_jam() {
                 self.leave_jam()
@@ -2402,7 +2402,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::PlayPause => self.apply(Action::Play {
-                playing: !self.transport.playing,
+                playing: !self.live.playing,
             }),
             PaletteAction::Stop => self.apply(Action::Stop),
             PaletteAction::CueBar => self.begin_cue_bar_value_input(),
