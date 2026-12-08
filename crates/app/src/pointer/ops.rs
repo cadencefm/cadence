@@ -347,6 +347,10 @@ impl App {
                 self.select_control(row);
                 Ok(Outcome::default())
             }
+            PointerOp::OpenFocusedControl => self.open_current(),
+            PointerOp::OpenParamValueInput { address } => {
+                self.begin_param_value_input(address, String::new())
+            }
             PointerOp::SetParamNormalized { address, norm } => {
                 self.pointer_set_param_normalized(address, norm)
             }
@@ -565,6 +569,31 @@ impl App {
                 self.view_state.macro_binding_cursor = (count > 0).then(|| binding.min(count - 1));
                 Ok(Outcome::default())
             }
+            PointerOp::ActivateMacroFocused => self.activate_macro_focused(),
+            PointerOp::SelectTakeBar {
+                bar_index,
+                extend_mark,
+            } => {
+                let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
+                if total_bars > 0 {
+                    let clamped = bar_index.min(total_bars - 1);
+                    if extend_mark {
+                        let anchor = self
+                            .takes
+                            .visual_anchor
+                            .or(self.takes.mark_start)
+                            .unwrap_or(self.takes.cursor_bar.min(total_bars - 1));
+                        self.takes.cursor_bar = clamped;
+                        self.takes.mark_start = Some(anchor.min(clamped));
+                        self.takes.mark_end = Some(anchor.max(clamped));
+                    } else {
+                        self.takes.cursor_bar = clamped;
+                        self.sync_take_visual_marks();
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::KeepTakeSelection => self.keep_take_selection(),
             PointerOp::SelectGraphNode { col, row, open } => {
                 self.view_state.graph_mode = GraphMode::Signal;
                 let cols = self.graph_target_columns();
@@ -783,6 +812,16 @@ impl App {
                     self.open_effect(id)?;
                 }
                 Ok(Outcome::default())
+            }
+            DeckKind::Sample => {
+                if let Some((instrument, zone, module)) = self.resolve_sample_deck_target() {
+                    self.open_sample_deck_for(instrument, zone, module)
+                } else {
+                    self.go_to_deck(layout::Deck::song(DeckKind::Sample));
+                    self.normalize_focus();
+                    self.status = "Sample deck · live recording monitor".into();
+                    Ok(Outcome::default())
+                }
             }
             other => self.open_deck(other),
         }

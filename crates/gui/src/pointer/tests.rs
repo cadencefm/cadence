@@ -660,6 +660,7 @@ fn patchbay_node_double_click_opens_module_in_panel_tab() {
         SyntheticPointerGesture::DoubleClick {
             x: 340.0,
             y: 224.0,
+            button: PointerButtonKind::Left,
             mods: PointerMods::default(),
         },
         &mut app,

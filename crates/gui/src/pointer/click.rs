@@ -8,7 +8,7 @@ impl PointerController {
         now: Instant,
         x: f32,
         y: f32,
-        _mods: PointerMods,
+        mods: PointerMods,
         hover_changed: bool,
         app: &mut App,
         frame: &FrameView,
@@ -92,6 +92,7 @@ impl PointerController {
                             target,
                             bounds,
                             [x, y],
+                            mods,
                             is_double_click,
                             app,
                             frame,
@@ -571,6 +572,7 @@ pub(super) fn dispatch_left_click(
     target: HitTarget,
     bounds: Rect,
     pos: [f32; 2],
+    mods: PointerMods,
     is_double_click: bool,
     app: &mut App,
     frame: &FrameView,
@@ -645,13 +647,125 @@ pub(super) fn dispatch_left_click(
                 );
                 return;
             }
+            HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+                if let Some(inst) = find_instrument_view(frame) {
+                    if let InstrumentVisualView::Rack(r) = &inst.visual {
+                        apply_op(
+                            app,
+                            PointerOp::OpenParamValueInput {
+                                address: ParamAddress::Cable {
+                                    instrument: inst.id,
+                                    zone: r.active_zone_id,
+                                    cable: cable_id,
+                                },
+                            },
+                            outcome,
+                            redraw,
+                        );
+                        return;
+                    }
+                }
+            }
+            HitTarget::Rack(RackHit::ControlRow(_))
+            | HitTarget::Effect(EffectHit::ControlRow(_))
+            | HitTarget::Object(ObjectHit::ControlRow(_)) => {
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+                apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                return;
+            }
+            HitTarget::Rack(RackHit::FilterHandle) => {
+                if let Some(inst) = find_instrument_view(frame) {
+                    if let Some((zone, module)) =
+                        resolve_rack_module_id(inst, ModuleKindTag::Filter, ModuleParam::Cutoff)
+                    {
+                        apply_op(
+                            app,
+                            PointerOp::OpenParamValueInput {
+                                address: ParamAddress::Module {
+                                    instrument: inst.id,
+                                    zone,
+                                    module,
+                                    param: ModuleParam::Cutoff,
+                                },
+                            },
+                            outcome,
+                            redraw,
+                        );
+                        return;
+                    }
+                }
+            }
+            HitTarget::Rack(RackHit::EnvPoint(stage)) => {
+                if let Some(inst) = find_instrument_view(frame) {
+                    if let Some((zone, module)) =
+                        resolve_rack_module_id(inst, ModuleKindTag::Env, ModuleParam::Attack)
+                    {
+                        let param = match stage {
+                            0 | 1 => ModuleParam::Attack,
+                            2 => ModuleParam::Decay,
+                            _ => ModuleParam::Release,
+                        };
+                        apply_op(
+                            app,
+                            PointerOp::OpenParamValueInput {
+                                address: ParamAddress::Module {
+                                    instrument: inst.id,
+                                    zone,
+                                    module,
+                                    param,
+                                },
+                            },
+                            outcome,
+                            redraw,
+                        );
+                        return;
+                    }
+                }
+            }
+            HitTarget::Effect(
+                h @ (EffectHit::FilterCutoffHandle
+                | EffectHit::EqBandHandle(_)
+                | EffectHit::DynamicsThresholdHandle
+                | EffectHit::DriveHandle),
+            ) => {
+                if let Some(fx) = find_effect_view(frame) {
+                    let param = match h {
+                        EffectHit::FilterCutoffHandle => EffectParam::Cutoff,
+                        EffectHit::EqBandHandle(EqBandKind::Hpf) => EffectParam::Hpf,
+                        EffectHit::EqBandHandle(EqBandKind::Low) => EffectParam::Low,
+                        EffectHit::EqBandHandle(EqBandKind::Mid) => EffectParam::MidFreq,
+                        EffectHit::EqBandHandle(EqBandKind::High) => EffectParam::High,
+                        EffectHit::DynamicsThresholdHandle => match &fx.visual {
+                            EffectVisualView::Limiter { .. } => EffectParam::Ceiling,
+                            _ => EffectParam::Threshold,
+                        },
+                        EffectHit::DriveHandle => EffectParam::Drive,
+                        _ => unreachable!(),
+                    };
+                    apply_op(
+                        app,
+                        PointerOp::OpenParamValueInput {
+                            address: ParamAddress::Effect {
+                                device: fx.id,
+                                param,
+                            },
+                        },
+                        outcome,
+                        redraw,
+                    );
+                    return;
+                }
+            }
             HitTarget::Mixer(MixerHit::Fader(ch)) => {
-                select_hit_entity(target, bounds, pos, frame, app, outcome, redraw);
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::SetChannelFader {
-                        channel: ch,
-                        norm: CHANNEL_GAIN_UNITY_NORM,
+                    PointerOp::OpenParamValueInput {
+                        address: ParamAddress::Channel {
+                            channel: ch,
+                            param: ChannelParam::Gain,
+                        },
                     },
                     outcome,
                     redraw,
@@ -659,12 +773,14 @@ pub(super) fn dispatch_left_click(
                 return;
             }
             HitTarget::Mixer(MixerHit::Pan(ch)) => {
-                select_hit_entity(target, bounds, pos, frame, app, outcome, redraw);
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::SetChannelPan {
-                        channel: ch,
-                        norm: 0.5,
+                    PointerOp::OpenParamValueInput {
+                        address: ParamAddress::Channel {
+                            channel: ch,
+                            param: ChannelParam::Pan,
+                        },
                     },
                     outcome,
                     redraw,
@@ -675,13 +791,28 @@ pub(super) fn dispatch_left_click(
                 channel,
                 slot: MixerSlot::Insert(idx),
             }) => {
-                select_hit_entity(target, bounds, pos, frame, app, outcome, redraw);
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
                 apply_op(
                     app,
                     PointerOp::OpenChannelInsert { channel, slot: idx },
                     outcome,
                     redraw,
                 );
+                return;
+            }
+            HitTarget::Mixer(MixerHit::DetailRow { .. }) => {
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+                apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                return;
+            }
+            HitTarget::Macros(MacroHit::Dial(_) | MacroHit::BindingRow { .. }) => {
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+                apply_op(app, PointerOp::ActivateMacroFocused, outcome, redraw);
+                return;
+            }
+            HitTarget::Take(TakeHit::BarCard(_)) => {
+                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+                apply_op(app, PointerOp::KeepTakeSelection, outcome, redraw);
                 return;
             }
             HitTarget::Bank(BankHit::MaterialRow(index)) => {
@@ -735,7 +866,7 @@ pub(super) fn dispatch_left_click(
         }
     }
 
-    if select_hit_entity(target, bounds, pos, frame, app, outcome, redraw) {
+    if select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw) {
         return;
     }
 
@@ -761,8 +892,8 @@ pub(super) fn dispatch_left_click(
             ChromeHit::MacroBadge => {
                 apply_op(app, PointerOp::OpenDeck(DeckKind::Macros), outcome, redraw);
             }
-            ChromeHit::RecordBadge => {
-                apply_op(app, PointerOp::OpenDeck(DeckKind::Sample), outcome, redraw);
+            ChromeHit::RecordBadge(kind) => {
+                apply_op(app, PointerOp::OpenDeck(kind), outcome, redraw);
             }
             ChromeHit::TrailCrumb(i) => {
                 apply_op(app, PointerOp::ActivateTrailCrumb(i), outcome, redraw);
@@ -1032,15 +1163,18 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
             | HitTarget::Macros(MacroHit::Dial(_) | MacroHit::BindingRow { .. })
             | HitTarget::Devices(DevicesHit::Row(_))
             | HitTarget::Object(ObjectHit::ControlRow(_))
+            | HitTarget::Take(TakeHit::BarCard(_))
     )
 }
 
 /// Shared non-destructive entity-selection helper composed by both single `Left-Click`
 /// (`dispatch_left_click`) and `Right-Click` / radial sibling re-anchoring (`select_for_radial`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn select_hit_entity(
     target: HitTarget,
     bounds: Rect,
     pos: [f32; 2],
+    mods: PointerMods,
     frame: &FrameView,
     app: &mut App,
     outcome: &mut Outcome,
@@ -1276,6 +1410,18 @@ pub(super) fn select_hit_entity(
             );
             true
         }
+        HitTarget::Take(TakeHit::BarCard(bar_index)) => {
+            apply_op(
+                app,
+                PointerOp::SelectTakeBar {
+                    bar_index,
+                    extend_mark: mods.shift,
+                },
+                outcome,
+                redraw,
+            );
+            true
+        }
         _ => false,
     }
 }
@@ -1289,7 +1435,16 @@ pub(super) fn select_for_radial(
     outcome: &mut Outcome,
     redraw: &mut bool,
 ) {
-    if select_hit_entity(target, bounds, pos, frame, app, outcome, redraw) {
+    if select_hit_entity(
+        target,
+        bounds,
+        pos,
+        PointerMods::default(),
+        frame,
+        app,
+        outcome,
+        redraw,
+    ) {
         return;
     }
     match target {
@@ -1541,6 +1696,9 @@ pub(super) fn radial_target_for_hit(
         },
         HitTarget::Devices(_) => Some(RadialTarget::DeckGeneric {
             deck: DeckKind::Midi,
+        }),
+        HitTarget::Take(_) => Some(RadialTarget::DeckGeneric {
+            deck: DeckKind::Take,
         }),
         HitTarget::Object(_) => Some(app.radial_target_from_focus()),
         HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => {

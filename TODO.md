@@ -119,11 +119,11 @@
 
 ## Scope 5 — Pointer Surface Completeness & Host / CLI / MCP Lifecycle
 
-- [ ] **Pointer & HitMap Surface Completeness** (`crates/gui/src/{chrome.rs, pointer/, decks/take.rs, decks/pattern.rs}`):
+- [x] **Pointer & HitMap Surface Completeness** (`crates/gui/src/{chrome.rs, pointer/, decks/take.rs, decks/pattern.rs}`):
   - Route `ChromeHit::RecordBadge` clicks to `Sample`, `Take`, or `Midi` matching the active badge state (`REC`, `TAKE ARM`/`REC TAKE`, `REC · NOTE+CC`).
   - Align `PatternHit::ValueCanvas` hit bounds with the `6px/8px` plot inset so pointer drags reach `0%` and `100%`, and deduplicate `(step, value)` paint commits during `ActiveDrag::PatternValueCanvas`.
   - Emit `HitTarget`s for `Take` deck bar cards (`decks/take.rs`); support double-click-to-exact-edit on parameter pills, faders, 2D handles, and `MacroHit::{Dial, BindingRow}`; fix `FilterHandle` hit placement when `curve_mod` is active (`plots.rs:226` vs `270`); thread `button` through `SyntheticPointerGesture::DoubleClick` and refresh `FrameView`/`HitMap` between clicks 1 and 2; and honor drag `steps` `1..=64` without silent min-4 clamping.
-- [ ] **Host, CLI & MCP Parity** (`src/main.rs`, `src/host/{protocol,mcp,ctl,gui,mod,script}.rs`):
+- [x] **Host, CLI & MCP Parity** (`src/main.rs`, `src/host/{protocol,mcp,ctl,gui,mod,script}.rs`):
   - Fix MCP `cadence_pointer` schema descriptions (`src/host/mcp.rs:310, 320`) to document `Shift+Wheel` 1D horizontal scroll, `Cmd/Ctrl+Wheel` / `Pinch` horizontal zoom, `Alt+Wheel` / `Alt+Pinch` vertical zoom, `Middle-Click` `e`-mode toggle, and `Right-Drag` radial marking-menu rays accurately, and enforce `#[serde(deny_unknown_fields)]` across all MCP tool argument structs.
   - Generalize CLI `--import-rbs` (`src/main.rs:37`) and static `.rbs` copy (`file_hub/browse.rs:11`, `palette.rs:1285`, `view/overlays.rs:485`) to format-agnostic external import (#14).
   - Honor `quit` in `--stdio`/`--script`, run `DeferredLiveListen` non-blockingly so `tick_live` continues advancing, call `app.shutdown()` in `--script`, clean up `/tmp/cadence-{ear,eye}-<pid>.*` files, clear `RecoverySync` on `"Discard & Quit"`, apply `user_config` in `--stdio`, complete `has_top_level_session_flags` & upfront `--stems --bars` validation, close the `ctl.rs` `bind -> chmod` permission window, bubble `--ctl` audio-reconfigure backoff resets through `CtlPollSummary`, surface saved audio-input/MIDI startup errors, preserve audio input across hot-plug recovery, move periodic CoreAudio enumeration off the GUI thread, and add tests for `HostRecorder` step-0 punch-in and mixed-meter take export.

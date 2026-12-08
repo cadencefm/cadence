@@ -590,9 +590,10 @@ pub(super) fn promote_drag(
                 value: start_val,
             })
         }
-        HitTarget::Pattern(PatternHit::ValueCanvas) => {
-            Some(ActiveDrag::PatternValueCanvas { bounds })
-        }
+        HitTarget::Pattern(PatternHit::ValueCanvas) => Some(ActiveDrag::PatternValueCanvas {
+            bounds,
+            last_painted: None,
+        }),
         HitTarget::Sample(SampleHit::WaveformCanvas) => Some(ActiveDrag::SampleCursorScrub {
             bounds,
             full_range: false,
@@ -905,17 +906,24 @@ pub(super) fn step_active_drag(
                 redraw,
             );
         }
-        ActiveDrag::PatternValueCanvas { bounds } => {
+        ActiveDrag::PatternValueCanvas {
+            bounds,
+            last_painted,
+        } => {
             if let Some(pat) = find_pattern_view(frame) {
                 if let PatternContentView::Values { unit, range, .. } = &pat.content {
                     let step = pattern_step_at_x(*bounds, pos[0], pat);
                     let value = pattern_value_at_y(*bounds, pos[1], *unit, *range);
-                    apply_op(
-                        app,
-                        PointerOp::SetValuePoint { index: step, value },
-                        outcome,
-                        redraw,
-                    );
+                    let key = (step, value.to_bits());
+                    if *last_painted != Some(key) {
+                        *last_painted = Some(key);
+                        apply_op(
+                            app,
+                            PointerOp::SetValuePoint { index: step, value },
+                            outcome,
+                            redraw,
+                        );
+                    }
                 }
             }
         }

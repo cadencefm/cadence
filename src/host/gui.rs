@@ -13,14 +13,77 @@ use cadence_app::{App, FileDialogRequest, Outcome, RecordingHostCommand};
 use cadence_core::midi_map::MidiFeedback;
 use cadence_core::runtime::{AudioSnapshot, AudioStreamRequest, MidiMessage};
 use cadence_core::store::SessionDir;
-use cadence_engine::audio::{AudioDeviceChange, AudioRuntime};
+use cadence_engine::audio::{
+    probe_audio_device_change, AudioDeviceChange, AudioHotplugProbeSpec, AudioRuntime,
+};
 use cadence_gui::{FrameCapture, GuiOptions, HostBridge, HostPollResult};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const AUDIO_HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const MAX_HOTPLUG_BACKOFF: Duration = Duration::from_secs(10);
+
+struct HotplugProbeWorker {
+    req_tx: mpsc::SyncSender<Option<AudioHotplugProbeSpec>>,
+    res_rx: mpsc::Receiver<Option<AudioDeviceChange>>,
+    pending: bool,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl HotplugProbeWorker {
+    fn spawn() -> Self {
+        let (req_tx, req_rx) = mpsc::sync_channel::<Option<AudioHotplugProbeSpec>>(1);
+        let (res_tx, res_rx) = mpsc::sync_channel::<Option<AudioDeviceChange>>(1);
+        let thread = thread::Builder::new()
+            .name("cadence-audio-hotplug".into())
+            .spawn(move || {
+                while let Ok(Some(spec)) = req_rx.recv() {
+                    let change = probe_audio_device_change(&spec);
+                    if res_tx.send(change).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Self {
+            req_tx,
+            res_rx,
+            pending: false,
+            thread,
+        }
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending
+    }
+
+    fn request(&mut self, spec: AudioHotplugProbeSpec) {
+        if self.thread.is_some() && !self.pending && self.req_tx.try_send(Some(spec)).is_ok() {
+            self.pending = true;
+        }
+    }
+
+    fn poll_result(&mut self) -> Option<Option<AudioDeviceChange>> {
+        match self.res_rx.try_recv() {
+            Ok(res) => {
+                self.pending = false;
+                Some(res)
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+impl Drop for HotplugProbeWorker {
+    fn drop(&mut self) {
+        let _ = self.req_tx.try_send(None);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
 
 struct GuiOutcomeHooks {
     #[cfg(feature = "midi")]
@@ -182,6 +245,10 @@ impl OutcomeHooks for GuiOutcomeHooks {
     fn on_state_synced(&mut self, app: &App) {
         self.recovery.sync(app);
     }
+
+    fn on_discard_recovery(&mut self) {
+        self.recovery.discard();
+    }
 }
 
 struct EngineBridge<'a> {
@@ -189,6 +256,7 @@ struct EngineBridge<'a> {
     hooks: GuiOutcomeHooks,
     audio_status: String,
     ctl: Option<CtlServer>,
+    hotplug_worker: HotplugProbeWorker,
     last_device_poll: Instant,
     device_poll_interval: Duration,
     last_device_change_notice: Option<String>,
@@ -251,6 +319,11 @@ impl EngineBridge<'_> {
                 app.sample_bank(),
                 fallback,
             );
+        }
+        if result.is_ok() && app.config().audio_input_device.is_some() {
+            let _ = self
+                .engine
+                .configure_input(app.config().audio_input_request());
         }
         app.set_audio_inventory(self.engine.enumerate_inventory());
         self.refresh_audio_status();
@@ -376,11 +449,40 @@ impl HostBridge for EngineBridge<'_> {
                     .as_deref_mut()
                     .ok_or_else(|| anyhow::anyhow!("Live GPU window is not initialized yet"))?;
                 let frame_view = app_mut.frame_view(snap, &self.status_label);
-                let res = cap
-                    .apply_pointer_gesture(app_mut, &frame_view, gesture)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("Live GUI frame capture does not support pointer dispatch")
-                    })?;
+                let res = if let cadence_gui::pointer::SyntheticPointerGesture::DoubleClick {
+                    x,
+                    y,
+                    button,
+                    mods,
+                } = gesture
+                {
+                    let click =
+                        cadence_gui::pointer::SyntheticPointerGesture::Click { x, y, button, mods };
+                    let mut r1 = cap
+                        .apply_pointer_gesture(app_mut, &frame_view, click)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Live GUI frame capture does not support pointer dispatch"
+                            )
+                        })?;
+                    let frame_view2 = app_mut.frame_view(snap, &self.status_label);
+                    let r2 = cap
+                        .apply_pointer_gesture(app_mut, &frame_view2, click)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Live GUI frame capture does not support pointer dispatch"
+                            )
+                        })?;
+                    r1.merge(r2);
+                    r1
+                } else {
+                    cap.apply_pointer_gesture(app_mut, &frame_view, gesture)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Live GUI frame capture does not support pointer dispatch"
+                            )
+                        })?
+                };
                 Ok(Some(PointerDispatchResult::from_gui_result(res)))
             }
         }
@@ -395,20 +497,40 @@ impl HostBridge for EngineBridge<'_> {
             };
             let summary =
                 ctl.poll_and_dispatch(app, self.engine, &mut self.hooks, Some(&mut live_capture));
+            if summary.audio_reconfigured {
+                self.device_poll_interval = AUDIO_HOTPLUG_POLL_INTERVAL;
+                self.last_device_poll = Instant::now();
+                self.last_device_change_notice = None;
+            }
             redraw |= summary.mutated;
             quit |= summary.quit;
         }
-        // Skip non-fatal OS CoreAudio/device hot-plug queries while recording so synchronous
-        // device enumeration never stalls the GUI thread or interrupts an active capture.
-        if (!self.hooks.recorder.is_active() || self.engine.is_failed())
-            && self.last_device_poll.elapsed() >= self.device_poll_interval
-        {
-            self.last_device_poll = Instant::now();
-            if let Some(change) = self.engine.detect_device_change() {
-                redraw |= self.handle_device_change(app, change);
-            } else {
-                self.device_poll_interval = AUDIO_HOTPLUG_POLL_INTERVAL;
-                self.last_device_change_notice = None;
+        // Drain any completed off-GUI CoreAudio hot-plug probe results and trigger the next
+        // periodic background probe without blocking the GUI event loop.
+        while let Some(probed) = self.hotplug_worker.poll_result() {
+            if !self.hooks.recorder.is_active() {
+                if let Some(change) = probed {
+                    redraw |= self.handle_device_change(app, change);
+                } else {
+                    self.device_poll_interval = AUDIO_HOTPLUG_POLL_INTERVAL;
+                    self.last_device_change_notice = None;
+                }
+            }
+        }
+        if self.last_device_poll.elapsed() >= self.device_poll_interval {
+            if self.engine.is_failed() {
+                self.last_device_poll = Instant::now();
+                let message = self
+                    .engine
+                    .last_error()
+                    .unwrap_or_else(|| "Audio stream failed".into());
+                redraw |=
+                    self.handle_device_change(app, AudioDeviceChange::StreamFailed { message });
+            } else if !self.hooks.recorder.is_active() && !self.hotplug_worker.is_pending() {
+                self.last_device_poll = Instant::now();
+                if let Some(spec) = self.engine.hotplug_probe_spec() {
+                    self.hotplug_worker.request(spec);
+                }
             }
         }
         if self.hooks.recorder.is_active() {
@@ -445,7 +567,9 @@ pub fn run_gui(
         let outs = cadence_engine::midi::list_output_ports().unwrap_or_default();
         app.set_midi_available_ports(ins, outs);
 
-        // Explicit CLI --midi-in fails loudly if requested & unavailable; saved config port auto-connects softly.
+        // Explicit CLI --midi-in fails loudly if requested & unavailable; saved config port auto-connects softly
+        // while surfacing a diagnostic status warning when unplugged.
+        let mut midi_startup_warnings: Vec<String> = Vec::new();
         let in_conn = if let Some(filter) = midi_in {
             let input = cadence_engine::midi::connect(filter)?;
             app.midi_mut().port = Some(input.port.clone());
@@ -457,7 +581,11 @@ pub fn run_gui(
                     app.midi_mut().port = Some(input.port.clone());
                     Some(input)
                 }
-                Err(_) => None,
+                Err(err) => {
+                    midi_startup_warnings
+                        .push(format!("Saved MIDI IN '{saved}' unavailable ({err:#})"));
+                    None
+                }
             }
         } else {
             None
@@ -478,7 +606,13 @@ pub fn run_gui(
                     app.midi_mut().out_port = Some(output.port.clone());
                     Some(output)
                 }
-                Err(_) => None,
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    app.set_midi_out_error(Some(msg.clone()));
+                    midi_startup_warnings
+                        .push(format!("Saved MIDI OUT '{saved}' unavailable ({msg})"));
+                    None
+                }
             }
         } else if let Some(filter) = midi_in.or(app.midi().port.as_deref()) {
             // Opportunistically pair matching output port for bi-directional LED/OLED feedback.
@@ -494,6 +628,9 @@ pub fn run_gui(
         } else {
             None
         };
+        if !midi_startup_warnings.is_empty() {
+            app.set_status(midi_startup_warnings.join(" · "));
+        }
         (in_conn, out_conn)
     };
     #[cfg(not(feature = "midi"))]
@@ -516,6 +653,7 @@ pub fn run_gui(
         hooks,
         audio_status,
         ctl,
+        hotplug_worker: HotplugProbeWorker::spawn(),
         last_device_poll: Instant::now(),
         device_poll_interval: AUDIO_HOTPLUG_POLL_INTERVAL,
         last_device_change_notice: None,

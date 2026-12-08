@@ -252,12 +252,21 @@ impl App {
             .cloned()
     }
 
-    /// Open the dedicated Sample / Waveform deck (`gw`) targeting the active/first Sampler.
+    /// Open the dedicated Sample / Waveform deck (`gw`) targeting the active/first Sampler
+    /// (or the live recording monitor when an audio capture is armed/recording).
     pub(crate) fn open_sample_deck(&mut self) -> Result<Outcome> {
-        let (instrument, zone, module) = self.resolve_sample_deck_target().context(
-            "No Sampler instrument in project · press B to browse samples or n to create a Sampler",
-        )?;
-        self.open_sample_deck_for(instrument, zone, module)
+        if let Some((instrument, zone, module)) = self.resolve_sample_deck_target() {
+            return self.open_sample_deck_for(instrument, zone, module);
+        }
+        if self.recording.phase != cadence_core::runtime::CapturePhase::Idle {
+            self.go_to_deck(Deck::song(DeckKind::Sample));
+            self.normalize_focus();
+            self.status = "Sample deck · live recording monitor".into();
+            return Ok(Outcome::default());
+        }
+        anyhow::bail!(
+            "No Sampler instrument in project · press B to browse samples or n to create a Sampler"
+        )
     }
 
     /// Open the dedicated Sample / Waveform deck (`gw`) targeting a specific Sampler module.

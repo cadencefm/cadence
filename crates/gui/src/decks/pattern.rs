@@ -2365,15 +2365,30 @@ fn draw_value_curve(
             .with_radius(theme.radii.pill)
             .with_border(theme.border.subtle, 1.0),
     );
+    const VALUE_CANVAS_INSET_X: f32 = 6.0;
+    const VALUE_CANVAS_INSET_Y: f32 = 8.0;
+
     dl.with_clip(plot, |dl| {
-        dl.push_hit_rect(plot, HitTarget::Pattern(PatternHit::ValueCanvas));
+        let hit_bounds = plot.inset(VALUE_CANVAS_INSET_X, VALUE_CANVAS_INSET_Y);
+        dl.push_hit_rect(
+            if hit_bounds.is_empty() {
+                plot
+            } else {
+                hit_bounds
+            },
+            HitTarget::Pattern(PatternHit::ValueCanvas),
+        );
         let (lo, hi) = range;
         let span = (hi - lo).max(1e-4);
         let count = view.page_steps.max(1) as f64;
-        let map_x = |rel: f64| plot.x + 6.0 + (rel / count) as f32 * (plot.w - 12.0);
+        let map_x = |rel: f64| {
+            plot.x
+                + VALUE_CANVAS_INSET_X
+                + (rel / count) as f32 * (plot.w - VALUE_CANVAS_INSET_X * 2.0)
+        };
         let map_y = |v: f32| {
             let norm = ((v - lo) / span).clamp(0.0, 1.0);
-            plot.bottom() - 8.0 - norm * (plot.h - 16.0)
+            plot.bottom() - VALUE_CANVAS_INSET_Y - norm * (plot.h - VALUE_CANVAS_INSET_Y * 2.0)
         };
 
         // Subtle horizontal 50% midpoint graticule.

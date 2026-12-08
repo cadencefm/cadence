@@ -39,6 +39,7 @@ pub struct RecoverySync {
     last_revision: Option<u64>,
     last_write: Instant,
     has_written: bool,
+    discarded: bool,
 }
 
 impl RecoverySync {
@@ -49,10 +50,25 @@ impl RecoverySync {
             last_revision: None,
             last_write: Instant::now() - Duration::from_secs(10),
             has_written,
+            discarded: false,
+        }
+    }
+
+    /// Clear any existing crash-recovery snapshot immediately and suppress further recovery writes
+    /// after an explicit `"Discard & Quit"` confirmation.
+    pub fn discard(&mut self) {
+        self.discarded = true;
+        self.last_revision = None;
+        self.has_written = false;
+        if let Some(session) = &self.session {
+            session.clear_recovery();
         }
     }
 
     pub fn sync(&mut self, app: &App) {
+        if self.discarded {
+            return;
+        }
         let Some(session) = &self.session else {
             return;
         };
@@ -77,7 +93,7 @@ impl RecoverySync {
         let Some(session) = &self.session else {
             return;
         };
-        if !app.dirty() {
+        if self.discarded || !app.dirty() {
             session.clear_recovery();
             self.has_written = false;
         }
@@ -105,11 +121,22 @@ pub fn start_audio_with_config(
     ) {
         Ok(mut engine) => {
             engine.set_rack_activity_watch(app.active_patchbay_target());
-            // Softly open persisted audio input stream if configured (never fails startup if unplugged).
+            // Softly open persisted audio input stream if configured (never fails startup if unplugged,
+            // while surfacing an actionable warning if the saved input device is unavailable).
+            let mut input_warning = None;
             if !silent && app.config().audio_input_device.is_some() {
-                let _ = engine.configure_input(app.config().audio_input_request());
+                if let Err(err) = engine.configure_input(app.config().audio_input_request()) {
+                    input_warning = Some(format!("Saved audio input unavailable: {err:#}"));
+                }
             }
-            let warning = (!silent).then(|| engine.last_error()).flatten();
+            let warning = match (
+                (!silent).then(|| engine.last_error()).flatten(),
+                input_warning,
+            ) {
+                (Some(out_w), Some(in_w)) => Some(format!("{out_w} · {in_w}")),
+                (Some(w), None) | (None, Some(w)) => Some(w),
+                (None, None) => None,
+            };
             Ok((engine, warning))
         }
         Err(error) if !silent => {
@@ -173,12 +200,17 @@ pub fn execute_export_request(
         )?;
         (report, 1usize, export.path.display().to_string())
     } else {
+        let min_steps = app
+            .project()
+            .time_signature_at(export.start_step)
+            .steps_per_bar()
+            .max(1) as u64;
         match export.mode {
             cadence_app::ExportMode::MasterWav => {
                 let report = cadence_engine::audio::render_schedule_report(
                     &[(0, app.compiled_project())],
                     export.start_step,
-                    export.steps.max(16),
+                    export.steps.max(min_steps),
                     app.sample_bank(),
                     &export.path,
                     export.sample_rate,
@@ -194,7 +226,7 @@ pub fn execute_export_request(
                     app.sample_bank(),
                     &export.path,
                     export.start_step,
-                    export.steps.max(16),
+                    export.steps.max(min_steps),
                     export.sample_rate,
                 )?;
                 let count = 1 + stems.stem_paths.len();
@@ -275,6 +307,7 @@ pub trait OutcomeHooks {
         None
     }
     fn on_state_synced(&mut self, _app: &App) {}
+    fn on_discard_recovery(&mut self) {}
 }
 
 /// Default headless host hooks (no MIDI hardware ports or native OS file dialogs).
@@ -302,6 +335,12 @@ fn sync_audio_runtime(
     if let Some(req) = &out.audio_reconfigure {
         let res =
             engine.reconfigure_device(app.audio_project().clone(), app.sample_bank(), req.clone());
+        if res.is_ok()
+            && out.audio_input_reconfigure.is_none()
+            && app.config().audio_input_device.is_some()
+        {
+            let _ = engine.configure_input(app.config().audio_input_request());
+        }
         app.set_audio_inventory(engine.enumerate_inventory());
         match res {
             Ok(()) => {
@@ -554,6 +593,9 @@ fn apply_outcome_inner(
         }
     }
 
+    if out.discard_recovery {
+        hooks.on_discard_recovery();
+    }
     hooks.on_state_synced(app);
 
     if let Some(err) = first_error {
@@ -913,6 +955,109 @@ mod tests {
         assert!(
             bar2_peak_db < -60.0,
             "Bar 2 must be silent ({bar2_peak_db} dB)"
+        );
+    }
+
+    #[test]
+    fn mixed_meter_take_export_and_discard_quit_recovery_cleanup() {
+        use cadence_app::{Action, ExportMode, ExportRequest};
+        use cadence_core::material::{ConductorSlots, Project, Section, SectionInstance};
+        use cadence_core::music::TimeSignature;
+
+        // 1. Take ending inside a 3/4 section (12 steps/bar) on a 4/4 song (16 steps/bar)
+        // exports 2 tail bars in the active 3/4 meter (24 tail steps, not 32).
+        let mut proj = Project::demo();
+        for lane in &mut proj.lanes {
+            lane.placements.clear();
+        }
+        proj.sections.clear();
+        proj.instances.clear();
+        proj.bars = 2;
+        proj.time_signature = TimeSignature::new(4, 4).unwrap();
+        proj.sections.push(Section {
+            id: 90,
+            name: "Waltz Tail".into(),
+            length_steps: 12,
+            conductor: ConductorSlots {
+                time_signature: Some(TimeSignature::new(3, 4).unwrap()),
+                ..ConductorSlots::default()
+            },
+            values: Vec::new(),
+            items: Vec::new(),
+        });
+        proj.instances.push(SectionInstance::new(91, 90, 16));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new_in_memory(proj, dir.path().join("waltz_take.json")).unwrap();
+        app.apply(Action::SetTempo { bpm: 120.0 }).unwrap();
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        // Bar 1 (16 steps in 4/4) + Bar 2 (12 steps in 3/4) = 28 recorded steps.
+        app.apply(Action::Advance { steps: 28 }).unwrap();
+        app.apply(Action::Play { playing: false }).unwrap();
+
+        let take = app.current_take().expect("sealed take");
+        let (start_step, total_steps) = take.render_step_span(2).unwrap();
+        assert_eq!(start_step, 0);
+        assert_eq!(
+            total_steps,
+            28 + 2 * 12,
+            "2 tail bars inside 3/4 section must span 24 steps (52 total)"
+        );
+
+        let export_wav = dir.path().join("take_export.wav");
+        let summary = execute_export_request(
+            &mut app,
+            &ExportRequest {
+                path: export_wav.clone(),
+                mode: ExportMode::MasterWav,
+                use_take: true,
+                start_step: 0,
+                steps: 0,
+                bars: 0,
+                sample_rate: 8_000,
+            },
+        )
+        .unwrap();
+        assert!(export_wav.exists());
+        // 52 steps @ 120 BPM (0.125 s/step) = 6.5 s.
+        assert!(
+            (summary.duration_sec - 6.5).abs() < 0.02,
+            "expected 6.5s mixed-meter take export, got {:.3}s",
+            summary.duration_sec
+        );
+
+        // 2. Confirming "Discard & Quit" sets `Outcome::discard_recovery` and clears `RecoverySync`.
+        let session = SessionDir::at(dir.path().join("session"));
+        let _lock = session.acquire_lock().unwrap();
+        session.write_recovery(app.project(), app.flags()).unwrap();
+        assert!(session.has_recovery());
+
+        struct TestHooks {
+            recovery: RecoverySync,
+        }
+        impl OutcomeHooks for TestHooks {
+            fn on_state_synced(&mut self, app: &App) {
+                self.recovery.sync(app);
+            }
+            fn on_discard_recovery(&mut self) {
+                self.recovery.discard();
+            }
+        }
+        let mut hooks = TestHooks {
+            recovery: RecoverySync::new(Some(session.clone())),
+        };
+        let req_out = app.request_quit();
+        assert!(!req_out.quit && app.in_confirm_mode());
+        let quit_outs = app.press_keys(["y"]).unwrap();
+        assert_eq!(quit_outs.len(), 1);
+        let quit_out = &quit_outs[0];
+        assert!(quit_out.quit && quit_out.discard_recovery);
+        apply_outcome_with_hooks(&mut app, None, quit_out, &mut hooks).unwrap();
+        hooks.recovery.flush_on_exit(&app);
+        assert!(
+            !session.has_recovery(),
+            "Discard & Quit must clear crash-recovery snapshot"
         );
     }
 }

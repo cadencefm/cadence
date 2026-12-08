@@ -10,7 +10,7 @@ use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::hit::{
     eval_quad_bezier, ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit,
     HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, ObjectHit, OverlayHit, PatternHit,
-    RackHit, RadialHit, SampleHit,
+    RackHit, RadialHit, SampleHit, TakeHit,
 };
 use crate::theme::Theme;
 use crate::widgets::primitives::{draw_arc_polyline, draw_circle_outline, eval_cubic_bezier};
@@ -76,7 +76,7 @@ const PINCH_MAX_FACTOR: f32 = 2.0;
 const HANDLE_2D_X_SENSITIVITY_PX: f32 = 220.0;
 const HANDLE_2D_Y_SENSITIVITY_PX: f32 = 160.0;
 const DIAL_HORIZ_WEIGHT: f32 = 0.65;
-const SYNTHETIC_DRAG_MIN_STEPS: usize = 4;
+const SYNTHETIC_DRAG_MIN_STEPS: usize = 1;
 const PATCH_CORD_CURVE_STEPS: usize = 28;
 const HOVER_CURVE_STEPS: usize = 24;
 
@@ -219,6 +219,7 @@ pub enum SyntheticPointerGesture {
     DoubleClick {
         x: f32,
         y: f32,
+        button: PointerButtonKind,
         mods: PointerMods,
     },
     RightClick {
@@ -271,6 +272,19 @@ pub struct PointerResult {
     pub cursor: PointerCursorKind,
     pub radial: Option<RadialRequest>,
     pub hovered: Option<HitTarget>,
+}
+
+impl PointerResult {
+    /// Merge a subsequent pointer step result into `self`.
+    pub fn merge(&mut self, other: Self) {
+        self.outcome.merge(other.outcome);
+        self.redraw |= other.redraw;
+        self.cursor = other.cursor;
+        if other.radial.is_some() {
+            self.radial = other.radial;
+        }
+        self.hovered = other.hovered;
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -480,7 +494,10 @@ enum ActiveDrag {
         value: f32,
     },
     /// Pattern freehand value curve paint (`ValueCanvas`).
-    PatternValueCanvas { bounds: Rect },
+    PatternValueCanvas {
+        bounds: Rect,
+        last_painted: Option<(usize, u32)>,
+    },
     /// Sample waveform / minimap cursor scrub.
     SampleCursorScrub {
         bounds: Rect,
@@ -699,13 +716,7 @@ impl PointerController {
         let mut combined = PointerResult::default();
         let mut run = |ctrl: &mut Self, ev: PointerEvent| {
             let res = ctrl.handle_event_at(now, ev, app, frame, hits);
-            combined.outcome.merge(res.outcome);
-            combined.redraw |= res.redraw;
-            combined.cursor = res.cursor;
-            if res.radial.is_some() {
-                combined.radial = res.radial;
-            }
-            combined.hovered = res.hovered;
+            combined.merge(res);
         };
 
         match gesture {
@@ -717,27 +728,11 @@ impl PointerController {
                 run(self, PointerEvent::ButtonDown { x, y, button, mods });
                 run(self, PointerEvent::ButtonUp { x, y, button, mods });
             }
-            SyntheticPointerGesture::DoubleClick { x, y, mods } => {
+            SyntheticPointerGesture::DoubleClick { x, y, button, mods } => {
                 run(self, PointerEvent::Move { x, y, mods });
                 for _ in 0..2 {
-                    run(
-                        self,
-                        PointerEvent::ButtonDown {
-                            x,
-                            y,
-                            button: PointerButtonKind::Left,
-                            mods,
-                        },
-                    );
-                    run(
-                        self,
-                        PointerEvent::ButtonUp {
-                            x,
-                            y,
-                            button: PointerButtonKind::Left,
-                            mods,
-                        },
-                    );
+                    run(self, PointerEvent::ButtonDown { x, y, button, mods });
+                    run(self, PointerEvent::ButtonUp { x, y, button, mods });
                 }
             }
             SyntheticPointerGesture::RightClick { x, y, mods } => {
@@ -1251,7 +1246,27 @@ pub fn dispatch_pointer_gesture_on_frame(
 ) -> PointerResult {
     let theme = Theme::from_id(frame.chrome.theme);
     let dl = build_display_list(frame, logical_width, logical_height, scale_factor, &theme);
-    controller.apply_synthetic_gesture(gesture, app, frame, dl.hits())
+    if let SyntheticPointerGesture::DoubleClick { x, y, button, mods } = gesture {
+        let click = SyntheticPointerGesture::Click { x, y, button, mods };
+        let mut res = controller.apply_synthetic_gesture(click, app, frame, dl.hits());
+        let refreshed = app.frame_view(
+            &cadence_core::runtime::AudioSnapshot::default(),
+            &frame.chrome.audio_status,
+        );
+        let theme2 = Theme::from_id(refreshed.chrome.theme);
+        let dl2 = build_display_list(
+            &refreshed,
+            logical_width,
+            logical_height,
+            scale_factor,
+            &theme2,
+        );
+        let res2 = controller.apply_synthetic_gesture(click, app, &refreshed, dl2.hits());
+        res.merge(res2);
+        res
+    } else {
+        controller.apply_synthetic_gesture(gesture, app, frame, dl.hits())
+    }
 }
 
 // ── Internal Routing & Resolution Helpers ─────────────────────────────────────

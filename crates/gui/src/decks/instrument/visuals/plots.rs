@@ -169,7 +169,7 @@ pub(super) fn draw_filter_plot(
             }
         }
 
-        if let Some(base) = valid_base.filter(|_| show_dual) {
+        let base_y = if let Some(base) = valid_base.filter(|_| show_dual) {
             draw_curve_corridor(
                 dl,
                 plot,
@@ -221,11 +221,6 @@ pub(super) fn draw_filter_plot(
                 0.35,
                 theme,
             );
-            dl.push_hit_circle(
-                [base_x, base_y],
-                10.0,
-                HitTarget::Rack(RackHit::FilterHandle),
-            );
             draw_control_handle(
                 dl,
                 mod_x,
@@ -247,6 +242,7 @@ pub(super) fn draw_filter_plot(
                     theme,
                 );
             }
+            base_y
         } else {
             let pts = build_curve_pts(values, bounds, plot);
             dl.polyline(
@@ -323,12 +319,13 @@ pub(super) fn draw_filter_plot(
                     );
                 }
             }
-            dl.push_hit_circle(
-                [base_x, base_y],
-                10.0,
-                HitTarget::Rack(RackHit::FilterHandle),
-            );
-        }
+            base_y
+        };
+        dl.push_hit_circle(
+            [base_x, base_y],
+            10.0,
+            HitTarget::Rack(RackHit::FilterHandle),
+        );
     });
 }
 

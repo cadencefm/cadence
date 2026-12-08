@@ -22,7 +22,10 @@ pub use render::{
     write_stereo_wav_16bit, write_stereo_wav_24bit, RecordedWavStats, RenderChannelReport,
     RenderEffectReport, RenderReport, RenderSignalReport, StemExportSummary,
 };
-pub use runtime::{AudioDeviceChange, AudioRuntime, AudioTapHandle};
+pub use runtime::{
+    probe_audio_device_change, AudioDeviceChange, AudioHotplugProbeSpec, AudioRuntime,
+    AudioTapHandle,
+};
 pub use shared::{build_sample_bank, AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY};
 
 use anyhow::{bail, ensure, Context, Result};

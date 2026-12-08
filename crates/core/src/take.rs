@@ -1158,14 +1158,23 @@ impl Take {
         self.header.project.time_signature.steps_per_bar() as u64
     }
 
-    /// Authoritative offline render step span (`(start_step, total_steps)`) including
-    /// `tail_bars` measured in the final folded segment's active time signature.
-    pub fn render_step_span(&self, tail_bars: u32) -> Result<(u64, u64)> {
-        let states = self.states()?;
+    fn render_step_span_from_states(
+        &self,
+        states: &[(u64, PerformanceState)],
+        tail_bars: u32,
+    ) -> Result<(u64, u64)> {
         let final_spb = states
             .last()
             .map_or(self.header.project.time_signature, |(_, s)| {
-                s.project.time_signature
+                let query_abs = self.end_step.saturating_sub(1).max(self.header.start_step);
+                let song_len = s.project.arrangement_steps().max(1) as u64;
+                let seg = s
+                    .timeline
+                    .unwrap_or_else(|| Segment::new(0, 0, None, s.project.end));
+                let song_step = seg
+                    .song_step(query_abs, song_len)
+                    .unwrap_or(query_abs % song_len);
+                s.project.time_signature_at(song_step)
             })
             .steps_per_bar() as u64;
         let tail_steps = u64::from(tail_bars).saturating_mul(final_spb);
@@ -1175,6 +1184,13 @@ impl Take {
             .context("Take length overflowed")?;
         ensure!(total > 0, "Take has no steps to compile");
         Ok((self.header.start_step, total))
+    }
+
+    /// Authoritative offline render step span (`(start_step, total_steps)`) including
+    /// `tail_bars` measured in the final folded segment's active time signature.
+    pub fn render_step_span(&self, tail_bars: u32) -> Result<(u64, u64)> {
+        let states = self.states()?;
+        self.render_step_span_from_states(&states, tail_bars)
     }
 
     /// Whole bars spanned by this take (at least 1) in its header song meter.
@@ -1270,19 +1286,7 @@ impl Take {
         filter_grooves: Arc<[crate::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<Vec<(u64, ScoreWindow)>> {
         let states = self.states()?;
-        let final_spb = states
-            .last()
-            .map_or(self.header.project.time_signature, |(_, s)| {
-                s.project.time_signature
-            })
-            .steps_per_bar() as u64;
-        let tail_steps = u64::from(tail_bars).saturating_mul(final_spb);
-        let total = self
-            .steps()
-            .checked_add(tail_steps)
-            .context("Take length overflowed")?;
-        ensure!(total > 0, "Take has no steps to compile");
-        let start = self.header.start_step;
+        let (start, total) = self.render_step_span_from_states(&states, tail_bars)?;
         let end = start
             .checked_add(total)
             .context("Take end step overflowed")?;

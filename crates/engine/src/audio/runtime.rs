@@ -46,6 +46,110 @@ pub(super) fn overload_fade_frames(sample_rate: u32) -> usize {
     ((sr * OVERLOAD_FADE_SEC).round() as usize).clamp(16, OVERLOAD_FADE_BUF_CAPACITY)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioHotplugProbeSpec {
+    pub active_sample_rate: u32,
+    pub active_channels: u16,
+    pub requested_output_device: Option<String>,
+    pub requested_sample_rate: Option<u32>,
+    pub active_output_name: Option<String>,
+}
+
+/// Probe OS audio hardware off-thread for hot-plug/default-device/sample-rate/format changes.
+pub fn probe_audio_device_change(spec: &AudioHotplugProbeSpec) -> Option<AudioDeviceChange> {
+    #[cfg(feature = "audio")]
+    {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let host = cpal::default_host();
+        let active_sr = spec.active_sample_rate;
+        let active_ch = spec.active_channels;
+
+        if let Some(req_name) = spec
+            .requested_output_device
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let devices: Vec<(String, cpal::Device)> = host
+                .output_devices()
+                .ok()?
+                .map(|dev| {
+                    let name = dev.name().unwrap_or_default();
+                    (name, dev)
+                })
+                .collect();
+            let names: Vec<&str> = devices.iter().map(|(n, _)| n.as_str()).collect();
+            let lookup_name = spec.active_output_name.as_deref().unwrap_or(req_name);
+            let found = match_device_name_index(&names, lookup_name)
+                .or_else(|| match_device_name_index(&names, req_name));
+            let Some(idx) = found else {
+                return Some(AudioDeviceChange::DeviceLost {
+                    device: lookup_name.to_owned(),
+                });
+            };
+            if spec.requested_sample_rate.is_none() {
+                if let Ok(cfg) = devices[idx].1.default_output_config() {
+                    let nominal_sr = cfg.sample_rate().0;
+                    if nominal_sr != active_sr {
+                        return Some(AudioDeviceChange::SampleRateChanged {
+                            device: devices[idx].0.clone(),
+                            from: active_sr,
+                            to: nominal_sr,
+                        });
+                    }
+                }
+            }
+            return None;
+        }
+
+        // System Default mode: follow OS default switches and nominal sample-rate/channel changes.
+        let Some(default_dev) = host.default_output_device() else {
+            return Some(AudioDeviceChange::DeviceLost {
+                device: spec
+                    .active_output_name
+                    .clone()
+                    .unwrap_or_else(|| "Default device".into()),
+            });
+        };
+        let cur_name = default_dev
+            .name()
+            .unwrap_or_else(|_| "Default device".into());
+        if let Some(active_name) = &spec.active_output_name {
+            if cur_name != *active_name {
+                return Some(AudioDeviceChange::DefaultOutputChanged {
+                    from: active_name.clone(),
+                    to: cur_name,
+                });
+            }
+        }
+        if spec.requested_sample_rate.is_none() {
+            if let Ok(cfg) = default_dev.default_output_config() {
+                let nominal_sr = cfg.sample_rate().0;
+                if nominal_sr != active_sr {
+                    return Some(AudioDeviceChange::SampleRateChanged {
+                        device: cur_name,
+                        from: active_sr,
+                        to: nominal_sr,
+                    });
+                }
+                if active_ch > 0 && cfg.channels() != active_ch {
+                    return Some(AudioDeviceChange::FormatChanged {
+                        device: cur_name,
+                        from_channels: active_ch,
+                        to_channels: cfg.channels(),
+                    });
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(feature = "audio"))]
+    {
+        let _ = spec;
+        None
+    }
+}
+
 /// Detected OS audio device, stream format, or hardware availability change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AudioDeviceChange {
@@ -800,6 +904,21 @@ impl AudioRuntime {
         }
     }
 
+    /// Snapshot a `Send`-safe probe specification for running OS audio device hot-plug
+    /// enumeration on a background worker thread without blocking the GUI event loop.
+    pub fn hotplug_probe_spec(&self) -> Option<AudioHotplugProbeSpec> {
+        if self.silent_mode {
+            return None;
+        }
+        Some(AudioHotplugProbeSpec {
+            active_sample_rate: self.shared.sample_rate.load(Ordering::Acquire),
+            active_channels: self.shared.channels.load(Ordering::Acquire),
+            requested_output_device: self.active_request.output_device.clone(),
+            requested_sample_rate: self.active_request.sample_rate,
+            active_output_name: self.active_output_name.clone(),
+        })
+    }
+
     /// Off-RT hot-plug & format change detector polled periodically by the host loop.
     pub fn detect_device_change(&self) -> Option<AudioDeviceChange> {
         if self.is_failed() {
@@ -808,100 +927,8 @@ impl AudioRuntime {
                 .unwrap_or_else(|| "Audio stream failed".into());
             return Some(AudioDeviceChange::StreamFailed { message });
         }
-        if self.silent_mode {
-            return None;
-        }
-        #[cfg(feature = "audio")]
-        {
-            use cpal::traits::{DeviceTrait, HostTrait};
-            let host = cpal::default_host();
-            let active_sr = self.shared.sample_rate.load(Ordering::Acquire);
-            let active_ch = self.shared.channels.load(Ordering::Acquire);
-
-            if let Some(req_name) = self
-                .active_request
-                .output_device
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let devices: Vec<(String, cpal::Device)> = host
-                    .output_devices()
-                    .ok()?
-                    .map(|dev| {
-                        let name = dev.name().unwrap_or_default();
-                        (name, dev)
-                    })
-                    .collect();
-                let names: Vec<&str> = devices.iter().map(|(n, _)| n.as_str()).collect();
-                let lookup_name = self.active_output_name.as_deref().unwrap_or(req_name);
-                let found = match_device_name_index(&names, lookup_name)
-                    .or_else(|| match_device_name_index(&names, req_name));
-                let Some(idx) = found else {
-                    return Some(AudioDeviceChange::DeviceLost {
-                        device: lookup_name.to_owned(),
-                    });
-                };
-                if self.active_request.sample_rate.is_none() {
-                    if let Ok(cfg) = devices[idx].1.default_output_config() {
-                        let nominal_sr = cfg.sample_rate().0;
-                        if nominal_sr != active_sr {
-                            return Some(AudioDeviceChange::SampleRateChanged {
-                                device: devices[idx].0.clone(),
-                                from: active_sr,
-                                to: nominal_sr,
-                            });
-                        }
-                    }
-                }
-                return None;
-            }
-
-            // System Default mode: follow OS default switches and nominal sample-rate/channel changes.
-            let Some(default_dev) = host.default_output_device() else {
-                return Some(AudioDeviceChange::DeviceLost {
-                    device: self
-                        .active_output_name
-                        .clone()
-                        .unwrap_or_else(|| "Default device".into()),
-                });
-            };
-            let cur_name = default_dev
-                .name()
-                .unwrap_or_else(|_| "Default device".into());
-            if let Some(active_name) = &self.active_output_name {
-                if cur_name != *active_name {
-                    return Some(AudioDeviceChange::DefaultOutputChanged {
-                        from: active_name.clone(),
-                        to: cur_name,
-                    });
-                }
-            }
-            if self.active_request.sample_rate.is_none() {
-                if let Ok(cfg) = default_dev.default_output_config() {
-                    let nominal_sr = cfg.sample_rate().0;
-                    if nominal_sr != active_sr {
-                        return Some(AudioDeviceChange::SampleRateChanged {
-                            device: cur_name,
-                            from: active_sr,
-                            to: nominal_sr,
-                        });
-                    }
-                    if active_ch > 0 && cfg.channels() != active_ch {
-                        return Some(AudioDeviceChange::FormatChanged {
-                            device: cur_name,
-                            from_channels: active_ch,
-                            to_channels: cfg.channels(),
-                        });
-                    }
-                }
-            }
-            None
-        }
-        #[cfg(not(feature = "audio"))]
-        {
-            None
-        }
+        let spec = self.hotplug_probe_spec()?;
+        probe_audio_device_change(&spec)
     }
 
     fn start_silent(
@@ -1478,9 +1505,11 @@ impl AudioRuntime {
             return Ok(());
         };
 
-        // Mode or monitor-only update while the same input stream is already running cleanly.
+        // Mode or monitor-only update while the same input stream is already running cleanly
+        // at the current output sample rate.
         if prev_req_name.as_deref() == Some(requested_name.as_str())
             && current_status == AudioInputStatus::Running
+            && self.shared.input.sample_rate.load(Ordering::Relaxed) == self.sample_rate()
         {
             return Ok(());
         }

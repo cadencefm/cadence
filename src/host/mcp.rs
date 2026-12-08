@@ -7,11 +7,12 @@
 //! screenshots.
 use super::ctl::{resolve_ctl_socket, send_ctl_request};
 use super::protocol::{
-    read_bounded_line, HostRequest, ListenRequest, PointerRequest, RequestLine, ScreenshotRequest,
-    DEFAULT_LISTEN_SAMPLE_RATE,
+    read_bounded_line, HostRequest, ListenRequest, PointerAction, PointerButton, PointerRequest,
+    RequestLine, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
 };
 use anyhow::{bail, Context, Result};
 use cadence_app::{Action, KeySequence};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -281,7 +282,7 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["left", "right", "middle", "back", "forward"],
                         "default": "left",
-                        "description": "Mouse button for click or drag gestures (default 'left')."
+                        "description": "Mouse button for click, double_click, or drag gestures (default 'left'; stationary 'middle' click toggles in-place e Stage/Compose mode while middle-drag pans 2D canvases; 'right' click opens Capsule Radial while right-drag fires/scrubs radial Marking-Menu rays)."
                     },
                     "delta_x": {
                         "type": "number",
@@ -307,22 +308,22 @@ fn tool_definitions() -> Value {
                     "shift": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Hold Shift modifier (fine drag precision, horizontal wheel pan, or vertical zoom with Alt)."
+                        "description": "Hold Shift modifier (fine drag precision, or 1D/2D horizontal scroll with Wheel)."
                     },
                     "ctrl": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Hold Ctrl modifier (horizontal wheel zoom)."
+                        "description": "Hold Ctrl modifier (horizontal zoom with Wheel)."
                     },
                     "alt": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Hold Alt/Option modifier (vertical zoom with Shift+Wheel or Shift+Pinch)."
+                        "description": "Hold Alt/Option modifier (vertical zoom with Wheel or Pinch)."
                     },
                     "meta": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Hold Meta/Command modifier (horizontal wheel zoom)."
+                        "description": "Hold Meta/Command modifier (horizontal zoom with Wheel)."
                     },
                     "width": {
                         "type": "integer",
@@ -478,6 +479,246 @@ fn tool_text_ok(payload: &Value) -> Value {
     })
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_listen_sample_rate() -> u32 {
+    DEFAULT_LISTEN_SAMPLE_RATE
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpStateArgs {
+    #[serde(default = "default_true")]
+    compact: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpMetersArgs {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpKeysArgs {
+    keys: KeySequence,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+    #[serde(default)]
+    full: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpPointerArgs {
+    action: PointerAction,
+    x: f32,
+    y: f32,
+    #[serde(default)]
+    to_x: Option<f32>,
+    #[serde(default)]
+    to_y: Option<f32>,
+    #[serde(default)]
+    button: PointerButton,
+    #[serde(default)]
+    delta_x: f32,
+    #[serde(default)]
+    delta_y: f32,
+    #[serde(default)]
+    delta: f32,
+    #[serde(default)]
+    steps: Option<u8>,
+    #[serde(default)]
+    shift: bool,
+    #[serde(default)]
+    ctrl: bool,
+    #[serde(default)]
+    alt: bool,
+    #[serde(default)]
+    meta: bool,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+    #[serde(default = "default_true")]
+    compact: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpScreenshotArgs {
+    #[serde(default)]
+    out_path: Option<PathBuf>,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default = "default_true")]
+    include_image: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpActionArgs {
+    action: Action,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+    #[serde(default = "default_true")]
+    compact: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpListenArgs {
+    mode: String,
+    #[serde(default)]
+    start_bar: Option<u32>,
+    #[serde(default)]
+    end_bar: Option<u32>,
+    #[serde(default)]
+    solo: Vec<String>,
+    #[serde(default)]
+    seconds: Option<f64>,
+    #[serde(default = "default_listen_sample_rate")]
+    sample_rate: u32,
+    #[serde(default)]
+    out_path: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    include_audio: bool,
+}
+
+fn build_tool_host_request(name: &str, args: Value) -> Result<(HostRequest, bool, bool)> {
+    let args = if args.is_null() { json!({}) } else { args };
+    let mut include_screenshot_image = false;
+    let mut include_listen_audio = false;
+
+    let request = match name {
+        "cadence_state" => {
+            let parsed: McpStateArgs =
+                serde_json::from_value(args).context("Decoding cadence_state arguments")?;
+            HostRequest {
+                compact: parsed.compact,
+                action: Some(Action::GetState),
+                ..HostRequest::default()
+            }
+        }
+        "cadence_meters" => {
+            let _: McpMetersArgs =
+                serde_json::from_value(args).context("Decoding cadence_meters arguments")?;
+            HostRequest {
+                meters: true,
+                ..HostRequest::default()
+            }
+        }
+        "cadence_keys" => {
+            let parsed: McpKeysArgs =
+                serde_json::from_value(args).context("Decoding cadence_keys arguments")?;
+            HostRequest {
+                expected_revision: parsed.expected_revision,
+                compact: !parsed.full,
+                keys: Some(parsed.keys),
+                ..HostRequest::default()
+            }
+        }
+        "cadence_pointer" => {
+            let parsed: McpPointerArgs =
+                serde_json::from_value(args).context("Decoding cadence_pointer arguments")?;
+            let pointer = PointerRequest {
+                action: parsed.action,
+                x: parsed.x,
+                y: parsed.y,
+                to_x: parsed.to_x,
+                to_y: parsed.to_y,
+                button: parsed.button,
+                delta_x: parsed.delta_x,
+                delta_y: parsed.delta_y,
+                delta: parsed.delta,
+                steps: parsed.steps,
+                shift: parsed.shift,
+                ctrl: parsed.ctrl,
+                alt: parsed.alt,
+                meta: parsed.meta,
+                width: parsed.width,
+                height: parsed.height,
+            };
+            pointer.validate()?;
+            HostRequest {
+                expected_revision: parsed.expected_revision,
+                compact: parsed.compact,
+                pointer: Some(pointer),
+                ..HostRequest::default()
+            }
+        }
+        "cadence_screenshot" => {
+            let parsed: McpScreenshotArgs =
+                serde_json::from_value(args).context("Decoding cadence_screenshot arguments")?;
+            include_screenshot_image = parsed.include_image;
+            HostRequest {
+                screenshot: Some(ScreenshotRequest {
+                    out_path: parsed.out_path,
+                    width: parsed.width,
+                    height: parsed.height,
+                }),
+                ..HostRequest::default()
+            }
+        }
+        "cadence_action" => {
+            let parsed: McpActionArgs =
+                serde_json::from_value(args).context("Decoding cadence_action arguments")?;
+            HostRequest {
+                expected_revision: parsed.expected_revision,
+                compact: parsed.compact,
+                action: Some(parsed.action),
+                ..HostRequest::default()
+            }
+        }
+        "cadence_listen" => {
+            let parsed: McpListenArgs =
+                serde_json::from_value(args).context("Decoding cadence_listen arguments")?;
+            include_listen_audio = parsed.include_audio;
+            let listen = match parsed.mode.as_str() {
+                "bars" => {
+                    let start_bar = parsed
+                        .start_bar
+                        .context("cadence_listen mode='bars' requires 'start_bar'")?;
+                    let end_bar = parsed
+                        .end_bar
+                        .context("cadence_listen mode='bars' requires 'end_bar'")?;
+                    ListenRequest::Bars {
+                        start_bar,
+                        end_bar,
+                        solo: parsed.solo,
+                        sample_rate: parsed.sample_rate,
+                        out_path: parsed.out_path,
+                    }
+                }
+                "live" => {
+                    let seconds = parsed
+                        .seconds
+                        .context("cadence_listen mode='live' requires 'seconds'")?;
+                    ListenRequest::Live {
+                        seconds,
+                        sample_rate: parsed.sample_rate,
+                        out_path: parsed.out_path,
+                    }
+                }
+                other => {
+                    bail!("Unknown cadence_listen mode '{other}' (expected 'bars' or 'live')")
+                }
+            };
+            HostRequest {
+                listen: Some(listen),
+                ..HostRequest::default()
+            }
+        }
+        other => bail!("Unknown MCP tool '{other}'"),
+    };
+
+    Ok((request, include_screenshot_image, include_listen_audio))
+}
+
 fn execute_tool_call(
     explicit_sock: Option<&Path>,
     explicit_session_dir: Option<&Path>,
@@ -485,178 +726,9 @@ fn execute_tool_call(
     args: Value,
 ) -> Value {
     let result = (|| -> Result<Value> {
+        let (request, include_screenshot_image, include_listen_audio) =
+            build_tool_host_request(name, args)?;
         let sock = resolve_ctl_socket(explicit_sock, explicit_session_dir)?;
-        let mut include_screenshot_image = false;
-        let mut include_listen_audio = false;
-
-        let request = match name {
-            "cadence_state" => {
-                let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
-                HostRequest {
-                    compact,
-                    action: Some(Action::GetState),
-                    ..HostRequest::default()
-                }
-            }
-            "cadence_meters" => HostRequest {
-                meters: true,
-                ..HostRequest::default()
-            },
-            "cadence_keys" => {
-                let raw_keys = args
-                    .get("keys")
-                    .cloned()
-                    .context("cadence_keys requires 'keys' array")?;
-                let keys: KeySequence = serde_json::from_value(raw_keys)
-                    .context("Decoding cadence_keys 'keys' array")?;
-                let expected_revision = args.get("expected_revision").and_then(Value::as_u64);
-                let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-                HostRequest {
-                    expected_revision,
-                    compact: !full,
-                    keys: Some(keys),
-                    ..HostRequest::default()
-                }
-            }
-            "cadence_pointer" => {
-                let mut map = args
-                    .as_object()
-                    .cloned()
-                    .context("cadence_pointer requires an arguments object")?;
-                let expected_revision = match map.remove("expected_revision") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => Some(v.as_u64().context(
-                        "cadence_pointer 'expected_revision' must be a non-negative integer",
-                    )?),
-                };
-                let compact = match map.remove("compact") {
-                    None | Some(Value::Null) => true,
-                    Some(v) => v
-                        .as_bool()
-                        .context("cadence_pointer 'compact' must be a boolean")?,
-                };
-                let pointer: PointerRequest = serde_json::from_value(Value::Object(map))
-                    .context("Decoding cadence_pointer arguments")?;
-                pointer.validate()?;
-                HostRequest {
-                    expected_revision,
-                    compact,
-                    pointer: Some(pointer),
-                    ..HostRequest::default()
-                }
-            }
-            "cadence_screenshot" => {
-                let out_path = args
-                    .get("out_path")
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from);
-                let width = args
-                    .get("width")
-                    .and_then(Value::as_u64)
-                    .map(|v| u32::try_from(v).context("width exceeds u32"))
-                    .transpose()?;
-                let height = args
-                    .get("height")
-                    .and_then(Value::as_u64)
-                    .map(|v| u32::try_from(v).context("height exceeds u32"))
-                    .transpose()?;
-                include_screenshot_image = args
-                    .get("include_image")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                HostRequest {
-                    screenshot: Some(ScreenshotRequest {
-                        out_path,
-                        width,
-                        height,
-                    }),
-                    ..HostRequest::default()
-                }
-            }
-            "cadence_action" => {
-                let raw_action = args
-                    .get("action")
-                    .cloned()
-                    .context("cadence_action requires 'action' object")?;
-                let action: Action = serde_json::from_value(raw_action)
-                    .context("Decoding cadence_action 'action'")?;
-                let expected_revision = args.get("expected_revision").and_then(Value::as_u64);
-                let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
-                HostRequest {
-                    expected_revision,
-                    compact,
-                    action: Some(action),
-                    ..HostRequest::default()
-                }
-            }
-            "cadence_listen" => {
-                let mode = args
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .context("cadence_listen requires 'mode' ('bars' or 'live')")?;
-                let sample_rate = args
-                    .get("sample_rate")
-                    .and_then(Value::as_u64)
-                    .map(|v| u32::try_from(v).context("sample_rate exceeds u32"))
-                    .transpose()?
-                    .unwrap_or(DEFAULT_LISTEN_SAMPLE_RATE);
-                let out_path = args
-                    .get("out_path")
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from);
-                include_listen_audio = args
-                    .get("include_audio")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let listen = match mode {
-                    "bars" => {
-                        let start_bar = args
-                            .get("start_bar")
-                            .and_then(Value::as_u64)
-                            .context("cadence_listen mode='bars' requires 'start_bar'")?;
-                        let end_bar = args
-                            .get("end_bar")
-                            .and_then(Value::as_u64)
-                            .context("cadence_listen mode='bars' requires 'end_bar'")?;
-                        let solo: Vec<String> = args
-                            .get("solo")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|v| v.as_str().map(str::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        ListenRequest::Bars {
-                            start_bar: u32::try_from(start_bar).context("start_bar exceeds u32")?,
-                            end_bar: u32::try_from(end_bar).context("end_bar exceeds u32")?,
-                            solo,
-                            sample_rate,
-                            out_path,
-                        }
-                    }
-                    "live" => {
-                        let seconds = args
-                            .get("seconds")
-                            .and_then(Value::as_f64)
-                            .context("cadence_listen mode='live' requires 'seconds'")?;
-                        ListenRequest::Live {
-                            seconds,
-                            sample_rate,
-                            out_path,
-                        }
-                    }
-                    other => {
-                        bail!("Unknown cadence_listen mode '{other}' (expected 'bars' or 'live')")
-                    }
-                };
-                HostRequest {
-                    listen: Some(listen),
-                    ..HostRequest::default()
-                }
-            }
-            other => bail!("Unknown MCP tool '{other}'"),
-        };
 
         let response = send_ctl_request(&sock, &request)?;
         if response["ok"] != true {
@@ -886,5 +958,55 @@ mod tests {
             parsed["listen"]["inline_media_limit_bytes"],
             MAX_INLINE_MEDIA_BYTES
         );
+    }
+
+    #[test]
+    fn mcp_tool_argument_structs_reject_unknown_fields_and_document_pointer_grammar() {
+        let tools = tool_definitions();
+        let ptr_tool = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "cadence_pointer")
+            .unwrap();
+        let shift_desc = ptr_tool["inputSchema"]["properties"]["shift"]["description"]
+            .as_str()
+            .unwrap();
+        let alt_desc = ptr_tool["inputSchema"]["properties"]["alt"]["description"]
+            .as_str()
+            .unwrap();
+        let btn_desc = ptr_tool["inputSchema"]["properties"]["button"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(shift_desc.contains("horizontal scroll"));
+        assert!(!shift_desc.contains("vertical zoom"));
+        assert!(alt_desc.contains("vertical zoom"));
+        assert!(!alt_desc.contains("Shift+Wheel"));
+        assert!(btn_desc.contains("middle") && btn_desc.contains("Marking-Menu"));
+
+        for (tool, bad_args) in [
+            ("cadence_state", json!({"compact": true, "bogus": 1})),
+            ("cadence_meters", json!({"bogus": true})),
+            ("cadence_keys", json!({"keys": ["Space"], "bogus": 1})),
+            (
+                "cadence_pointer",
+                json!({"action": "click", "x": 10.0, "y": 20.0, "bogus": true}),
+            ),
+            ("cadence_screenshot", json!({"width": 800, "bogus": 1})),
+            (
+                "cadence_action",
+                json!({"action": {"op": "get_state"}, "bogus": 1}),
+            ),
+            (
+                "cadence_listen",
+                json!({"mode": "bars", "start_bar": 1, "end_bar": 3, "bogus": 1}),
+            ),
+        ] {
+            let err = build_tool_host_request(tool, bad_args).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("unknown field"),
+                "expected {tool} to reject unknown field, got: {err:#}"
+            );
+        }
     }
 }

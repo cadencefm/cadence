@@ -334,6 +334,8 @@ mod tests {
         frame.chrome.follow_mode = FollowMode::Active;
         frame.chrome.master_clipped = true;
         frame.chrome.recording_badge = Some("REC".into());
+        frame.chrome.take_armed = true;
+        frame.chrome.midi_recording = true;
         frame.chrome.audition_badge = Some("AUD".into());
         frame.chrome.active_macro_count = 2;
         frame.chrome.trail = vec!["Song".into(), "Lead".into(), "Rack".into()];
@@ -343,7 +345,9 @@ mod tests {
             HitTarget::Chrome(ChromeHit::PlayToggle),
             HitTarget::Chrome(ChromeHit::FollowToggle),
             HitTarget::Chrome(ChromeHit::ClipClear),
-            HitTarget::Chrome(ChromeHit::RecordBadge),
+            HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Sample)),
+            HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Take)),
+            HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Midi)),
             HitTarget::Chrome(ChromeHit::AuditionBadge),
             HitTarget::Chrome(ChromeHit::MacroBadge),
             HitTarget::Chrome(ChromeHit::TrailCrumb(0)),

@@ -781,9 +781,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd(
         "file.hub_import",
         "FILE",
-        "Import… (.rbs / Preset / MIDI / Take)",
-        "Open File Hub Import tab for ReBirth .rbs, Instrument Presets, MIDI Profiles, or Takes",
-        "import rbs preset midi profile take file hub",
+        "Import… (Song / Preset / MIDI / Take)",
+        "Open File Hub Import tab for external songs, Instrument Presets, Groove Banks, MIDI Profiles, or Takes",
+        "import song rbs preset midi profile take file hub",
         "gf → 4 Import",
         StaticPaletteOp::OpenFileHub(FileHubTab::Import),
     ),
@@ -1275,8 +1275,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "EXTERNAL IMPORT",
-        keys: "gf → Import (.rbs) · --import-rbs FILE.rbs",
-        summary: "Clean-room import of third-party song files incl. ReBirth RB-338 v1.x & v2.0 songs (2x 303, 808, 909, PCF, Dist, Delay, Comp)",
+        keys: "gf → Import · --import FILE",
+        summary: "Clean-room import of supported external song files, Instrument Presets, Groove Banks, MIDI Profiles, and Live Takes",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
@@ -1287,7 +1287,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "CLI & IO",
-        keys: "--project · --import-rbs · --render · --take · --stdio",
+        keys: "--project · --import · --render · --take · --stdio",
         summary: "Launch/import song · offline WAV render · replay live take · crash recovery · JSONL API",
     },
 ];

@@ -600,7 +600,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
         "rejected standalone --output must not create output file"
     );
 
-    // 2. `--project foo.rbs --output bar.json` runs cleanly in batch mode (matching `--import-rbs`).
+    // 2. `--project foo.rbs --output bar.json` runs cleanly in batch mode (matching `--import`).
     #[cfg(feature = "rbs")]
     {
         let rbs_path = dir.path().join("batch_acid.rbs");

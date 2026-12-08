@@ -3,6 +3,7 @@
 //! Vim-style `v` visual range selection, `X` discard, and one-key `k`/`Enter` Keep.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, TakeHit};
 use crate::theme::Theme;
 use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::{TakeDeckView, UiModeKind};
@@ -117,6 +118,10 @@ pub fn draw_take(
         for (vis_idx, bar) in view.bars.iter().skip(first).take(visible).enumerate() {
             let x = cards_strip.x + vis_idx as f32 * (card_w + gap);
             let r = Rect::new(x, cards_strip.y + 2.0, card_w, (cards_strip.h - 6.0).max(24.0));
+            dl.push_hit_rect(
+                r,
+                HitTarget::Take(TakeHit::BarCard(bar.take_bar.saturating_sub(1))),
+            );
             let (fill_top, fill_bot, border, border_w, glow, emphasized) = if bar.selected {
                 let sel_accent = if view.visual_selecting {
                     theme.accent.warning_key

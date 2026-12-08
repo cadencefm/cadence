@@ -5,6 +5,7 @@ use crate::hit::{ChromeHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
+use cadence_app::layout::DeckKind;
 use cadence_app::view::{ChromeView, UiModeKind};
 use cadence_core::follow::FollowMode;
 use cadence_core::runtime::CapturePhase;
@@ -286,7 +287,10 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 glow,
                 theme,
             ) {
-                dl.push_hit_rect(pill_rect, HitTarget::Chrome(ChromeHit::RecordBadge));
+                dl.push_hit_rect(
+                    pill_rect,
+                    HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Sample)),
+                );
             }
             if chrome.input_active && cursor_x + 48.0 <= max_meta_right {
                 let mw = 42.0_f32;
@@ -366,7 +370,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             );
         }
         if chrome.take_armed {
-            let rec_hit = Some(HitTarget::Chrome(ChromeHit::RecordBadge));
+            let rec_hit = Some(HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Take)));
             if let Some(n) = chrome.take_recording {
                 if chrome.take_capped {
                     draw_status_pill(
@@ -409,7 +413,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 "● REC · NOTE+CC".into(),
                 theme.accent.alert,
                 0.32,
-                Some(HitTarget::Chrome(ChromeHit::RecordBadge)),
+                Some(HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Midi))),
             );
             if let Some(target) = &chrome.midi_cc_last_recorded {
                 let trimmed = crate::display::trim_label(target, 18);

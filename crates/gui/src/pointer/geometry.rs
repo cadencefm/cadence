@@ -22,7 +22,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ChromeHit::ClipClear
             | ChromeHit::FollowToggle
             | ChromeHit::MacroBadge
-            | ChromeHit::RecordBadge
+            | ChromeHit::RecordBadge(_)
             | ChromeHit::AuditionBadge
             | ChromeHit::TrailCrumb(_) => PointerCursorKind::Pointer,
             ChromeHit::DeckFrame(_) | ChromeHit::DeckBody { .. } => PointerCursorKind::Default,
@@ -125,7 +125,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             MacroHit::Dial(_) => PointerCursorKind::NsResize,
             MacroHit::BindingRow { .. } => PointerCursorKind::Pointer,
         },
-        HitTarget::Devices(_) => PointerCursorKind::Pointer,
+        HitTarget::Devices(_) | HitTarget::Take(_) => PointerCursorKind::Pointer,
         HitTarget::Object(ObjectHit::ControlRow(row)) => {
             if find_object_view(frame)
                 .and_then(|v| v.controls.get(row))
@@ -182,6 +182,7 @@ pub(super) fn deck_kind_for_target(target: HitTarget) -> Option<DeckKind> {
         HitTarget::Graph(_) => Some(DeckKind::Graph),
         HitTarget::Macros(_) => Some(DeckKind::Macros),
         HitTarget::Devices(_) => Some(DeckKind::Midi),
+        HitTarget::Take(_) => Some(DeckKind::Take),
         HitTarget::Object(_) => None,
         HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
     }

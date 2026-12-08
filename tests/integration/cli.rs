@@ -835,7 +835,7 @@ fn cli_imports_rebirth_rbs_checks_saves_and_renders_wav() {
     fs::write(&rbs_path, &rbs).unwrap();
 
     let output = cadence(dir.path())
-        .arg("--import-rbs")
+        .arg("--import")
         .arg(&rbs_path)
         .arg("--check")
         .arg("--output")

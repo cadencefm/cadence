@@ -27,6 +27,7 @@ pub struct CtlPollSummary {
     pub handled: usize,
     pub mutated: bool,
     pub quit: bool,
+    pub audio_reconfigured: bool,
 }
 
 /// Parse a CLI bar range for `cadence ctl listen --bars`:
@@ -188,27 +189,7 @@ mod unix_impl {
                 }
             }
 
-            let listener = UnixListener::bind(&sock_path).with_context(|| {
-                use std::os::unix::ffi::OsStrExt;
-                let byte_len = sock_path.as_os_str().as_bytes().len();
-                if byte_len > cadence_core::store::SessionDir::MAX_UNIX_SOCKET_PATH_BYTES {
-                    format!(
-                        "Binding control socket {} ({byte_len} bytes exceeds the Unix ~104-byte SUN_LEN limit; pass a shorter path such as /tmp/cadence.sock or omit the path to let --ctl pick a short socket automatically)",
-                        sock_path.display()
-                    )
-                } else {
-                    format!("Binding control socket {}", sock_path.display())
-                }
-            })?;
-            if let Err(err) = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)) {
-                let _ = fs::remove_file(&sock_path);
-                return Err(err).with_context(|| {
-                    format!(
-                        "Setting 0600 permissions on control socket {}",
-                        sock_path.display()
-                    )
-                });
-            }
+            let listener = bind_unix_socket_0600(&sock_path)?;
             listener
                 .set_nonblocking(true)
                 .context("Configuring nonblocking control socket listener")?;
@@ -330,10 +311,12 @@ mod unix_impl {
                         response,
                         mutated,
                         quit,
+                        audio_reconfigured,
                         ..
                     } => {
                         summary.mutated |= mutated;
                         summary.quit |= quit;
+                        summary.audio_reconfigured |= audio_reconfigured;
                         let _ = pending.reply_tx.send(response);
                     }
                     HostRequestOutcome::DeferredLiveListen(job) => {
@@ -387,6 +370,80 @@ mod unix_impl {
             let _ = fs::remove_file(&self.ear_path);
             let _ = fs::remove_file(&self.eye_path);
         }
+    }
+
+    fn bind_unix_socket_0600(sock_path: &Path) -> Result<UnixListener> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::DirBuilderExt;
+        static STAGE_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+        let format_bind_err = |probe_path: &Path| {
+            let byte_len = probe_path.as_os_str().as_bytes().len();
+            if byte_len > cadence_core::store::SessionDir::MAX_UNIX_SOCKET_PATH_BYTES {
+                format!(
+                    "Binding control socket {} ({byte_len} bytes exceeds the Unix ~104-byte SUN_LEN limit; pass a shorter path such as /tmp/cadence.sock or omit the path to let --ctl pick a short socket automatically)",
+                    sock_path.display()
+                )
+            } else {
+                format!("Binding control socket {}", sock_path.display())
+            }
+        };
+
+        let parent = sock_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent_is_private = fs::metadata(parent)
+            .map(|m| (m.permissions().mode() & 0o077) == 0)
+            .unwrap_or(false);
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stage_dir = parent.join(format!(".c{}-{seq}", std::process::id()));
+        let staged_sock = stage_dir.join("s");
+        if !parent_is_private
+            && staged_sock.as_os_str().as_bytes().len()
+                <= cadence_core::store::SessionDir::MAX_UNIX_SOCKET_PATH_BYTES
+        {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&stage_dir)
+                .with_context(|| {
+                    format!("Creating 0700 socket staging dir {}", stage_dir.display())
+                })?;
+            let res = (|| -> Result<UnixListener> {
+                let listener = UnixListener::bind(&staged_sock)
+                    .with_context(|| format_bind_err(&staged_sock))?;
+                fs::set_permissions(&staged_sock, fs::Permissions::from_mode(0o600)).with_context(
+                    || {
+                        format!(
+                            "Setting 0600 permissions on control socket {}",
+                            sock_path.display()
+                        )
+                    },
+                )?;
+                fs::rename(&staged_sock, sock_path).with_context(|| {
+                    format!(
+                        "Atomically publishing 0600 control socket {}",
+                        sock_path.display()
+                    )
+                })?;
+                Ok(listener)
+            })();
+            let _ = fs::remove_file(&staged_sock);
+            let _ = fs::remove_dir(&stage_dir);
+            return res;
+        }
+
+        let listener = UnixListener::bind(sock_path).with_context(|| format_bind_err(sock_path))?;
+        if let Err(err) = fs::set_permissions(sock_path, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(sock_path);
+            return Err(err).with_context(|| {
+                format!(
+                    "Setting 0600 permissions on control socket {}",
+                    sock_path.display()
+                )
+            });
+        }
+        Ok(listener)
     }
 
     fn handle_client_stream(

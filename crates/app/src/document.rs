@@ -1366,7 +1366,6 @@ impl App {
         out.live_notes_off
             .extend(self.release_midi().live_notes_off);
         self.live.playing = false;
-        self.live.playing = false;
         out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
         out

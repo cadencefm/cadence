@@ -130,6 +130,10 @@ pub enum PointerOp {
         cable_id: u16,
     },
     SelectControlRow(usize),
+    OpenFocusedControl,
+    OpenParamValueInput {
+        address: ParamAddress,
+    },
     SetParamNormalized {
         address: ParamAddress,
         norm: f32,
@@ -202,6 +206,12 @@ pub enum PointerOp {
         index: u8,
         binding: usize,
     },
+    ActivateMacroFocused,
+    SelectTakeBar {
+        bar_index: usize,
+        extend_mark: bool,
+    },
+    KeepTakeSelection,
     SelectGraphNode {
         col: usize,
         row: usize,

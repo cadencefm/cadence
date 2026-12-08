@@ -416,6 +416,7 @@ impl App {
                 match action {
                     ConfirmAction::Quit => Ok(Outcome {
                         quit: true,
+                        discard_recovery: true,
                         ..Outcome::default()
                     }),
                     ConfirmAction::New(title) => self.apply(Action::New { title }),

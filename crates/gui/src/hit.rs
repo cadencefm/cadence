@@ -36,7 +36,7 @@ pub enum ChromeHit {
     ClipClear,
     FollowToggle,
     MacroBadge,
-    RecordBadge,
+    RecordBadge(DeckKind),
     AuditionBadge,
     TrailCrumb(usize),
     DeckFrame(Spot),
@@ -207,6 +207,12 @@ pub enum ObjectHit {
     ControlRow(usize),
 }
 
+/// Interactive targets inside the Take deck (`gt`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TakeHit {
+    BarCard(usize),
+}
+
 /// Interactive targets inside modal overlay cards, browsers, palettes, and dialogs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayHit {
@@ -242,6 +248,7 @@ pub enum HitTarget {
     Macros(MacroHit),
     Devices(DevicesHit),
     Object(ObjectHit),
+    Take(TakeHit),
     Overlay(OverlayHit),
     Radial(RadialHit),
 }

@@ -29,14 +29,14 @@ struct Args {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Open a retained-material project (or ReBirth .rbs song); otherwise start with the built-in demo.
-    #[arg(short, long, conflicts_with_all = ["import_rbs", "empty", "write_demo", "render_kit", "list_midi"])]
+    /// Open a retained-material project (or supported external song); otherwise start with the built-in demo.
+    #[arg(short, long, conflicts_with_all = ["import", "empty", "write_demo", "render_kit", "list_midi"])]
     project: Option<PathBuf>,
-    /// Import a ReBirth RB-338 .rbs song (v1.x or v2.0 / 4.0–4.2) directly into Cadence.
-    #[arg(long = "import-rbs", conflicts_with_all = ["project", "empty", "write_demo", "render_kit", "list_midi"])]
-    import_rbs: Option<PathBuf>,
+    /// Import a supported external song file directly into Cadence.
+    #[arg(long = "import", conflicts_with_all = ["project", "empty", "write_demo", "render_kit", "list_midi"])]
+    import: Option<PathBuf>,
     /// Start a genuinely empty authoring workspace.
-    #[arg(long, conflicts_with_all = ["project", "import_rbs", "write_demo", "render_kit", "list_midi"])]
+    #[arg(long, conflicts_with_all = ["project", "import", "write_demo", "render_kit", "list_midi"])]
     empty: bool,
     /// Additional sample root directory for Sampler lookup (repeatable).
     #[arg(long = "sample-dir")]
@@ -50,7 +50,7 @@ struct Args {
     /// Export each Audio channel of SOURCE_PROJECT into baked WAVs/kit preset, live synth kit preset, and/or individual voice presets and exit.
     #[arg(
         long = "render-kit",
-        conflicts_with_all = ["project", "import_rbs", "empty", "write_demo", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
+        conflicts_with_all = ["project", "import", "empty", "write_demo", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     render_kit: Option<PathBuf>,
     /// Output directory for baked kit WAV samples (with --render-kit; pair with --out-preset).
@@ -109,7 +109,7 @@ struct Args {
     /// Write the built-in demo as a reusable JSON project and exit.
     #[arg(
         long,
-        conflicts_with_all = ["project", "import_rbs", "empty", "render_kit", "script", "key_script", "stdio", "output", "render", "stems", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
+        conflicts_with_all = ["project", "import", "empty", "render_kit", "script", "key_script", "stdio", "output", "render", "stems", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     write_demo: Option<PathBuf>,
     /// Apply JSONL musical operations before rendering/saving; no window is opened.
@@ -124,7 +124,7 @@ struct Args {
         conflicts_with_all = ["render", "stems", "write_demo", "render_kit", "check", "output", "script", "key_script", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     stdio: bool,
-    /// Save the resulting score after a batch script, validation, render, or .rbs import.
+    /// Save the resulting score after a batch script, validation, render, or external song import.
     #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     output: Option<PathBuf>,
     /// Validate score and sample readiness; print a summary and fail if required audio is unavailable.
@@ -152,7 +152,7 @@ struct Args {
     #[arg(long, num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "write_demo", "render_kit", "list_midi"])]
     midi_out: Option<String>,
     /// List MIDI input and output ports and exit.
-    #[arg(long, conflicts_with_all = ["project", "import_rbs", "empty", "write_demo", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "midi_in", "midi_out", "silent"])]
+    #[arg(long, conflicts_with_all = ["project", "import", "empty", "write_demo", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "midi_in", "midi_out", "silent"])]
     list_midi: bool,
 }
 
@@ -392,19 +392,27 @@ fn write_render_report(
 
 fn has_top_level_session_flags(args: &Args) -> bool {
     args.project.is_some()
-        || args.import_rbs.is_some()
+        || args.import.is_some()
         || args.empty
         || !args.sample_dir.is_empty()
         || !args.preset_dir.is_empty()
         || args.sample_roots_only
         || args.render_kit.is_some()
+        || args.out_samples.is_some()
+        || args.out_preset.is_some()
+        || args.out_synth_preset.is_some()
+        || args.out_voices_dir.is_some()
+        || args.kit_name.is_some()
         || args.silent
         || args.audio_device.is_some()
         || args.buffer_size.is_some()
         || args.render.is_some()
         || args.stems.is_some()
+        || args.render_report.is_some()
         || args.bars.is_some()
         || args.take.is_some()
+        || args.take_tail_bars != 2
+        || args.sample_rate != 48_000
         || args.write_demo.is_some()
         || args.script.is_some()
         || args.key_script.is_some()
@@ -598,8 +606,15 @@ fn run() -> Result<()> {
         }
     }
 
-    if args.bars.is_some() && args.render.is_none() && args.stems.is_none() {
-        bail!("--bars requires --render or --stems");
+    if let Some(bars) = args.bars {
+        if args.render.is_none() && args.stems.is_none() {
+            bail!("--bars requires --render or --stems");
+        }
+        ensure!(
+            (1..=cadence_core::material::MAX_BARS as u32).contains(&bars),
+            "--bars must be between 1 and {}",
+            cadence_core::material::MAX_BARS
+        );
     }
     if let Some(frames) = args.buffer_size {
         ensure!(
@@ -621,11 +636,11 @@ fn run() -> Result<()> {
         || args.render.is_some()
         || args.stems.is_some()
         || args.check
-        || args.import_rbs.is_some()
+        || args.import.is_some()
         || project_is_import;
     if args.output.is_some() && !has_output_producer {
         bail!(
-            "--output requires a batch operation (--script, --key-script, --check, --render, --stems, --import-rbs, or --project <file.rbs>); use --write-demo to export the built-in demo"
+            "--output requires a batch operation (--script, --key-script, --check, --render, --stems, --import, or --project <external-song>); use --write-demo to export the built-in demo"
         );
     }
 
@@ -739,15 +754,15 @@ fn run() -> Result<()> {
     let user_config = config_load.config;
     let config_corrupt_on_disk = config_load.corrupt_on_disk;
     let mut startup_warning = config_load.warning;
-    let rbs_presets = |rbs_path: &Path| {
+    let import_presets = |import_path: &Path| {
         cadence_core::presets::PresetCatalog::discover(
             &args.preset_dir,
-            Some(rbs_path),
+            Some(import_path),
             &user_config,
         )
     };
-    let (project, flags, save_path, import_status) = if let Some(path) = &args.import_rbs {
-        let catalog = rbs_presets(path);
+    let (project, flags, save_path, import_status) = if let Some(path) = &args.import {
+        let catalog = import_presets(path);
         let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
         (
             imported.project,
@@ -759,7 +774,7 @@ fn run() -> Result<()> {
         if cadence_formats::find_import_format_for_path(path).is_some()
             || cadence_formats::is_known_import_path(path)
         {
-            let catalog = rbs_presets(path);
+            let catalog = import_presets(path);
             let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
             (
                 imported.project,
@@ -841,10 +856,12 @@ fn run() -> Result<()> {
         stream_request.buffer_frames = Some(frames);
     }
     let interactive = !batch_mode && !args.stdio;
-    if interactive {
+    if !batch_mode {
         app.apply_config(user_config);
+    }
+    if interactive {
         app.set_config_persist_on_change(!config_corrupt_on_disk);
-        if let Some(opened) = args.project.as_ref().or(args.import_rbs.as_ref()) {
+        if let Some(opened) = args.project.as_ref().or(args.import.as_ref()) {
             app.config_mut().record_recent_project(opened);
             if !config_corrupt_on_disk {
                 if let Err(err) = app.config().save_default() {
@@ -1170,7 +1187,7 @@ mod cli_tests {
                 "ignored.wav",
             ],
             vec!["cadence", "--empty", "--project", "foo.json"],
-            vec!["cadence", "--empty", "--import-rbs", "foo.rbs"],
+            vec!["cadence", "--empty", "--import", "foo.rbs"],
             vec!["cadence", "--stdio", "--stems", "stems_dir"],
             vec!["cadence", "--stdio", "--ctl"],
             vec!["cadence", "--write-demo", "a.json", "--stems", "stems_dir"],

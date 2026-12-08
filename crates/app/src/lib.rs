@@ -344,6 +344,9 @@ pub struct Outcome {
     pub bounce: Option<BounceRequest>,
     pub inspection: Option<serde_json::Value>,
     pub quit: bool,
+    /// True when the user explicitly confirmed `"Discard & Quit"`, instructing the host
+    /// to clear any crash-recovery autosave snapshot before exiting.
+    pub discard_recovery: bool,
     /// Outgoing semantic MIDI feedback packets (OLED display, RGB pad/transport LEDs, CC echo).
     pub midi_feedback: Vec<cadence_core::midi_map::MidiFeedback>,
     /// Optional request for the host to connect/disconnect MIDI input/output ports.
@@ -382,6 +385,7 @@ impl Outcome {
             bounce,
             inspection,
             quit,
+            discard_recovery,
             midi_feedback,
             midi_connect,
             midi_rescan,
@@ -416,6 +420,7 @@ impl Outcome {
             self.inspection = inspection;
         }
         self.quit |= quit;
+        self.discard_recovery |= discard_recovery;
         self.midi_feedback.extend(midi_feedback);
         if let Some(next_conn) = midi_connect {
             match &mut self.midi_connect {

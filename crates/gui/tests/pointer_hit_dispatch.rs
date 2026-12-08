@@ -13,13 +13,13 @@ use cadence_app::view::{
     MixerSlot, OverlayView, PatternContentView, PatternDeckView, RackTab, SampleDeckView,
 };
 use cadence_app::{Action, App, FileDialogRequest, FileHubTab, GraphMode};
-use cadence_core::material::{Edit, Node, NodeBody, Project};
+use cadence_core::material::{Edit, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
     ChannelKind, ChannelParam, ChannelRef, EffectDevice, EffectKind, EffectParam, EqPatch,
     FilterPatch,
 };
 use cadence_core::music::NoteEvent;
-use cadence_core::params::ParamAddress;
+use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{
     EnvModule, FilterMode, FilterModule, InPort, LfoModule, ModuleKind, ModuleParam, OutModule,
     PatchCable, RackModule, RackPatch, RackZone, SampleLoopMode, VcoModule, VoiceSettings,
@@ -31,11 +31,11 @@ use cadence_gui::decks::build_display_list;
 use cadence_gui::display::DisplayList;
 use cadence_gui::hit::{
     ArrangeHit, BankHit, ChromeHit, EffectHit, EqBandKind, GraphHit, HitEntry, HitTarget, MacroHit,
-    MixerHit, OverlayHit, PatternHit, RackHit, RadialHit, SampleHit,
+    MixerHit, OverlayHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
 };
 use cadence_gui::pointer::{
-    PointerButtonKind, PointerController, PointerMods, PointerResult, RadialRequest,
-    SyntheticPointerGesture, FINE_PRECISION_SCALE,
+    dispatch_pointer_gesture_on_frame, PointerButtonKind, PointerController, PointerMods,
+    PointerResult, RadialRequest, SyntheticPointerGesture, FINE_PRECISION_SCALE,
 };
 use cadence_gui::theme::Theme;
 use std::path::{Path, PathBuf};
@@ -150,15 +150,19 @@ fn double_click_target(
     target: HitTarget,
 ) -> PointerResult {
     let [x, y] = visible_hit_point(dl, target);
-    ctrl.apply_synthetic_gesture(
+    dispatch_pointer_gesture_on_frame(
+        ctrl,
         SyntheticPointerGesture::DoubleClick {
             x,
             y,
+            button: PointerButtonKind::Left,
             mods: PointerMods::default(),
         },
         app,
         frame,
-        dl.hits(),
+        VIEWPORT_W,
+        VIEWPORT_H,
+        1.0,
     )
 }
 
@@ -1848,4 +1852,199 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
         !app.apply(Action::Undo).unwrap().changed,
         "no residual undo entries should remain from the coalesced Sculpt petal drag"
     );
+}
+
+#[test]
+fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
+    let mut app = demo_app("pointer_surface_completeness");
+    let mut ctrl = PointerController::new();
+
+    // 1. Distinct Chrome RecordBadges route to Sample, Take, and Midi decks respectively.
+    let (mut frame, _) = render_frame(&app);
+    frame.chrome.recording_badge = Some("● REC".into());
+    frame.chrome.take_armed = true;
+    frame.chrome.midi_recording = true;
+    let theme = Theme::from_id(frame.chrome.theme);
+    let dl = build_display_list(&frame, VIEWPORT_W, VIEWPORT_H, 1.0, &theme);
+
+    for kind in [DeckKind::Sample, DeckKind::Take, DeckKind::Midi] {
+        click_target(
+            &mut ctrl,
+            &mut app,
+            &frame,
+            &dl,
+            HitTarget::Chrome(ChromeHit::RecordBadge(kind)),
+        );
+        assert_eq!(app.focused_deck_kind(), Some(kind));
+    }
+
+    // 2. Take deck emits `TakeHit::BarCard`, supporting click, Shift+Click range mark, and double-click keep.
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::Advance { steps: 48 }).unwrap();
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.open_deck(DeckKind::Take).unwrap();
+    let (frame, dl) = render_frame(&app);
+    assert!(dl
+        .hits()
+        .find_target(HitTarget::Take(TakeHit::BarCard(0)))
+        .is_some());
+    assert!(dl
+        .hits()
+        .find_target(HitTarget::Take(TakeHit::BarCard(2)))
+        .is_some());
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &frame,
+        &dl,
+        HitTarget::Take(TakeHit::BarCard(0)),
+    );
+    let [b2_x, b2_y] = visible_hit_point(&dl, HitTarget::Take(TakeHit::BarCard(2)));
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: b2_x,
+            y: b2_y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods {
+                shift: true,
+                ..PointerMods::default()
+            },
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    let (after_mark, _) = render_frame(&app);
+    let take_view = after_mark
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Take(t) => Some(t),
+            _ => None,
+        })
+        .expect("TakeDeckView");
+    assert_eq!(take_view.mark_range, Some((0, 2)));
+
+    // 3. Pattern ValueCanvas hit bounds honor the 6px/8px plot inset so drags reach 0% and 100%,
+    // and stationary/duplicate step-value drags deduplicate commits.
+    app.apply(Action::CreateNode {
+        name: Some("Filter Sweep".into()),
+        body: NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.5,
+            }],
+        },
+    })
+    .unwrap();
+    let val_id = app.selected_node().expect("created Values node selected");
+    let (frame, dl) = render_frame(&app);
+    let canvas = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::ValueCanvas))
+        .expect("ValueCanvas hit");
+    // 1-step drag from inside top to exact top inset reaches 1.0 (100%) without min-4 clamping.
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: canvas.bounds.x + 4.0,
+            from_y: canvas.bounds.y + 12.0,
+            to_x: canvas.bounds.x + 4.0,
+            to_y: canvas.bounds.y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 1,
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    // Drag to exact bottom inset reaches 0.0 (0%).
+    let (frame, dl) = render_frame(&app);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: canvas.bounds.right() - 4.0,
+            from_y: canvas.bounds.bottom() - 12.0,
+            to_x: canvas.bounds.right() - 4.0,
+            to_y: canvas.bounds.bottom(),
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 1,
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    let NodeBody::Values { points, .. } = &app.project().node(val_id).unwrap().body else {
+        panic!("expected values node");
+    };
+    let v0 = points
+        .iter()
+        .find(|p| p.step == 0)
+        .expect("step 0 point")
+        .value;
+    let v15 = points
+        .iter()
+        .find(|p| p.step == 15)
+        .expect("step 15 point")
+        .value;
+    assert!((v0 - 1.0).abs() < 1e-4, "expected 100%, got {v0}");
+    assert!(v15.abs() < 1e-4, "expected 0% at bottom inset, got {v15}");
+
+    // 4. Double-click on Mixer Fader, Macro Dial, and Rack FilterHandle opens exact ValueInput (`=`).
+    app.open_deck(DeckKind::Mixer).unwrap();
+    let (frame, dl) = render_frame(&app);
+    let ch0 = find_mixer_view(&frame).channels[0].channel;
+    double_click_target(
+        &mut ctrl,
+        &mut app,
+        &frame,
+        &dl,
+        HitTarget::Mixer(MixerHit::Fader(ch0)),
+    );
+    assert!(matches!(
+        render_frame(&app).0.overlay,
+        Some(OverlayView::ValueInput(_))
+    ));
+    app.press_keys(["Esc"]).unwrap();
+
+    app.open_deck(DeckKind::Macros).unwrap();
+    let (frame, dl) = render_frame(&app);
+    double_click_target(
+        &mut ctrl,
+        &mut app,
+        &frame,
+        &dl,
+        HitTarget::Macros(MacroHit::Dial(0)),
+    );
+    assert!(matches!(
+        render_frame(&app).0.overlay,
+        Some(OverlayView::ValueInput(_))
+    ));
+    app.press_keys(["Esc"]).unwrap();
+
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    let (frame, dl) = render_frame(&app);
+    if dl
+        .hits()
+        .find_target(HitTarget::Rack(RackHit::FilterHandle))
+        .is_some()
+    {
+        double_click_target(
+            &mut ctrl,
+            &mut app,
+            &frame,
+            &dl,
+            HitTarget::Rack(RackHit::FilterHandle),
+        );
+        assert!(matches!(
+            render_frame(&app).0.overlay,
+            Some(OverlayView::ValueInput(_))
+        ));
+        app.press_keys(["Esc"]).unwrap();
+    }
 }

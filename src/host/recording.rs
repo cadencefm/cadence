@@ -241,3 +241,104 @@ impl HostRecorder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{apply_outcome_with_hooks, OutcomeHooks};
+    use cadence_app::Action;
+    use cadence_core::material::Project;
+    use cadence_core::sampler::SampleLibrary;
+    use std::time::{Duration, Instant};
+
+    struct TestRecorderHooks {
+        recorder: HostRecorder,
+    }
+
+    impl OutcomeHooks for TestRecorderHooks {
+        fn handle_recording(
+            &mut self,
+            audio: &mut AudioRuntime,
+            cmd: &RecordingHostCommand,
+        ) -> Result<()> {
+            self.recorder.handle_command(cmd, audio)
+        }
+    }
+
+    #[test]
+    fn host_recorder_preserves_step_zero_bar_one_beat_one_punch_in_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_path = dir.path().join("step0.json");
+        let mut project = Project::empty();
+        project.bpm = 240.0;
+        let lib = SampleLibrary::from_roots(&[], Some(&project_path));
+        let mut app = App::new_with_library(project, project_path, lib).unwrap();
+        let mut engine =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
+        let mut hooks = TestRecorderHooks {
+            recorder: HostRecorder::default(),
+        };
+
+        let cfg_out = app
+            .apply(Action::ConfigureAudioInput {
+                device: Some(Some("Synthetic Mic".into())),
+                mode: None,
+                monitor: None,
+                latency_ms: Some(0.0),
+            })
+            .unwrap();
+        apply_outcome_with_hooks(&mut app, Some(&mut engine), &cfg_out, &mut hooks).unwrap();
+
+        let chunk = vec![[0.35_f32, -0.35_f32]; 512];
+        engine.inject_input_frames(&chunk, 48_000);
+        let _ = app.observe_snapshot(&engine.snapshot());
+
+        // Seek explicitly to step 0 (Bar 1 Beat 1) while stopped, then arm quantized 1-bar capture.
+        let arm_out = app
+            .apply(Action::StartAudioRecord {
+                mode: None,
+                target: None,
+                place_in_arrange: Some(true),
+                bars: Some(1),
+                name: Some("StepZeroClip".into()),
+            })
+            .unwrap();
+        if let Some(RecordingHostCommand::Arm { request }) = &arm_out.recording_command {
+            assert_eq!(request.punch_in_abs_step, 0);
+            assert_eq!(request.punch_in_song_step, 0);
+        } else {
+            panic!("expected Arm command");
+        }
+        apply_outcome_with_hooks(&mut app, Some(&mut engine), &arm_out, &mut hooks).unwrap();
+        assert!(hooks.recorder.is_active());
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while hooks.recorder.is_active() && Instant::now() < deadline {
+            engine.inject_input_frames(&chunk, 48_000);
+            let _ = app.observe_snapshot(&engine.snapshot());
+            if let (_, Some(follow_up)) = hooks.recorder.poll(&mut app, &mut engine) {
+                apply_outcome_with_hooks(&mut app, Some(&mut engine), &follow_up, &mut hooks)
+                    .unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        engine.shutdown();
+
+        assert!(
+            !hooks.recorder.is_active(),
+            "step-0 capture must finalize within timeout"
+        );
+        let lane = app
+            .project()
+            .lanes
+            .iter()
+            .find(|l| l.name == "StepZeroClip")
+            .expect("StepZeroClip lane created");
+        assert_eq!(lane.placements.len(), 1);
+        assert_eq!(
+            lane.placements[0].start_step, 0,
+            "step-0 punch-in placement must land at step 0 (Bar 1 Beat 1)"
+        );
+    }
+}

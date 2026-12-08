@@ -233,6 +233,7 @@ impl PointerRequest {
                 cadence_gui::pointer::SyntheticPointerGesture::DoubleClick {
                     x: self.x,
                     y: self.y,
+                    button: self.button.to_gui(),
                     mods,
                 }
             }
@@ -388,10 +389,26 @@ pub enum HostRequestOutcome {
         mutated: bool,
         quit: bool,
         failed: bool,
+        audio_reconfigured: bool,
     },
-    /// Non-blocking live speaker tap job ready to run on a background thread (GUI `--ctl`)
-    /// or synchronously (`--stdio`).
+    /// Non-blocking live speaker tap job ready to run on a background worker thread.
     DeferredLiveListen(LiveListenJob),
+}
+
+impl HostRequestOutcome {
+    fn immediate_error(response: serde_json::Value) -> Self {
+        Self::Immediate {
+            response,
+            mutated: false,
+            quit: false,
+            failed: true,
+            audio_reconfigured: false,
+        }
+    }
+}
+
+fn outcome_reconfigured_audio(outcome: &Outcome) -> bool {
+    outcome.audio_reconfigure.is_some() || outcome.audio_restart || outcome.audio_rescan
 }
 
 struct TapBusyGuard {
@@ -1118,68 +1135,47 @@ pub fn execute_host_request(
         + usize::from(request.screenshot.is_some())
         + usize::from(request.pointer.is_some());
     if op_count == 0 {
-        return HostRequestOutcome::Immediate {
-            response: error_response(
-                id,
-                app.revision(),
-                "Request must specify one of: action, keys, meters, listen, screenshot, or pointer",
-            ),
-            mutated: false,
-            quit: false,
-            failed: true,
-        };
+        return HostRequestOutcome::immediate_error(error_response(
+            id,
+            app.revision(),
+            "Request must specify one of: action, keys, meters, listen, screenshot, or pointer",
+        ));
     }
     if op_count > 1 {
-        return HostRequestOutcome::Immediate {
-            response: error_response(
-                id,
-                app.revision(),
-                "Request may specify only one of: action, keys, meters, listen, screenshot, or pointer",
-            ),
-            mutated: false,
-            quit: false,
-            failed: true,
-        };
+        return HostRequestOutcome::immediate_error(error_response(
+            id,
+            app.revision(),
+            "Request may specify only one of: action, keys, meters, listen, screenshot, or pointer",
+        ));
     }
 
     if let Some(expected) = request.expected_revision {
         if expected != app.revision() {
-            return HostRequestOutcome::Immediate {
-                response: error_response(
-                    id,
-                    app.revision(),
-                    format!(
-                        "Revision conflict: expected {expected}, current {}",
-                        app.revision()
-                    ),
+            return HostRequestOutcome::immediate_error(error_response(
+                id,
+                app.revision(),
+                format!(
+                    "Revision conflict: expected {expected}, current {}",
+                    app.revision()
                 ),
-                mutated: false,
-                quit: false,
-                failed: true,
-            };
+            ));
         }
     }
 
     if let Some(ptr_req) = request.pointer {
         if let Err(err) = ptr_req.validate() {
-            return HostRequestOutcome::Immediate {
-                response: error_response(id, app.revision(), format!("{err:#}")),
-                mutated: false,
-                quit: false,
-                failed: true,
-            };
+            return HostRequestOutcome::immediate_error(error_response(
+                id,
+                app.revision(),
+                format!("{err:#}"),
+            ));
         }
         if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false) {
-            return HostRequestOutcome::Immediate {
-                response: error_response(
-                    id,
-                    app.revision(),
-                    format!("Browser settle before pointer failed: {err:#}"),
-                ),
-                mutated: false,
-                quit: false,
-                failed: true,
-            };
+            return HostRequestOutcome::immediate_error(error_response(
+                id,
+                app.revision(),
+                format!("Browser settle before pointer failed: {err:#}"),
+            ));
         }
         return match execute_pointer(app, &ptr_req, ctx) {
             Ok(dispatched) => {
@@ -1189,6 +1185,7 @@ pub fn execute_host_request(
                 let had_fatal_side_effect = has_fatal_side_effect(&outcome);
                 let had_export = outcome.export.is_some();
                 let quit = outcome.quit;
+                let audio_reconfigured = outcome_reconfigured_audio(&outcome);
                 let mutated = outcome.changed
                     || outcome.samples_changed
                     || !outcome.transport.is_empty()
@@ -1231,14 +1228,14 @@ pub fn execute_host_request(
                     mutated,
                     quit,
                     failed,
+                    audio_reconfigured,
                 }
             }
-            Err(err) => HostRequestOutcome::Immediate {
-                response: error_response(id, app.revision(), format!("{err:#}")),
-                mutated: false,
-                quit: false,
-                failed: true,
-            },
+            Err(err) => HostRequestOutcome::immediate_error(error_response(
+                id,
+                app.revision(),
+                format!("{err:#}"),
+            )),
         };
     }
 
@@ -1263,19 +1260,20 @@ pub fn execute_host_request(
                 mutated: false,
                 quit: false,
                 failed: false,
+                audio_reconfigured: false,
             },
-            Err(err) => HostRequestOutcome::Immediate {
-                response: error_response(id, app.revision(), format!("{err:#}")),
-                mutated: false,
-                quit: false,
-                failed: true,
-            },
+            Err(err) => HostRequestOutcome::immediate_error(error_response(
+                id,
+                app.revision(),
+                format!("{err:#}"),
+            )),
         };
     }
 
     if let Some(keys) = request.keys {
         let mut keys_sent = 0usize;
         let mut quit = false;
+        let mut audio_reconfigured = false;
         let mut host_error: Option<String> = None;
         let mut had_fatal_side_effect = false;
         let mut last_inspection: Option<serde_json::Value> = None;
@@ -1293,6 +1291,7 @@ pub fn execute_host_request(
                     mutated: keys_sent > 0,
                     quit,
                     failed: true,
+                    audio_reconfigured,
                 };
             }
             let outcome = match app.dispatch_decoded_key(decoded) {
@@ -1307,11 +1306,13 @@ pub fn execute_host_request(
                         mutated: keys_sent > 0,
                         quit,
                         failed: true,
+                        audio_reconfigured,
                     };
                 }
             };
             keys_sent += 1;
             had_export |= outcome.export.is_some();
+            audio_reconfigured |= outcome_reconfigured_audio(&outcome);
             if outcome.inspection.is_some() {
                 last_inspection = outcome.inspection.clone();
             }
@@ -1365,6 +1366,7 @@ pub fn execute_host_request(
             mutated: keys_sent > 0,
             quit,
             failed,
+            audio_reconfigured,
         };
     }
 
@@ -1414,6 +1416,7 @@ pub fn execute_host_request(
             mutated: false,
             quit: false,
             failed: false,
+            audio_reconfigured: false,
         };
     }
 
@@ -1441,13 +1444,13 @@ pub fn execute_host_request(
                         mutated: false,
                         quit: false,
                         failed: false,
+                        audio_reconfigured: false,
                     },
-                    Err(err) => HostRequestOutcome::Immediate {
-                        response: error_response(id, app.revision(), format!("{err:#}")),
-                        mutated: false,
-                        quit: false,
-                        failed: true,
-                    },
+                    Err(err) => HostRequestOutcome::immediate_error(error_response(
+                        id,
+                        app.revision(),
+                        format!("{err:#}"),
+                    )),
                 }
             }
             ListenRequest::Live {
@@ -1456,63 +1459,43 @@ pub fn execute_host_request(
                 out_path,
             } => {
                 let Some(audio) = ctx.audio.as_deref() else {
-                    return HostRequestOutcome::Immediate {
-                        response: error_response(
-                            id,
-                            app.revision(),
-                            "listen --live requires a running audio engine (use live GUI --ctl or --stdio; use listen --bars for offline rendering)",
-                        ),
-                        mutated: false,
-                        quit: false,
-                        failed: true,
-                    };
+                    return HostRequestOutcome::immediate_error(error_response(
+                        id,
+                        app.revision(),
+                        "listen --live requires a running audio engine (use live GUI --ctl or --stdio; use listen --bars for offline rendering)",
+                    ));
                 };
                 if !seconds.is_finite() || seconds <= 0.0 {
-                    return HostRequestOutcome::Immediate {
-                        response: error_response(
-                            id,
-                            app.revision(),
-                            "listen --live seconds must be a positive finite number",
-                        ),
-                        mutated: false,
-                        quit: false,
-                        failed: true,
-                    };
-                }
+                    return HostRequestOutcome::immediate_error(error_response(
+                        id,
+                        app.revision(),
+                        "listen --live seconds must be a positive finite number",
+                    ));
+                };
                 if !(cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE
                     ..=cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE)
                     .contains(&sample_rate)
                 {
-                    return HostRequestOutcome::Immediate {
-                        response: error_response(
-                            id,
-                            app.revision(),
-                            format!(
-                                "listen sample_rate must be between {} and {} Hz",
-                                cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
-                                cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
-                            ),
+                    return HostRequestOutcome::immediate_error(error_response(
+                        id,
+                        app.revision(),
+                        format!(
+                            "listen sample_rate must be between {} and {} Hz",
+                            cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
+                            cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
                         ),
-                        mutated: false,
-                        quit: false,
-                        failed: true,
-                    };
+                    ));
                 }
                 if let Some(busy) = ctx.live_tap_busy {
                     if busy
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_err()
                     {
-                        return HostRequestOutcome::Immediate {
-                            response: error_response(
-                                id,
-                                app.revision(),
-                                "Another live audio capture is already in progress; retry once it finishes",
-                            ),
-                            mutated: false,
-                            quit: false,
-                            failed: true,
-                        };
+                        return HostRequestOutcome::immediate_error(error_response(
+                            id,
+                            app.revision(),
+                            "Another live audio capture is already in progress; retry once it finishes",
+                        ));
                     }
                 }
                 let guard = TapBusyGuard {
@@ -1542,6 +1525,7 @@ pub fn execute_host_request(
         Ok(outcome) => {
             let mut host_error: Option<String> = None;
             let had_fatal_side_effect = has_fatal_side_effect(&outcome);
+            let audio_reconfigured = outcome_reconfigured_audio(&outcome);
 
             if let Err(err) =
                 apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
@@ -1571,14 +1555,14 @@ pub fn execute_host_request(
                 mutated: !is_get_state || outcome.changed || outcome.samples_changed,
                 quit: outcome.quit,
                 failed,
+                audio_reconfigured,
             }
         }
-        Err(error) => HostRequestOutcome::Immediate {
-            response: error_response(id, app.revision(), format!("{error:#}")),
-            mutated: false,
-            quit: false,
-            failed: true,
-        },
+        Err(error) => HostRequestOutcome::immediate_error(error_response(
+            id,
+            app.revision(),
+            format!("{error:#}"),
+        )),
     }
 }
 
@@ -1591,12 +1575,11 @@ pub fn execute_host_request_bytes(
 ) -> HostRequestOutcome {
     match serde_json::from_slice::<HostRequest>(bytes) {
         Ok(request) => execute_host_request(app, request, ctx, hooks),
-        Err(error) => HostRequestOutcome::Immediate {
-            response: error_response(None, app.revision(), error.to_string()),
-            mutated: false,
-            quit: false,
-            failed: true,
-        },
+        Err(error) => HostRequestOutcome::immediate_error(error_response(
+            None,
+            app.revision(),
+            error.to_string(),
+        )),
     }
 }
 
@@ -1627,6 +1610,60 @@ fn tick_live(app: &mut App, audio: &mut AudioRuntime) -> Result<()> {
     Ok(())
 }
 
+struct TempMediaCleanup {
+    ear: PathBuf,
+    eye: PathBuf,
+}
+
+impl Drop for TempMediaCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.ear);
+        let _ = std::fs::remove_file(&self.eye);
+    }
+}
+
+fn run_live_listen_with_ticks(
+    app: &mut App,
+    audio: &mut AudioRuntime,
+    job: LiveListenJob,
+) -> Result<(serde_json::Value, bool)> {
+    let req_id = job.request_id().cloned();
+    let rev = app.revision();
+    let (done_tx, done_rx) = mpsc::sync_channel::<(serde_json::Value, bool)>(1);
+    let handle = match std::thread::Builder::new()
+        .name("cadence-stdio-live-listen".into())
+        .spawn(move || {
+            let _ = done_tx.send(job.execute());
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            return Ok((
+                error_response(
+                    req_id,
+                    rev,
+                    format!("Failed to spawn live listen worker: {err}"),
+                ),
+                true,
+            ));
+        }
+    };
+    let result = loop {
+        tick_live(app, audio)?;
+        match done_rx.recv_timeout(IDLE_TICK) {
+            Ok(done) => break done,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break (
+                    error_response(req_id, rev, "Live listen worker terminated unexpectedly"),
+                    true,
+                );
+            }
+        }
+    };
+    let _ = handle.join();
+    Ok(result)
+}
+
 /// Read requests from `input` until it ends, writing one JSON response per
 /// line to `output`. Successful requests stay applied when a later one fails.
 pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
@@ -1637,6 +1674,10 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
 ) -> Result<()> {
     let default_ear = default_headless_ear_path();
     let default_eye = default_headless_eye_path();
+    let _media_cleanup = TempMediaCleanup {
+        ear: default_ear.clone(),
+        eye: default_eye.clone(),
+    };
     let tap_busy = Arc::new(AtomicBool::new(false));
     let mut hooks = HeadlessOutcomeHooks;
 
@@ -1700,17 +1741,26 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
                         live_tap_busy: Some(&tap_busy),
                         capture_screenshot: None,
                     };
-                    let (response, req_failed) =
+                    let (response, req_failed, quit) =
                         match execute_host_request_bytes(app, &bytes, &mut ctx, &mut hooks) {
                             HostRequestOutcome::Immediate {
-                                response, failed, ..
-                            } => (response, failed),
-                            HostRequestOutcome::DeferredLiveListen(job) => job.execute(),
+                                response,
+                                failed,
+                                quit,
+                                ..
+                            } => (response, failed, quit),
+                            HostRequestOutcome::DeferredLiveListen(job) => {
+                                let (resp, fail) = run_live_listen_with_ticks(app, audio, job)?;
+                                (resp, fail, false)
+                            }
                         };
                     failed |= req_failed;
                     serde_json::to_writer(&mut stdout, &response)?;
                     writeln!(stdout)?;
                     stdout.flush()?;
+                    if quit {
+                        break;
+                    }
                 }
             }
         }
@@ -1733,6 +1783,7 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
             }
             Err(error) => app.set_status(format!("{error:#}")),
         }
+        let mut quit = false;
         let response = match read_request_line(&mut input, &mut line)? {
             RequestLine::Eof => break,
             RequestLine::Oversized => {
@@ -1748,21 +1799,33 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
                     live_tap_busy: Some(&tap_busy),
                     capture_screenshot: None,
                 };
-                let (response, req_failed) =
+                let (response, req_failed, req_quit) =
                     match execute_host_request_bytes(app, &line, &mut ctx, &mut hooks) {
                         HostRequestOutcome::Immediate {
-                            response, failed, ..
-                        } => (response, failed),
-                        HostRequestOutcome::DeferredLiveListen(job) => job.execute(),
+                            response,
+                            failed,
+                            quit,
+                            ..
+                        } => (response, failed, quit),
+                        HostRequestOutcome::DeferredLiveListen(job) => {
+                            let (resp, fail) = job.execute();
+                            (resp, fail, false)
+                        }
                     };
                 failed |= req_failed;
+                quit = req_quit;
                 response
             }
         };
         serde_json::to_writer(&mut stdout, &response)?;
         writeln!(stdout)?;
         stdout.flush()?;
+        if quit {
+            break;
+        }
     }
+    let shutdown = app.shutdown();
+    let _ = apply_outcome_with_hooks(app, None, &shutdown, &mut hooks);
     if failed {
         bail!("one or more JSONL requests failed; successful requests remain applied");
     }

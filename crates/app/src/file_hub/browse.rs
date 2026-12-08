@@ -8,7 +8,7 @@ use std::collections::HashSet;
 const MAX_QUICK_RECENT: usize = 8;
 
 const SECTION_FILES: &str = "FILES";
-const SECTION_IMPORT_FILES: &str = "IMPORTABLE (.RBS / PRESETS / GROOVES / MIDI / TAKES)";
+const SECTION_IMPORT_FILES: &str = "IMPORTABLE (SONGS / PRESETS / GROOVES / MIDI / TAKES)";
 
 /// Cursor position for landing cleanly inside a directory browser: selects the first actual
 /// child entry (bundle, folder, or file) rather than `..`, falling back to `..` if the folder
