@@ -32,6 +32,7 @@ pub use bank::{
     BankSectionItem,
 };
 pub use cadence_core::config::{FontFamily, ThemeId, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
+pub use cadence_core::rack::ModuleKindTag;
 pub use composition::{
     CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
     CompositionTarget,
@@ -61,9 +62,9 @@ pub use overlays::{
     HELP_ENTRIES,
 };
 pub use pattern::{
-    PatternConsumerChip, PatternContentView, PatternDeckView, PatternNoteStep, PatternPlayhead,
-    PatternRhythmStep, PatternSourceChip, PatternVoiceView, SourcePreviewKind, SourcePreviewStrip,
-    SubStepNoteView,
+    ComposeContinuationView, ComposePetalView, GhostNoteView, PatternConsumerChip,
+    PatternContentView, PatternDeckView, PatternNoteStep, PatternPlayhead, PatternRhythmStep,
+    PatternSourceChip, PatternVoiceView, SourcePreviewKind, SourcePreviewStrip, SubStepNoteView,
 };
 pub use sample::{SampleDeckView, SampleRecordMonitorView, SampleSliceView};
 pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};

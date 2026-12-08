@@ -137,14 +137,14 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     };
     assert_eq!(step0_before.condition, StepCondition::ALWAYS);
 
-    app.press_keys(["e", "c"]).unwrap();
+    app.press_keys(["e", "C"]).unwrap();
     let step0_fwd = match &app.node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().condition,
         _ => unreachable!(),
     };
     assert_eq!(step0_fwd, StepCondition::ALWAYS.cycle(1));
 
-    app.press_keys(["C", "Esc"]).unwrap();
+    app.press_keys([";", "n", "b", "Esc"]).unwrap();
     let step0_back = match &app.node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().condition,
         _ => unreachable!(),
@@ -483,11 +483,11 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
     assert_eq!(app.mode_name(), "EDIT");
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(app.follow_mode(), FollowMode::Active);
-    app.press_keys(["."]).unwrap();
+    app.press_keys([">"]).unwrap();
     assert_eq!(
         app.follow_mode(),
         FollowMode::Suspended,
-        "Edit-mode `.` velocity adjustment on Pattern must suspend Follow"
+        "Edit-mode `>` velocity adjustment on Pattern must suspend Follow"
     );
 
     app.apply(Action::SetFollow { enabled: true }).unwrap();

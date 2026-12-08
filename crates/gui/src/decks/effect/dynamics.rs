@@ -1,7 +1,7 @@
 //! Compressor & Brickwall Limiter transfer-curve + Gain Reduction visualizers.
 use super::{
-    draw_card_header, draw_card_panel, draw_gr_meter_panel, draw_meter_bar_row, split_side_card,
-    GrMeterSpec, TransferPlot,
+    draw_card_header, draw_card_panel, draw_gr_meter_panel, draw_handle_callout_pill,
+    draw_meter_bar_row, split_side_card, GrMeterSpec, TransferPlot,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
@@ -23,6 +23,7 @@ pub(super) fn draw_compressor_visual(
         knee_span,
         gain_reduction_db,
         gr_hold_db,
+        threshold_db,
         ratio,
         attack_ms,
         release_ms,
@@ -39,6 +40,7 @@ pub(super) fn draw_compressor_visual(
         knee_span,
         gain_reduction_db,
         gr_hold_db,
+        threshold_db,
         ratio,
         attack_ms,
         release_ms,
@@ -49,6 +51,7 @@ pub(super) fn draw_compressor_visual(
         *knee_span,
         *gain_reduction_db,
         *gr_hold_db,
+        *threshold_db,
         *ratio,
         *attack_ms,
         *release_ms,
@@ -220,7 +223,18 @@ pub(super) fn draw_compressor_visual(
 
                 // Active transfer curve with makeup + mix & glowing threshold knee handle halo.
                 tp.draw_active_curve(dl, transfer_curve, 2.1, curve_col, bypassed, theme);
-                tp.draw_knee_dot(dl, transfer_curve, threshold_norm, 0.52, bypassed, theme);
+                let knee_pt =
+                    tp.draw_knee_dot(dl, transfer_curve, threshold_norm, 0.52, bypassed, theme);
+                let thr_tag = format!("Thr {threshold_db:.1} dB · {ratio:.1}:1");
+                draw_handle_callout_pill(
+                    dl,
+                    plot,
+                    knee_pt,
+                    &thr_tag,
+                    theme.accent.warning_key,
+                    bypassed,
+                    theme,
+                );
             });
         }
     }
@@ -437,30 +451,14 @@ pub(super) fn draw_limiter_visual(
 
                 // Active brickwall transfer curve & glowing knee handle where input meets ceiling.
                 tp.draw_active_curve(dl, transfer_curve, 2.2, curve_col, bypassed, theme);
-                tp.draw_knee_dot(dl, transfer_curve, knee_norm, 0.54, bypassed, theme);
-
-                // Compact non-overlapping ceiling badge anchored neatly inside the plot.
-                if plot.w >= 130.0 && plot.h >= 38.0 {
-                    let ctag = format!("CEIL {ceiling_db:.1} dB");
-                    let c_w = (ctag.chars().count() as f32 * theme.char_width(font_sz) + 10.0)
-                        .min((plot.w - 8.0).max(40.0));
-                    let c_h = 15.0;
-                    let c_y = if ceil_y + 4.0 + c_h <= plot.bottom() - 3.0 {
-                        ceil_y + 4.0
-                    } else {
-                        (ceil_y - c_h - 4.0).max(plot.y + 2.0)
-                    };
-                    let c_rect = Rect::new(plot.x + 5.0, c_y, c_w, c_h);
-                    dl.panel(
-                        c_rect,
-                        theme.translucent_overlay(0.94),
-                        theme.subtle_border(ceil_col),
-                        theme.radii.badge,
-                        1.0,
-                        if bypassed { 0.0 } else { 0.15 },
-                    );
-                    dl.text(c_rect, &ctag, font_sz, true, ceil_col, TextAlign::Center);
-                }
+                let knee_pt =
+                    tp.draw_knee_dot(dl, transfer_curve, knee_norm, 0.54, bypassed, theme);
+                let ctag = if input_drive_db.abs() >= 0.05 {
+                    format!("Ceil {ceiling_db:.1} dB · +{input_drive_db:.1} dB")
+                } else {
+                    format!("Ceil {ceiling_db:.1} dB")
+                };
+                draw_handle_callout_pill(dl, plot, knee_pt, &ctag, ceil_col, bypassed, theme);
             });
         }
     }

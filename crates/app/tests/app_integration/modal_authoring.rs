@@ -376,8 +376,8 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     let first = a.selected_channel();
     let before = a.project().clone();
     let revision = a.revision();
-    // Mixer Fader in Mode::Edit: `H` drops -3 dB cleanly without muting.
-    a.press_keys(["e", "H"]).unwrap();
+    // Mixer Fader in Inline Console Mix: `J` drops -3 dB cleanly without muting.
+    a.press_keys(["e", "J"]).unwrap();
     assert_eq!(a.mode_name(), "EDIT");
     let channel = match first {
         cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap(),
@@ -409,15 +409,15 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
         value: 0.001,
     })
     .unwrap();
-    a.press_keys(["e", "h"]).unwrap();
+    a.press_keys(["e", "j"]).unwrap();
     let gain = |a: &App| match first {
         cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap().strip.gain,
         _ => panic!(),
     };
     assert_eq!(gain(&a), 0.0);
-    a.press_keys(["l"]).unwrap();
+    a.press_keys(["k"]).unwrap();
     assert!((gain(&a) - 0.001).abs() < 1e-8);
-    a.press_keys(["Alt+m", "l", "l", "Esc"]).unwrap();
+    a.press_keys(["Alt+m", "k", "k", "Esc"]).unwrap();
     assert!((cadence_core::dsp::lin_to_db(gain(&a)) + 58.0).abs() < 1e-4);
     assert!(a.flags().channel_muted(first));
 }
@@ -437,16 +437,16 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
         _ => panic!("expected audio channel"),
     };
 
-    // 1. Mixer Fader in Mode::Edit: `L` (+3 dB) / `l` (+1 dB) nudge cleanly past unity up to +6.0 dB.
+    // 1. Mixer Fader in Inline Console Mix: `K` (+3 dB) / `k` (+1 dB) nudge cleanly past unity up to +6.0 dB.
     assert_eq!(gain(&a), 1.0);
-    a.press_keys(["e", "L", "l"]).unwrap(); // +4.0 dB
+    a.press_keys(["e", "K", "k"]).unwrap(); // +4.0 dB
     assert!((lin_to_db(gain(&a)) - 4.0).abs() < 1e-4);
-    a.press_keys(["L", "L"]).unwrap(); // clamps at +6.0 dB
+    a.press_keys(["K", "K"]).unwrap(); // clamps at +6.0 dB
     assert!((lin_to_db(gain(&a)) - 6.0).abs() < 1e-4);
     assert!(gain(&a) <= MAX_CHANNEL_GAIN);
 
-    // Stepping down 6 dB (`H` x2) snaps back to exact 1.0 unity.
-    a.press_keys(["H", "H", "Esc"]).unwrap();
+    // Stepping down 6 dB (`J` x2) snaps back to exact 1.0 unity.
+    a.press_keys(["J", "J", "Esc"]).unwrap();
     assert_eq!(gain(&a), 1.0);
 
     // 2. Open Detail::Channel (`o`), verify Trim control display & 3/4-throw unity normalized bar.
@@ -590,7 +590,7 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
             a.apply(Action::Stop).unwrap();
         }
         assert_eq!(a.pending_count(), None);
-        a.press_keys(["l"]).unwrap();
+        a.press_keys(["k"]).unwrap();
         let cadence_core::mixer::ChannelRef::Channel(id) = channel else {
             panic!()
         };

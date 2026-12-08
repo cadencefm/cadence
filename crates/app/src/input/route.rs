@@ -307,11 +307,25 @@ impl App {
             return Ok(Outcome::default());
         }
 
+        if self.view_state.pattern_compose.tuplet_split_prompt {
+            self.view_state.pattern_compose.tuplet_split_prompt = false;
+            self.status = "Cancelled tuplet split".into();
+            return Ok(Outcome::default());
+        }
+
         match self.input.workspace_mode {
-            WorkspaceMode::Normal => self.back(),
+            WorkspaceMode::Normal => {
+                if self.view_state.pattern_compose.active {
+                    self.view_state.pattern_compose.active = false;
+                    self.status = "NORMAL".into();
+                    return Ok(Outcome::default());
+                }
+                self.back()
+            }
             WorkspaceMode::Edit => {
                 self.input.count = None;
                 self.input.workspace_mode = WorkspaceMode::Normal;
+                self.view_state.pattern_compose.active = false;
                 let mut out = self.release_held();
                 if self.is_any_auditioning() {
                     let stopped = self.stop_audition()?;

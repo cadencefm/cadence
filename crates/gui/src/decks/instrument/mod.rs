@@ -28,11 +28,10 @@ pub(super) use crate::decks::vis::{draw_card_panel, draw_dry_scope_card};
 use crate::display::{DisplayList, Rect};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::Oscilloscope;
+use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, Oscilloscope};
 use cadence_app::view::{
-    InstrumentDeckView, InstrumentVisualView, RackDeckView, RackTab, UiModeKind,
+    InstrumentDeckView, InstrumentVisualView, ModuleKindTag, RackDeckView, RackTab, UiModeKind,
 };
-use cadence_core::rack::ModuleKindTag;
 
 pub fn draw_instrument(
     dl: &mut DisplayList,
@@ -98,26 +97,40 @@ pub fn draw_instrument_with_zoom(
         },
         theme,
     );
-    if inner.w < 160.0 || inner.h < 90.0 {
+    if inner.w < 160.0 || inner.h < 60.0 {
         return;
     }
     dl.with_clip(inner, |dl| match &view.visual {
         InstrumentVisualView::Rack(rack) => {
-            draw_rack_deck(dl, inner, view, rack, zh, zv, theme);
+            draw_rack_deck(dl, inner, view, rack, zh, zv, focused, mode, theme);
         }
         InstrumentVisualView::Missing => {
-            draw_control_list_for(
-                dl,
-                inner,
-                &view.controls,
-                view.control_cursor,
-                ControlHitDomain::Rack,
-                theme,
-            );
+            if !view.controls.is_empty() && inner.h <= param_pill_strip_height(theme) + 24.0 {
+                draw_param_pill_strip(
+                    dl,
+                    inner,
+                    &view.controls,
+                    view.control_cursor,
+                    ControlHitDomain::Rack,
+                    focused,
+                    mode,
+                    theme,
+                );
+            } else {
+                draw_control_list_for(
+                    dl,
+                    inner,
+                    &view.controls,
+                    view.control_cursor,
+                    ControlHitDomain::Rack,
+                    theme,
+                );
+            }
         }
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_rack_deck(
     dl: &mut DisplayList,
     area: Rect,
@@ -125,18 +138,20 @@ fn draw_rack_deck(
     rack: &RackDeckView,
     patchbay_zoom_h: f32,
     patchbay_zoom_v: f32,
+    focused: bool,
+    mode: UiModeKind,
     theme: &Theme,
 ) {
     // Top bar: Mode Tabs (`Panel | Patchbay | Zones`) + active zone badge (when multi-zone) + hints.
     let (tab_bar, body) = area.split_top(deck_tab_bar_height(theme));
     draw_rack_mode_bar(dl, tab_bar, rack, theme);
 
-    if body.h < 56.0 {
+    if body.h < 44.0 {
         return;
     }
 
     match rack.active_tab {
-        RackTab::Panel => panel::draw_panel_tab(dl, body, view, rack, theme),
+        RackTab::Panel => panel::draw_panel_tab(dl, body, view, rack, focused, mode, theme),
         RackTab::Patchbay => patchbay::draw_patchbay_tab(
             dl,
             body,
@@ -145,7 +160,7 @@ fn draw_rack_deck(
             patchbay_zoom_v,
             theme,
         ),
-        RackTab::Zones => zones::draw_zones_tab(dl, body, view, rack, theme),
+        RackTab::Zones => zones::draw_zones_tab(dl, body, view, rack, focused, mode, theme),
     }
 }
 
@@ -155,9 +170,9 @@ fn draw_rack_mode_bar(dl: &mut DisplayList, bar: Rect, rack: &RackDeckView, them
         && !rack.active_zone_name.is_empty())
     .then(|| format!("ZONE: {} ({}z)", rack.active_zone_name, rack.zone_count));
     let hint = match rack.active_tab {
-        RackTab::Panel => "H/L tab · h/l mod · e edit · a add · x del · p pin · & links",
-        RackTab::Patchbay => "H/L tab · hjkl node · w/b cable · e edit · c/C/x patch/amt/cut",
-        RackTab::Zones => "H/L tab · h/l zone · j/k ctrl · e edit · a/d/x zone",
+        RackTab::Panel => "H/L tab · h/l mod · j/k param · e sculpt · ; menu · p pin",
+        RackTab::Patchbay => "H/L tab · hjkl node · w/b cable · e edit · ; menu · c/C/x cable",
+        RackTab::Zones => "H/L tab · h/l zone · j/k param · e edit · ; menu · a/d/x zone",
     };
     let tab_hits: Vec<HitTarget> = rack
         .tabs
@@ -190,24 +205,12 @@ fn draw_rack_mode_bar(dl: &mut DisplayList, bar: Rect, rack: &RackDeckView, them
 // -----------------------------------------------------------------------------
 
 pub(super) fn module_tag_accent(tag: ModuleKindTag, theme: &Theme) -> Color {
-    match tag {
-        ModuleKindTag::Vco => theme.accent.routing,
-        ModuleKindTag::Sampler => theme.accent.focus,
-        ModuleKindTag::Noise => theme.accent.routing.mix(theme.text.secondary, 0.35),
-        ModuleKindTag::Env => theme.accent.playhead,
-        ModuleKindTag::Lfo => theme.accent.modulation,
-        ModuleKindTag::Filter => theme.accent.warning_key,
-        ModuleKindTag::Vca => theme.accent.playhead.mix(theme.accent.focus, 0.50),
-        ModuleKindTag::Drive => theme.accent.alert,
-        ModuleKindTag::LoFi => theme.accent.warning_key.mix(theme.accent.alert, 0.45),
-        ModuleKindTag::Resonator => theme.accent.routing.mix(theme.accent.playhead, 0.48),
-        ModuleKindTag::Out => theme.accent.focus,
-    }
+    theme.module_tag_accent(tag)
 }
 
 pub(super) fn split_main_and_scope(area: Rect) -> (Rect, Option<Rect>) {
-    let scope_w = (area.w * 0.28).clamp(140.0, 250.0);
-    crate::decks::vis::split_side_card(area, 440.0, scope_w)
+    let scope_w = (area.w * 0.21).clamp(112.0, 172.0);
+    crate::decks::vis::split_side_card(area, 460.0, scope_w)
 }
 
 pub(super) fn draw_simple_card_header(

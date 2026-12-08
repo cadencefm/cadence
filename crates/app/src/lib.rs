@@ -68,6 +68,7 @@ mod overrides;
 mod palette;
 mod param_ops;
 mod perform;
+pub mod phrase_bloom;
 mod picker;
 pub mod pointer;
 mod preset_browser;

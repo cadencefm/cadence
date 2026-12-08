@@ -1,22 +1,26 @@
 //! Instrument `Panel` tab: scrollable horizontal module pill strip (`Quick` + zone modules),
-//! dedicated module visualizer pane, and normalized parameter control list.
+//! compact top horizontal Live Parameter Pill Strip, and full-stage live GPU module visualizer.
 use super::module_tag_accent;
 use super::visuals::draw_module_visual;
-use crate::decks::object::{draw_control_list_for, ControlHitDomain};
+use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use cadence_app::view::{InstrumentDeckView, RackDeckView, RackModulePillView};
+use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, pill_scroll_window};
+use cadence_app::view::{InstrumentDeckView, RackDeckView, RackModulePillView, UiModeKind};
 
 pub(super) fn draw_panel_tab(
     dl: &mut DisplayList,
     body: Rect,
     view: &InstrumentDeckView,
     rack: &RackDeckView,
+    focused: bool,
+    mode: UiModeKind,
     theme: &Theme,
 ) {
-    let (pill_row, rest) = if !rack.modules.is_empty() && body.h >= 120.0 {
-        let (p, r) = body.split_top(28.0);
+    let mod_row_h = theme.scale_px(26.0).clamp(22.0, 32.0);
+    let (pill_row, after_mod) = if !rack.modules.is_empty() && body.h >= 84.0 {
+        let (p, r) = body.split_top(mod_row_h);
         (Some(p), r)
     } else {
         (None, body)
@@ -26,25 +30,25 @@ pub(super) fn draw_panel_tab(
         draw_module_pill_strip(dl, pr, &rack.modules, theme);
     }
 
-    let max_vis = (rest.h - 72.0).max(74.0);
-    let vis_h = (rest.h * 0.38).clamp(90.0, 178.0).min(max_vis);
-    let (vis_outer, ctrl_area) = rest.split_top(vis_h);
-    let vis_area = Rect::new(
-        vis_outer.x,
-        vis_outer.y,
-        vis_outer.w,
-        (vis_outer.h - 6.0).max(0.0),
-    );
+    let param_h = param_pill_strip_height(theme);
+    let vis_area = if !view.controls.is_empty() && after_mod.h >= param_h + 56.0 {
+        let (param_row, stage) = after_mod.split_top(param_h);
+        draw_param_pill_strip(
+            dl,
+            param_row,
+            &view.controls,
+            view.control_cursor,
+            ControlHitDomain::Rack,
+            focused,
+            mode,
+            theme,
+        );
+        Rect::new(stage.x, stage.y + 4.0, stage.w, (stage.h - 4.0).max(0.0))
+    } else {
+        after_mod
+    };
 
     draw_module_visual(dl, vis_area, &rack.visual, theme);
-    draw_control_list_for(
-        dl,
-        ctrl_area,
-        &view.controls,
-        view.control_cursor,
-        ControlHitDomain::Rack,
-        theme,
-    );
 }
 
 fn draw_module_pill_strip(
@@ -168,41 +172,6 @@ fn draw_module_pill_strip(
             dl.text(r, "▶", tag_font, true, theme.text.muted, TextAlign::Center);
         }
     });
-}
-
-/// Window horizontally around `active_idx` when total pill width exceeds `row_w`.
-pub(super) fn pill_scroll_window(
-    widths: &[f32],
-    active_idx: usize,
-    row_w: f32,
-    gap: f32,
-) -> (usize, usize) {
-    let total_w: f32 = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
-    if total_w <= row_w {
-        return (0, widths.len());
-    }
-    let reserve = 36.0; // space for subtle ◀ / ▶ overflow chevrons
-    let avail = (row_w - reserve).max(64.0);
-    let mut start = active_idx;
-    let mut end = active_idx + 1;
-    let mut used = widths[active_idx];
-    loop {
-        let mut grew = false;
-        if end < widths.len() && used + gap + widths[end] <= avail {
-            used += gap + widths[end];
-            end += 1;
-            grew = true;
-        }
-        if start > 0 && used + gap + widths[start - 1] <= avail {
-            start -= 1;
-            used += gap + widths[start];
-            grew = true;
-        }
-        if !grew {
-            break;
-        }
-    }
-    (start, end)
 }
 
 fn pill_accent(pill: &RackModulePillView, theme: &Theme) -> Color {

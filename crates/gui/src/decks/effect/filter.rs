@@ -1,13 +1,15 @@
 //! Rhythmic Filter / PCF frequency response and step-envelope visualizer for the GPU Effect deck.
 use super::{
     build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
-    draw_freq_ticks_and_grid, draw_meter_bar_row, sample_curve_y, split_side_card,
+    draw_freq_ticks_and_grid, draw_handle_callout_pill, draw_meter_bar_row, sample_curve_y,
+    split_side_card,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{EffectVisualView, FilterEnvVisual};
 use cadence_core::mixer::EffectParam;
+use cadence_core::params::format_hz;
 
 pub(super) fn draw_filter_visual(
     dl: &mut DisplayList,
@@ -19,6 +21,7 @@ pub(super) fn draw_filter_visual(
     let EffectVisualView::Filter {
         freq_high_hz,
         mode_label,
+        cutoff_hz,
         resonance,
         drive,
         mix,
@@ -26,6 +29,7 @@ pub(super) fn draw_filter_visual(
         mod_curve_db,
         cutoff_norm,
         mod_cutoff_norm,
+        mod_cutoff_hz,
         env,
         summary,
         ..
@@ -33,14 +37,27 @@ pub(super) fn draw_filter_visual(
     else {
         return;
     };
-    let (freq_high_hz, resonance, drive, mix, mod_curve_db, cutoff_norm, mod_cutoff_norm, env) = (
+    let (
+        freq_high_hz,
+        cutoff_hz,
+        resonance,
+        drive,
+        mix,
+        mod_curve_db,
+        cutoff_norm,
+        mod_cutoff_norm,
+        mod_cutoff_hz,
+        env,
+    ) = (
         *freq_high_hz,
+        *cutoff_hz,
         *resonance,
         *drive,
         *mix,
         mod_curve_db.as_deref(),
         *cutoff_norm,
         *mod_cutoff_norm,
+        *mod_cutoff_hz,
         env.as_ref(),
     );
     let side_w = if env.is_some() {
@@ -179,11 +196,49 @@ pub(super) fn draw_filter_visual(
                             0.58,
                             theme,
                         );
+                        let tag = match mod_cutoff_hz {
+                            Some(mhz) => format!(
+                                "{} → {} · {:.0}%",
+                                format_hz(cutoff_hz),
+                                format_hz(mhz),
+                                resonance * 100.0
+                            ),
+                            None => format!("{} · {:.0}%", format_hz(cutoff_hz), resonance * 100.0),
+                        };
+                        draw_handle_callout_pill(
+                            dl,
+                            plot,
+                            [mod_x, mod_y],
+                            &tag,
+                            theme.accent.modulation,
+                            false,
+                            theme,
+                        );
                     } else {
                         draw_control_handle(dl, base_x, base_y, curve_col, true, true, 0.0, theme);
+                        let tag = format!("{} · {:.0}%", format_hz(cutoff_hz), resonance * 100.0);
+                        draw_handle_callout_pill(
+                            dl,
+                            plot,
+                            [base_x, base_y],
+                            &tag,
+                            curve_col,
+                            true,
+                            theme,
+                        );
                     }
                 } else {
                     draw_control_handle(dl, base_x, base_y, curve_col, true, bypassed, 0.45, theme);
+                    let tag = format!("{} · {:.0}%", format_hz(cutoff_hz), resonance * 100.0);
+                    draw_handle_callout_pill(
+                        dl,
+                        plot,
+                        [base_x, base_y],
+                        &tag,
+                        curve_col,
+                        bypassed,
+                        theme,
+                    );
                 }
                 dl.push_hit_circle(
                     [base_x, base_y],
@@ -443,7 +498,7 @@ pub(crate) fn draw_filter_env_plot(
             let stroke_col = if bypassed {
                 theme.text.muted
             } else {
-                theme.accent.focus.mix(env_col, 0.50)
+                theme.blend(theme.accent.focus, env_col, 0.50)
             };
             dl.polyline(
                 &cpts,

@@ -34,10 +34,6 @@ pub enum ControlTarget {
     PlacementScope(Id),
     SectionTimeSignature(Id),
     PlacementContext(Id),
-    PlacementVoice {
-        placement: Id,
-        slot: VoiceSlotParam,
-    },
     PlacementStart(Id),
     PlacementLength(Id),
     PlacementPhase(Id),
@@ -1478,16 +1474,17 @@ impl App {
                                 },
                             };
                             let normalized = p.voice.get_slot(slot).map(|v| slot.normalize(v));
+                            let addr = ParamAddress::Placement {
+                                placement: id,
+                                slot,
+                            };
                             result.push(Control {
                                 group: "VOICE",
                                 label: slot.label().into(),
                                 display,
                                 normalized,
-                                target: ControlTarget::PlacementVoice {
-                                    placement: id,
-                                    slot,
-                                },
-                                controlled: false,
+                                target: ControlTarget::Param(addr),
+                                controlled: self.param_is_controlled(addr),
                             });
                         }
                     }
@@ -1724,24 +1721,6 @@ impl App {
                     context: Some(next),
                     voice: None,
                 })
-            }
-            ControlTarget::PlacementVoice { placement, slot } => {
-                let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
-                let lane_id = lane.id;
-                let cur = pl.voice.get_slot(slot).unwrap_or(match slot {
-                    VoiceSlotParam::Transpose => 0.0,
-                    VoiceSlotParam::Dynamics => 1.0,
-                    VoiceSlotParam::Feel => self.doc.project().feel.unwrap_or(0.0),
-                });
-                let next = slot.nudge_native(cur, direction, coarse);
-                pl.voice.set_slot(slot, Some(next))?;
-                let label = format!("Placement {} → {}", slot.label(), slot.format_native(next));
-                self.commit_coalesced(
-                    vec![self.put_placement(lane_id, pl)?],
-                    label,
-                    document::CoalesceKey::PlacementVoice { placement, slot },
-                    coalesce,
-                )
             }
             ControlTarget::SectionValue { section, address } => {
                 let cur = self
@@ -2096,16 +2075,6 @@ impl App {
                     context: Some(default_ctx),
                     voice: None,
                 })
-            }
-            ControlTarget::PlacementVoice { placement, slot } => {
-                let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
-                let lane_id = lane.id;
-                if pl.voice.get_slot(slot).is_some() {
-                    pl.voice.set_slot(slot, None)?;
-                    let label = format!("Reset placement {} → default", slot.label());
-                    return self.commit(vec![self.put_placement(lane_id, pl)?], label);
-                }
-                Ok(Outcome::default())
             }
             ControlTarget::SectionValue { section, address } => {
                 self.apply(Action::SetSectionValue {

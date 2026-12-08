@@ -29,14 +29,12 @@ const OVERFLOW_RAIL_W: f32 = 20.0;
 const OVERFLOW_RAIL_NARROW_W: f32 = 16.0;
 const OVERFLOW_RAIL_GAP: f32 = 4.0;
 
-const DETAIL_ROW_H: f32 = 20.0;
-const DETAIL_ROW_GAP: f32 = 2.0;
-const DETAIL_ROW_PITCH: f32 = DETAIL_ROW_H + DETAIL_ROW_GAP;
-const DETAIL_HEADER_H: f32 = 22.0;
-const DETAIL_FOOTER_H: f32 = 17.0;
-const DETAIL_CHROME_H: f32 = DETAIL_HEADER_H + DETAIL_FOOTER_H + 8.0;
+const STRIP_CHIP_H: f32 = 16.0;
+const STRIP_CHIP_GAP: f32 = 2.0;
+const STRIP_CHIP_PITCH: f32 = STRIP_CHIP_H + STRIP_CHIP_GAP;
+const CONSOLE_TELEMETRY_H: f32 = 22.0;
 
-/// Fixed visible row count for the bottom channel detail stack, delegated to the
+/// Fixed visible routing/FX chip count inside each channel strip, delegated to the
 /// single source of truth in `cadence_app::view`.
 pub fn mixer_detail_visible_rows(inner_h: f32) -> usize {
     mixer_detail_visible_rows_for_height(inner_h)
@@ -424,17 +422,13 @@ pub fn draw_mixer(
     }
     dl.with_clip(inner, |dl| {
         let selected_ch = view.channels.get(view.selected_index);
-        let detail_rows = selected_ch
-            .map(|ch| build_detail_rows(ch, theme))
-            .unwrap_or_default();
-        let visible_detail_rows = mixer_detail_visible_rows(inner.h);
-        let detail_h = if visible_detail_rows == 0 {
-            24.0
+        let visible_chip_rows = mixer_detail_visible_rows(inner.h);
+        let telemetry_h = if inner.h >= 120.0 {
+            CONSOLE_TELEMETRY_H
         } else {
-            let fixed_h = DETAIL_CHROME_H + visible_detail_rows as f32 * DETAIL_ROW_PITCH;
-            fixed_h.min((inner.h * 0.44).max(70.0))
+            0.0
         };
-        let (strips_area, detail_area) = inner.split_bottom(detail_h);
+        let (strips_area, telemetry_area) = inner.split_bottom(telemetry_h);
         let strip_h = (strips_area.h - 4.0).max(0.0);
 
         let layout = compute_strip_layout(
@@ -466,7 +460,18 @@ pub fn draw_mixer(
             let x = layout.bank_x + slot as f32 * (layout.strip_w + STRIP_GAP);
             let rect = Rect::new(x, strips_area.y, layout.strip_w, strip_h);
             let active_slot = ch.selected.then_some(view.focused_slot);
-            draw_strip(dl, rect, ch, focused, active_slot, theme);
+            let chip_scroll = if ch.selected { view.detail_scroll } else { 0 };
+            draw_strip(
+                dl,
+                rect,
+                ch,
+                focused,
+                mode,
+                active_slot,
+                visible_chip_rows,
+                chip_scroll,
+                theme,
+            );
         }
 
         if layout.bank_overflows {
@@ -491,76 +496,91 @@ pub fn draw_mixer(
                 );
                 let mrect = Rect::new(layout.master_x, strips_area.y, layout.strip_w, strip_h);
                 let active_slot = master.selected.then_some(view.focused_slot);
-                draw_strip(dl, mrect, master, focused, active_slot, theme);
+                let chip_scroll = if master.selected {
+                    view.detail_scroll
+                } else {
+                    0
+                };
+                draw_strip(
+                    dl,
+                    mrect,
+                    master,
+                    focused,
+                    mode,
+                    active_slot,
+                    visible_chip_rows,
+                    chip_scroll,
+                    theme,
+                );
             }
         }
 
-        // Selected channel inspector: telemetry header + fixed-height scrollable slot list + footer.
+        // Single-line bottom console telemetry bar for the selected channel.
         if let Some(ch) = selected_ch {
-            draw_detail_stack(
-                dl,
-                detail_area,
-                ch,
-                &detail_rows,
-                view.focused_slot,
-                view.detail_scroll,
-                focused,
-                theme,
-            );
+            if telemetry_area.h >= 16.0 {
+                draw_console_telemetry_bar(
+                    dl,
+                    telemetry_area,
+                    ch,
+                    view.focused_slot,
+                    view.detail_scroll,
+                    visible_chip_rows,
+                    focused,
+                    mode,
+                    theme,
+                );
+            }
         }
     });
 }
 
-fn draw_empty_detail_banner(
-    dl: &mut DisplayList,
-    rect: Rect,
-    role: MixerRole,
-    cw: f32,
-    theme: &Theme,
-) {
-    dl.panel(
-        rect,
-        theme.surface.recessed,
-        theme.dimmed(theme.border.subtle, 0.65),
-        theme.radii.badge,
-        1.0,
-        0.0,
-    );
-    let empty_msg = match role {
-        MixerRole::Return => "Return → Master · No inserts or ducks (f add fx · d add duck)",
-        MixerRole::Master => "Master → DAC / WAV · No inserts or ducks (f add fx · d add duck)",
-        MixerRole::Audio | MixerRole::Group => {
-            "No inserts, sends, or ducks (f add fx · w add send · d add duck)"
-        }
-    };
-    let max_c = ((rect.w - 14.0) / cw).max(12.0) as usize;
-    dl.text(
-        rect.inset(8.0, 0.0),
-        trim_label(empty_msg, max_c),
-        theme.font.small - 0.5,
-        false,
-        theme.text.muted,
-        TextAlign::Left,
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
-fn draw_detail_stack(
+fn draw_console_telemetry_bar(
     dl: &mut DisplayList,
-    detail_area: Rect,
+    area: Rect,
     ch: &MixerChannelView,
-    rows: &[DetailRow],
     focused_slot: MixerSlot,
     prev_detail_scroll: usize,
+    visible_rows: usize,
     focused: bool,
+    mode: UiModeKind,
     theme: &Theme,
 ) {
-    let slot_accent = theme.accent.focus;
-    let slot_glow = theme.glow.focus_border;
+    let edit_active = focused && mode == UiModeKind::Edit;
+    let slot_accent = if edit_active {
+        theme.accent.edit
+    } else {
+        theme.accent.focus
+    };
+    let slot_glow = if edit_active {
+        theme.glow.edit_border
+    } else {
+        theme.glow.focus_border
+    };
     dl.fill(
-        Rect::new(detail_area.x, detail_area.y, detail_area.w, 1.0),
-        theme.border.subtle,
+        Rect::new(area.x, area.y, area.w, 1.0),
+        theme.border.hairline,
     );
+
+    let rows = build_detail_rows(ch, theme);
+    let focused_idx = rows.iter().position(|r| r.slot == focused_slot);
+    let scroll = if visible_rows > 0 {
+        mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll)
+    } else {
+        0
+    };
+    let scroll_badge = (visible_rows > 0 && rows.len() > visible_rows).then(|| {
+        let start = scroll + 1;
+        let end = (scroll + visible_rows).min(rows.len());
+        let arrow = match (scroll > 0, end < rows.len()) {
+            (true, true) => "↕",
+            (true, false) => "↑",
+            (false, true) => "↓",
+            (false, false) => "",
+        };
+        format!("{arrow}{start}-{end}/{}", rows.len())
+    });
+
     let meter_str = ch.meter.map_or_else(
         || "awaiting engine".into(),
         |m| {
@@ -599,82 +619,60 @@ fn draw_detail_stack(
         Some(eff_pan) => format!(" (live {eff_pan})"),
         None => String::new(),
     };
+    let empty_cue = if matches!(ch.role, MixerRole::Audio | MixerRole::Group)
+        && ch.inserts.is_empty()
+        && ch.sends.is_empty()
+        && ch.ducks.is_empty()
+    {
+        " · ; menu / f fx / w send"
+    } else {
+        ""
+    };
+    let prefix = if edit_active { "MIX: " } else { "ROW: " };
     let slot_badge = match focused_slot {
-        MixerSlot::Fader => format!("ROW: FADER ({} dB)", ch.gain_db),
-        MixerSlot::Pan => format!("ROW: PAN ({})", ch.pan_label),
+        MixerSlot::Fader => format!("{prefix}FADER ({} dB)", ch.gain_db),
+        MixerSlot::Pan => format!("{prefix}PAN ({})", ch.pan_label),
         MixerSlot::Insert(i) => format!(
-            "ROW: FX #{} ({})",
+            "{prefix}FX #{} ({})",
             i + 1,
             ch.inserts.get(i).map_or("—", |(n, _)| n.as_str())
         ),
         MixerSlot::Send(i) => ch.sends.get(i).map_or_else(
-            || "ROW: SEND".into(),
-            |(n, a)| format!("ROW: SEND {n} ({:.0}%)", a * 100.0),
+            || format!("{prefix}SEND"),
+            |(n, a)| format!("{prefix}SEND {n} ({:.0}%)", a * 100.0),
         ),
-        MixerSlot::Output => format!("ROW: OUT → {}", ch.route_name),
+        MixerSlot::Output => format!("{prefix}OUT → {}", ch.route_name),
         MixerSlot::Duck(i) => format!(
-            "ROW: DUCK ({})",
+            "{prefix}DUCK ({})",
             ch.ducks.get(i).map_or("—", String::as_str)
         ),
     };
-    let list_top = detail_area.y + DETAIL_HEADER_H + 3.0;
-    let footer_y = detail_area.bottom() - DETAIL_FOOTER_H;
-    let list_h = (footer_y - list_top - 3.0).max(0.0);
-    let visible_rows = if detail_area.h >= 64.0 && list_h >= DETAIL_ROW_H {
-        ((list_h + DETAIL_ROW_GAP) / DETAIL_ROW_PITCH)
-            .floor()
-            .max(1.0) as usize
-    } else {
-        0
-    };
-    let focused_idx = rows.iter().position(|r| r.slot == focused_slot);
-    let scroll = if visible_rows > 0 {
-        mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll)
-    } else {
-        0
-    };
-    let scroll_badge = (visible_rows > 0 && rows.len() > visible_rows).then(|| {
-        let start = scroll + 1;
-        let end = (scroll + visible_rows).min(rows.len());
-        let arrow = match (scroll > 0, end < rows.len()) {
-            (true, true) => "↕",
-            (true, false) => "↑",
-            (false, true) => "↓",
-            (false, false) => "",
-        };
-        format!("{arrow}{start}-{end}/{}", rows.len())
-    });
 
     let cw = theme.char_width(theme.font.small - 0.5);
-    let badge_w = (slot_badge.chars().count() as f32 * cw + 14.0).clamp(90.0, 220.0);
+    let badge_w = (slot_badge.chars().count() as f32 * cw + 14.0).clamp(90.0, 224.0);
     let scroll_badge_w = scroll_badge
         .as_ref()
         .map_or(0.0, |s| s.chars().count() as f32 * cw + 12.0);
     let scroll_badge_gap = if scroll_badge.is_some() { 6.0 } else { 0.0 };
     let header_line = format!(
-        "{} · trim {} dB{live_gain_str} · pan {}{live_pan_str} · {meter_str}",
+        "{} · trim {} dB{live_gain_str} · pan {}{live_pan_str} · {meter_str}{empty_cue}",
         ch.name, ch.gain_db, ch.pan_label
     );
-    let hdr_w = (detail_area.w - badge_w - scroll_badge_w - scroll_badge_gap - 12.0).max(40.0);
+    let hdr_w = (area.w - badge_w - scroll_badge_w - scroll_badge_gap - 12.0).max(40.0);
     let max_h_chars = (hdr_w / theme.char_width(theme.font.small)).max(12.0) as usize;
     dl.text(
-        Rect::new(detail_area.x + 2.0, detail_area.y + 3.0, hdr_w, 18.0),
+        Rect::new(area.x + 2.0, area.y + 3.0, hdr_w, 18.0),
         trim_label(&header_line, max_h_chars),
         theme.font.small,
         true,
         theme.text.primary,
         TextAlign::Left,
     );
-    let sb_rect = Rect::new(
-        detail_area.right() - badge_w,
-        detail_area.y + 3.0,
-        badge_w,
-        17.0,
-    );
+    let sb_rect = Rect::new(area.right() - badge_w, area.y + 3.0, badge_w, 17.0);
     if let Some(ref sb_text) = scroll_badge {
         let sc_rect = Rect::new(
             sb_rect.x - scroll_badge_gap - scroll_badge_w,
-            detail_area.y + 3.0,
+            area.y + 3.0,
             scroll_badge_w,
             17.0,
         );
@@ -695,14 +693,14 @@ fn draw_detail_stack(
             TextAlign::Center,
         );
     }
-    let (sb_bg, _, sb_fg) = theme.pill_colors(slot_accent, false);
+    let (sb_bg, _, sb_fg) = theme.pill_colors(slot_accent, edit_active);
     dl.panel(
         sb_rect,
         sb_bg,
         theme.focus_ring(slot_accent),
         theme.radii.badge,
         1.0,
-        if focused { slot_glow * 0.7 } else { 0.0 },
+        if focused { slot_glow * 0.55 } else { 0.0 },
     );
     dl.text(
         sb_rect.inset(4.0, 0.0),
@@ -712,304 +710,155 @@ fn draw_detail_stack(
         sb_fg,
         TextAlign::Center,
     );
+}
 
-    if detail_area.h < 64.0 {
+#[allow(clippy::too_many_arguments)]
+fn draw_strip_chip_bay(
+    dl: &mut DisplayList,
+    bay: Rect,
+    ch: &MixerChannelView,
+    rows: &[DetailRow],
+    focused_slot: Option<MixerSlot>,
+    prev_detail_scroll: usize,
+    visible_rows: usize,
+    deck_focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    if bay.is_empty() || visible_rows == 0 || rows.is_empty() {
         return;
     }
+    let focused_idx = focused_slot.and_then(|fs| rows.iter().position(|r| r.slot == fs));
+    let scroll =
+        mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll);
+    let edit_active = deck_focused && mode == UiModeKind::Edit;
+    let slot_accent = if edit_active {
+        theme.accent.edit
+    } else {
+        theme.accent.focus
+    };
+    let font = (theme.font.small - 2.0).max(8.5);
+    let cw = theme.char_width(font);
 
-    let list_area = Rect::new(
-        detail_area.x + 2.0,
-        list_top,
-        (detail_area.w - 4.0).max(0.0),
-        list_h,
-    );
-
-    if list_area.h >= DETAIL_ROW_H && list_area.w >= 80.0 {
-        dl.with_clip(list_area, |dl| {
-            if rows.is_empty() {
-                let empty_rect = Rect::new(list_area.x, list_area.y, list_area.w, DETAIL_ROW_H);
-                draw_empty_detail_banner(dl, empty_rect, ch.role, cw, theme);
+    dl.with_clip(bay, |dl| {
+        for (vis_idx, row) in rows.iter().skip(scroll).take(visible_rows).enumerate() {
+            let cy = bay.y + vis_idx as f32 * STRIP_CHIP_PITCH;
+            if cy + STRIP_CHIP_H > bay.bottom() + 0.5 {
+                break;
+            }
+            let cr = Rect::new(bay.x, cy, bay.w, STRIP_CHIP_H);
+            let is_active = deck_focused && focused_slot == Some(row.slot);
+            let chip_accent = if is_active { slot_accent } else { row.accent };
+            let (bg, border, _) = if is_active {
+                theme.pill_colors(chip_accent, edit_active)
             } else {
-                let needs_scroll = rows.len() > visible_rows;
-                let row_w = if needs_scroll {
-                    (list_area.w - 9.0).max(40.0)
+                (
+                    theme.surface.recessed,
+                    theme.dimmed(row.accent, if row.dimmed { 0.22 } else { 0.40 }),
+                    theme.text.secondary,
+                )
+            };
+            dl.panel(
+                cr,
+                bg,
+                border,
+                theme.radii.badge,
+                if is_active { 1.3 } else { 1.0 },
+                if is_active { 0.16 } else { 0.0 },
+            );
+
+            // Left semantic accent pip.
+            dl.rounded(
+                Rect::new(cr.x + 2.0, cr.y + 3.0, 2.0, (cr.h - 6.0).max(4.0)),
+                if is_active {
+                    chip_accent
                 } else {
-                    list_area.w
-                };
-                let tag_w = 44.0_f32;
-                let val_w = (row_w * 0.24).clamp(72.0, 126.0);
-                let show_bar = row_w >= 320.0;
-                let bar_w = if show_bar {
-                    (row_w * 0.20).clamp(64.0, 118.0)
-                } else {
-                    0.0
-                };
+                    theme.dimmed(row.accent, if row.dimmed { 0.35 } else { 0.80 })
+                },
+                1.0,
+            );
 
-                for (vis_idx, row) in rows.iter().skip(scroll).take(visible_rows).enumerate() {
-                    let y = list_area.y + vis_idx as f32 * DETAIL_ROW_PITCH;
-                    let rr = Rect::new(list_area.x, y, row_w, DETAIL_ROW_H);
-                    let is_active = row.slot == focused_slot;
-                    let (row_bg, _, _) = theme.row_colors(is_active, false);
-                    let row_top = if is_active {
-                        theme.tint_surface(slot_accent, 0.45)
-                    } else {
-                        row_bg
-                    };
-                    let row_bot = if is_active {
-                        row_bg
-                    } else {
-                        theme.surface.recessed
-                    };
-                    let border_col = if is_active {
-                        theme.focus_ring(slot_accent)
-                    } else {
-                        theme.dimmed(theme.border.subtle, 0.72)
-                    };
-                    dl.quad_full(
-                        rr,
-                        QuadStyle::gradient(row_top, row_bot)
-                            .with_radius(theme.radii.badge)
-                            .with_border(border_col, if is_active { 1.3 } else { 1.0 })
-                            .with_emissive(if is_active && focused {
-                                slot_glow * 0.7
-                            } else {
-                                0.0
-                            }),
-                    );
-                    if is_active {
-                        draw_glass_top_sheen(
-                            dl,
-                            rr,
-                            theme.radii.badge + 1.0,
-                            theme.glass.highlight,
-                        );
-                    }
-                    // Left focus/category rail.
-                    let rail_col = if is_active {
-                        slot_accent
-                    } else {
-                        theme.dimmed(row.accent, 0.65)
-                    };
-                    dl.rounded(
-                        Rect::new(
-                            rr.x + 2.0,
-                            rr.y + 3.0,
-                            if is_active { 3.0 } else { 2.0 },
-                            rr.h - 6.0,
-                        ),
-                        rail_col,
-                        1.5,
-                    );
-                    // Category tag pill (FX 1 / SND / OUT / DUCK).
-                    let tag_rect = Rect::new(rr.x + 8.0, rr.y + 3.0, tag_w, rr.h - 6.0);
-                    let tag_accent = if is_active { slot_accent } else { row.accent };
-                    let (tag_bg, _, tag_fg) = theme.pill_colors(tag_accent, false);
-                    dl.rounded(tag_rect, tag_bg, theme.radii.badge);
-                    dl.text(
-                        tag_rect,
-                        &row.tag,
-                        theme.font.small - 1.5,
-                        true,
-                        tag_fg,
-                        TextAlign::Center,
-                    );
-                    // Right value column.
-                    let val_x = rr.right() - val_w - 8.0;
-                    let val_rect = Rect::new(val_x, rr.y, val_w, rr.h);
-                    let val_col = if is_active {
-                        slot_accent
-                    } else if row.dimmed {
-                        theme.text.muted
-                    } else if row.controlled {
-                        theme.accent.modulation
-                    } else {
-                        theme.text.secondary
-                    };
-                    let max_v = (val_w / cw).max(5.0) as usize;
-                    dl.text(
-                        val_rect,
-                        trim_label(&row.value, max_v),
-                        theme.font.small - 1.0,
-                        is_active || row.controlled,
-                        val_col,
-                        TextAlign::Right,
-                    );
-                    // Optional mini horizontal level bar (SND / DUCK).
-                    let title_right = if let (true, Some(norm)) = (show_bar, row.bar) {
-                        let bx = val_x - bar_w - 10.0;
-                        let bar_rect = Rect::new(bx, rr.y + (rr.h - 5.0) * 0.5, bar_w, 5.0);
-                        dl.rounded(bar_rect, theme.meter.track_bg, 2.5);
-                        let fill_w = (bar_rect.w * norm.clamp(0.0, 1.0)).max(if norm > 0.005 {
-                            2.0
-                        } else {
-                            0.0
-                        });
-                        if fill_w > 0.0 {
-                            let fill_col = if is_active { slot_accent } else { row.accent };
-                            dl.rounded_glow(
-                                Rect::new(bar_rect.x, bar_rect.y, fill_w, bar_rect.h),
-                                fill_col,
-                                2.5,
-                                if is_active || row.controlled {
-                                    0.25
-                                } else {
-                                    0.0
-                                },
-                            );
-                        }
-                        if row.controlled {
-                            dl.rounded_glow(
-                                Rect::new(bx - 9.0, rr.y + rr.h * 0.5 - 2.5, 5.0, 5.0),
-                                theme.accent.modulation,
-                                2.5,
-                                0.65,
-                            );
-                            bx - 14.0
-                        } else {
-                            bx - 8.0
-                        }
-                    } else if row.controlled {
-                        let dx = val_x - 10.0;
-                        dl.rounded_glow(
-                            Rect::new(dx, rr.y + rr.h * 0.5 - 2.5, 5.0, 5.0),
-                            theme.accent.modulation,
-                            2.5,
-                            0.65,
-                        );
-                        dx - 6.0
-                    } else {
-                        val_x - 8.0
-                    };
-                    // Title text.
-                    let title_x = tag_rect.right() + 8.0;
-                    let title_w = (title_right - title_x).max(24.0);
-                    let title_col = if is_active {
-                        theme.text.primary
-                    } else if row.dimmed {
-                        theme.text.muted
-                    } else {
-                        theme.text.primary
-                    };
-                    let max_t =
-                        (title_w / theme.char_width(theme.font.small - 0.5)).max(6.0) as usize;
-                    dl.text(
-                        Rect::new(title_x, rr.y, title_w, rr.h),
-                        trim_label(&row.title, max_t),
-                        theme.font.small - 0.5,
-                        is_active,
-                        title_col,
-                        TextAlign::Left,
-                    );
-                    dl.push_hit_rect(
-                        rr,
-                        HitTarget::Mixer(MixerHit::DetailRow {
-                            channel: ch.channel,
-                            slot: row.slot,
-                        }),
-                    );
-                }
-
-                let show_audio_empty_hint = matches!(ch.role, MixerRole::Audio | MixerRole::Group)
-                    && ch.inserts.is_empty()
-                    && ch.sends.is_empty()
-                    && ch.ducks.is_empty();
-                if show_audio_empty_hint && !needs_scroll {
-                    let hint_y = list_area.y + rows.len() as f32 * DETAIL_ROW_PITCH;
-                    if hint_y + DETAIL_ROW_H <= list_area.bottom() + 1.0 {
-                        let hint_rect = Rect::new(list_area.x, hint_y, row_w, DETAIL_ROW_H);
-                        draw_empty_detail_banner(dl, hint_rect, ch.role, cw, theme);
-                    }
-                }
-
-                if needs_scroll {
-                    let track = Rect::new(
-                        list_area.right() - 4.0,
-                        list_area.y + 1.0,
-                        4.0,
-                        (list_area.h - 2.0).max(8.0),
-                    );
-                    dl.rounded(track, theme.meter.track_bg, 2.0);
-                    let frac = (visible_rows as f32 / rows.len() as f32).clamp(0.15, 1.0);
-                    let thumb_h = (track.h * frac).max(12.0).min(track.h);
-                    let max_scroll = rows.len().saturating_sub(visible_rows).max(1) as f32;
-                    let thumb_y = track.y + (scroll as f32 / max_scroll) * (track.h - thumb_h);
-                    dl.rounded(
-                        Rect::new(track.x, thumb_y, track.w, thumb_h),
-                        if focused {
-                            theme.dimmed(slot_accent, 0.78)
-                        } else {
-                            theme.border.hairline
-                        },
-                        2.0,
-                    );
+            // Mini bottom gauge for Sends / Ducks.
+            if let Some(norm) = row.bar {
+                let track = Rect::new(cr.x + 5.0, cr.bottom() - 3.0, (cr.w - 10.0).max(8.0), 2.0);
+                dl.rounded(track, theme.meter.track_bg, 1.0);
+                let fw = (track.w * norm.clamp(0.0, 1.0)).max(0.0);
+                if fw > 0.5 {
+                    dl.rounded(Rect::new(track.x, track.y, fw, track.h), chip_accent, 1.0);
                 }
             }
-        });
-    }
 
-    // Footer: modulation summary on left + focused-row quick action cue on right.
-    let mods = if ch.level_modulators.is_empty() {
-        "none".into()
-    } else {
-        ch.level_modulators.join(", ")
-    };
-    let pan_mods = if ch.pan_modulators.is_empty() {
-        "none".into()
-    } else {
-        ch.pan_modulators.join(", ")
-    };
-    let footer_left = format!("Level: {mods} · Pan: {pan_mods}");
-    let row_hint = match focused_slot {
-        MixerSlot::Fader | MixerSlot::Pan => "j/k row · e edit · Enter exact · C clear clip",
-        MixerSlot::Insert(_) => {
-            "Enter open · e edit (J/K reorder) · b byp · r ren · v move · x del"
+            let chip_label = match row.slot {
+                MixerSlot::Insert(_) => {
+                    if row.dimmed {
+                        format!("{} ({})", row.tag, row.title)
+                    } else {
+                        format!("{} {}", row.tag, row.title)
+                    }
+                }
+                MixerSlot::Send(_) => format!("{} {}", row.tag, row.value),
+                MixerSlot::Output => format!("→ {}", row.value),
+                MixerSlot::Duck(_) => format!("DUCK {}", row.value),
+                MixerSlot::Fader | MixerSlot::Pan => row.title.clone(),
+            };
+            let text_rect = Rect::new(
+                cr.x + 6.0,
+                cr.y,
+                (cr.w - 10.0).max(8.0),
+                if row.bar.is_some() { cr.h - 2.0 } else { cr.h },
+            );
+            let max_c = (text_rect.w / cw).floor().max(3.0) as usize;
+            let text_col = if is_active {
+                theme.text.primary
+            } else if row.dimmed {
+                theme.text.muted
+            } else if row.controlled {
+                theme.accent.modulation
+            } else {
+                theme.text.secondary
+            };
+            dl.text(
+                text_rect,
+                trim_label(&chip_label, max_c),
+                font,
+                is_active || row.controlled,
+                text_col,
+                TextAlign::Left,
+            );
+
+            dl.push_hit_rect(
+                cr,
+                HitTarget::Mixer(MixerHit::DetailRow {
+                    channel: ch.channel,
+                    slot: row.slot,
+                }),
+            );
         }
-        MixerSlot::Send(_) => "e edit · Enter exact · M learn · x del",
-        MixerSlot::Output => "Enter route bus · e edit",
-        MixerSlot::Duck(_) => "e edit · Enter exact · r edit duck · x del",
-    };
-    let footer_cw = theme.char_width(theme.font.small - 0.5);
-    let show_hint = detail_area.w >= 540.0;
-    if show_hint {
-        let hint_w = (row_hint.chars().count() as f32 * footer_cw + 8.0).min(detail_area.w * 0.56);
-        let left_w = (detail_area.w - hint_w - 12.0).max(80.0);
-        dl.text(
-            Rect::new(detail_area.x + 2.0, footer_y, left_w, DETAIL_FOOTER_H),
-            trim_label(&footer_left, (left_w / footer_cw).max(10.0) as usize),
-            theme.font.small - 0.5,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-        dl.text(
-            Rect::new(
-                detail_area.right() - hint_w - 2.0,
-                footer_y,
-                hint_w,
-                DETAIL_FOOTER_H,
-            ),
-            trim_label(row_hint, (hint_w / footer_cw).max(10.0) as usize),
-            theme.font.small - 0.5,
-            false,
-            theme.text.secondary,
-            TextAlign::Right,
-        );
-    } else {
-        let max_f = ((detail_area.w - 4.0) / footer_cw).max(12.0) as usize;
-        dl.text(
-            Rect::new(
-                detail_area.x + 2.0,
-                footer_y,
-                detail_area.w - 4.0,
-                DETAIL_FOOTER_H,
-            ),
-            trim_label(&footer_left, max_f),
-            theme.font.small - 0.5,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-    }
+
+        if ch.selected
+            && ch.inserts.is_empty()
+            && ch.sends.is_empty()
+            && ch.ducks.is_empty()
+            && rows.len() < visible_rows
+        {
+            let hy = bay.y + rows.len() as f32 * STRIP_CHIP_PITCH;
+            if hy + STRIP_CHIP_H <= bay.bottom() + 0.5 {
+                let hr = Rect::new(bay.x, hy, bay.w, STRIP_CHIP_H);
+                let hint = match ch.role {
+                    MixerRole::Audio | MixerRole::Group => "+ fx · snd",
+                    MixerRole::Return | MixerRole::Master => "+ fx · duck",
+                };
+                dl.text(
+                    hr,
+                    hint,
+                    font,
+                    false,
+                    theme.dimmed(theme.text.muted, 0.72),
+                    TextAlign::Center,
+                );
+            }
+        }
+    });
 }
 
 fn role_color(role: MixerRole, theme: &Theme) -> Color {
@@ -1021,16 +870,29 @@ fn role_color(role: MixerRole, theme: &Theme) -> Color {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_strip(
     dl: &mut DisplayList,
     rect: Rect,
     ch: &MixerChannelView,
     deck_focused: bool,
+    mode: UiModeKind,
     focused_slot: Option<MixerSlot>,
+    visible_chip_rows: usize,
+    chip_scroll: usize,
     theme: &Theme,
 ) {
-    let slot_accent = theme.accent.focus;
-    let slot_glow = theme.glow.focus_border.max(0.24);
+    let edit_active = deck_focused && mode == UiModeKind::Edit;
+    let slot_accent = if edit_active {
+        theme.accent.edit
+    } else {
+        theme.accent.focus
+    };
+    let slot_glow = if edit_active {
+        theme.glow.edit_border.max(0.28)
+    } else {
+        theme.glow.focus_border.max(0.24)
+    };
     let fader_focused = deck_focused && focused_slot == Some(MixerSlot::Fader);
     let pan_focused = deck_focused && focused_slot == Some(MixerSlot::Pan);
     let clipped = ch.meter.is_some_and(|m| m.clipped);
@@ -1096,7 +958,38 @@ fn draw_strip(
     if inner.h < 64.0 {
         return;
     }
-    let (hdr, rest) = inner.split_top(35.0);
+    let (hdr, rest_after_hdr) = inner.split_top(35.0);
+    let chip_bay_h = if visible_chip_rows > 0 {
+        let wanted = visible_chip_rows as f32 * STRIP_CHIP_PITCH + 2.0;
+        if rest_after_hdr.h >= wanted + 116.0 {
+            wanted
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let (chip_bay, rest) = rest_after_hdr.split_top(chip_bay_h);
+    if chip_bay_h > 0.0 {
+        let strip_rows = build_detail_rows(ch, theme);
+        draw_strip_chip_bay(
+            dl,
+            Rect::new(
+                chip_bay.x,
+                chip_bay.y + 2.0,
+                chip_bay.w,
+                (chip_bay.h - 4.0).max(0.0),
+            ),
+            ch,
+            &strip_rows,
+            focused_slot,
+            chip_scroll,
+            visible_chip_rows,
+            deck_focused,
+            mode,
+            theme,
+        );
+    }
     let (meter_fader_area, bottom) = rest.split_bottom(58.0);
 
     // Channel name.
@@ -1393,10 +1286,13 @@ fn draw_strip(
             }
         }
 
-        if let Some(eff_gain) = ch.effective_gain {
+        let eff_fader_geom = ch.effective_gain.map(|eff_gain| {
             let eff_norm = db_norm(eff_gain);
             let eff_fill_h = (track.h * eff_norm).clamp(0.0, track.h);
             let eff_y = (track.bottom() - eff_fill_h).clamp(cal_top + 2.0, cal_bottom - 2.0);
+            (eff_fill_h, eff_y)
+        });
+        if let Some((eff_fill_h, eff_y)) = eff_fader_geom {
             let ry0 = trim_center_y.min(eff_y);
             let ry1 = trim_center_y.max(eff_y);
             if ry1 - ry0 >= 1.5 {
@@ -1441,10 +1337,7 @@ fn draw_strip(
             if ch.selected { 0.35 } else { 0.0 },
         );
 
-        if let Some(eff_gain) = ch.effective_gain {
-            let eff_norm = db_norm(eff_gain);
-            let eff_fill_h = (track.h * eff_norm).clamp(0.0, track.h);
-            let eff_y = (track.bottom() - eff_fill_h).clamp(cal_top + 2.0, cal_bottom - 2.0);
+        if let Some((_, eff_y)) = eff_fader_geom {
             dl.rounded_glow(
                 Rect::new(fx - 3.0, eff_y - 1.5, fader_w + 6.0, 3.0),
                 theme.accent.modulation,
@@ -1807,7 +1700,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .filter(|t| t.text == "DUCK")
+            .filter(|t| t.text.starts_with("DUCK"))
             .map(|t| t.rect.y)
             .collect();
         assert_eq!(
@@ -1962,11 +1855,7 @@ mod tests {
         );
         assert_eq!(dl_wide.current_clip(), dl_wide.viewport);
         assert!(dl_wide.base.texts.iter().any(|t| t.text == "-12"));
-        assert!(dl_wide
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("f add fx · w add send · d add duck")));
+        assert!(dl_wide.base.texts.iter().any(|t| t.text == "+ fx · snd"));
 
         // 2. Narrow 4-strip bank (~88 px/strip) with GR bar collapses dB scale labels cleanly
         //    (`mf.w < core_w + 26.0` when GR column is shown).
@@ -2015,7 +1904,7 @@ mod tests {
             &theme,
         );
         assert_eq!(dl_short.current_clip(), dl_short.viewport);
-        assert!(!dl_short.base.texts.iter().any(|t| t.text == "OUT"));
+        assert!(!dl_short.base.texts.iter().any(|t| t.text.starts_with("→ ")));
 
         // 4. Tiny area early-return keeps clip stack balanced.
         let mut dl_tiny = DisplayList::new(100.0, 80.0, 1.0);

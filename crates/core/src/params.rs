@@ -1205,6 +1205,10 @@ pub enum ParamAddress {
         lane: u64,
         slot: VoiceSlotParam,
     },
+    Placement {
+        placement: u64,
+        slot: VoiceSlotParam,
+    },
     Song {
         slot: ConductorSlotParam,
     },
@@ -1275,6 +1279,7 @@ impl ParamAddress {
             | Self::Macro { .. }
             | Self::Node { .. }
             | Self::Lane { .. }
+            | Self::Placement { .. }
             | Self::Song { .. }
             | Self::Section { .. } => None,
         }
@@ -1296,9 +1301,11 @@ impl ParamAddress {
             Self::Channel { .. } | Self::Send { .. } | Self::Effect { .. } | Self::Macro { .. } => {
                 AddressClass::Sound
             }
-            Self::Node { .. } | Self::Lane { .. } | Self::Song { .. } | Self::Section { .. } => {
-                AddressClass::Score
-            }
+            Self::Node { .. }
+            | Self::Lane { .. }
+            | Self::Placement { .. }
+            | Self::Song { .. }
+            | Self::Section { .. } => AddressClass::Score,
         }
     }
 
@@ -1336,7 +1343,7 @@ impl ParamAddress {
             Self::Effect { param, .. } => param.label(),
             Self::Macro { .. } => "Macro",
             Self::Node { param, .. } => param.label(),
-            Self::Lane { slot, .. } => slot.label(),
+            Self::Lane { slot, .. } | Self::Placement { slot, .. } => slot.label(),
             Self::Song { slot } | Self::Section { slot, .. } => slot.label(),
         }
     }
@@ -1355,7 +1362,7 @@ impl ParamAddress {
             | Self::Section { .. } => false,
             Self::Effect { param, .. } => param.is_discrete(),
             Self::Node { param, .. } => param.is_integer(),
-            Self::Lane { slot, .. } => slot.is_integer(),
+            Self::Lane { slot, .. } | Self::Placement { slot, .. } => slot.is_integer(),
         }
     }
 
@@ -1377,7 +1384,7 @@ impl ParamAddress {
             Self::Send { .. } | Self::Macro { .. } => false,
             Self::Effect { param, .. } => !param.is_discrete() && is_sym(param.range()),
             Self::Node { param, .. } => is_sym(param.bounds()),
-            Self::Lane { slot, .. } => is_sym(slot.bounds()),
+            Self::Lane { slot, .. } | Self::Placement { slot, .. } => is_sym(slot.bounds()),
             Self::Song { slot } | Self::Section { slot, .. } => is_sym(slot.bounds()),
         }
     }

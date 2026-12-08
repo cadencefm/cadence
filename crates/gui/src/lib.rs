@@ -119,7 +119,98 @@ impl Default for GuiOptions {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct GuiWake;
+enum GuiWake {
+    Host,
+    #[cfg(target_os = "macos")]
+    ThreeFingerTap,
+}
+
+#[cfg(target_os = "macos")]
+struct MacTouchMonitor(objc2::rc::Retained<objc2::runtime::AnyObject>);
+
+#[cfg(target_os = "macos")]
+impl Drop for MacTouchMonitor {
+    fn drop(&mut self) {
+        unsafe {
+            objc2_app_kit::NSEvent::removeMonitor(&self.0);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn enable_macos_indirect_touches(window: &Window) {
+    use objc2_app_kit::{NSTouchTypeMask, NSView};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    if let RawWindowHandle::AppKit(appkit) = handle.as_raw() {
+        let view_ptr = appkit.ns_view.as_ptr().cast::<NSView>();
+        // SAFETY: `winit` guarantees `ns_view` is a valid non-null `NSView` on the main AppKit thread.
+        unsafe {
+            (&*view_ptr).setAllowedTouchTypes(NSTouchTypeMask::Indirect);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_three_finger_tap_monitor(
+    proxy: winit::event_loop::EventLoopProxy<GuiWake>,
+) -> Option<MacTouchMonitor> {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask, NSTouchPhase, NSTouchType};
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    let tracker = RefCell::new(pointer::ThreeFingerTapTracker::new());
+    let mask = NSEventMask::Gesture | NSEventMask::BeginGesture | NSEventMask::EndGesture;
+    let block = RcBlock::new(move |event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit invokes local event monitors synchronously on the main thread with a valid `NSEvent`.
+        unsafe {
+            let ev = event_ptr.as_ref();
+            let touches = ev.touchesMatchingPhase_inView(NSTouchPhase::Any, None);
+            let mut active = [(0usize, [0.0_f32; 2]); 6];
+            let mut active_len = 0usize;
+            let mut any_cancelled = false;
+            let mut saw_indirect = false;
+
+            for touch in &touches {
+                if touch.r#type() != NSTouchType::Indirect {
+                    continue;
+                }
+                saw_indirect = true;
+                let phase = touch.phase();
+                if phase.intersects(NSTouchPhase::Cancelled) {
+                    any_cancelled = true;
+                } else if phase.intersects(NSTouchPhase::Touching) && !touch.isResting() {
+                    let id_obj = touch.identity();
+                    let id_key = objc2::rc::Retained::as_ptr(&id_obj) as usize;
+                    let np = touch.normalizedPosition();
+                    if active_len < active.len() {
+                        active[active_len] = (id_key, [np.x as f32, np.y as f32]);
+                    }
+                    active_len += 1;
+                }
+            }
+
+            if saw_indirect {
+                let slice = &active[..active_len.min(active.len())];
+                if tracker.borrow_mut().update(
+                    Instant::now(),
+                    slice,
+                    any_cancelled || active_len > active.len(),
+                ) {
+                    let _ = proxy.send_event(GuiWake::ThreeFingerTap);
+                }
+            }
+        }
+        event_ptr.as_ptr()
+    });
+    // SAFETY: `mask` and `block` (`RcBlock`, heap-allocated) satisfy `addLocalMonitorForEventsMatchingMask:handler:`.
+    let retained = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) }?;
+    Some(MacTouchMonitor(retained))
+}
 
 /// Launch the interactive keyboard-driven `wgpu` GUI frontend.
 pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -> Result<()> {
@@ -133,8 +224,10 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
     }
     let event_loop = builder.build().context("Creating winit event loop")?;
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "macos")]
+    let _mac_touch_monitor = install_macos_three_finger_tap_monitor(event_loop.create_proxy());
     host.set_wake_callback(Arc::new(move || {
-        let _ = proxy.send_event(GuiWake);
+        let _ = proxy.send_event(GuiWake::Host);
     }));
     let initial_normal_size = app.config().window_dimensions();
     let mut runner = GuiApp {
@@ -855,23 +948,58 @@ impl GuiApp<'_> {
 }
 
 impl ApplicationHandler<GuiWake> for GuiApp<'_> {
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: GuiWake) {
-        let polled = self.poll_background();
-        if polled.quit {
-            self.shutdown();
-            event_loop.exit();
-            return;
-        }
-        if polled.redraw {
-            if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
-                self.update_viewport_metrics(lw, lh);
-            }
-            self.redraw_needed = true;
-            self.snapshot_for_redraw = false;
-            if !self.is_hidden() {
-                if let Some(gpu) = &self.gpu {
-                    gpu.window.request_redraw();
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: GuiWake) {
+        match event {
+            GuiWake::Host => {
+                let polled = self.poll_background();
+                if polled.quit {
+                    self.shutdown();
+                    event_loop.exit();
+                    return;
                 }
+                if polled.redraw {
+                    if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
+                        self.update_viewport_metrics(lw, lh);
+                    }
+                    self.redraw_needed = true;
+                    self.snapshot_for_redraw = false;
+                    if !self.is_hidden() {
+                        if let Some(gpu) = &self.gpu {
+                            gpu.window.request_redraw();
+                        }
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            GuiWake::ThreeFingerTap => {
+                let fallback = self.gpu.as_ref().map_or([0.0, 0.0], |g| {
+                    let (lw, lh) = g.logical_size();
+                    [lw * 0.5, lh * 0.5]
+                });
+                let [x, y] = self.pointer.cursor_pos().unwrap_or(fallback);
+                let mods = PointerMods::from_winit(self.modifiers);
+                self.dispatch_pointer_event(
+                    PointerEvent::ButtonDown {
+                        x,
+                        y,
+                        button: PointerButtonKind::Middle,
+                        mods,
+                    },
+                    true,
+                    false,
+                    event_loop,
+                );
+                self.dispatch_pointer_event(
+                    PointerEvent::ButtonUp {
+                        x,
+                        y,
+                        button: PointerButtonKind::Middle,
+                        mods,
+                    },
+                    false,
+                    true,
+                    event_loop,
+                );
             }
         }
     }
@@ -906,6 +1034,8 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
 
         match event_loop.create_window(attrs) {
             Ok(window) => {
+                #[cfg(target_os = "macos")]
+                enable_macos_indirect_touches(&window);
                 let window = Arc::new(window);
                 match WindowGpu::new(Arc::clone(&window), event_loop) {
                     Ok(gpu) => {

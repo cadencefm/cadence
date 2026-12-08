@@ -181,6 +181,16 @@ impl App {
                 lane,
                 slot: VoiceSlotParam::Feel,
             } => project.lane(lane).map(|_| project.feel.unwrap_or(0.0)),
+            ParamAddress::Placement {
+                placement,
+                slot: VoiceSlotParam::Feel,
+            } => project.any_placement(placement).map(|(lane_id, _)| {
+                project
+                    .lane(lane_id)
+                    .and_then(|l| l.voice.feel)
+                    .or(project.feel)
+                    .unwrap_or(0.0)
+            }),
             ParamAddress::Section { section, slot } => {
                 project.section(section).map(|_| match slot {
                     ConductorSlotParam::Tempo => project.bpm as f32,
@@ -252,7 +262,9 @@ impl App {
                 format!("{:.0}%", native.clamp(0.0, 1.0) * 100.0)
             }
             ParamAddress::Node { param, .. } => param.format_native(native),
-            ParamAddress::Lane { slot, .. } => slot.format_native(native),
+            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+                slot.format_native(native)
+            }
             ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
                 slot.format_native(native)
             }
@@ -289,7 +301,9 @@ impl App {
             },
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => format!("{:.0}%", n * 100.0),
             ParamAddress::Node { param, .. } => param.format_normalized(n),
-            ParamAddress::Lane { slot, .. } => slot.format_normalized(n),
+            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+                slot.format_normalized(n)
+            }
             ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
                 slot.format_normalized(n)
             }
@@ -385,6 +399,18 @@ impl App {
                     slot.format_native(native),
                 )
             }
+            ParamAddress::Placement { placement, slot } => {
+                ensure!(
+                    self.doc.project().any_placement(placement).is_some(),
+                    "Placement missing"
+                );
+                let native = slot.denormalize(norm);
+                (
+                    native,
+                    self.param_label(address),
+                    slot.format_native(native),
+                )
+            }
             ParamAddress::Song { slot } => {
                 let native = slot.denormalize(norm);
                 (
@@ -426,6 +452,7 @@ impl App {
             ParamAddress::Macro { .. } => "MACRO",
             ParamAddress::Node { .. } => "NODE",
             ParamAddress::Lane { .. } => "LANE",
+            ParamAddress::Placement { .. } => "PL",
             ParamAddress::Song { .. } => "SONG",
             ParamAddress::Section { .. } => "SEC",
         }
@@ -530,6 +557,13 @@ impl App {
                     .map_or_else(|| format!("Lane #{lane}"), |l| l.name.clone());
                 format!("{name} · {}", slot.label())
             }
+            ParamAddress::Placement { placement, slot } => {
+                let name = self.doc.project().any_placement(placement).map_or_else(
+                    || format!("Placement #{placement}"),
+                    |(_, pl)| format!("{} #{placement}", self.node_name(pl.node)),
+                );
+                format!("{name} · {}", slot.label())
+            }
             ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
             ParamAddress::Section { section, slot } => {
                 let name = self
@@ -559,6 +593,7 @@ impl App {
             ParamAddress::Macro { .. } => MacroTargetKind::Macro,
             ParamAddress::Node { .. } => MacroTargetKind::Node,
             ParamAddress::Lane { .. } => MacroTargetKind::Lane,
+            ParamAddress::Placement { .. } => MacroTargetKind::Placement,
             ParamAddress::Song { .. } => MacroTargetKind::Song,
             ParamAddress::Section { .. } => MacroTargetKind::Section,
         };
@@ -601,6 +636,7 @@ impl App {
             ParamAddress::Macro { .. }
             | ParamAddress::Node { .. }
             | ParamAddress::Lane { .. }
+            | ParamAddress::Placement { .. }
             | ParamAddress::Song { .. }
             | ParamAddress::Section { .. } => {
                 format!(
@@ -644,7 +680,9 @@ impl App {
             } => parse_pan(raw),
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => parse_percent(raw),
             ParamAddress::Node { param, .. } => param.parse_native(raw),
-            ParamAddress::Lane { slot, .. } => slot.parse_native(raw),
+            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+                slot.parse_native(raw)
+            }
             ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
                 slot.parse_native(raw)
             }
@@ -772,7 +810,12 @@ impl App {
             ParamAddress::Lane { slot, .. } => match slot {
                 VoiceSlotParam::Transpose => "semitones (-96..+96, e.g. +12, -5st)",
                 VoiceSlotParam::Dynamics => "0..2 or 0%..200% (e.g. 80%, 1.2)",
-                VoiceSlotParam::Feel => "0..0.45 or 0%..45% (e.g. 18%)",
+                VoiceSlotParam::Feel => "0..0.45 or 0%..45% (e.g. 18%) · or 'clear'",
+            },
+            ParamAddress::Placement { slot, .. } => match slot {
+                VoiceSlotParam::Transpose => "semitones (-96..+96, e.g. +12, -5st) · or 'clear'",
+                VoiceSlotParam::Dynamics => "0..2 or 0%..200% (e.g. 80%, 1.2) · or 'clear'",
+                VoiceSlotParam::Feel => "0..0.45 or 0%..45% (e.g. 18%) · or 'clear'",
             },
             ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => match slot {
                 ConductorSlotParam::Tempo => "BPM (20..300, e.g. 128, 128bpm)",
@@ -867,7 +910,7 @@ impl App {
                     let cur = param.denormalize(norm);
                     param.normalize(param.nudge_native(cur, step_dir, coarse))
                 }
-                ParamAddress::Lane { slot, .. } => {
+                ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
                     let cur = slot.denormalize(norm);
                     slot.normalize(slot.nudge_native(cur, step_dir, coarse))
                 }
@@ -898,6 +941,10 @@ impl App {
                 .map(|v| self.format_param(address, v))
                 .unwrap_or_else(|| match address {
                     ParamAddress::Lane {
+                        slot: VoiceSlotParam::Feel,
+                        ..
+                    }
+                    | ParamAddress::Placement {
                         slot: VoiceSlotParam::Feel,
                         ..
                     }
@@ -954,6 +1001,10 @@ impl App {
         key: Option<document::CoalesceKey>,
     ) -> Result<Outcome> {
         ensure!(norm.is_finite(), "Parameter value must be finite");
+        if self.param_is_disabled_in_ui(address) {
+            self.status = "No sample loaded · assign a WAV first".into();
+            return Ok(Outcome::default());
+        }
         let clamped = norm.clamp(0.0, 1.0);
         let (native, short_name, _) = self.resolve_param_normalized_display(address, clamped)?;
         if self.driven_target(address).is_some() || self.live.live_value(address).is_some() {
@@ -1067,6 +1118,10 @@ impl App {
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
+        if self.param_is_disabled_in_ui(address) {
+            self.status = "No sample loaded · assign a WAV first".into();
+            return Ok(Outcome::default());
+        }
         // A parameter that a direct curve writes is ridden by hand: its written value is not heard.
         if let Some(target) = self.driven_target(address) {
             let name = self.param_label(address);
@@ -1139,6 +1194,14 @@ impl App {
                 let cur = self
                     .effective_base_native(address)
                     .context("Lane missing")?;
+                let next = slot.nudge_native(cur, direction, coarse);
+                let label = self.describe_param(address, next);
+                self.commit_param(address, next, label, coalesce)
+            }
+            ParamAddress::Placement { slot, .. } => {
+                let cur = self
+                    .effective_base_native(address)
+                    .context("Placement missing")?;
                 let next = slot.nudge_native(cur, direction, coarse);
                 let label = self.describe_param(address, next);
                 self.commit_param(address, next, label, coalesce)
@@ -1227,11 +1290,13 @@ impl App {
                 NodeParam::NotesVel => cadence_core::music::DEFAULT_VELOCITY,
                 NodeParam::NotesGate => cadence_core::music::DEFAULT_GATE,
             }),
-            ParamAddress::Lane { slot, .. } => Some(match slot {
-                VoiceSlotParam::Transpose => 0.0,
-                VoiceSlotParam::Dynamics => 1.0,
-                VoiceSlotParam::Feel => 0.0,
-            }),
+            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+                Some(match slot {
+                    VoiceSlotParam::Transpose => 0.0,
+                    VoiceSlotParam::Dynamics => 1.0,
+                    VoiceSlotParam::Feel => 0.0,
+                })
+            }
             ParamAddress::Song { slot } => Some(match slot {
                 ConductorSlotParam::Tempo => Project::default().bpm as f32,
                 ConductorSlotParam::Feel => 0.0,
@@ -1289,6 +1354,16 @@ impl App {
                     updated.voice.feel = None;
                     let label = format!("{} · Feel → Inherited", updated.name);
                     return self.commit(vec![Edit::PutLane { lane: updated }], label);
+                }
+                return Ok(Outcome::default());
+            }
+            ParamAddress::Placement { placement, slot } => {
+                let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
+                let lane_id = lane.id;
+                if pl.voice.get_slot(slot).is_some() {
+                    pl.voice.set_slot(slot, None)?;
+                    let label = format!("Reset placement {} → default", slot.label());
+                    return self.commit(vec![self.put_placement(lane_id, pl)?], label);
                 }
                 return Ok(Outcome::default());
             }

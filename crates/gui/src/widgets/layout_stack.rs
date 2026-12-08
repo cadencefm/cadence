@@ -379,6 +379,149 @@ impl CardShell {
     }
 }
 
+/// Entry laid out by [`layout_grouped_rows`] or [`layout_grouped_rows_custom`] for grouped vertical lists.
+pub enum GroupedListItem<'a, T> {
+    Header(&'static str),
+    Row(usize, &'a T),
+}
+
+/// Laid-out grouped vertical list with clamped scroll offset and total content height.
+pub struct GroupedListLayout<'a, T> {
+    pub items: Vec<(f32, f32, GroupedListItem<'a, T>)>,
+    pub scroll_y: f32,
+    pub content_h: f32,
+}
+
+/// Compute a clamped vertical scroll offset that keeps `[selected_top, selected_bottom]` centered
+/// or cleanly inside `viewport_h`.
+#[inline]
+pub fn compute_grouped_scroll_y(
+    content_h: f32,
+    viewport_h: f32,
+    selected_top: f32,
+    selected_bottom: f32,
+) -> (f32, f32) {
+    let max_scroll = (content_h - viewport_h).max(0.0);
+    let scroll_y = if max_scroll <= 0.0 {
+        0.0
+    } else {
+        let desired =
+            ((selected_top + selected_bottom) * 0.5 - viewport_h * 0.5).clamp(0.0, max_scroll);
+        if selected_bottom - desired > viewport_h {
+            (selected_bottom - viewport_h + 4.0).clamp(0.0, max_scroll)
+        } else if selected_top < desired {
+            selected_top.clamp(0.0, max_scroll)
+        } else {
+            desired
+        }
+    };
+    (scroll_y, max_scroll)
+}
+
+/// Draw a slim proportional vertical scrollbar at the right edge of `body` when `max_scroll > 0.5`.
+pub fn draw_vertical_scrollbar(
+    dl: &mut DisplayList,
+    body: Rect,
+    scrollbar_w: f32,
+    content_h: f32,
+    scroll_y: f32,
+    max_scroll: f32,
+    theme: &Theme,
+) {
+    if max_scroll <= 0.5 || scrollbar_w <= 0.0 || content_h <= 0.0 {
+        return;
+    }
+    let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
+    dl.rounded(track, theme.meter.track_bg, scrollbar_w * 0.5);
+    let frac = (body.h / content_h).clamp(0.12, 1.0);
+    let thumb_h = (body.h * frac).max(18.0);
+    let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
+    dl.rounded(
+        Rect::new(track.x, thumb_y, track.w, thumb_h),
+        theme.dimmed(theme.accent.focus, 0.70),
+        scrollbar_w * 0.5,
+    );
+}
+
+/// Lay out a grouped vertical list with explicit `(header_h, header_after_gap, row_h, row_gap, group_gap)`
+/// metrics and compute a clamped scroll offset keeping the selected row and its group header in view.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_grouped_rows_custom<'a, T>(
+    rows: &'a [T],
+    top_pad: f32,
+    viewport_h: f32,
+    header_h: f32,
+    header_after_gap: f32,
+    row_h: f32,
+    row_gap: f32,
+    group_gap: f32,
+    group_of: impl Fn(&T) -> &'static str,
+    selected_of: impl Fn(&T) -> bool,
+) -> GroupedListLayout<'a, T> {
+    let row_stride = row_h + row_gap;
+    let mut items = Vec::with_capacity(rows.len() + 6);
+    let mut cursor_y = top_pad;
+    let mut selected_top = 0.0_f32;
+    let mut selected_bottom = row_stride;
+    let mut last_group = "";
+    for (row_idx, row) in rows.iter().enumerate() {
+        let mut group_top = cursor_y;
+        let group = group_of(row);
+        let is_group_start = group != last_group;
+        if is_group_start {
+            if !last_group.is_empty() {
+                cursor_y += group_gap;
+            }
+            group_top = cursor_y;
+            items.push((cursor_y, header_h, GroupedListItem::Header(group)));
+            cursor_y += header_h + header_after_gap;
+            last_group = group;
+        }
+        if selected_of(row) {
+            selected_top = if is_group_start { group_top } else { cursor_y };
+            selected_bottom = cursor_y + row_h;
+        }
+        items.push((cursor_y, row_h, GroupedListItem::Row(row_idx, row)));
+        cursor_y += row_stride;
+    }
+    let content_h = cursor_y;
+    let (scroll_y, _) =
+        compute_grouped_scroll_y(content_h, viewport_h, selected_top, selected_bottom);
+    GroupedListLayout {
+        items,
+        scroll_y,
+        content_h,
+    }
+}
+
+/// Lay out a grouped vertical list of `ui_scale`-calibrated modal rows and group headers.
+pub fn layout_grouped_rows<'a, T>(
+    rows: &'a [T],
+    top_pad: f32,
+    viewport_h: f32,
+    ui_scale: f32,
+    group_of: impl Fn(&T) -> &'static str,
+    selected_of: impl Fn(&T) -> bool,
+) -> GroupedListLayout<'a, T> {
+    let s = crate::metrics::sanitize_ui_scale(ui_scale);
+    let group_gap = (6.0 * s).round().max(4.0);
+    let header_h = (18.0 * s).round().max(16.0);
+    let row_h = (42.0 * s).round().max(36.0);
+    let row_gap = (4.0 * s).round().max(3.0);
+    layout_grouped_rows_custom(
+        rows,
+        top_pad,
+        viewport_h,
+        header_h,
+        0.0,
+        row_h,
+        row_gap,
+        group_gap,
+        group_of,
+        selected_of,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

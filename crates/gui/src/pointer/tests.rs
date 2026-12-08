@@ -1233,3 +1233,181 @@ fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor(
         "clicking empty chrome backdrop must close radial"
     );
 }
+
+#[test]
+fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tracker_gates_cleanly()
+{
+    let mut app = demo_app();
+    let frame = snapshot_frame(&app);
+    let theme = Theme::from_id(frame.chrome.theme);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let timeline = dl
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+        .expect("Arrange TimelineBody hit");
+    let [tx, ty] = timeline.bounds.center();
+
+    let mut ctrl = PointerController::new();
+    assert_eq!(app.mode_name(), "NORMAL");
+
+    // 1. Stationary Middle-Click (< 4px jitter) toggles `e` Mode ON, and second Middle-Click toggles back to NORMAL.
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: tx,
+            y: ty,
+            button: PointerButtonKind::Middle,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: tx + 2.5,
+            y: ty + 1.5,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: tx + 2.5,
+            y: ty + 1.5,
+            button: PointerButtonKind::Middle,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(app.mode_name(), "EDIT");
+
+    let edit_frame = snapshot_frame(&app);
+    dispatch_pointer_gesture_on_frame(
+        &mut ctrl,
+        SyntheticPointerGesture::Click {
+            x: tx,
+            y: ty,
+            button: PointerButtonKind::Middle,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &edit_frame,
+        1440.0,
+        900.0,
+        1.0,
+    );
+    assert_eq!(app.mode_name(), "NORMAL");
+
+    // 2. Clicking the footer `ChromeHit::ModeToggle` pill also toggles `e` Mode cleanly.
+    let mode_pill = dl
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::ModeToggle))
+        .expect("footer ModeToggle hit");
+    let [mx, my] = mode_pill.bounds.center();
+    dispatch_pointer_gesture_on_frame(
+        &mut ctrl,
+        SyntheticPointerGesture::Click {
+            x: mx,
+            y: my,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        1440.0,
+        900.0,
+        1.0,
+    );
+    assert_eq!(app.mode_name(), "EDIT");
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
+
+    // 3. Middle-Drag (>= 4px) grab-pans the canvas with `PointerCursorKind::Grabbing` WITHOUT toggling `e` Mode!
+    let step_before = app.arrange_ui().step;
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: tx,
+            y: ty,
+            button: PointerButtonKind::Middle,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    let pan_move = ctrl.handle_event(
+        PointerEvent::Move {
+            x: tx - 96.0,
+            y: ty,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(pan_move.cursor, PointerCursorKind::Grabbing);
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: tx - 96.0,
+            y: ty,
+            button: PointerButtonKind::Middle,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(
+        app.mode_name(),
+        "NORMAL",
+        "Middle-Drag >= 4px must pan without toggling Edit mode"
+    );
+    assert!(
+        app.arrange_ui().step > step_before,
+        "grab-panning left must advance Arrange scroll window"
+    );
+
+    // 4. `ThreeFingerTapTracker` fires strictly on clean 3-finger taps and rejects 2/4-finger, swipe, slow, and cancelled gestures.
+    let t0 = Instant::now();
+    let mut tracker = ThreeFingerTapTracker::new();
+    let f3_down = [(1, [0.30, 0.50]), (2, [0.50, 0.52]), (3, [0.70, 0.49])];
+    let f3_slight = [(1, [0.31, 0.51]), (2, [0.51, 0.52]), (3, [0.70, 0.50])];
+    assert!(!tracker.update(t0, &f3_down, false));
+    assert!(!tracker.update(t0 + Duration::from_millis(60), &f3_slight, false));
+    assert!(tracker.update(t0 + Duration::from_millis(120), &[], false));
+
+    // 2-finger tap must NOT fire.
+    assert!(!tracker.update(t0, &[(1, [0.4, 0.5]), (2, [0.6, 0.5])], false));
+    assert!(!tracker.update(t0 + Duration::from_millis(80), &[], false));
+
+    // 4-finger desktop gesture must NOT fire even if 1 finger lifts early.
+    assert!(!tracker.update(
+        t0,
+        &[
+            (1, [0.2, 0.5]),
+            (2, [0.4, 0.5]),
+            (3, [0.6, 0.5]),
+            (4, [0.8, 0.5])
+        ],
+        false,
+    ));
+    assert!(!tracker.update(t0 + Duration::from_millis(40), &f3_down, false));
+    assert!(!tracker.update(t0 + Duration::from_millis(90), &[], false));
+
+    // 3-finger swipe (> 0.055 normalized drift) must NOT fire.
+    assert!(!tracker.update(t0, &f3_down, false));
+    assert!(!tracker.update(
+        t0 + Duration::from_millis(70),
+        &[(1, [0.42, 0.50]), (2, [0.62, 0.52]), (3, [0.82, 0.49])],
+        false,
+    ));
+    assert!(!tracker.update(t0 + Duration::from_millis(110), &[], false));
+
+    // 3-finger hold (> 320 ms) must NOT fire.
+    assert!(!tracker.update(t0, &f3_down, false));
+    assert!(!tracker.update(t0 + Duration::from_millis(380), &[], false));
+}

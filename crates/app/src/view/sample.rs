@@ -144,6 +144,7 @@ pub struct SampleDeckView {
     pub channels: u8,
     pub total_frames: usize,
     pub bpm: f64,
+    pub steps_per_bar: u8,
     pub sample_start: usize,
     pub sample_end: usize,
     pub loop_mode: SampleLoopMode,
@@ -278,6 +279,7 @@ impl App {
         let sample_path = smp.and_then(|s| s.path.clone());
         let query_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
         let bpm = self.project().tempo_at(query_step, self.live.live_values());
+        let steps_per_bar = self.project().time_signature_at(query_step).steps_per_bar() as u8;
         let sample = self.loaded_sample_for(instrument_id, zone_id, module_id);
 
         let load_error = sample_path.as_deref().and_then(|locator| {
@@ -313,6 +315,7 @@ impl App {
                 channels: 0,
                 total_frames: 0,
                 bpm,
+                steps_per_bar,
                 sample_start: 0,
                 sample_end: 0,
                 loop_mode: SampleLoopMode::Off,
@@ -368,6 +371,7 @@ impl App {
                 channels: 0,
                 total_frames: 0,
                 bpm,
+                steps_per_bar,
                 sample_start: smp.sample_start,
                 sample_end: smp.sample_end,
                 loop_mode: smp.loop_mode,
@@ -558,6 +562,7 @@ impl App {
             channels: sample.channels,
             total_frames,
             bpm,
+            steps_per_bar,
             sample_start,
             sample_end,
             loop_mode: smp.loop_mode,

@@ -2246,8 +2246,8 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
         ..VoiceSlots::default()
     };
     let (mut hit, mut note) = (fixed.clone(), melodic.clone());
-    p.apply_voice(&p.definition_context(), &lane, &voice, &mut hit);
-    p.apply_voice(&p.definition_context(), &lane, &voice, &mut note);
+    p.apply_voice_for_placement(&p.definition_context(), &lane, None, &voice, &mut hit);
+    p.apply_voice_for_placement(&p.definition_context(), &lane, None, &voice, &mut note);
     assert_eq!(hit.pitch, Pitch::Midi(36));
     assert_eq!(p.midi_of(note.pitch), melodic_before + 12);
 
@@ -2255,6 +2255,44 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
     p.root_midi += 2;
     assert_eq!(heard(&p, 1, 0), 36);
     assert_eq!(heard(&p, 1, 1), melodic_before + 2);
+}
+
+#[test]
+fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
+    use crate::macros::{MacroBinding, MacroControl};
+    use crate::params::{ParamAddress, VoiceSlotParam};
+
+    let mut p = Project::demo();
+    let pl_id = p.lanes[0].placements[0].id;
+    let addr = ParamAddress::Placement {
+        placement: pl_id,
+        slot: VoiceSlotParam::Dynamics,
+    };
+
+    p.apply(Edit::SetParam {
+        address: addr,
+        value: 0.5,
+    })
+    .unwrap();
+    assert!((p.read_param_native(addr).unwrap() - 0.5).abs() < 1e-6);
+
+    p.macros.push(MacroControl {
+        index: 0,
+        name: "Clip Dyn".into(),
+        value: 1.0,
+        bindings: vec![MacroBinding {
+            target: addr,
+            min: 0.0,
+            max: 1.0,
+        }],
+    });
+    p.validate().unwrap();
+    let resolved = p.resolve_param_native_at(addr, Some(0), &[]).unwrap();
+    assert!((resolved - 2.0).abs() < 1e-6);
+
+    p.apply(Edit::RemovePlacement { id: pl_id }).unwrap();
+    assert!(p.macros[0].bindings.is_empty());
+    p.validate().unwrap();
 }
 
 #[test]

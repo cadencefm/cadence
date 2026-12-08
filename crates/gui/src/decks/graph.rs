@@ -17,20 +17,22 @@ use cadence_app::view::{GraphDeckView, GraphEdgeKind, GraphNode, GraphTarget, Ui
 
 fn edge_base_color(kind: GraphEdgeKind, color_index: usize, theme: &Theme) -> Color {
     match kind {
-        GraphEdgeKind::Pattern => theme.track_color(color_index).mix(theme.accent.focus, 0.35),
+        GraphEdgeKind::Pattern => {
+            theme.blend(theme.track_color(color_index), theme.accent.focus, 0.35)
+        }
         GraphEdgeKind::Signal => theme.accent.routing,
         GraphEdgeKind::Routing => theme.accent.playhead,
         GraphEdgeKind::Modulation => theme.accent.modulation,
-        GraphEdgeKind::Macro => theme
-            .track_color(color_index)
-            .mix(theme.accent.audition, 0.45),
+        GraphEdgeKind::Macro => {
+            theme.blend(theme.track_color(color_index), theme.accent.audition, 0.45)
+        }
         GraphEdgeKind::Sidechain => theme.accent.warning_key,
     }
 }
 
 fn node_accent(node: &GraphNode, theme: &Theme) -> Color {
     if node.is_effect {
-        theme.accent.modulation.mix(theme.accent.routing, 0.45)
+        theme.blend(theme.accent.modulation, theme.accent.routing, 0.45)
     } else if node.is_master {
         theme.accent.playhead
     } else {

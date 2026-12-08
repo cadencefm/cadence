@@ -462,8 +462,8 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     assert_eq!(app.ui_mode_kind(), UiModeKind::Edit);
     assert_eq!(snap_view(&app).chrome.mode_kind, UiModeKind::Edit);
 
-    // `o` stacks a chord tone (+2 degrees -> 3rd) and stays in EDIT.
-    app.press_keys(["o"]).unwrap();
+    // `; -> c -> s` stacks a chord tone (+2 degrees -> 3rd) while keeping base Mode::Edit underneath.
+    app.press_keys([";", "c", "s"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     assert_eq!(read_first(&app, 0).chord.len(), 1);
     assert_eq!(
@@ -471,8 +471,8 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
         cadence_core::music::Pitch::degree(3)
     );
 
-    // Stack a 3rd voice (`o` -> 5th) and transpose it down 1 octave (`J`) below root.
-    app.press_keys(["o", "J"]).unwrap();
+    // Stack a 3rd voice (`; -> c -> s` -> 5th) and transpose it down 1 octave (`J`) below root.
+    app.press_keys([";", "c", "s", "J"]).unwrap();
     assert_eq!(
         read_first(&app, 0).chord[1].pitch,
         cadence_core::music::Pitch::degree(-2)
@@ -501,14 +501,15 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     assert!(get_readout(&app).starts_with("Voice 2/3"));
 
     // Re-enter Mode::Edit (`e`) to sculpt ONLY the selected root voice:
-    // k pitch +1, ] accidental +1, l gate +0.25, L gate +1.0, . velocity +5%, c condition.
+    // k pitch +1, ] accidental +1, l gate +0.25, >/,/, velocity +5%, C condition.
     let low_before = read_first(&app, 0).chord[1];
     let high_before = read_first(&app, 0).chord[0];
     let gate_before = read_first(&app, 0).gate;
     let vel_before = read_first(&app, 0).velocity;
     assert!(read_first(&app, 0).condition.is_always());
 
-    app.press_keys(["e", "k", "]", "l", "L", ".", "c"]).unwrap();
+    app.press_keys(["e", "k", "]", "l", ">", ",", ",", "C"])
+        .unwrap();
     let after = read_first(&app, 0);
     assert_eq!(
         after.pitch,
@@ -517,35 +518,33 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
             accidental: 1
         }
     );
-    assert!((after.gate - (gate_before + 1.25)).abs() < 1e-4);
+    assert!((after.gate - (gate_before + 0.25)).abs() < 1e-4);
     assert!((after.velocity - (vel_before + 0.05)).abs() < 1e-4);
     assert!(!after.condition.is_always());
     assert_eq!(after.chord[1], low_before, "low voice untouched");
     assert_eq!(after.chord[0], high_before, "high voice untouched");
 
-    // `[` flattens accidental back to 0; `C` cycles condition backwards to Always.
-    app.press_keys(["[", "C"]).unwrap();
+    // `[` flattens accidental back to 0; `; -> n -> b` steps condition backwards to Always.
+    app.press_keys(["[", ";", "n", "b"]).unwrap();
     assert_eq!(
         read_first(&app, 0).pitch,
         cadence_core::music::Pitch::degree(2)
     );
     assert!(read_first(&app, 0).condition.is_always());
 
-    // `m` toggles the step to rest (empty) and back to an active note; undo restores the 3-voice chord.
-    app.press_keys(["m"]).unwrap();
+    // `X` clears the step and `Ctrl+z` Undo restores the 3-voice chord while staying in Mode::Edit.
+    app.press_keys(["X"]).unwrap();
     assert!(read_events(&app, 0).is_empty());
-    app.press_keys(["m"]).unwrap();
-    assert!(!read_events(&app, 0).is_empty());
-    app.press_keys(["u", "u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(read_first(&app, 0).chord.len(), 2);
 
-    // Exit to Normal, select root voice (Voice 2/3), then `e` -> `i` switches directly into
+    // Exit to Normal, select root voice (Voice 2/3), then `e` -> `I` switches directly into
     // STEP INSERT (preserving sibling chord voices).
     app.press_keys(["Esc"]).unwrap();
     while !get_readout(&app).starts_with("Voice 2/3") {
         app.press_keys(["k"]).unwrap();
     }
-    app.press_keys(["e", "i"]).unwrap();
+    app.press_keys(["e", "I"]).unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
     app.press_keys(["3"]).unwrap(); // sets selected voice (root) to degree 3, advances to step 1
     send_key(&mut app, KeyCode::Esc);
@@ -633,14 +632,14 @@ fn edit_mode_key_repeat_coalesces_into_single_undo_and_respects_from_here_fork()
     let cutoff0 = read_cutoff(&app);
     send_key(&mut app, KeyCode::Char('e'));
     assert_eq!(app.mode_name(), "EDIT");
-    send_key(&mut app, KeyCode::Char('l'));
+    send_key(&mut app, KeyCode::Char('k'));
     for _ in 0..5 {
-        send_repeat(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+        send_repeat(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
     }
     let cutoff_after = read_cutoff(&app);
     assert!(
         cutoff_after > cutoff0,
-        "`l` + repeats in Edit must raise cutoff"
+        "`k` + repeats in Inline Stage Sculpt must raise cutoff"
     );
     send_key(&mut app, KeyCode::Char('u'));
     assert_eq!(app.mode_name(), "EDIT", "`u` inside Edit stays in Edit");
@@ -679,11 +678,11 @@ fn edit_mode_key_repeat_coalesces_into_single_undo_and_respects_from_here_fork()
         send_repeat(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
     }
     assert_eq!(deg(&app), d0.shifted_degrees(4));
-    send_key(&mut app, KeyCode::Char('u'));
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(
         deg(&app),
         d0,
-        "single `u` must undo coalesced Pattern pitch burst"
+        "single Ctrl+z must undo coalesced Pattern pitch burst"
     );
 
     // 3. `'` From-Here arms a non-coalesced fork on a coalesced edit inside Mode::Edit!
@@ -794,24 +793,32 @@ fn edit_mode_mixer_sculpting_reorder_reset_exact_value_and_row_walking() {
     assert_eq!(app.mode_name(), "EDIT");
     assert_eq!(app.ui_mode_kind(), UiModeKind::Edit);
 
-    // Fader: `l`/`H` adjust gain; `Backspace` resets to unity (1.0); `Enter` exact ValueInput returns to EDIT.
+    // Fader in Inline Console Mix: `k`/`J` adjust gain vertically; `0`/`Backspace` resets to unity (1.0);
+    // `h`/`l` switches strips across the console; `=`/`Enter` exact ValueInput returns to EDIT.
     assert_eq!(get_slot(&app), MixerSlot::Fader);
+    let ch_before = app.selected_channel();
+    app.press_keys(["l", "h"]).unwrap();
+    assert_eq!(
+        app.selected_channel(),
+        ch_before,
+        "Mixer `l` and `h` in Console Mix switch strips horizontally"
+    );
     let g0 = channel_strip(&app, audio_id).strip.gain;
-    app.press_keys(["l"]).unwrap();
+    app.press_keys(["k"]).unwrap();
     let g1 = channel_strip(&app, audio_id).strip.gain;
-    assert!(g1 > g0, "Mixer Fader `l` in Edit raises gain");
-    app.press_keys(["H"]).unwrap();
+    assert!(g1 > g0, "Mixer Fader `k` in Console Mix raises gain");
+    app.press_keys(["J"]).unwrap();
     assert!(
         channel_strip(&app, audio_id).strip.gain < g0,
-        "Mixer Fader `H` in Edit lowers gain coarsely"
+        "Mixer Fader `J` in Console Mix lowers gain coarsely"
     );
-    app.press_keys(["Backspace"]).unwrap();
+    app.press_keys(["0"]).unwrap();
     assert!(
         (channel_strip(&app, audio_id).strip.gain - 1.0).abs() < 1e-3,
-        "`Backspace` in Edit resets Fader to 0 dB (1.0)"
+        "`0` in Console Mix resets Fader to 0 dB (1.0)"
     );
-    // Enter on Fader opens exact ValueInput and returns to EDIT on both Esc and Enter!
-    send_key(&mut app, KeyCode::Enter);
+    // `=` and `Enter` on Fader open exact ValueInput and return to EDIT on both Esc and Enter!
+    send_key(&mut app, KeyCode::Char('='));
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(
@@ -835,44 +842,44 @@ fn edit_mode_mixer_sculpting_reorder_reset_exact_value_and_row_walking() {
     );
     app.press_keys(["Backspace"]).unwrap();
 
-    // `j` walks rows while staying in EDIT -> Pan (`l` adjusts, `Backspace` resets to center).
-    app.press_keys(["j"]).unwrap();
+    // `]` walks strip chips while staying in EDIT -> Pan (`k` adjusts, `Backspace` resets to center).
+    app.press_keys(["]"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     assert_eq!(get_slot(&app), MixerSlot::Pan);
-    app.press_keys(["l"]).unwrap();
+    app.press_keys(["k"]).unwrap();
     assert!(channel_strip(&app, audio_id).strip.pan > 0.0);
     app.press_keys(["Backspace"]).unwrap();
     assert!(channel_strip(&app, audio_id).strip.pan.abs() < 1e-4);
 
-    // Insert(1): `K` reorders upward to Insert(0) and `b` bypasses directly in EDIT!
-    app.press_keys(["j", "j"]).unwrap();
+    // Insert(1): `{` reorders upward to Insert(0) and `b` bypasses directly in EDIT!
+    app.press_keys(["]", "]"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Insert(1));
     let second_fx = channel_strip(&app, audio_id).inserts[1].id;
-    app.press_keys(["K"]).unwrap();
+    app.press_keys(["{"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Insert(0));
     assert_eq!(channel_strip(&app, audio_id).inserts[0].id, second_fx);
     app.press_keys(["b"]).unwrap();
     assert!(channel_strip(&app, audio_id).inserts[0].bypassed);
 
-    // Send(0): `L` raises amount coarsely; `Backspace` resets to 0.0.
+    // Send(0): `K` raises amount coarsely; `Backspace` resets to 0.0.
     while get_slot(&app) != MixerSlot::Send(0) {
-        app.press_keys(["j"]).unwrap();
+        app.press_keys(["]"]).unwrap();
     }
     let s0 = channel_strip(&app, audio_id).sends[0].amount;
-    app.press_keys(["L"]).unwrap();
+    app.press_keys(["K"]).unwrap();
     assert!(channel_strip(&app, audio_id).sends[0].amount > s0);
     app.press_keys(["Backspace"]).unwrap();
     assert!(channel_strip(&app, audio_id).sends[0].amount.abs() < 1e-4);
 
-    // Output: `l` cycles bus target.
-    app.press_keys(["j"]).unwrap();
+    // Output: `k` cycles bus target.
+    app.press_keys(["]"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Output);
     let out0 = channel_strip(&app, audio_id).output;
-    app.press_keys(["l"]).unwrap();
+    app.press_keys(["k"]).unwrap();
     assert_ne!(channel_strip(&app, audio_id).output, out0);
 
-    // Duck(0): `l` raises duck depth, `Backspace` resets to 0.0.
-    app.press_keys(["j"]).unwrap();
+    // Duck(0): `k` raises duck depth, `Backspace` resets to 0.0.
+    app.press_keys(["]"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Duck(0));
     let duck0 = app
         .project()
@@ -881,7 +888,7 @@ fn edit_mode_mixer_sculpting_reorder_reset_exact_value_and_row_walking() {
         .find(|d| d.target == ChannelRef::Channel(audio_id))
         .unwrap()
         .depth;
-    app.press_keys(["l"]).unwrap();
+    app.press_keys(["k"]).unwrap();
     let duck1 = app
         .project()
         .ducks
@@ -962,21 +969,21 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "NORMAL");
 
-    // Sculpt Cutoff in Mode::Edit: `L` coarse up, `h` fine down, `Backspace` reset, `Enter` exact -> EDIT.
+    // Sculpt Cutoff in Inline Stage Sculpt (`e`): `K` coarse up, `j` fine down, `0`/`Backspace` reset, `=`/`Enter` exact -> EDIT.
     let c0 = read_cutoff(&app);
-    app.press_keys(["e", "L"]).unwrap();
+    app.press_keys(["e", "K"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     let c1 = read_cutoff(&app);
     assert!(c1 > c0);
-    app.press_keys(["h"]).unwrap();
+    app.press_keys(["j"]).unwrap();
     assert!(read_cutoff(&app) < c1);
-    app.press_keys(["Backspace"]).unwrap();
+    app.press_keys(["0"]).unwrap();
     assert_ne!(
         (read_cutoff(&app) - c1).abs(),
         0.0,
-        "`Backspace` in Edit resets Cutoff to module default"
+        "`0` in Inline Stage Sculpt resets Cutoff to module default"
     );
-    send_key(&mut app, KeyCode::Enter);
+    send_key(&mut app, KeyCode::Char('='));
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "EDIT");
@@ -1142,18 +1149,20 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     assert_eq!(app.mode_name(), "PICK", "`&` on Macros opens Links picker");
     send_key(&mut app, KeyCode::Esc);
 
-    app.press_keys(["e", "L"]).unwrap(); // dial +5%
+    app.press_keys(["e", "K"]).unwrap(); // dial +5%
     assert_eq!(app.mode_name(), "EDIT");
     assert!((app.project().macros[0].value - 0.05).abs() < 1e-4);
-    app.press_keys(["Backspace"]).unwrap(); // reset dial -> 0%
+    app.press_keys(["l", "h"]).unwrap(); // h/l switches across M1..M8 dials in Console Mix
+    assert_eq!(app.view_state().macro_cursor, 0);
+    app.press_keys(["0"]).unwrap(); // reset dial -> 0%
     assert!(app.project().macros[0].value.abs() < 1e-4);
-    send_key(&mut app, KeyCode::Enter);
+    send_key(&mut app, KeyCode::Char('='));
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "EDIT");
 
-    // Binding row 0 inside EDIT: `l` raises min, `L` raises max, `v` inverts, `J` reorders below row 1!
-    app.press_keys(["j"]).unwrap();
+    // Step into Binding row 0 inside EDIT (`]`): `l` raises min, `L` raises max, `v` inverts, `J` reorders below row 1!
+    app.press_keys(["]"]).unwrap();
     let b0_target = app.project().macros[0].bindings[0].target;
     let min0 = app.project().macros[0].bindings[0].min;
     let max0 = app.project().macros[0].bindings[0].max;
@@ -1567,4 +1576,203 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
             );
         }
     }
+}
+
+#[test]
+fn phrase_bloom_compose_halo_continuations_tuplets_ties_voicings_plr_ghosts_and_persistence() {
+    use cadence_app::pointer::PointerOp;
+    let (_dir, mut app) = temp_demo_app("phrase_bloom.json");
+
+    // Seed a clean 16-step Notes pattern starting with C4 (degree 1) on step 0 in C major.
+    app.apply(Action::SetKey {
+        root_midi: 60,
+        scale: cadence_core::music::named_scale("major").unwrap(),
+    })
+    .unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("BloomLead".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: note_events(&[Some(1)]),
+        },
+    })
+    .unwrap();
+    let bloom_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| n.name_str() == Some("BloomLead"))
+        .unwrap()
+        .id;
+    let other_notes_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| n.id != bloom_id && matches!(n.body, NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+
+    app.press_keys(["g", "p", "0", "e"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
+
+    let pattern_view = |app: &App| {
+        snap_view(app)
+            .decks
+            .into_iter()
+            .find_map(|d| match d.view {
+                DeckView::Pattern(pv) => Some(pv),
+                _ => None,
+            })
+            .expect("Pattern deck visible")
+    };
+
+    // 1. 9-petal Compose Halo projects live diatonic previews (`Step ↑` -> D4, `5th ↑` -> G4, `Rest`).
+    let pv0 = pattern_view(&app);
+    let PatternContentView::Notes {
+        compose_halo: Some(halo0),
+        ghosts_visible,
+        ..
+    } = pv0.content
+    else {
+        panic!("expected Notes with active compose_halo");
+    };
+    assert!(ghosts_visible);
+    assert_eq!(halo0.petals.len(), 9);
+    assert_eq!(halo0.petals[0].key, 'u');
+    assert_eq!(halo0.petals[0].preview_label, "D4");
+    assert_eq!(halo0.petals[2].key, 'o');
+    assert_eq!(halo0.petals[2].preview_label, "G4");
+    assert_eq!(halo0.petals[8].key, 'r');
+    assert_eq!(halo0.petals[8].preview_label, "Rest");
+
+    // 2. Chaining `u` (Step ↑ -> D4 @ step 1), `i` (Skip ↑ -> F4 @ step 2), `r` (Rest @ step 3 -> cursor 4),
+    //    `2` (1/8 = 2 steps) + `.` (dotted = 3 steps = 720t) + `o` (5th ↑ @ step 4).
+    app.press_keys(["u", "i"]).unwrap();
+    assert_eq!(app.cursor(), 2);
+    app.press_keys(["r"]).unwrap();
+    assert_eq!(app.cursor(), 4);
+    app.press_keys(["2", ".", "o"]).unwrap();
+    assert_eq!(app.cursor(), 4);
+
+    let evs_after_chain = match &app.node(bloom_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        evs_after_chain.iter().find(|e| e.step == 1).unwrap().pitch,
+        cadence_core::music::Pitch::degree(2)
+    );
+    assert_eq!(
+        evs_after_chain.iter().find(|e| e.step == 2).unwrap().pitch,
+        cadence_core::music::Pitch::degree(4)
+    );
+    assert!((evs_after_chain.iter().find(|e| e.step == 4).unwrap().gate - 3.0).abs() < 1e-3);
+
+    // 3. `=` Tie Merge on step 1 absorbs step 2 into step 1 (`gate == 2.0`), single Undo restores.
+    app.set_cursor(1);
+    app.press_keys(["="]).unwrap();
+    let evs_tied = match &app.node(bloom_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.clone(),
+        _ => unreachable!(),
+    };
+    assert!((evs_tied.iter().find(|e| e.step == 1).unwrap().gate - 2.0).abs() < 1e-3);
+    assert!(!evs_tied.iter().any(|e| e.step == 2));
+
+    // 4. `/3` Tuplet Split prompt: `/` opens prompt, `Esc` cancels ONLY the prompt (staying in EDIT!),
+    //    then `/3` splits step 0's 16th slot into 3 equal sub-step triplets (0, 1/3, 2/3).
+    app.set_cursor(0);
+    app.press_keys(["/"]).unwrap();
+    let PatternContentView::Notes {
+        tuplet_split_prompt: prompt_on,
+        ..
+    } = pattern_view(&app).content
+    else {
+        panic!("expected Notes");
+    };
+    assert!(prompt_on);
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(
+        app.mode_name(),
+        "EDIT",
+        "Esc must cancel only tuplet prompt"
+    );
+    app.press_keys(["/", "3"]).unwrap();
+    let step0_triplets: Vec<_> = match &app.node(bloom_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().filter(|e| e.step == 0).cloned().collect(),
+        _ => unreachable!(),
+    };
+    assert_eq!(step0_triplets.len(), 3);
+    assert!((step0_triplets[1].offset - (1.0 / 3.0)).abs() < 1e-3);
+    assert!((step0_triplets[2].offset - (2.0 / 3.0)).abs() < 1e-3);
+
+    // 5. `c` Chord Voicing & `P/L/R` Neo-Riemannian involutions + recognized `chord_symbol`.
+    app.set_cursor(4);
+    // Reset step 4 to C4 single note, then `c` -> C major triad -> `c` -> Cmaj7 -> `Ctrl+z` back to C triad -> `P` -> Cm triad!
+    app.apply(Action::Edit {
+        edit: cadence_core::material::Edit::SetNote {
+            node: bloom_id,
+            step: 4,
+            events: vec![cadence_core::music::NoteEvent::degree(4, 1)],
+        },
+    })
+    .unwrap();
+    app.press_keys(["c"]).unwrap();
+    let PatternContentView::Notes { steps, .. } = pattern_view(&app).content else {
+        panic!("expected Notes");
+    };
+    assert_eq!(steps[4].chord_symbol.as_deref(), Some("C"));
+    app.press_keys(["P"]).unwrap();
+    let PatternContentView::Notes { steps: steps_p, .. } = pattern_view(&app).content else {
+        panic!("expected Notes");
+    };
+    assert_eq!(steps_p[4].chord_symbol.as_deref(), Some("Cm"));
+    app.press_keys(["P"]).unwrap();
+    let PatternContentView::Notes {
+        steps: steps_p2, ..
+    } = pattern_view(&app).content
+    else {
+        panic!("expected Notes");
+    };
+    assert_eq!(
+        steps_p2[4].chord_symbol.as_deref(),
+        Some("C"),
+        "Tonnetz P must be an involution"
+    );
+
+    // 6. Compose Halo stays live across note clicks, velocity-stem drags, and material/lane switches until `Esc`!
+    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+        step: 4,
+        voice: 0,
+        velocity: 0.92,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::TogglePatternNote { step: 8, midi: 67 })
+        .unwrap();
+    app.apply(Action::SelectNode {
+        node: other_notes_id,
+    })
+    .unwrap();
+    let PatternContentView::Notes {
+        compose_halo: halo_after_switch,
+        ..
+    } = pattern_view(&app).content
+    else {
+        panic!("expected Notes");
+    };
+    assert!(
+        halo_after_switch.is_some(),
+        "Compose Halo must stay live across note clicks, velocity tweaks, and material switches"
+    );
+
+    // `Esc` dismisses Compose Halo cleanly back to Normal mode.
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
+    let PatternContentView::Notes {
+        compose_halo: halo_closed,
+        ..
+    } = pattern_view(&app).content
+    else {
+        panic!("expected Notes");
+    };
+    assert!(halo_closed.is_none());
 }

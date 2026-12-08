@@ -1108,7 +1108,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
     app.set_edit_mode(true).unwrap();
     let out_press = app
         .handle_key(KeyEvent::new_with_kind(
-            KeyCode::Char('l'),
+            KeyCode::Char('k'),
             KeyModifiers::NONE,
             KeyEventKind::Press,
         ))
@@ -1118,7 +1118,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
     for _ in 0..4 {
         let out_rep = app
             .handle_key(KeyEvent::new_with_kind(
-                KeyCode::Char('l'),
+                KeyCode::Char('k'),
                 KeyModifiers::NONE,
                 KeyEventKind::Repeat,
             ))
@@ -1274,12 +1274,12 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         first_target
     );
 
-    // 4. Dial header sculpting inside `Mode::Edit` (`l`/`L`, `Backspace`, and `Enter` ValueInput).
-    app.press_keys(["k"]).unwrap(); // back to Dial header while staying in EDIT
+    // 4. Dial header sculpting inside `Mode::Edit` (`k`/`K`, `Backspace`, and `Enter` ValueInput).
+    app.press_keys(["["]).unwrap(); // back to Dial header while staying in EDIT
     assert_eq!(app.view_state().macro_binding_cursor, None);
-    app.press_keys(["l"]).unwrap();
+    app.press_keys(["k"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.01).abs() < 1e-4);
-    app.press_keys(["L"]).unwrap();
+    app.press_keys(["K"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.06).abs() < 1e-4);
     app.press_keys(["Backspace"]).unwrap();
     assert!(app.project().macro_control(4).unwrap().value.abs() < 1e-4);

@@ -372,8 +372,13 @@ fn draw_top_strip(
         } else {
             0.0
         };
-        let bars = if view.bpm > 0.0 {
-            crop_secs / (240.0 / view.bpm)
+        let bar_secs = if view.bpm > 0.0 {
+            (f64::from(view.steps_per_bar.max(1)) * 15.0) / view.bpm
+        } else {
+            0.0
+        };
+        let bars = if bar_secs > 0.0 {
+            crop_secs / bar_secs
         } else {
             0.0
         };
@@ -790,12 +795,7 @@ fn draw_waveform_canvas(
                         (-a, a)
                     })
                     .collect();
-                let rms_col = if theme.is_light() {
-                    theme.accent.focus.scale_rgb(0.72)
-                } else {
-                    theme.accent.focus.scale_rgb(0.58)
-                };
-                dl.peak_envelope(wave_plot, &rms_pairs, rms_col, 0.0);
+                dl.peak_envelope(wave_plot, &rms_pairs, theme.waveform_rms_color(), 0.0);
             }
         }
 

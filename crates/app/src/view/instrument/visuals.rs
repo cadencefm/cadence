@@ -42,6 +42,7 @@ pub(super) fn empty_pinned_overview(live_waveform: Vec<f32>) -> ModuleVisualView
         osc_curve: Vec::new(),
         filter_label: None,
         filter_curve: Vec::new(),
+        filter_base_curve: Vec::new(),
         filter_cutoff_norm: 1.0,
         filter_mod_cutoff_norm: None,
         env_label: None,
@@ -288,95 +289,112 @@ impl App {
             })
             .unwrap_or((None, Vec::new()));
 
-        let (filter_label, filter_curve, filter_cutoff_norm, filter_mod_cutoff_norm) =
-            if let Some(fm) = ctx
-                .zone
-                .modules
-                .iter()
-                .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
-            {
-                let ModuleKind::Filter(base_f) = &fm.kind else {
-                    unreachable!()
-                };
-                let (eff, modded) = self.live_effective_module(
-                    ctx.inst_id,
-                    ctx.zone.id,
-                    fm,
-                    ctx.query_time,
-                    live_cache,
-                );
-                let ModuleKind::Filter(eff_f) = &eff.kind else {
-                    unreachable!()
-                };
-                let base_norm = log_to_norm(base_f.cutoff_hz, 20.0, ctx.high_hz);
-                let mod_norm = (modded && (eff_f.cutoff_hz - base_f.cutoff_hz).abs() > 0.5)
-                    .then(|| log_to_norm(eff_f.cutoff_hz, 20.0, ctx.high_hz));
-                let lbl = match mod_norm {
-                    Some(_) => format!(
-                        "{} · {} · {} → {}",
-                        fm.name,
-                        eff_f.mode.label(),
-                        format_hz(base_f.cutoff_hz),
-                        format_hz(eff_f.cutoff_hz)
-                    ),
-                    None => format!(
-                        "{} · {} · {}",
-                        fm.name,
-                        eff_f.mode.label(),
-                        format_hz(base_f.cutoff_hz)
-                    ),
-                };
-                let curve = sample_filter_curve(
-                    eff_f.mode,
-                    eff_f.cutoff_hz,
-                    eff_f.resonance,
-                    eff_f.mix,
+        let (
+            filter_label,
+            filter_curve,
+            filter_base_curve,
+            filter_cutoff_norm,
+            filter_mod_cutoff_norm,
+        ) = if let Some(fm) = ctx
+            .zone
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        {
+            let ModuleKind::Filter(base_f) = &fm.kind else {
+                unreachable!()
+            };
+            let (eff, modded) = self.live_effective_module(
+                ctx.inst_id,
+                ctx.zone.id,
+                fm,
+                ctx.query_time,
+                live_cache,
+            );
+            let ModuleKind::Filter(eff_f) = &eff.kind else {
+                unreachable!()
+            };
+            let base_norm = log_to_norm(base_f.cutoff_hz, 20.0, ctx.high_hz);
+            let mod_norm = (modded && (eff_f.cutoff_hz - base_f.cutoff_hz).abs() > 0.5)
+                .then(|| log_to_norm(eff_f.cutoff_hz, 20.0, ctx.high_hz));
+            let lbl = match mod_norm {
+                Some(_) => format!(
+                    "{} · {} · {} → {}",
+                    fm.name,
+                    eff_f.mode.label(),
+                    format_hz(base_f.cutoff_hz),
+                    format_hz(eff_f.cutoff_hz)
+                ),
+                None => format!(
+                    "{} · {} · {}",
+                    fm.name,
+                    eff_f.mode.label(),
+                    format_hz(base_f.cutoff_hz)
+                ),
+            };
+            let curve = sample_filter_curve(
+                eff_f.mode,
+                eff_f.cutoff_hz,
+                eff_f.resonance,
+                eff_f.mix,
+                ctx.sr,
+                ctx.high_hz,
+            );
+            let base_curve = if modded {
+                sample_filter_curve(
+                    base_f.mode,
+                    base_f.cutoff_hz,
+                    base_f.resonance,
+                    base_f.mix,
                     ctx.sr,
                     ctx.high_hz,
-                );
-                (Some(lbl), curve, base_norm, mod_norm)
+                )
             } else {
-                // Fall back to Rack bus filter response, matching engine SVF bypass thresholds.
-                let live_cut = self
-                    .resolve_live_rack_param(
-                        ctx.inst_id,
-                        InstrumentParam::Rack {
-                            param: RackParam::Cutoff,
-                        },
-                        ctx.query_time,
-                        live_cache,
-                    )
-                    .map(|n| RackParam::Cutoff.denormalize(n));
-                let live_res = self
-                    .resolve_live_rack_param(
-                        ctx.inst_id,
-                        InstrumentParam::Rack {
-                            param: RackParam::Resonance,
-                        },
-                        ctx.query_time,
-                        live_cache,
-                    )
-                    .map(|n| RackParam::Resonance.denormalize(n));
-                let eff_cut = live_cut.unwrap_or(ctx.rack.cutoff_hz);
-                let eff_res = live_res.unwrap_or(ctx.rack.resonance);
-                let base_norm = log_to_norm(ctx.rack.cutoff_hz, 20.0, ctx.high_hz);
-                let mod_norm = live_cut.map(|hz| log_to_norm(hz, 20.0, ctx.high_hz));
-                let lbl = format!("RACK FILTER · {}", format_hz(eff_cut));
-                let curve =
-                    if eff_cut >= SVF_BYPASS_CUTOFF_HZ && eff_res <= SVF_BYPASS_RESONANCE_EPS {
-                        vec![0.0; RACK_FILTER_POINTS]
-                    } else {
-                        sample_filter_curve(
-                            FilterMode::LowPass,
-                            eff_cut,
-                            eff_res,
-                            1.0,
-                            ctx.sr,
-                            ctx.high_hz,
-                        )
-                    };
-                (Some(lbl), curve, base_norm, mod_norm)
+                curve.clone()
             };
+            (Some(lbl), curve, base_curve, base_norm, mod_norm)
+        } else {
+            // Fall back to Rack bus filter response, matching engine SVF bypass thresholds.
+            let live_cut = self
+                .resolve_live_rack_param(
+                    ctx.inst_id,
+                    InstrumentParam::Rack {
+                        param: RackParam::Cutoff,
+                    },
+                    ctx.query_time,
+                    live_cache,
+                )
+                .map(|n| RackParam::Cutoff.denormalize(n));
+            let live_res = self
+                .resolve_live_rack_param(
+                    ctx.inst_id,
+                    InstrumentParam::Rack {
+                        param: RackParam::Resonance,
+                    },
+                    ctx.query_time,
+                    live_cache,
+                )
+                .map(|n| RackParam::Resonance.denormalize(n));
+            let eff_cut = live_cut.unwrap_or(ctx.rack.cutoff_hz);
+            let eff_res = live_res.unwrap_or(ctx.rack.resonance);
+            let base_norm = log_to_norm(ctx.rack.cutoff_hz, 20.0, ctx.high_hz);
+            let mod_norm = live_cut.map(|hz| log_to_norm(hz, 20.0, ctx.high_hz));
+            let lbl = format!("RACK FILTER · {}", format_hz(eff_cut));
+            let sample_rack = |cut: f32, res: f32| {
+                if cut >= SVF_BYPASS_CUTOFF_HZ && res <= SVF_BYPASS_RESONANCE_EPS {
+                    vec![0.0; RACK_FILTER_POINTS]
+                } else {
+                    sample_filter_curve(FilterMode::LowPass, cut, res, 1.0, ctx.sr, ctx.high_hz)
+                }
+            };
+            let curve = sample_rack(eff_cut, eff_res);
+            let base_curve = if live_cut.is_some() || live_res.is_some() {
+                sample_rack(ctx.rack.cutoff_hz, ctx.rack.resonance)
+            } else {
+                curve.clone()
+            };
+            (Some(lbl), curve, base_curve, base_norm, mod_norm)
+        };
 
         let (env_label, env_curve) = ctx
             .zone
@@ -414,6 +432,7 @@ impl App {
             osc_curve,
             filter_label,
             filter_curve,
+            filter_base_curve,
             filter_cutoff_norm,
             filter_mod_cutoff_norm,
             env_label,
@@ -732,12 +751,36 @@ fn build_env_visual(
             e.release_ms
         )
     };
+    let fmt_ms = |ms: f32| {
+        if ms >= 1000.0 {
+            format!("{:.2}s", ms * 0.001)
+        } else if ms < 10.0 {
+            format!("{ms:.1}ms")
+        } else {
+            format!("{ms:.0}ms")
+        }
+    };
+    let stage_callouts = if e.bursts > 1 || e.mode != cadence_core::rack::EnvMode::Adsr {
+        vec![
+            String::new(),
+            format!("A {}", fmt_ms(e.attack_ms)),
+            format!("D {}", fmt_ms(e.decay_ms)),
+        ]
+    } else {
+        vec![
+            String::new(),
+            format!("A {}", fmt_ms(e.attack_ms)),
+            format!("D {} · S {:.0}%", fmt_ms(e.decay_ms), e.sustain * 100.0),
+            format!("R {}", fmt_ms(e.release_ms)),
+        ]
+    };
     ModuleVisualView::Env {
         module_id: base_mod.id,
         name: base_mod.name.clone(),
         label,
         mode_label: e.mode.label(),
         curve,
+        stage_callouts,
         bursts: e.bursts,
         live_waveform,
     }
@@ -789,6 +832,19 @@ fn build_filter_visual(
     } else {
         base_curve.clone()
     };
+    let handle_callout = match mod_cutoff_norm {
+        Some(_) => format!(
+            "{} → {} · {:.0}%",
+            format_hz(base_f.cutoff_hz),
+            format_hz(eff_f.cutoff_hz),
+            eff_f.resonance * 100.0
+        ),
+        None => format!(
+            "{} · {:.0}%",
+            format_hz(base_f.cutoff_hz),
+            eff_f.resonance * 100.0
+        ),
+    };
     ModuleVisualView::Filter {
         module_id: base_mod.id,
         name: base_mod.name.clone(),
@@ -799,6 +855,7 @@ fn build_filter_visual(
         curve,
         cutoff_norm,
         mod_cutoff_norm,
+        handle_callout,
         mix: eff_f.mix,
         live_waveform,
     }

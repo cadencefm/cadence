@@ -765,7 +765,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         .expect("Sub module Level control visible");
     a.set_control_cursor(sub_level_idx);
 
-    // Set Sub Level to 0% and verify Edit-mode h/l step 1% and H/L step 5%.
+    // Set Sub Level to 0% and verify Inline Stage Sculpt k/j step 1% and K/J step 5%, while h/l steps parameter pills.
     let sub_param = InstrumentParam::Module {
         zone: 1,
         module: 3,
@@ -783,22 +783,25 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .read_param_native(sub_param)
             .unwrap()
     };
-    a.press_keys(["e", "l"]).unwrap();
+    a.press_keys(["e", "k"]).unwrap();
     assert_eq!(
         a.mode_name(),
         "EDIT",
         "e enters EDIT mode on Instrument deck"
     );
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["l"]).unwrap();
+    a.press_keys(["k"]).unwrap();
     assert!((read_sub(&a) - 0.02).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["h"]).unwrap();
-    assert!(a.deck_focused(), "h adjusts slider without leaving deck");
+    a.press_keys(["j"]).unwrap();
+    assert!(a.deck_focused(), "j adjusts slider without leaving deck");
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["L"]).unwrap();
+    a.press_keys(["K"]).unwrap();
     assert!((read_sub(&a) - 0.06).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["H"]).unwrap();
+    a.press_keys(["J"]).unwrap();
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
+    let cur_before_pill = a.control_cursor();
+    a.press_keys(["h", "l"]).unwrap();
+    assert_eq!(a.control_cursor(), cur_before_pill);
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.mode_name(), "NORMAL");
 
@@ -836,17 +839,17 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .read_param_native(fine_param)
             .unwrap()
     };
-    a.press_keys(["e", "l"]).unwrap();
+    a.press_keys(["e", "k"]).unwrap();
     assert!((read_fine(&a) - (-1.0)).abs() < 1e-5);
-    a.press_keys(["l"]).unwrap();
+    a.press_keys(["k"]).unwrap();
     assert!((read_fine(&a) - 0.0).abs() < 1e-5);
-    a.press_keys(["l"]).unwrap();
+    a.press_keys(["k"]).unwrap();
     assert!((read_fine(&a) - 1.0).abs() < 1e-5);
-    a.press_keys(["L"]).unwrap();
+    a.press_keys(["K"]).unwrap();
     assert!((read_fine(&a) - 11.0).abs() < 1e-5);
 
-    // Enter opens unified ValueInput exact entry; Esc returns to EDIT, second Esc to NORMAL.
-    a.press_keys(["Enter"]).unwrap();
+    // `=` / `Enter` opens unified ValueInput exact entry; Esc returns to EDIT, second Esc to NORMAL.
+    a.press_keys(["="]).unwrap();
     assert_eq!(a.mode_name(), "VALUE ENTRY");
     let vi = a.value_input_view().expect("ValueInput view");
     assert!(vi.title.to_ascii_lowercase().contains("fine"));

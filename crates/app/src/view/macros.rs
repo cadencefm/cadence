@@ -16,13 +16,14 @@ pub enum MacroTargetKind {
     Macro,
     Node,
     Lane,
+    Placement,
     Song,
     Section,
 }
 
 impl MacroTargetKind {
     /// All macro target kinds in canonical display order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Rack,
         Self::Zone,
         Self::Module,
@@ -33,6 +34,7 @@ impl MacroTargetKind {
         Self::Macro,
         Self::Node,
         Self::Lane,
+        Self::Placement,
         Self::Song,
         Self::Section,
     ];
@@ -50,6 +52,7 @@ impl MacroTargetKind {
             Self::Macro => "MACRO",
             Self::Node => "NODE",
             Self::Lane => "LANE",
+            Self::Placement => "PL",
             Self::Song => "SONG",
             Self::Section => "SEC",
         }

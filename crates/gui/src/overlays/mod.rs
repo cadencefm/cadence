@@ -351,85 +351,11 @@ pub(super) fn draw_modal_sheet(
     body.inset(12.0, 10.0)
 }
 
+pub(super) use crate::widgets::{layout_grouped_rows, GroupedListItem, GroupedListLayout};
+
 /// Clamp an explicit scroll offset so the last page stays pinned cleanly to the bottom.
 pub(super) fn scroll_window_clamped(scroll: usize, total: usize, visible: usize) -> usize {
     scroll.min(total.saturating_sub(visible))
-}
-
-/// Entry laid out by [`layout_grouped_rows`] for grouped vertical lists (`Settings`, `Song Properties`).
-pub(super) enum GroupedListItem<'a, T> {
-    Header(&'static str),
-    Row(usize, &'a T),
-}
-
-/// Laid-out grouped vertical list with clamped scroll offset and total content height.
-pub(super) struct GroupedListLayout<'a, T> {
-    pub items: Vec<(f32, f32, GroupedListItem<'a, T>)>,
-    pub scroll_y: f32,
-    pub content_h: f32,
-}
-
-/// Lay out a grouped vertical list of `ui_scale`-calibrated rows and group headers and compute
-/// a clamped scroll offset and total content height that keeps the selected row and its group
-/// header inside `viewport_h`.
-pub(super) fn layout_grouped_rows<'a, T>(
-    rows: &'a [T],
-    top_pad: f32,
-    viewport_h: f32,
-    ui_scale: f32,
-    group_of: impl Fn(&T) -> &'static str,
-    selected_of: impl Fn(&T) -> bool,
-) -> GroupedListLayout<'a, T> {
-    let s = crate::metrics::sanitize_ui_scale(ui_scale);
-    let group_gap = (6.0 * s).round().max(4.0);
-    let header_h = (18.0 * s).round().max(16.0);
-    let row_h = (42.0 * s).round().max(36.0);
-    let row_stride = row_h + (4.0 * s).round().max(3.0);
-
-    let mut items = Vec::with_capacity(rows.len() + 6);
-    let mut cursor_y = top_pad;
-    let mut selected_top = 0.0_f32;
-    let mut selected_bottom = row_stride;
-    let mut last_group = "";
-    for (row_idx, row) in rows.iter().enumerate() {
-        let mut group_top = cursor_y;
-        let group = group_of(row);
-        if group != last_group {
-            if !last_group.is_empty() {
-                cursor_y += group_gap;
-            }
-            group_top = cursor_y;
-            items.push((cursor_y, header_h, GroupedListItem::Header(group)));
-            cursor_y += header_h;
-            last_group = group;
-        }
-        if selected_of(row) {
-            selected_top = group_top;
-            selected_bottom = cursor_y + row_h;
-        }
-        items.push((cursor_y, row_h, GroupedListItem::Row(row_idx, row)));
-        cursor_y += row_stride;
-    }
-    let content_h = cursor_y;
-    let max_scroll = (content_h - viewport_h).max(0.0);
-    let scroll_y = if max_scroll <= 0.0 {
-        0.0
-    } else {
-        let desired =
-            ((selected_top + selected_bottom) * 0.5 - viewport_h * 0.5).clamp(0.0, max_scroll);
-        if selected_bottom - desired > viewport_h {
-            (selected_bottom - viewport_h + 4.0).clamp(0.0, max_scroll)
-        } else if selected_top < desired {
-            selected_top.clamp(0.0, max_scroll)
-        } else {
-            desired
-        }
-    };
-    GroupedListLayout {
-        items,
-        scroll_y,
-        content_h,
-    }
 }
 
 #[cfg(test)]
@@ -525,17 +451,6 @@ mod tests {
         );
     }
 
-    fn relative_luminance(c: Color) -> f32 {
-        let [r, g, b, _] = c.to_linear();
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    }
-
-    fn contrast_ratio(a: Color, b: Color) -> f32 {
-        let l1 = relative_luminance(a);
-        let l2 = relative_luminance(b);
-        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
-    }
-
     #[test]
     fn overlay_selected_and_active_row_tints_maintain_high_contrast_across_all_themes() {
         for theme in [
@@ -544,22 +459,22 @@ mod tests {
             Theme::studio_light(),
         ] {
             let selection_bg = theme.surface.selection;
-            let focus_tint = theme.surface.recessed.mix(theme.accent.focus, 0.22);
-            let edit_tint = theme.surface.recessed.mix(theme.accent.edit, 0.22);
-            let action_tint = theme.surface.recessed.mix(theme.accent.playhead, 0.20);
+            let focus_tint = theme.blend(theme.surface.recessed, theme.accent.focus, 0.22);
+            let edit_tint = theme.blend(theme.surface.recessed, theme.accent.edit, 0.22);
+            let action_tint = theme.blend(theme.surface.recessed, theme.accent.playhead, 0.20);
             for (name, bg) in [
                 ("selection", selection_bg),
                 ("focus_tint", focus_tint),
                 ("edit_tint", edit_tint),
                 ("action_tint", action_tint),
             ] {
-                let primary_cr = contrast_ratio(theme.text.primary, bg);
+                let primary_cr = Theme::contrast_ratio(theme.text.primary, bg);
                 assert!(
                     primary_cr >= 7.0,
                     "{} {name}: primary text contrast too low ({primary_cr:.2})",
                     theme.name
                 );
-                let secondary_cr = contrast_ratio(theme.text.secondary, bg);
+                let secondary_cr = Theme::contrast_ratio(theme.text.secondary, bg);
                 assert!(
                     secondary_cr >= 4.5,
                     "{} {name}: secondary text contrast too low ({secondary_cr:.2})",

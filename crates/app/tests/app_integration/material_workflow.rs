@@ -235,7 +235,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
-    app.press_keys(["e", ".", "Esc"]).unwrap();
+    app.press_keys(["e", ">", ",", ",", "Esc"]).unwrap();
     let NodeValue::Notes(events) = app.current_value(0).unwrap() else {
         panic!()
     };
@@ -803,7 +803,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
         panic!()
     };
     let before = &before_events[0];
-    app.press_keys(["e", ".", ".", "Esc"]).unwrap();
+    app.press_keys(["e", ">", ",", "Esc"]).unwrap();
     let raw = &app.placement(placement).unwrap().1.exceptions[0].events[0];
     assert_eq!(raw.pitch, before.pitch);
     assert!((raw.velocity - (before.velocity + 0.1)).abs() < 1e-5);
@@ -971,7 +971,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
         placement: Some(placement),
     })
     .unwrap();
-    app.press_keys(["e", ".", "k", "Esc"]).unwrap();
+    app.press_keys(["e", ",", "k", "Esc"]).unwrap();
     let local = &app.placement(placement).unwrap().1.exceptions[0].events[0];
     assert_eq!(local.condition, StepCondition::ALWAYS);
     assert_eq!(local.pitch, source.pitch.shifted_degrees(1));

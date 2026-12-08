@@ -456,6 +456,7 @@ impl Project {
                         lane,
                         place.node,
                         place.context,
+                        Some(place.id),
                         &place.voice,
                         inherits,
                         song_step % 2 == 1,
@@ -577,6 +578,7 @@ impl Project {
         lane: &Lane,
         node: Id,
         context: ContextMode,
+        placement_id: Option<Id>,
         placement_voice: &VoiceSlots,
         inherits: Inheritance,
         odd: bool,
@@ -590,10 +592,11 @@ impl Project {
                 return 0.0;
             };
             let owner = self.conductor_owner(song_step, context, src.owner);
-            f64::from(self.feel_for(
+            f64::from(self.feel_for_placement(
                 song_step,
                 owner,
                 lane,
+                placement_id,
                 placement_voice,
                 inherits,
                 live_values,
@@ -606,6 +609,7 @@ impl Project {
                     lane,
                     node,
                     context,
+                    placement_id,
                     placement_voice,
                     inherits,
                     now,
@@ -618,6 +622,7 @@ impl Project {
                 lane,
                 node,
                 context,
+                placement_id,
                 placement_voice,
                 inherits,
                 now,
@@ -645,6 +650,7 @@ impl Project {
                         lane,
                         node,
                         context,
+                        placement_id,
                         placement_voice,
                         inherits,
                         before,
@@ -669,6 +675,7 @@ impl Project {
                 lane,
                 node,
                 context,
+                placement_id,
                 placement_voice,
                 inherits,
                 now,
@@ -706,6 +713,7 @@ impl Project {
             lane,
             node,
             context,
+            None,
             placement_voice,
             self.inheritance(node),
             song_step % 2 == 1,
@@ -743,6 +751,7 @@ impl Project {
             lane,
             placement.node,
             placement.context,
+            Some(placement.id),
             &placement.voice,
             inherits,
             song_step % 2 == 1,
@@ -764,6 +773,7 @@ impl Project {
         lane: &Lane,
         node: Id,
         context: ContextMode,
+        placement_id: Option<Id>,
         placement_voice: &VoiceSlots,
         inherits: Inheritance,
         source: StepSource<'_>,
@@ -793,7 +803,13 @@ impl Project {
                 &mut expanded,
             );
             for mut ev in expanded {
-                self.apply_voice(&ctx, lane, placement_voice, &mut ev.event);
+                self.apply_voice_for_placement(
+                    &ctx,
+                    lane,
+                    placement_id,
+                    placement_voice,
+                    &mut ev.event,
+                );
                 out.push(Sounding {
                     offset: ev.offset,
                     event: ev.event,
@@ -808,7 +824,13 @@ impl Project {
         let mut events = Vec::with_capacity(4);
         crate::evaluate::evaluate_notes_in(self, &ctx, node, source.time, &mut events)?;
         for mut ev in events {
-            self.apply_voice(&ctx, lane, placement_voice, &mut ev.event);
+            self.apply_voice_for_placement(
+                &ctx,
+                lane,
+                placement_id,
+                placement_voice,
+                &mut ev.event,
+            );
             out.push(Sounding {
                 offset: ev.offset,
                 event: ev.event,
@@ -1370,6 +1392,7 @@ fn write_sound_automation_into<'a>(
             | ParamAddress::Macro { .. }
             | ParamAddress::Node { .. }
             | ParamAddress::Lane { .. }
+            | ParamAddress::Placement { .. }
             | ParamAddress::Song { .. }
             | ParamAddress::Section { .. } => {}
         }
@@ -1595,6 +1618,7 @@ fn apply_static_macros(
                 | ParamAddress::Macro { .. }
                 | ParamAddress::Node { .. }
                 | ParamAddress::Lane { .. }
+                | ParamAddress::Placement { .. }
                 | ParamAddress::Song { .. }
                 | ParamAddress::Section { .. } => {}
             }

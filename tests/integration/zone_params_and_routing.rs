@@ -927,14 +927,14 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     let base_drive = read_drive(&app);
     app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent {
-        code: KeyCode::Char('l'),
+        code: KeyCode::Char('k'),
         modifiers: KeyModifiers::NONE,
         kind: KeyEventKind::Press,
     })
     .unwrap();
     for _ in 0..3 {
         app.handle_key(KeyEvent {
-            code: KeyCode::Char('l'),
+            code: KeyCode::Char('k'),
             modifiers: KeyModifiers::NONE,
             kind: KeyEventKind::Repeat,
         })
@@ -1386,8 +1386,8 @@ fn step_gate_reaches_64_step_ceiling_in_edit_mode() {
         .id;
     app.apply(Action::SelectNode { node: node_id }).unwrap();
     app.set_edit_mode(true).unwrap();
-    for _ in 0..70 {
-        app.press_keys(["L"]).unwrap();
+    for _ in 0..260 {
+        app.press_keys(["l"]).unwrap();
     }
     app.set_edit_mode(false).unwrap();
     let node = app.node(node_id).unwrap();

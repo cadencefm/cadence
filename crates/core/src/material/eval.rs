@@ -359,8 +359,42 @@ impl Project {
         inherits: Inheritance,
         live_values: &[(ParamAddress, f32)],
     ) -> f32 {
+        self.feel_for_placement(
+            song_step,
+            anchor,
+            lane,
+            None,
+            placement_voice,
+            inherits,
+            live_values,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn feel_for_placement(
+        &self,
+        song_step: u64,
+        anchor: ConductorAnchor,
+        lane: &Lane,
+        placement_id: Option<Id>,
+        placement_voice: &VoiceSlots,
+        inherits: Inheritance,
+        live_values: &[(ParamAddress, f32)],
+    ) -> f32 {
         if !inherits.feel {
             return 0.0;
+        }
+        if let Some(pid) = placement_id {
+            let pl_addr = ParamAddress::Placement {
+                placement: pid,
+                slot: VoiceSlotParam::Feel,
+            };
+            if let Some(feel) = self
+                .resolve_param_native_at(pl_addr, Some(song_step), live_values)
+                .filter(|v| v.is_finite())
+            {
+                return feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+            }
         }
         if let Some(feel) = placement_voice.feel.filter(|v| v.is_finite()) {
             return feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
@@ -611,6 +645,14 @@ impl Project {
                     VoiceSlotParam::Feel => l.voice.feel,
                 }
             }
+            ParamAddress::Placement { placement, slot } => {
+                let (_, pl) = self.any_placement(placement)?;
+                match slot {
+                    VoiceSlotParam::Transpose => Some(f32::from(pl.voice.transpose.unwrap_or(0))),
+                    VoiceSlotParam::Dynamics => Some(pl.voice.dynamics.unwrap_or(1.0)),
+                    VoiceSlotParam::Feel => pl.voice.feel,
+                }
+            }
             ParamAddress::Song { slot } => Some(match slot {
                 ConductorSlotParam::Tempo => self.bpm as f32,
                 ConductorSlotParam::Feel => self.feel.unwrap_or(0.0),
@@ -672,7 +714,9 @@ impl Project {
             }),
             ParamAddress::Effect { param, .. } => Some(param.normalize(native)),
             ParamAddress::Node { param, .. } => Some(param.normalize(native)),
-            ParamAddress::Lane { slot, .. } => Some(slot.normalize(native)),
+            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+                Some(slot.normalize(native))
+            }
             ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
                 Some(slot.normalize(native))
             }
@@ -761,7 +805,9 @@ impl Project {
             }),
             ParamAddress::Effect { param, .. } => Some(param.denormalize(norm)),
             ParamAddress::Node { param, .. } => Some(param.denormalize(norm)),
-            ParamAddress::Lane { slot, .. } => Some(slot.denormalize(norm)),
+            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+                Some(slot.denormalize(norm))
+            }
             ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
                 Some(slot.denormalize(norm))
             }
@@ -1304,6 +1350,7 @@ impl Project {
             lane,
             place.node,
             place.context,
+            Some(place.id),
             &place.voice,
             inherits,
             song_step % 2 == 1,
@@ -1855,10 +1902,11 @@ impl Project {
 
     /// Apply Voice `transpose` (`lane + placement`) and `dynamics` (`lane * placement`)
     /// to an evaluated event after the chain.
-    pub(super) fn apply_voice(
+    pub(super) fn apply_voice_for_placement(
         &self,
         ctx: &EvalContext<'_>,
         lane: &Lane,
+        placement_id: Option<Id>,
         placement_voice: &VoiceSlots,
         event: &mut NoteEvent,
     ) {
@@ -1872,7 +1920,20 @@ impl Project {
                 ctx.live_values,
             )
             .map_or(0, |v| v.round() as i16);
-        let total_transpose = lane_transpose.saturating_add(placement_voice.transpose.unwrap_or(0));
+        let pl_transpose = placement_id
+            .and_then(|pid| {
+                self.resolve_param_native_at(
+                    ParamAddress::Placement {
+                        placement: pid,
+                        slot: VoiceSlotParam::Transpose,
+                    },
+                    ctx.song_step,
+                    ctx.live_values,
+                )
+                .map(|v| v.round() as i16)
+            })
+            .unwrap_or_else(|| placement_voice.transpose.unwrap_or(0));
+        let total_transpose = lane_transpose.saturating_add(pl_transpose);
         self.transpose_event(ctx, event, total_transpose);
 
         let lane_dynamics = self
@@ -1885,7 +1946,19 @@ impl Project {
                 ctx.live_values,
             )
             .unwrap_or(1.0);
-        let total_dynamics = lane_dynamics * placement_voice.dynamics.unwrap_or(1.0);
+        let pl_dynamics = placement_id
+            .and_then(|pid| {
+                self.resolve_param_native_at(
+                    ParamAddress::Placement {
+                        placement: pid,
+                        slot: VoiceSlotParam::Dynamics,
+                    },
+                    ctx.song_step,
+                    ctx.live_values,
+                )
+            })
+            .unwrap_or_else(|| placement_voice.dynamics.unwrap_or(1.0));
+        let total_dynamics = lane_dynamics * pl_dynamics;
         if (total_dynamics - 1.0).abs() > 1e-6 {
             event.velocity = (event.velocity * total_dynamics).clamp(0.0, 1.0);
             for tone in &mut event.chord {

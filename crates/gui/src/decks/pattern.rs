@@ -5,13 +5,17 @@ use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, PatternHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::primitives::{
+    draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen, eval_cubic_bezier,
+};
 use cadence_app::view::{
-    PatternContentView, PatternDeckView, PatternPlayhead, SourcePreviewKind, UiModeKind,
+    ComposeContinuationView, GhostNoteView, PatternContentView, PatternDeckView, PatternPlayhead,
+    SourcePreviewKind, UiModeKind,
 };
 use cadence_core::material::ValueUnit;
 use cadence_core::music::note_name;
 use cadence_core::playback::PlaybackUse;
+use std::f32::consts::TAU;
 
 /// Shared Piano Roll pitch-row layout calculator composed by both `decks/pattern.rs` rendering
 /// and `pointer.rs` coordinate hit-testing (`pattern_midi_at_y`).
@@ -437,6 +441,10 @@ pub fn draw_pattern_with_zoom_and_scroll(
             PatternContentView::Notes {
                 steps,
                 sub_notes,
+                ghost_notes,
+                ghosts_visible,
+                compose_halo,
+                tuplet_split_prompt,
                 pitch_range,
                 zone_labels,
             } => {
@@ -447,6 +455,10 @@ pub fn draw_pattern_with_zoom_and_scroll(
                     &NotesRollData {
                         steps,
                         sub_notes,
+                        ghost_notes,
+                        ghosts_visible: *ghosts_visible,
+                        compose_halo: compose_halo.as_ref(),
+                        tuplet_split_prompt: *tuplet_split_prompt,
                         pitch_range: *pitch_range,
                         zone_labels,
                         v_zoom,
@@ -518,6 +530,10 @@ fn draw_playheads(dl: &mut DisplayList, grid: Rect, view: &PatternDeckView, them
 struct NotesRollData<'a> {
     steps: &'a [cadence_app::view::PatternNoteStep],
     sub_notes: &'a [cadence_app::view::SubStepNoteView],
+    ghost_notes: &'a [GhostNoteView],
+    ghosts_visible: bool,
+    compose_halo: Option<&'a ComposeContinuationView>,
+    tuplet_split_prompt: bool,
     pitch_range: (u8, u8),
     zone_labels: &'a [(u8, String)],
     v_zoom: f32,
@@ -617,6 +633,10 @@ fn draw_notes_roll(
     let NotesRollData {
         steps,
         sub_notes,
+        ghost_notes,
+        ghosts_visible,
+        compose_halo,
+        tuplet_split_prompt,
         pitch_range,
         zone_labels,
         v_zoom,
@@ -635,7 +655,7 @@ fn draw_notes_roll(
     let (step_hdr, after_hdr) = top.split_top(20.0);
     let has_step_badges = steps
         .iter()
-        .any(|s| s.event_badge.is_some() || s.overridden);
+        .any(|s| s.event_badge.is_some() || s.overridden || s.chord_symbol.is_some());
     let badge_strip_h = if has_step_badges && after_hdr.h >= 84.0 {
         16.0
     } else {
@@ -643,7 +663,7 @@ fn draw_notes_roll(
     };
     let (badge_strip, roll_body) = after_hdr.split_top(badge_strip_h);
 
-    // Focused step & polyphonic voice readout bar (`Voice 2/4 · A♭4 · len 1.50 · vel 88%`).
+    // Focused step, chord symbol & polyphonic voice readout bar + Phrase Bloom toolbar pills.
     if voice_bar_h >= 18.0 {
         let step_editable = view.editable_literal || view.is_placement_scope || view.is_variation;
         let (pill_lbl, pill_w, mode_col) = if view.insert_mode {
@@ -660,28 +680,46 @@ fn draw_notes_roll(
             ("DERIVED", 72.0, theme.accent.focus)
         };
         let bar_rect = Rect::new(voice_bar.x, voice_bar.y, voice_bar.w, voice_bar.h - 2.0);
-        let readout = match &view.voice_readout {
-            Some(r) => format!("STEP {:02}/{:02}  ·  {r}", view.cursor + 1, view.period),
-            None if view.is_variation => format!(
+        let focused_chord = steps
+            .iter()
+            .find(|s| s.selected)
+            .and_then(|s| s.chord_symbol.as_deref());
+        let readout = match (&view.voice_readout, focused_chord) {
+            (Some(r), Some(ch)) => {
+                format!(
+                    "STEP {:02}/{:02}  ·  {ch}  ·  {r}",
+                    view.cursor + 1,
+                    view.period
+                )
+            }
+            (Some(r), None) => format!("STEP {:02}/{:02}  ·  {r}", view.cursor + 1, view.period),
+            (None, _) if view.is_variation => format!(
                 "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert · x clear Δ",
                 view.cursor + 1,
                 view.period
             ),
-            None if step_editable => format!(
+            (None, _) if step_editable => format!(
                 "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert",
                 view.cursor + 1,
                 view.period
             ),
-            None if !view.sources.is_empty() => format!(
+            (None, _) if !view.sources.is_empty() => format!(
                 "STEP {:02}/{:02}  ·  Rest  ·  H/L source · Enter/gs open · F freeze",
                 view.cursor + 1,
                 view.period
             ),
-            None => format!(
+            (None, _) => format!(
                 "STEP {:02}/{:02}  ·  Rest  ·  r edit · F freeze",
                 view.cursor + 1,
                 view.period
             ),
+        };
+        let extra_toolbar_w = if step_editable && !has_zones && bar_rect.w >= 540.0 {
+            168.0
+        } else if !has_zones && bar_rect.w >= 440.0 {
+            86.0
+        } else {
+            0.0
         };
         draw_pattern_sub_header(
             dl,
@@ -690,11 +728,82 @@ fn draw_notes_roll(
                 readout: &readout,
                 emphasized: view.voice_readout.is_some(),
                 pill_label: pill_lbl,
-                pill_w,
+                pill_w: pill_w + extra_toolbar_w,
                 pill_color: mode_col,
             },
             theme,
         );
+        // Re-draw right-aligned mode pill cleanly at `bar_rect.right() - pill_w - 4.0` + interactive Phrase Bloom pills to its left.
+        let mode_pill_r = Rect::new(
+            bar_rect.right() - pill_w - 4.0,
+            bar_rect.y + 2.0,
+            pill_w,
+            bar_rect.h - 4.0,
+        );
+        if extra_toolbar_w > 0.0 {
+            // Cover the wider placeholder pill drawn by `draw_pattern_sub_header` so individual pills sit crisply on `surface.recessed`.
+            dl.fill(
+                Rect::new(
+                    bar_rect.right() - pill_w - extra_toolbar_w - 6.0,
+                    bar_rect.y + 1.0,
+                    pill_w + extra_toolbar_w + 5.0,
+                    bar_rect.h - 2.0,
+                ),
+                theme.surface.recessed,
+            );
+            let (mbg, mborder, mfg) = theme.pill_colors(mode_col, view.edit_mode);
+            dl.panel(mode_pill_r, mbg, mborder, theme.radii.badge, 1.0, 0.0);
+            dl.text(
+                mode_pill_r,
+                pill_lbl,
+                theme.font.small - 1.5,
+                true,
+                mfg,
+                TextAlign::Center,
+            );
+        }
+        if step_editable {
+            dl.push_hit_rect(mode_pill_r, HitTarget::Pattern(PatternHit::ComposeToggle));
+        }
+        if extra_toolbar_w > 0.0 {
+            let mut rx = mode_pill_r.x - 5.0;
+            let py = bar_rect.y + 2.0;
+            let ph = bar_rect.h - 4.0;
+            let pfont = (theme.font.small - 2.0).max(8.5);
+            if step_editable && extra_toolbar_w >= 160.0 {
+                for (op_idx, lbl) in [(2_u8, "R"), (1_u8, "L"), (0_u8, "P")] {
+                    let pw = 20.0;
+                    rx -= pw;
+                    let pr = Rect::new(rx, py, pw, ph);
+                    let (pbg, pborder, pfg) = theme.pill_colors(theme.accent.modulation, false);
+                    dl.panel(pr, pbg, pborder, theme.radii.badge, 0.9, 0.0);
+                    dl.text(pr, lbl, pfont, true, pfg, TextAlign::Center);
+                    dl.push_hit_rect(pr, HitTarget::Pattern(PatternHit::HarmonyOp(op_idx)));
+                    rx -= 3.0;
+                }
+                rx -= 2.0;
+            }
+            let gw = 76.0;
+            rx -= gw;
+            let gr = Rect::new(rx, py, gw, ph);
+            let g_lbl = if ghosts_visible {
+                "Ghosts ON"
+            } else {
+                "Ghosts OFF"
+            };
+            let (gbg, gborder, gfg) = if ghosts_visible {
+                theme.pill_colors(theme.badges.pointer, false)
+            } else {
+                (
+                    theme.surface.elevated,
+                    theme.border.hairline,
+                    theme.text.muted,
+                )
+            };
+            dl.panel(gr, gbg, gborder, theme.radii.badge, 0.9, 0.0);
+            dl.text(gr, g_lbl, pfont, ghosts_visible, gfg, TextAlign::Center);
+            dl.push_hit_rect(gr, HitTarget::Pattern(PatternHit::GhostsToggle));
+        }
     }
 
     let grid = Rect::new(
@@ -818,6 +927,8 @@ fn draw_notes_roll(
             "Δ / EV"
         } else if view.is_placement_scope {
             "EXC"
+        } else if steps.iter().any(|s| s.chord_symbol.is_some()) {
+            "CHORD"
         } else {
             "EVENTS"
         };
@@ -843,22 +954,36 @@ fn draw_notes_roll(
                         theme.translucent_tint(active_cur_col, 0.55),
                     );
                 }
-                let badge_spec: Option<(String, Color)> = match (&st.event_badge, st.overridden) {
-                    (Some(eb), true) => {
-                        let col = step_event_badge_color(st, theme);
-                        Some((format!("Δ {eb}"), col))
-                    }
-                    (Some(eb), false) => Some((eb.clone(), step_event_badge_color(st, theme))),
-                    (None, true) => Some((
-                        if st.active {
-                            "Δ".into()
-                        } else {
-                            "Δ⊘".into()
-                        },
-                        override_accent(view, theme),
-                    )),
-                    (None, false) => None,
-                };
+                let badge_spec: Option<(String, Color)> =
+                    match (&st.event_badge, st.overridden, &st.chord_symbol) {
+                        (Some(eb), true, _) => {
+                            let col = step_event_badge_color(st, theme);
+                            Some((format!("Δ {eb}"), col))
+                        }
+                        (Some(eb), false, _) => {
+                            Some((eb.clone(), step_event_badge_color(st, theme)))
+                        }
+                        (None, true, Some(ch)) => {
+                            Some((format!("Δ {ch}"), override_accent(view, theme)))
+                        }
+                        (None, true, None) => Some((
+                            if st.active {
+                                "Δ".into()
+                            } else {
+                                "Δ⊘".into()
+                            },
+                            override_accent(view, theme),
+                        )),
+                        (None, false, Some(ch)) => Some((
+                            ch.clone(),
+                            if st.selected {
+                                theme.accent.warning_key
+                            } else {
+                                theme.accent.modulation
+                            },
+                        )),
+                        (None, false, None) => None,
+                    };
                 if let Some((lbl, col)) = badge_spec {
                     let pr = Rect::new(
                         sx + 1.0,
@@ -1043,9 +1168,88 @@ fn draw_notes_roll(
         dl.fill(Rect::new(sx, grid.y, 1.0, grid.h), line_col);
     }
 
-    // Note pills: use fractional sub-step bars when sparse sub-step offsets/retriggers or algebra produce sub-step timing.
+    // Sibling-lane ghost notes, voice-leading splines, chord pillars, note pills, and Phrase Bloom Compose Halo.
+    let mut compose_anchor_pt: Option<[f32; 2]> = None;
     dl.with_clip(grid, |dl| {
         dl.push_hit_rect(grid, HitTarget::Pattern(PatternHit::PianoRollBody));
+
+        // 1. Pitched sibling-lane ghost capsules softly behind foreground notes.
+        if ghosts_visible && !has_zones {
+            let ghost_fill = theme.translucent_tint(theme.badges.pointer, 0.30);
+            let ghost_border = theme.dimmed(theme.badges.pointer, 0.42);
+            for gs in ghost_notes {
+                if gs.midi < lo || gs.midi > hi {
+                    continue;
+                }
+                let gx = grid.x + (gs.step_rel as f32 + gs.offset) * step_w;
+                if gx >= grid.right() {
+                    continue;
+                }
+                let gw = (step_w * gs.gate.max(0.2) - 2.0)
+                    .max(5.0)
+                    .min(grid.right() - gx);
+                let gy = pitch_layout.y_for_midi(gs.midi) + 2.0;
+                if gy + row_h < grid.y || gy > grid.bottom() {
+                    continue;
+                }
+                let gh = (row_h - 4.0).max(3.5);
+                let grect = Rect::new(gx, gy, gw, gh);
+                dl.quad(
+                    grect,
+                    QuadStyle::solid(ghost_fill).with_radius((gh * 0.45).min(theme.radii.note)),
+                );
+                draw_dashed_rect_outline(dl, grect, 1.0, ghost_border, 4.0, 3.0);
+            }
+        }
+
+        // 2. Smooth cubic-Bézier voice-leading splines & vertical chord pillars on melodic rolls.
+        if !has_zones {
+            let mut active_heads: Vec<(f32, f32, f32)> = Vec::new();
+            for (i, st) in steps.iter().enumerate() {
+                if !st.active || st.voices.is_empty() {
+                    continue;
+                }
+                let sx = grid.x + i as f32 * step_w;
+                let top_midi = st.voices.last().map_or(st.midi, |v| v.midi).clamp(lo, hi);
+                let bot_midi = st.voices.first().map_or(st.midi, |v| v.midi).clamp(lo, hi);
+                let top_y = pitch_layout.y_for_midi(top_midi) + 1.0;
+                let bot_y = pitch_layout.y_for_midi(bot_midi) + row_h - 1.0;
+                if st.voices.len() >= 2 && bot_y > top_y + 4.0 {
+                    let pillar_col = if st.selected { active_cur_col } else { accent };
+                    let wash_w = (step_w * st.gate.max(0.25) - 2.0).clamp(6.0, 20.0);
+                    dl.quad(
+                        Rect::new(sx + 1.0, top_y + 1.0, wash_w, bot_y - top_y - 2.0),
+                        QuadStyle::solid(theme.translucent_tint(pillar_col, 0.24)).with_radius(3.0),
+                    );
+                    dl.quad(
+                        Rect::new(sx + 2.0, top_y + 1.0, 2.5, bot_y - top_y - 2.0),
+                        QuadStyle::solid(theme.dimmed(pillar_col, 0.58)).with_radius(1.2),
+                    );
+                }
+                let lead_y = pitch_layout.y_for_midi(top_midi) + row_h * 0.5;
+                let gate_w = (step_w * st.gate.max(0.25) - 2.0).max(5.0);
+                active_heads.push((sx + 1.0, gate_w, lead_y));
+            }
+            let spline_col = theme.dimmed(accent, 0.34);
+            for pair in active_heads.windows(2) {
+                let (x0_start, w0, y0) = pair[0];
+                let (x1, _, y1) = pair[1];
+                let x0 = (x0_start + w0 * 0.85).min(x1);
+                if x1 <= x0 + 2.0 && (y1 - y0).abs() < 1.5 {
+                    continue;
+                }
+                let mx = (x0 + x1) * 0.5;
+                let mut pts = Vec::with_capacity(17);
+                for s in 0..=16 {
+                    let t = s as f32 / 16.0;
+                    let [bx, by] =
+                        eval_cubic_bezier([x0, y0], [mx, y0], [mx, y1], [x1 + 1.5, y1], t);
+                    pts.push((bx, by));
+                }
+                dl.polyline(&pts, 1.2, spline_col, 0.0, None);
+            }
+        }
+
         if !sub_notes.is_empty() {
             let occluded = compute_sub_note_label_occlusion(sub_notes, lo, hi, grid.x, step_w);
             // Draw non-focused pills first, then the single focused sub-step pill last so its border/halo sits cleanly on top.
@@ -1142,6 +1346,9 @@ fn draw_notes_roll(
                             label_col,
                             TextAlign::Left,
                         );
+                    }
+                    if ev.focused_voice {
+                        compose_anchor_pt = Some(nr.center());
                     }
                     let voice = step_meta
                         .and_then(|s| s.voices.iter().position(|v| v.midi == ev.midi))
@@ -1263,6 +1470,9 @@ fn draw_notes_roll(
                                 TextAlign::Left,
                             );
                         }
+                        if v.selected {
+                            compose_anchor_pt = Some(nr.center());
+                        }
                         dl.push_hit_rect(
                             nr,
                             HitTarget::Pattern(PatternHit::NoteBar {
@@ -1288,7 +1498,24 @@ fn draw_notes_roll(
         draw_playheads(dl, grid, view, theme);
     });
 
-    // Velocity sub-lane underneath piano roll.
+    if let Some(comp) = compose_halo {
+        let note_head = compose_anchor_pt.unwrap_or_else(|| {
+            let rel = comp.anchor_step_rel.unwrap_or(0);
+            let cx = grid.x + (rel as f32 + comp.anchor_offset + 0.35) * step_w;
+            let cy = pitch_layout.y_for_midi(comp.anchor_midi.clamp(lo, hi)) + row_h * 0.5;
+            [
+                cx.clamp(grid.x + 8.0, grid.right() - 8.0),
+                cy.clamp(grid.y + 8.0, grid.bottom() - 8.0),
+            ]
+        });
+        draw_phrase_compose_halo(dl, grid, comp, note_head, theme);
+    }
+
+    if tuplet_split_prompt {
+        draw_tuplet_split_prompt_bar(dl, grid, theme);
+    }
+
+    // Velocity sub-lane underneath piano roll (`Phrase Bloom` lollipop velocity stems + 25/50/75% grid).
     if vel_h >= 24.0 {
         let vgrid = Rect::new(
             vel_area.x + gutter_w,
@@ -1306,16 +1533,70 @@ fn draw_notes_roll(
             TextAlign::Right,
         );
         dl.with_clip(vgrid, |dl| {
-            // Subtle 50% velocity reference hairline.
-            dl.fill(
-                Rect::new(vgrid.x, vgrid.y + vgrid.h * 0.5, vgrid.w, 1.0),
-                theme.dimmed(theme.grid_line(false), 0.55),
-            );
+            for frac in [0.25_f32, 0.50, 0.75] {
+                let ref_col = if (frac - 0.50).abs() < 0.01 {
+                    theme.dimmed(theme.grid_line(false), 0.72)
+                } else {
+                    theme.dimmed(theme.grid_line(false), 0.40)
+                };
+                dl.fill(
+                    Rect::new(vgrid.x, vgrid.y + vgrid.h * frac, vgrid.w, 1.0),
+                    ref_col,
+                );
+            }
+            for (i, st) in steps.iter().enumerate() {
+                if st.step_index % bar_steps == 0 {
+                    let gx = vgrid.x + i as f32 * step_w;
+                    dl.fill(
+                        Rect::new(gx, vgrid.y, 1.0, vgrid.h),
+                        theme.dimmed(theme.grid_line(true), 0.55),
+                    );
+                }
+            }
+            let draw_lollipop =
+                |dl: &mut DisplayList, cx: f32, vel: f32, col: Color, focused: bool, glow: f32| {
+                    let head_r = if focused { 4.8 } else { 3.8 };
+                    let usable_h = (vgrid.h - head_r - 4.0).max(4.0);
+                    let stem_h = usable_h * vel.clamp(0.05, 1.0);
+                    let head_y = vgrid.bottom() - 2.0 - stem_h;
+                    dl.rounded(
+                        Rect::new(cx - 1.0, head_y, 2.0, stem_h),
+                        if focused {
+                            col
+                        } else {
+                            theme.dimmed(col, 0.78)
+                        },
+                        1.0,
+                    );
+                    let glow_r = head_r * 2.0;
+                    dl.quad(
+                        Rect::new(cx - glow_r, head_y - glow_r, glow_r * 2.0, glow_r * 2.0),
+                        QuadStyle::radial_glow(
+                            theme.dimmed(col, if focused { 0.36 } else { 0.18 }),
+                            glow_r,
+                            0.0,
+                        ),
+                    );
+                    dl.quad(
+                        Rect::new(cx - head_r, head_y - head_r, head_r * 2.0, head_r * 2.0),
+                        QuadStyle::solid(col)
+                            .with_radius(head_r)
+                            .with_border(
+                                if focused {
+                                    theme.text.primary
+                                } else {
+                                    theme.lit_accent(col, 0.25)
+                                },
+                                1.1,
+                            )
+                            .with_emissive(glow),
+                    );
+                };
+
             if !sub_notes.is_empty() {
                 for ev in sub_notes.iter().filter(|e| e.primary) {
                     let sx = vgrid.x + (ev.step_rel as f32 + ev.offset) * step_w;
-                    let bar_h = (vgrid.h - 4.0) * ev.velocity.clamp(0.05, 1.0);
-                    let bar_w = (step_w * 0.28).clamp(2.5, 8.0);
+                    let cx = sx + (step_w * 0.20).clamp(3.0, 10.0);
                     let hit = view.playheads.iter().any(|ph| {
                         let start = ev.step_index as f64 + f64::from(ev.offset);
                         let end = start + f64::from(ev.gate.max(0.12));
@@ -1324,32 +1605,24 @@ fn draw_notes_roll(
                     let (col, glow) = if ev.focused_voice {
                         (active_cur_col, 0.36)
                     } else if hit {
-                        (accent.brighten(0.24), theme.glow.active_note * 0.85)
+                        (
+                            theme.lit_accent(accent, 0.24),
+                            theme.glow.active_note * 0.85,
+                        )
                     } else if ev.selected {
                         (theme.dimmed(theme.accent.warning_key, 0.72), 0.14)
                     } else if ev.offset > 0.001 {
-                        (theme.accent.modulation.mix(accent, 0.55), 0.10)
+                        (theme.substep_note_accent(accent), 0.10)
                     } else {
                         (accent, 0.10)
                     };
-                    let stem = Rect::new(sx + 1.0, vgrid.bottom() - bar_h - 2.0, bar_w, bar_h);
-                    dl.quad_full(
-                        stem,
-                        QuadStyle::gradient(col.brighten(0.16), theme.dimmed(col, 0.68))
-                            .with_radius(1.5)
-                            .with_emissive(glow),
-                    );
-                    dl.rounded(
-                        Rect::new(stem.x, stem.y, stem.w, 2.0_f32.min(stem.h)),
-                        col.brighten(0.32),
-                        1.0,
-                    );
+                    draw_lollipop(dl, cx, ev.velocity, col, ev.focused_voice, glow);
                     let voice = steps
                         .get(ev.step_rel)
                         .and_then(|s| s.voices.iter().position(|v| v.midi == ev.midi))
                         .unwrap_or(0);
-                    let col_w = bar_w.max(10.0);
-                    let col_x = (stem.x + stem.w * 0.5 - col_w * 0.5).max(vgrid.x);
+                    let col_w = (step_w * 0.36).max(10.0);
+                    let col_x = (cx - col_w * 0.5).max(vgrid.x);
                     dl.push_hit_rect(
                         Rect::new(col_x, vgrid.y, col_w, vgrid.h),
                         HitTarget::Pattern(PatternHit::VelocityStem {
@@ -1364,6 +1637,7 @@ fn draw_notes_roll(
                         continue;
                     }
                     let sx = vgrid.x + i as f32 * step_w;
+                    let cx = sx + step_w * 0.5;
                     let (voice_idx, voice_vel) = if st.selected {
                         st.voices
                             .iter()
@@ -1373,36 +1647,22 @@ fn draw_notes_roll(
                     } else {
                         (0, st.velocity)
                     };
-                    let bar_h = (vgrid.h - 4.0) * voice_vel.clamp(0.05, 1.0);
-                    let bar_w = (step_w * 0.60).clamp(3.0, 14.0);
-                    let bx = sx + (step_w - bar_w) * 0.5;
                     let hit = is_step_sounding(&view.playheads, st.step_index, st.gate);
                     let col = if st.selected {
                         active_cur_col
                     } else if hit {
-                        accent.brighten(0.24)
+                        theme.lit_accent(accent, 0.24)
                     } else {
                         accent
                     };
                     let glow = if hit {
                         theme.glow.active_note * 0.85
                     } else if st.selected {
-                        0.30
+                        0.32
                     } else {
-                        0.08
+                        0.10
                     };
-                    let stem = Rect::new(bx, vgrid.bottom() - bar_h - 2.0, bar_w, bar_h);
-                    dl.quad_full(
-                        stem,
-                        QuadStyle::gradient(col.brighten(0.16), theme.dimmed(col, 0.68))
-                            .with_radius(2.0)
-                            .with_emissive(glow),
-                    );
-                    dl.rounded(
-                        Rect::new(stem.x, stem.y, stem.w, 2.0_f32.min(stem.h)),
-                        col.brighten(0.32),
-                        1.0,
-                    );
+                    draw_lollipop(dl, cx, voice_vel, col, st.selected, glow);
                     dl.push_hit_rect(
                         Rect::new(sx, vgrid.y, step_w, vgrid.h),
                         HitTarget::Pattern(PatternHit::VelocityStem {
@@ -1415,6 +1675,308 @@ fn draw_notes_roll(
             draw_playheads(dl, vgrid, view, theme);
         });
     }
+}
+
+fn draw_phrase_compose_halo(
+    dl: &mut DisplayList,
+    pitch_grid: Rect,
+    comp: &ComposeContinuationView,
+    note_head: [f32; 2],
+    theme: &Theme,
+) {
+    if pitch_grid.w < 160.0 || pitch_grid.h < 72.0 || comp.petals.is_empty() {
+        return;
+    }
+    let ring_r = 88.0_f32
+        .min(pitch_grid.h * 0.34)
+        .min(pitch_grid.w * 0.22)
+        .max(52.0);
+    let pad_x = ring_r + 48.0;
+    let pad_y = ring_r + 18.0;
+    let rcx = note_head[0].clamp(
+        (pitch_grid.x + pad_x).min(pitch_grid.center()[0]),
+        (pitch_grid.right() - pad_x).max(pitch_grid.center()[0]),
+    );
+    let rcy = note_head[1].clamp(
+        (pitch_grid.y + pad_y).min(pitch_grid.center()[1]),
+        (pitch_grid.bottom() - pad_y).max(pitch_grid.center()[1]),
+    );
+
+    dl.with_clip(pitch_grid, |dl| {
+        let aura_r = ring_r * 1.15;
+        dl.quad(
+            Rect::new(rcx - aura_r, rcy - aura_r, aura_r * 2.0, aura_r * 2.0),
+            QuadStyle::radial_glow(theme.dimmed(theme.accent.edit, 0.10), aura_r, 0.0),
+        );
+
+        if (rcx - note_head[0]).hypot(rcy - note_head[1]) > 6.0 {
+            draw_dashed_segment(
+                dl,
+                note_head,
+                [rcx, rcy],
+                1.2,
+                theme.dimmed(theme.accent.edit, 0.68),
+                4.0,
+                3.5,
+                0.0,
+            );
+        }
+
+        let dash_count = 32usize;
+        let dash_step = TAU / dash_count as f32;
+        let dash_arc = dash_step * 0.45;
+        let orbit_col = theme.dimmed(theme.accent.edit, 0.42);
+        for i in 0..dash_count {
+            let a0 = i as f32 * dash_step;
+            let a1 = a0 + dash_arc;
+            dl.polyline(
+                &[
+                    (rcx + ring_r * a0.cos(), rcy + ring_r * a0.sin()),
+                    (rcx + ring_r * a1.cos(), rcy + ring_r * a1.sin()),
+                ],
+                1.1,
+                orbit_col,
+                0.0,
+                None,
+            );
+        }
+
+        // Center duration badge pill (`1/16`, `1/12T`, `3/16.`).
+        let dot_suffix = if comp.dotted && !comp.dur_label.ends_with('.') {
+            "."
+        } else {
+            ""
+        };
+        let dur_txt = format!("{}{}", comp.dur_label, dot_suffix);
+        let dur_font = (theme.font.small - 2.0).max(8.5);
+        let dur_w = (dur_txt.chars().count() as f32 * theme.char_width(dur_font) + 12.0).max(34.0);
+        let dur_rect = Rect::new(rcx - dur_w * 0.5, rcy - 8.5, dur_w, 17.0);
+        let (dbg, dborder, dfg) = theme.pill_colors(theme.accent.edit, true);
+        dl.panel(dur_rect, dbg, dborder, 8.5, 1.0, 0.12);
+        dl.text(dur_rect, &dur_txt, dur_font, true, dfg, TextAlign::Center);
+
+        let safe_roll = pitch_grid.inset(4.0, 4.0);
+        let ph = 28.0_f32.min((pitch_grid.h * 0.26).max(22.0));
+        let top_fz = (theme.font.small - 1.0).max(9.0);
+        let sub_fz = (theme.font.small - 2.5).max(8.0);
+        let top_cw = theme.char_width(top_fz);
+        let sub_cw = theme.char_width(sub_fz);
+
+        let mut rects: Vec<Rect> = Vec::with_capacity(comp.petals.len());
+        let mut top_lines: Vec<String> = Vec::with_capacity(comp.petals.len());
+        let mut colors: Vec<Color> = Vec::with_capacity(comp.petals.len());
+
+        for petal in &comp.petals {
+            let top_txt = format!("[{}] {}", petal.key, petal.preview_label);
+            let w_top = top_txt.chars().count() as f32 * top_cw;
+            let w_sub = petal.label.chars().count() as f32 * sub_cw;
+            let pw = (w_top.max(w_sub) + 14.0).clamp(72.0, 108.0);
+            let rad = petal.angle_deg.to_radians();
+            let px = (rcx + (ring_r * 1.12) * rad.cos() - pw * 0.5)
+                .clamp(safe_roll.x, (safe_roll.right() - pw).max(safe_roll.x));
+            let py = (rcy + (ring_r * 1.05) * rad.sin() - ph * 0.5)
+                .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+            let pcol = match petal.degree_delta {
+                None => theme.badges.bypass,
+                Some(0) => theme.accent.focus,
+                Some(1 | 2) => theme.accent.routing,
+                Some(4 | -4) => theme.accent.playhead,
+                Some(d) if d >= 7 => theme.accent.modulation,
+                Some(_) => theme.accent.edit,
+            };
+            rects.push(Rect::new(px, py, pw, ph));
+            top_lines.push(top_txt);
+            colors.push(pcol);
+        }
+
+        let head_clear = Rect::new(note_head[0] - 18.0, note_head[1] - 9.0, 36.0, 18.0);
+        for _ in 0..10 {
+            for i in 0..rects.len() {
+                let inter_h = rects[i].intersect(head_clear);
+                if !inter_h.is_empty() {
+                    let dy = if rects[i].center()[1] <= note_head[1] {
+                        -(inter_h.h + 4.0)
+                    } else {
+                        inter_h.h + 4.0
+                    };
+                    rects[i].y = (rects[i].y + dy)
+                        .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+                }
+                for j in (i + 1)..rects.len() {
+                    let inter = rects[i].expand(3.5).intersect(rects[j].expand(3.5));
+                    if !inter.is_empty() {
+                        if inter.w < inter.h {
+                            let push = inter.w * 0.52;
+                            let sign = if rects[i].center()[0] <= rects[j].center()[0] {
+                                -1.0
+                            } else {
+                                1.0
+                            };
+                            rects[i].x = (rects[i].x + sign * push).clamp(
+                                safe_roll.x,
+                                (safe_roll.right() - rects[i].w).max(safe_roll.x),
+                            );
+                            rects[j].x = (rects[j].x - sign * push).clamp(
+                                safe_roll.x,
+                                (safe_roll.right() - rects[j].w).max(safe_roll.x),
+                            );
+                        } else {
+                            let push = inter.h * 0.52;
+                            let sign = if rects[i].center()[1] <= rects[j].center()[1] {
+                                -1.0
+                            } else {
+                                1.0
+                            };
+                            rects[i].y = (rects[i].y + sign * push)
+                                .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+                            rects[j].y = (rects[j].y - sign * push)
+                                .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+                        }
+                    }
+                }
+            }
+        }
+
+        for (idx, pr) in rects.iter().enumerate() {
+            let [pcx, pcy] = pr.center();
+            let dx = pcx - rcx;
+            let dy = pcy - rcy;
+            let len = dx.hypot(dy);
+            if len > 20.0 {
+                let ux = dx / len;
+                let uy = dy / len;
+                dl.polyline(
+                    &[(rcx + ux * 18.0, rcy + uy * 18.0), (pcx, pcy)],
+                    0.95,
+                    theme.dimmed(colors[idx], 0.24),
+                    0.0,
+                    None,
+                );
+            }
+        }
+
+        let top_h = (ph * 0.52).max(12.0);
+        let sub_h = (ph - top_h - 1.0).max(9.0);
+        for (idx, ((petal, pr), top_txt)) in comp
+            .petals
+            .iter()
+            .zip(rects.iter())
+            .zip(top_lines.iter())
+            .enumerate()
+        {
+            let pcol = colors[idx];
+            dl.quad_full(
+                *pr,
+                QuadStyle::gradient(theme.surface.overlay, theme.surface.recessed)
+                    .with_radius(8.5)
+                    .with_border(theme.dimmed(pcol, 0.80), 1.2)
+                    .with_emissive(0.08),
+            );
+            dl.text(
+                Rect::new(pr.x + 4.0, pr.y + 1.5, pr.w - 8.0, top_h),
+                top_txt,
+                top_fz,
+                true,
+                theme.text.primary,
+                TextAlign::Center,
+            );
+            dl.text(
+                Rect::new(pr.x + 4.0, pr.y + top_h, pr.w - 8.0, sub_h),
+                petal.label,
+                sub_fz,
+                false,
+                pcol,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(*pr, HitTarget::Pattern(PatternHit::ComposePetal(idx)));
+        }
+    });
+}
+
+fn draw_tuplet_split_prompt_bar(dl: &mut DisplayList, pitch_grid: Rect, theme: &Theme) {
+    if pitch_grid.w < 200.0 || pitch_grid.h < 48.0 {
+        return;
+    }
+    let entries: [(Option<u8>, &str, &str); 5] = [
+        (Some(2), "2", "÷2"),
+        (Some(3), "3", "÷3 ╰3╯"),
+        (Some(4), "4", "÷4"),
+        (Some(5), "5", "÷5 ╰5╯"),
+        (None, "Esc", "Cancel"),
+    ];
+    let prefix = "Split into Tuplet:";
+    let fz = (theme.font.small - 0.5).max(9.5);
+    let cw = theme.char_width(fz);
+    let pref_w = prefix.chars().count() as f32 * cw + 6.0;
+    let mut content_w = 24.0 + pref_w + 6.0;
+    for (_, key_lbl, desc) in entries {
+        let kw = (key_lbl.chars().count() as f32 * cw + 10.0).max(18.0);
+        let dw = desc.chars().count() as f32 * cw + 6.0;
+        content_w += kw + dw + 8.0;
+    }
+    let bar_w = content_w.min((pitch_grid.w - 16.0).max(180.0));
+    let bar_h = 30.0;
+    let bx = pitch_grid.x + (pitch_grid.w - bar_w) * 0.5;
+    let by = (pitch_grid.bottom() - bar_h - 10.0).max(pitch_grid.y + 6.0);
+    let bar_rect = Rect::new(bx, by, bar_w, bar_h);
+
+    dl.with_clip(pitch_grid, |dl| {
+        dl.quad_full(
+            bar_rect,
+            QuadStyle::gradient(theme.surface.overlay, theme.surface.recessed)
+                .with_radius(bar_h * 0.5)
+                .with_border(theme.accent.edit, 1.4)
+                .with_emissive(theme.glow.edit_border * 0.45),
+        );
+        dl.push_hit_rect(bar_rect, HitTarget::Pattern(PatternHit::TupletBackdrop));
+
+        let mut cx = bar_rect.x + 12.0;
+        dl.text(
+            Rect::new(cx, bar_rect.y, pref_w, bar_rect.h),
+            prefix,
+            fz,
+            true,
+            theme.accent.warning_key,
+            TextAlign::Left,
+        );
+        cx += pref_w + 6.0;
+
+        for (divisor, key_lbl, desc) in entries {
+            let is_cancel = divisor.is_none();
+            let kcol = if is_cancel {
+                theme.badges.bypass
+            } else {
+                theme.accent.edit
+            };
+            let kw = (key_lbl.chars().count() as f32 * cw + 10.0).max(18.0);
+            let dw = desc.chars().count() as f32 * cw + 6.0;
+            if cx + kw + dw > bar_rect.right() - 8.0 {
+                break;
+            }
+            let tag_r = Rect::new(cx, bar_rect.y + 5.0, kw, bar_rect.h - 10.0);
+            let (tbg, tborder, tfg) = theme.pill_colors(kcol, !is_cancel);
+            dl.panel(tag_r, tbg, tborder, theme.radii.badge, 1.0, 0.0);
+            dl.text(tag_r, key_lbl, fz - 1.0, true, tfg, TextAlign::Center);
+            dl.text(
+                Rect::new(cx + kw + 3.0, bar_rect.y, dw, bar_rect.h),
+                desc,
+                fz,
+                !is_cancel,
+                if is_cancel {
+                    theme.text.muted
+                } else {
+                    theme.text.primary
+                },
+                TextAlign::Left,
+            );
+            let opt_rect = Rect::new(cx - 2.0, bar_rect.y + 2.0, kw + dw + 6.0, bar_rect.h - 4.0);
+            dl.push_hit_rect(
+                opt_rect,
+                HitTarget::Pattern(PatternHit::TupletOption(divisor)),
+            );
+            cx += kw + dw + 8.0;
+        }
+    });
 }
 
 /// Compute per-event label occlusion flags for fractional sub-step notes in `O(N)` time by
@@ -1631,13 +2193,13 @@ fn draw_rhythm_pads(
         let sel_col = theme.focus_ring(theme.accent.focus);
         let (fill_top, fill_bot, border, glow) = if st.active {
             let base = if hit {
-                accent.brighten(0.26)
+                theme.lit_accent(accent, 0.26)
             } else {
                 theme.dimmed(accent, 0.84)
             };
             (
-                base.brighten(0.16),
-                base.scale_rgb(0.82),
+                theme.lit_accent(base, 0.16),
+                theme.shaded_accent(base, 0.82),
                 if st.selected { sel_col } else { accent },
                 if hit { theme.glow.active_note } else { 0.18 },
             )
@@ -1887,7 +2449,7 @@ fn draw_value_curve(
                 } else if is_lit {
                     (
                         5.0,
-                        accent.brighten(0.24),
+                        theme.lit_accent(accent, 0.24),
                         theme.text.primary,
                         theme.glow.active_note,
                     )
@@ -1899,7 +2461,7 @@ fn draw_value_curve(
             } else if is_lit {
                 (
                     4.0,
-                    accent.brighten(0.22),
+                    theme.lit_accent(accent, 0.22),
                     theme.text.primary,
                     theme.glow.active_note * 0.8,
                 )
@@ -1916,9 +2478,12 @@ fn draw_value_curve(
             let core_sz = (rad * 1.15).max(3.5);
             dl.quad_full(
                 Rect::new(px - core_sz * 0.5, py - core_sz * 0.5, core_sz, core_sz),
-                QuadStyle::gradient(fill.brighten(0.25), fill.scale_rgb(0.80))
-                    .with_radius(core_sz * 0.28)
-                    .with_emissive(glow),
+                QuadStyle::gradient(
+                    theme.lit_accent(fill, 0.25),
+                    theme.shaded_accent(fill, 0.80),
+                )
+                .with_radius(core_sz * 0.28)
+                .with_emissive(glow),
             );
             dl.stroke_pts(
                 &[
@@ -1964,7 +2529,7 @@ fn draw_value_curve(
                     );
                     dl.panel(
                         Rect::new(px - 3.0, py - 3.0, 6.0, 6.0),
-                        pcol.brighten(0.30),
+                        theme.lit_accent(pcol, 0.30),
                         theme.text.primary,
                         3.0,
                         1.0,
@@ -2058,6 +2623,7 @@ mod tests {
                 gate: 0.5,
                 chord: Vec::new(),
                 voices: Vec::new(),
+                chord_symbol: None,
                 overridden: false,
                 inherited: false,
                 conditional: false,
@@ -2072,6 +2638,10 @@ mod tests {
         PatternContentView::Notes {
             steps,
             sub_notes: Vec::new(),
+            ghost_notes: Vec::new(),
+            ghosts_visible: true,
+            compose_halo: None,
+            tuplet_split_prompt: false,
             pitch_range: (55, 74),
             zone_labels: Vec::new(),
         }
@@ -2153,6 +2723,10 @@ mod tests {
             PatternContentView::Notes {
                 steps: var_steps,
                 sub_notes: Vec::new(),
+                ghost_notes: Vec::new(),
+                ghosts_visible: true,
+                compose_halo: None,
+                tuplet_split_prompt: false,
                 pitch_range: (55, 74),
                 zone_labels: Vec::new(),
             },
@@ -2355,6 +2929,7 @@ mod tests {
                 } else {
                     Vec::new()
                 },
+                chord_symbol: None,
                 overridden: false,
                 inherited: false,
                 conditional: false,
@@ -2369,6 +2944,10 @@ mod tests {
         let kit_content = PatternContentView::Notes {
             steps,
             sub_notes: Vec::new(),
+            ghost_notes: Vec::new(),
+            ghosts_visible: false,
+            compose_halo: None,
+            tuplet_split_prompt: false,
             pitch_range: (35, 48),
             zone_labels: vec![
                 (36, "Kick".into()),
@@ -2556,5 +3135,124 @@ mod tests {
             "equal-onset ties must not occlude each other"
         );
         assert!(!fast[5] && !fast[9], "spaced notes must remain visible");
+    }
+
+    #[test]
+    fn phrase_bloom_compose_halo_tuplet_prompt_chords_and_ghosts_emit_balanced_clips_and_hits() {
+        let theme = Theme::cadence_dark();
+        let area = Rect::new(0.0, 0.0, 960.0, 420.0);
+        let mut steps = match empty_notes_content() {
+            PatternContentView::Notes { steps, .. } => steps,
+            _ => unreachable!(),
+        };
+        steps[0].active = true;
+        steps[0].midi = 60;
+        steps[0].chord_symbol = Some("Cmaj7".into());
+        steps[0].voices = vec![
+            cadence_app::view::PatternVoiceView {
+                midi: 60,
+                note_name: "C4".into(),
+                velocity: 0.85,
+                gate: 1.0,
+                is_root: true,
+                selected: true,
+            },
+            cadence_app::view::PatternVoiceView {
+                midi: 64,
+                note_name: "E4".into(),
+                velocity: 0.85,
+                gate: 1.0,
+                is_root: false,
+                selected: false,
+            },
+            cadence_app::view::PatternVoiceView {
+                midi: 67,
+                note_name: "G4".into(),
+                velocity: 0.85,
+                gate: 1.0,
+                is_root: false,
+                selected: false,
+            },
+            cadence_app::view::PatternVoiceView {
+                midi: 71,
+                note_name: "B4".into(),
+                velocity: 0.85,
+                gate: 1.0,
+                is_root: false,
+                selected: false,
+            },
+        ];
+        let petals: Vec<cadence_app::view::ComposePetalView> =
+            cadence_app::phrase_bloom::COMPOSE_PETAL_SPECS
+                .iter()
+                .map(|s| cadence_app::view::ComposePetalView {
+                    key: s.key,
+                    angle_deg: s.angle_deg,
+                    label: s.label,
+                    degree_delta: s.degree_delta,
+                    preview_label: if s.degree_delta.is_some() {
+                        "Dm7".into()
+                    } else {
+                        "Rest".into()
+                    },
+                    target_pitches: vec![62, 65, 69, 72],
+                })
+                .collect();
+        let content = PatternContentView::Notes {
+            steps,
+            sub_notes: Vec::new(),
+            ghost_notes: vec![GhostNoteView {
+                step_rel: 4,
+                offset: 0.0,
+                midi: 55,
+                gate: 2.0,
+                lane_id: 99,
+            }],
+            ghosts_visible: true,
+            compose_halo: Some(ComposeContinuationView {
+                anchor_step_rel: Some(0),
+                anchor_offset: 0.0,
+                anchor_midi: 60,
+                dur_ticks: 240,
+                dur_label: "1/16".into(),
+                dotted: false,
+                petals,
+            }),
+            tuplet_split_prompt: true,
+            pitch_range: (52, 76),
+            zone_labels: Vec::new(),
+        };
+        let mut pat = base_pattern_view("Notes", "SHARED DEFINITION", true, false, content);
+        pat.edit_mode = true;
+        pat.voice_readout = Some("Voice 1/4 · C4 · len 1.00 · vel 85%".into());
+
+        let mut dl = DisplayList::new(960.0, 420.0, 1.0);
+        draw_pattern(&mut dl, area, &pat, UiModeKind::Edit, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+        assert!(dl.base.texts.iter().any(|t| t.text.contains("Cmaj7")));
+        for idx in 0..9 {
+            assert!(
+                dl.hits
+                    .find_target(HitTarget::Pattern(PatternHit::ComposePetal(idx)))
+                    .is_some(),
+                "expected ComposePetal({idx}) hit target"
+            );
+        }
+        for div in [Some(2), Some(3), Some(4), Some(5), None] {
+            assert!(
+                dl.hits
+                    .find_target(HitTarget::Pattern(PatternHit::TupletOption(div)))
+                    .is_some(),
+                "expected TupletOption({div:?}) hit target"
+            );
+        }
+        assert!(dl
+            .hits
+            .find_target(HitTarget::Pattern(PatternHit::GhostsToggle))
+            .is_some());
+        assert!(dl
+            .hits
+            .find_target(HitTarget::Pattern(PatternHit::HarmonyOp(0)))
+            .is_some());
     }
 }

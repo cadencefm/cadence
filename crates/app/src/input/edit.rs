@@ -5,7 +5,7 @@
 //! `Alt` modifiers, while `Space` (play/pause), `u`/`U` (undo/redo), and the `Alt` live layer
 //! remain active.
 use super::*;
-use crate::commands::{self as keymap, EditVerb, NormalScope};
+use crate::commands::{self as keymap, EditVerb, MacrosEditKey, NormalScope};
 
 impl App {
     /// Enter `Mode::Edit` from `Mode::Normal` (or open the scope's dedicated editor).
@@ -40,6 +40,10 @@ impl App {
         }
         self.input.count = None;
         self.input.workspace_mode = crate::state::WorkspaceMode::Edit;
+        if scope == NormalScope::PatternNotes {
+            self.view_state.pattern_compose.active = true;
+            self.view_state.pattern_compose.tuplet_split_prompt = false;
+        }
         self.status = match scope {
             NormalScope::ArrangePlacements => {
                 "EDIT Arrange · h/l move · j/k lane · ,/. resize · s silence · o/c/D sec · w wrap · Esc normal".into()
@@ -51,7 +55,7 @@ impl App {
                 "EDIT Placement · h/l adjust (H/L coarse) · j/k row · J/K reorder chain · b bypass · Enter exact · Esc normal".into()
             }
             NormalScope::PatternNotes => {
-                "EDIT Notes · j/k pitch (J/K oct) · h/l gate · ,/. vel · w/b note · Esc normal"
+                "COMPOSE Notes · uiopymnbr write · 1..4 dur · . dot · /2..5 split · = tie · c chord · P/L/R triad · j/k pitch · Esc normal"
                     .into()
             }
             NormalScope::PatternValues => {
@@ -77,6 +81,22 @@ impl App {
                 "EDIT Sample · h/l adjust · j/k ctrl · [/] crop · {/} loop · s split · Esc normal"
                     .into()
             }
+            NormalScope::Mixer => {
+                "MIX Console · h/l strip · k/j fader (K/J coarse) · [/] chip · 0/Bksp unity · =/Enter exact · Esc normal"
+                    .into()
+            }
+            NormalScope::Macros => {
+                "MIX Macros · h/l macro · k/j dial (K/J coarse) · [/] binding · 0/Bksp reset · =/Enter exact · Esc normal"
+                    .into()
+            }
+            NormalScope::DetailInstrumentPanel => {
+                "SCULPT Panel · h/l param pill · k/j adjust (K/J coarse) · [/] module · 0/Bksp reset · =/Enter exact · Esc normal"
+                    .into()
+            }
+            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+                "SCULPT Effect · h/l param pill · k/j adjust (K/J coarse) · 0/Bksp reset · =/Enter exact · m bypass · Esc normal"
+                    .into()
+            }
             _ => {
                 "EDIT · h/l adjust (H/L coarse) · j/k row · J/K reorder · Enter exact · Bksp reset · Esc normal"
                     .into()
@@ -91,11 +111,26 @@ impl App {
             self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
             return Ok(Outcome::default());
         }
-        if self.count_digit(key) {
+        let repeat = key.kind == KeyEventKind::Repeat;
+        if scope == NormalScope::PatternNotes && self.view_state.pattern_compose.tuplet_split_prompt
+        {
+            if repeat {
+                return Ok(Outcome::default());
+            }
+            return match key.code {
+                KeyCode::Char('/') => Ok(self.toggle_tuplet_split_prompt()),
+                KeyCode::Char(ch @ '2'..='5') => self.apply_phrase_tuplet_split(ch as u8 - b'0'),
+                _ => {
+                    self.view_state.pattern_compose.tuplet_split_prompt = false;
+                    self.status = "Cancelled tuplet split".into();
+                    Ok(Outcome::default())
+                }
+            };
+        }
+        if scope != NormalScope::PatternNotes && self.count_digit(key) {
             return Ok(Outcome::default());
         }
         let count = self.input.count.take().unwrap_or(1);
-        let repeat = key.kind == KeyEventKind::Repeat;
 
         if self.midi.learn.is_some()
             && !repeat
@@ -272,6 +307,101 @@ impl App {
                 self.select_macro_slot(usize::from(slot));
                 Some(Ok(Outcome::default()))
             }
+            EditVerb::MoveChannel(dir) => {
+                let channels = self.channels();
+                if !channels.is_empty() {
+                    let cur = channels
+                        .iter()
+                        .position(|&ch| ch == self.selected_channel)
+                        .unwrap_or(0);
+                    let delta = isize::from(dir) * (count as isize);
+                    let next = (cur as isize + delta)
+                        .clamp(0, channels.len().saturating_sub(1) as isize)
+                        as usize;
+                    self.selected_channel = channels[next];
+                    self.clamp_mixer_slot();
+                    self.follow_deck();
+                }
+                None
+            }
+            EditVerb::RackPanelStepPill(dir) => {
+                if let Detail::Instrument(inst_id) = self.detail {
+                    self.step_rack_panel_pill(inst_id, isize::from(dir) * (count as isize));
+                }
+                None
+            }
+            EditVerb::MacrosAxis(axis) => {
+                self.clamp_macro_binding_cursor();
+                if self.view_state.macro_binding_cursor.is_none() {
+                    match axis {
+                        MacrosEditKey::LeftFine | MacrosEditKey::LeftCoarse => {
+                            self.step_macro_slot(-(count as isize));
+                            None
+                        }
+                        MacrosEditKey::RightFine | MacrosEditKey::RightCoarse => {
+                            self.step_macro_slot(count as isize);
+                            None
+                        }
+                        MacrosEditKey::UpFine => {
+                            Some(self.handle_scalar_adjust(1, false, repeat, count))
+                        }
+                        MacrosEditKey::DownFine => {
+                            Some(self.handle_scalar_adjust(-1, false, repeat, count))
+                        }
+                        MacrosEditKey::UpCoarse => {
+                            Some(self.handle_scalar_adjust(1, true, repeat, count))
+                        }
+                        MacrosEditKey::DownCoarse => {
+                            Some(self.handle_scalar_adjust(-1, true, repeat, count))
+                        }
+                        MacrosEditKey::StepBindingPrev => {
+                            self.step_macro_vertical(-(count as isize), false);
+                            None
+                        }
+                        MacrosEditKey::StepBindingNext => {
+                            self.step_macro_vertical(count as isize, false);
+                            None
+                        }
+                    }
+                } else {
+                    match axis {
+                        MacrosEditKey::LeftFine => {
+                            Some(self.handle_scalar_adjust(-1, false, repeat, count))
+                        }
+                        MacrosEditKey::RightFine => {
+                            Some(self.handle_scalar_adjust(1, false, repeat, count))
+                        }
+                        MacrosEditKey::LeftCoarse => {
+                            Some(self.handle_scalar_adjust(-1, true, repeat, count))
+                        }
+                        MacrosEditKey::RightCoarse => {
+                            Some(self.handle_scalar_adjust(1, true, repeat, count))
+                        }
+                        MacrosEditKey::DownFine | MacrosEditKey::StepBindingNext => {
+                            self.step_macro_vertical(count as isize, false);
+                            None
+                        }
+                        MacrosEditKey::UpFine | MacrosEditKey::StepBindingPrev => {
+                            self.step_macro_vertical(-(count as isize), false);
+                            None
+                        }
+                        MacrosEditKey::DownCoarse => {
+                            if repeat {
+                                Some(Ok(Outcome::default()))
+                            } else {
+                                Some(self.reorder_focused_vertical(1))
+                            }
+                        }
+                        MacrosEditKey::UpCoarse => {
+                            if repeat {
+                                Some(Ok(Outcome::default()))
+                            } else {
+                                Some(self.reorder_focused_vertical(-1))
+                            }
+                        }
+                    }
+                }
+            }
 
             // --- Rack Patchbay inside Edit ---
             EditVerb::CycleCableNext => {
@@ -389,27 +519,35 @@ impl App {
                 let delta = f32::from(direction) * if coarse { 0.15 } else { 0.05 };
                 Some(self.edit_selected_voice_velocity(delta, repeat))
             }
-            EditVerb::EditNoteProbability(dir) => {
-                let delta = f32::from(dir) * 0.10;
-                Some(self.edit_selected_voice_probability(delta, repeat))
-            }
             EditVerb::EditNoteRetrigger(delta) => Some(self.edit_selected_voice_retrigger(delta)),
             EditVerb::EditNoteOffset { direction, grid } => {
                 Some(self.edit_selected_voice_offset(direction, grid, repeat))
             }
             EditVerb::EditAccidental(delta) => Some(self.edit_selected_voice_accidental(delta)),
             EditVerb::CycleStepCondition(delta) => Some(self.cycle_step_condition(delta)),
-            EditVerb::StackChordVoice => Some(self.stack_chord_voice()),
             EditVerb::AddSubStepEvent => Some(self.add_sub_step_event()),
             EditVerb::SubdivideStep => Some(self.subdivide_current_step()),
             EditVerb::StepNoteVoice(delta) => {
                 self.step_note_voice(delta, true);
                 None
             }
-            EditVerb::ToggleNoteMute => Some(self.toggle_material()),
             EditVerb::DeleteSelectedVoice => Some(self.delete_selected_voice()),
             EditVerb::ClearCurrentStep => Some(self.clear_current_step()),
-            EditVerb::SwitchToStepInsert => Some(self.enter_step_insert()),
+            EditVerb::SwitchToStepInsert => {
+                self.view_state.pattern_compose.active = false;
+                self.view_state.pattern_compose.tuplet_split_prompt = false;
+                Some(self.enter_step_insert())
+            }
+            EditVerb::ComposePetal(ch) => Some(self.apply_compose_petal_char(ch)),
+            EditVerb::ComposeDuration(ch) => {
+                let _ = self.set_compose_duration_key(ch);
+                None
+            }
+            EditVerb::ComposeToggleTupletPrompt => Some(Ok(self.toggle_tuplet_split_prompt())),
+            EditVerb::ComposeTieMerge => Some(self.apply_phrase_tie_merge()),
+            EditVerb::ComposeCycleVoicing => Some(self.cycle_phrase_chord_voicing()),
+            EditVerb::ComposeTonnetz(op) => Some(self.apply_phrase_plr(op)),
+            EditVerb::TogglePatternGhosts => Some(Ok(self.toggle_pattern_ghosts())),
 
             // --- Pattern Values sculpting inside Edit ---
             EditVerb::EditValue { direction, coarse } => {

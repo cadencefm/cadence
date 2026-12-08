@@ -2,8 +2,8 @@
 //! composed by `decks::instrument::visuals`.
 use super::super::{draw_badge_header, draw_card_panel};
 use crate::decks::vis::{
-    draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid, draw_log_freq_grid,
-    draw_zero_db_line,
+    draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid, draw_handle_callout_pill,
+    draw_log_freq_grid, draw_zero_db_line,
 };
 use crate::display::{build_curve_pts, sample_curve_y, trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
@@ -119,6 +119,7 @@ pub(super) fn draw_filter_plot(
     freq_high_hz: f32,
     cutoff_norm: f32,
     mod_cutoff_norm: Option<f32>,
+    callout: Option<&str>,
     show_grid: bool,
     theme: &Theme,
 ) {
@@ -235,6 +236,17 @@ pub(super) fn draw_filter_plot(
                 0.56,
                 theme,
             );
+            if let Some(tag) = callout {
+                draw_handle_callout_pill(
+                    dl,
+                    plot,
+                    [mod_x, mod_y],
+                    tag,
+                    theme.accent.modulation,
+                    false,
+                    theme,
+                );
+            }
         } else {
             let pts = build_curve_pts(values, bounds, plot);
             dl.polyline(
@@ -259,6 +271,16 @@ pub(super) fn draw_filter_plot(
                 );
                 draw_control_handle(
                     dl,
+                    base_x,
+                    base_y,
+                    theme.accent.warning_key,
+                    false,
+                    false,
+                    0.35,
+                    theme,
+                );
+                draw_control_handle(
+                    dl,
                     mod_x,
                     mod_y,
                     theme.accent.modulation,
@@ -267,7 +289,17 @@ pub(super) fn draw_filter_plot(
                     0.56,
                     theme,
                 );
-                dl.push_hit_circle([mod_x, mod_y], 10.0, HitTarget::Rack(RackHit::FilterHandle));
+                if let Some(tag) = callout {
+                    draw_handle_callout_pill(
+                        dl,
+                        plot,
+                        [mod_x, mod_y],
+                        tag,
+                        theme.accent.modulation,
+                        false,
+                        theme,
+                    );
+                }
             } else {
                 draw_control_handle(
                     dl,
@@ -279,12 +311,23 @@ pub(super) fn draw_filter_plot(
                     0.45,
                     theme,
                 );
-                dl.push_hit_circle(
-                    [base_x, base_y],
-                    10.0,
-                    HitTarget::Rack(RackHit::FilterHandle),
-                );
+                if let Some(tag) = callout {
+                    draw_handle_callout_pill(
+                        dl,
+                        plot,
+                        [base_x, base_y],
+                        tag,
+                        theme.accent.warning_key,
+                        false,
+                        theme,
+                    );
+                }
             }
+            dl.push_hit_circle(
+                [base_x, base_y],
+                10.0,
+                HitTarget::Rack(RackHit::FilterHandle),
+            );
         }
     });
 }
@@ -321,7 +364,8 @@ pub(super) fn draw_resonator_plot(
             let x = plot.x + plot.w * freq_norm.clamp(0.0, 1.0);
             let h = (amp_norm.clamp(0.0, 1.0) * usable_h).max(2.0);
             let top_y = baseline - h;
-            let stem_color = accent.mix(
+            let stem_color = theme.blend(
+                accent,
                 theme.accent.warning_key,
                 (1.0 - decay_norm).clamp(0.0, 1.0) * 0.45,
             );
@@ -437,7 +481,13 @@ pub(super) fn draw_noise_band_plot(
     });
 }
 
-pub(super) fn draw_env_plot(dl: &mut DisplayList, plot: Rect, curve: &[(f32, f32)], theme: &Theme) {
+pub(super) fn draw_env_plot(
+    dl: &mut DisplayList,
+    plot: Rect,
+    curve: &[(f32, f32)],
+    stage_callouts: &[String],
+    theme: &Theme,
+) {
     if curve.len() < 2 || plot.is_empty() {
         return;
     }
@@ -471,6 +521,7 @@ pub(super) fn draw_env_plot(dl: &mut DisplayList, plot: Rect, curve: &[(f32, f32
 
         let min_dx = (plot.w * 0.035).clamp(6.0, 14.0);
         let nodes = extract_env_breakpoints(&pts, min_dx);
+        let mut last_callout_x = f32::NEG_INFINITY;
         for (idx, &(px, py)) in nodes.iter().enumerate() {
             if base_y - py > 3.0 {
                 dl.fill(
@@ -478,8 +529,31 @@ pub(super) fn draw_env_plot(dl: &mut DisplayList, plot: Rect, curve: &[(f32, f32
                     theme.dimmed(theme.accent.playhead, 0.22),
                 );
             }
-            draw_control_handle(dl, px, py, theme.accent.playhead, false, false, 0.42, theme);
+            draw_control_handle(
+                dl,
+                px,
+                py,
+                theme.accent.playhead,
+                idx == 1,
+                false,
+                0.42,
+                theme,
+            );
             dl.push_hit_circle([px, py], 9.0, HitTarget::Rack(RackHit::EnvPoint(idx)));
+            if let Some(tag) = stage_callouts.get(idx).filter(|s| !s.is_empty()) {
+                if plot.w >= 210.0 && px - last_callout_x >= 72.0 {
+                    draw_handle_callout_pill(
+                        dl,
+                        plot,
+                        [px, py],
+                        tag,
+                        theme.accent.playhead,
+                        false,
+                        theme,
+                    );
+                    last_callout_x = px;
+                }
+            }
         }
     });
 }

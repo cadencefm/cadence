@@ -215,9 +215,7 @@ impl App {
         let channel_name = self.channel_name(owner).to_string();
         let original_env_pattern = patch.env_pattern;
         let original_env_node_id = patch.env_node_id;
-        if self.detail != Detail::Effect(device_id) {
-            self.show_detail(Detail::Effect(device_id));
-        }
+        self.show_detail(Detail::Effect(device_id));
         let session = PreviewSession::capture(
             &self.doc,
             OriginalGrooveState {

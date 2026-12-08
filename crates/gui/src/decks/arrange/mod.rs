@@ -425,12 +425,26 @@ pub fn draw_arrange_with_zoom(
                 rel % sp_beat + 1
             )
         } else {
+            let (bar_num, rel, sp_beat) = if let Some(last) = view.bars.last() {
+                let sp_bar = last.length_steps.max(1);
+                let sp_beat = u32::from(last.steps_per_beat.max(1));
+                let after = s.saturating_sub(last.start_step);
+                (
+                    last.bar_number + (after / sp_bar) as usize,
+                    after % sp_bar,
+                    sp_beat,
+                )
+            } else {
+                let sp_bar = u32::from(view.default_steps_per_bar.max(1));
+                let sp_beat = u32::from(view.default_steps_per_beat.max(1));
+                ((s / sp_bar) as usize + 1, s % sp_bar, sp_beat)
+            };
             format!(
                 "{} {:03}.{}.{}",
                 if view.playing { "▶" } else { "∥" },
-                s / 16 + 1,
-                (s % 16) / 4 + 1,
-                s % 4 + 1
+                bar_num,
+                rel / sp_beat + 1,
+                rel % sp_beat + 1
             )
         }
     } else {

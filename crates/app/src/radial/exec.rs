@@ -2,15 +2,15 @@
 
 use super::leaders::resolve_leader_chord;
 use super::{
-    PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin,
-    RadialPetalKind, RadialRing, RadialTarget, FINE_SCRUB_NORM_STEP,
+    PatternNoteTweak, PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState,
+    RadialOrigin, RadialPetalKind, RadialRing, RadialTarget, FINE_SCRUB_NORM_STEP,
 };
 use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
 use crate::state::ActiveOverlay;
 use crate::{
-    Action, App, BankMode, BounceScope, ChainSite, Detail, FileHubTab, GraphMode, KeyCode,
-    KeyEvent, KeyEventKind, KeyModifiers, Outcome, StageChoice,
+    Action, App, BankMode, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, Outcome, StageChoice,
 };
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Node, NodeBody, TransformOp, MAX_BARS};
@@ -587,6 +587,9 @@ impl App {
                 let scope = self.normal_scope();
                 self.enter_edit_mode(scope)
             }
+            RadialCommand::EditNodeDefinition { node_id } => {
+                Draft::edit(self.doc.project(), node_id).and_then(|d| self.begin_authoring(d))
+            }
             RadialCommand::PatternTransform { node_id, op } => {
                 self.apply_pattern_quick_transform(node_id, op)
             }
@@ -611,6 +614,40 @@ impl App {
                     self.stop_audition()
                 } else {
                     self.start_audition(node_id, None)
+                }
+            }
+            RadialCommand::EnterStepInsert => {
+                self.view_state.pattern_compose.active = false;
+                self.view_state.pattern_compose.tuplet_split_prompt = false;
+                self.enter_step_insert()
+            }
+            RadialCommand::TogglePatternGhosts => Ok(self.toggle_pattern_ghosts()),
+            RadialCommand::PatternVoicing { op } => self.apply_phrase_voicing_op(op),
+            RadialCommand::PatternStackVoice => self.stack_chord_voice(),
+            RadialCommand::PatternTonnetz { op } => self.apply_phrase_plr(op),
+            RadialCommand::PatternTieMerge => self.apply_phrase_tie_merge(),
+            RadialCommand::PatternTupletSplit { divisor } => {
+                self.apply_phrase_tuplet_split(divisor)
+            }
+            RadialCommand::PatternNoteTweak { step, tweak } => {
+                let max_step = self.current_length().saturating_sub(1);
+                self.cursor = step.min(max_step);
+                self.clamp_note_voice();
+                match tweak {
+                    PatternNoteTweak::VelocityUp => self.edit_selected_voice_velocity(0.10, false),
+                    PatternNoteTweak::VelocityDown => {
+                        self.edit_selected_voice_velocity(-0.10, false)
+                    }
+                    PatternNoteTweak::GateUp => self.edit_selected_voice_gate(0.25, false),
+                    PatternNoteTweak::CycleCondition => self.cycle_step_condition(1),
+                    PatternNoteTweak::CycleConditionPrev => self.cycle_step_condition(-1),
+                    PatternNoteTweak::ProbabilityDown => {
+                        self.edit_selected_voice_probability(-0.25, false)
+                    }
+                    PatternNoteTweak::RetriggerUp => self.edit_selected_voice_retrigger(1),
+                    PatternNoteTweak::OffsetFineUp => {
+                        self.edit_selected_voice_offset(1, false, false)
+                    }
                 }
             }
 
@@ -683,8 +720,7 @@ impl App {
             // ── Effect ──
             RadialCommand::ToggleEffectBypass { device_id } => self.toggle_effect_bypass(device_id),
             RadialCommand::OpenGrooveBrowser { device_id } => {
-                self.detail = Detail::Effect(device_id);
-                self.open_groove_browser()
+                self.open_groove_browser_for(device_id)
             }
             RadialCommand::AddEffect { channel, kind } => self.apply(Action::AddEffect {
                 channel,

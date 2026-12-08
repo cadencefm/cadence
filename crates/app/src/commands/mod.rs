@@ -209,6 +209,7 @@ pub(crate) enum ScopeSet {
     BankAll,
     InstrumentAll,
     ObjectDeck,
+    StageSculpt,
     ControlEdit,
     Zoomable,
     ClipboardCanvas,
@@ -286,19 +287,20 @@ impl ScopeSet {
                     | NormalScope::DetailInstrumentPatchbay
                     | NormalScope::DetailInstrumentZones
             ),
+            Self::StageSculpt => matches!(
+                scope,
+                NormalScope::DetailEffect
+                    | NormalScope::DetailFilterEffect
+                    | NormalScope::DetailInstrumentPanel
+            ),
             Self::ControlEdit => matches!(
                 scope,
                 NormalScope::DetailPlacement
                     | NormalScope::DetailLane
                     | NormalScope::DetailChannel
-                    | NormalScope::DetailEffect
-                    | NormalScope::DetailFilterEffect
-                    | NormalScope::DetailInstrumentPanel
                     | NormalScope::DetailInstrumentZones
-                    | NormalScope::Macros
                     | NormalScope::DevicesAudio
                     | NormalScope::DevicesMidi
-                    | NormalScope::Mixer
                     | NormalScope::Sample
             ),
             Self::Zoomable => matches!(
@@ -666,6 +668,20 @@ pub(crate) enum NormalVerb {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MacrosEditKey {
+    LeftFine,
+    RightFine,
+    LeftCoarse,
+    RightCoarse,
+    DownFine,
+    UpFine,
+    DownCoarse,
+    UpCoarse,
+    StepBindingPrev,
+    StepBindingNext,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum EditVerb {
     TogglePlay,
     UndoOrPopStaged,
@@ -698,6 +714,9 @@ pub(crate) enum EditVerb {
     ChainBypassOrJumpPrev,
     InvertMacroRange,
     MacroSelectSlot(u8),
+    MoveChannel(i8),
+    RackPanelStepPill(i8),
+    MacrosAxis(MacrosEditKey),
 
     CycleCableNext,
     CycleCablePrev,
@@ -720,19 +739,23 @@ pub(crate) enum EditVerb {
     EditNotePitch { direction: i8, octave: bool },
     EditNoteGate { direction: i8, coarse: bool },
     EditNoteVelocity { direction: i8, coarse: bool },
-    EditNoteProbability(i8),
     EditNoteRetrigger(i8),
     EditNoteOffset { direction: i8, grid: bool },
     EditAccidental(i8),
     CycleStepCondition(i8),
-    StackChordVoice,
     AddSubStepEvent,
     SubdivideStep,
     StepNoteVoice(isize),
-    ToggleNoteMute,
     DeleteSelectedVoice,
     ClearCurrentStep,
     SwitchToStepInsert,
+    ComposePetal(char),
+    ComposeDuration(char),
+    ComposeToggleTupletPrompt,
+    ComposeTieMerge,
+    ComposeCycleVoicing,
+    ComposeTonnetz(cadence_core::music::NeoRiemannianOp),
+    TogglePatternGhosts,
 
     EditValue { direction: i8, coarse: bool },
     SlideValuePoint { direction: i8, coarse: bool },
@@ -1038,11 +1061,13 @@ impl CommandIntent {
                 | EditVerb::EditNoteVelocity { .. }
                 | EditVerb::EditAccidental(_)
                 | EditVerb::CycleStepCondition(_)
-                | EditVerb::StackChordVoice
-                | EditVerb::ToggleNoteMute
                 | EditVerb::DeleteSelectedVoice
                 | EditVerb::ClearCurrentStep
                 | EditVerb::SwitchToStepInsert
+                | EditVerb::ComposePetal(_)
+                | EditVerb::ComposeTieMerge
+                | EditVerb::ComposeCycleVoicing
+                | EditVerb::ComposeTonnetz(_)
                 | EditVerb::EditValue { .. }
                 | EditVerb::SlideValuePoint { .. }
                 | EditVerb::BeginValueMode

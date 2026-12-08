@@ -2488,8 +2488,8 @@ mod tests {
             app.instrument(lead_id).unwrap().rack.panel_pins[0].target,
             pin0_target
         );
-        // `J` in Edit mode reorders Quick pin 0 -> index 1 and tracks control_cursor!
-        app.press_keys(["e", "J", "Esc"]).unwrap();
+        // `}` in Inline Stage Sculpt reorders Quick pin 0 -> index 1 and tracks control_cursor!
+        app.press_keys(["e", "}", "Esc"]).unwrap();
         assert_eq!(
             app.instrument(lead_id).unwrap().rack.panel_pins[1].label,
             "MagicCut"

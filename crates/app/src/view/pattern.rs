@@ -2,7 +2,7 @@
 use crate::{kind_label, App, EditScope};
 use cadence_core::material::{Boundary, Id, NodeBody, NodeType, NodeValue, Project, ValueUnit};
 use cadence_core::mixer::EffectKind;
-use cadence_core::music::{note_name, scale_label, NoteEvent};
+use cadence_core::music::{analyze_chord, note_name, scale_label, NoteEvent};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::playback::{self, PlaybackClock, PlaybackMarker, PlaybackUse};
 use cadence_core::runtime::AudioSnapshot;
@@ -100,6 +100,13 @@ pub enum PatternContentView {
         steps: Vec<PatternNoteStep>,
         /// Sub-step resolved events across the visible page (for subdivided slots, retriggers, Arp, Ratchet, Swing, TimeScale, Stack).
         sub_notes: Vec<SubStepNoteView>,
+        /// Concurrent pitched ghost notes from unmuted non-kit sibling lanes.
+        ghost_notes: Vec<GhostNoteView>,
+        ghosts_visible: bool,
+        /// Persistent non-blocking 9-petal `Phrase Bloom` polar continuation ring (`uiopymnbr`).
+        compose_halo: Option<ComposeContinuationView>,
+        /// True when the `/` rational Tuplet Subdivision Prompt (`÷2..5`) is active.
+        tuplet_split_prompt: bool,
         pitch_range: (u8, u8),
         /// Compact `(midi, zone_name)` labels for multi-zone Kit instruments, sorted ascending by MIDI.
         zone_labels: Vec<(u8, String)>,
@@ -128,6 +135,39 @@ impl PatternContentView {
             .ok()
             .map(|idx| zone_labels[idx].1.as_str())
     }
+}
+
+/// Pitched sibling-lane ghost capsule rendered softly behind foreground notes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GhostNoteView {
+    pub step_rel: usize,
+    pub offset: f32,
+    pub midi: u8,
+    pub gate: f32,
+    pub lane_id: Id,
+}
+
+/// One petal of the 9-petal `Phrase Bloom` polar continuation ring (`uiopymnbr`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposePetalView {
+    pub key: char,
+    pub angle_deg: f32,
+    pub label: &'static str,
+    pub degree_delta: Option<i16>,
+    pub preview_label: String,
+    pub target_pitches: Vec<u8>,
+}
+
+/// Persistent note-anchored 9-petal `Phrase Bloom` Compose Halo view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposeContinuationView {
+    pub anchor_step_rel: Option<usize>,
+    pub anchor_offset: f32,
+    pub anchor_midi: u8,
+    pub dur_ticks: u32,
+    pub dur_label: String,
+    pub dotted: bool,
+    pub petals: Vec<ComposePetalView>,
 }
 
 /// One resolved note event with fractional sub-step timing `offset ∈ [0.0, 1.0)`.
@@ -169,6 +209,8 @@ pub struct PatternNoteStep {
     pub chord: Vec<(u8, f32, f32)>,
     /// All active voices at this step sorted ascending by MIDI pitch (`0` = lowest).
     pub voices: Vec<PatternVoiceView>,
+    /// Recognized harmonic chord symbol (`"Cmaj7"`, `"Dm9"`, `"C/E"`) when `voices.len() >= 2` on melodic instruments.
+    pub chord_symbol: Option<String>,
     /// True when this step is authored in `Placement.exceptions` or `Variation.changes`.
     pub overridden: bool,
     /// True when viewing a `Placement` exception scope or a `Variation` and this step inherits from base.
@@ -667,12 +709,22 @@ impl App {
                             {
                                 has_substep_detail = true;
                             }
-                            for (ev_idx, ev) in events.iter().enumerate() {
+                            let mut sorted_idx: Vec<usize> = (0..events.len()).collect();
+                            sorted_idx
+                                .sort_by(|&a, &b| events[a].offset.total_cmp(&events[b].offset));
+                            for (pos, &ev_idx) in sorted_idx.iter().enumerate() {
+                                let ev = &events[ev_idx];
                                 let repeats = ev.retrigger.max(1);
-                                let span = (1.0 - ev.offset.clamp(0.0, 0.9999)).max(0.05);
+                                let next_offset = sorted_idx[pos + 1..]
+                                    .iter()
+                                    .map(|&other_idx| events[other_idx].offset)
+                                    .find(|&other_off| other_off > ev.offset + 1e-6)
+                                    .unwrap_or(1.0_f32);
+                                let span = (next_offset - ev.offset).max(1e-4);
                                 for r in 0..repeats {
-                                    let off =
-                                        ev.offset + span * (f32::from(r) / f32::from(repeats));
+                                    let off = (ev.offset
+                                        + span * (f32::from(r) / f32::from(repeats)))
+                                    .clamp(0.0, 0.9999);
                                     collector.push_event(
                                         step_root,
                                         step_scale,
@@ -723,6 +775,13 @@ impl App {
                             }
                         }
 
+                        let chord_symbol = if voices.len() >= 2 {
+                            let voice_midis: Vec<u8> = voices.iter().map(|v| v.midi).collect();
+                            analyze_chord(&voice_midis).map(|c| c.name())
+                        } else {
+                            None
+                        };
+
                         steps.push(PatternNoteStep {
                             step_index,
                             active,
@@ -732,6 +791,7 @@ impl App {
                             gate,
                             chord,
                             voices,
+                            chord_symbol,
                             overridden,
                             inherited,
                             conditional,
@@ -752,6 +812,30 @@ impl App {
                     let zone_labels = node_inst
                         .map(|id| crate::navigation::kit_zone_labels(project, id))
                         .unwrap_or_default();
+                    if !zone_labels.is_empty() {
+                        for st in &mut steps {
+                            st.chord_symbol = None;
+                        }
+                    }
+                    let ghost_notes = if zone_labels.is_empty() {
+                        self.collect_sibling_ghost_notes(
+                            node.id,
+                            scope,
+                            page_start,
+                            page_steps,
+                            &mut min_midi,
+                            &mut max_midi,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    let compose_halo = self.build_pattern_compose_halo(
+                        node.id, scope, page_start, page_steps, cursor, length,
+                    );
+                    if let Some(ref halo) = compose_halo {
+                        min_midi = min_midi.min(halo.anchor_midi);
+                        max_midi = max_midi.max(halo.anchor_midi);
+                    }
                     let pitch_range = if min_midi <= max_midi {
                         if let Some(kit) = kit_layout.filter(|k| {
                             k.is_compact() && min_midi <= k.max_midi && max_midi >= k.min_midi
@@ -775,9 +859,15 @@ impl App {
                             key_root.saturating_add(14).min(127),
                         )
                     };
+                    let tuplet_split_prompt = compose_halo.is_some()
+                        && self.view_state.pattern_compose.tuplet_split_prompt;
                     PatternContentView::Notes {
                         steps,
                         sub_notes,
+                        ghost_notes,
+                        ghosts_visible: self.view_state.pattern_compose.ghosts_visible,
+                        compose_halo,
+                        tuplet_split_prompt,
                         pitch_range,
                         zone_labels,
                     }

@@ -1820,6 +1820,38 @@ impl Project {
             .find_map(|lane| lane.placements.iter_mut().find(|p| p.id == id))
     }
 
+    /// Find `(lane_id, &Placement)` for `id` across the song sheet, section items, and instance overrides.
+    pub fn any_placement(&self, id: Id) -> Option<(Id, &Placement)> {
+        if let Some((lane, pl)) = self.placement(id) {
+            return Some((lane.id, pl));
+        }
+        self.sheet_items().find_map(|item| {
+            item.as_play()
+                .filter(|p| p.id == id)
+                .map(|p| (item.lane(), p))
+        })
+    }
+
+    /// Mutable reference to the `Placement` with `id` across the song sheet, section items, and instance overrides.
+    pub fn any_placement_mut(&mut self, id: Id) -> Option<&mut Placement> {
+        if let Some(idx) = self
+            .lanes
+            .iter()
+            .position(|l| l.placements.iter().any(|p| p.id == id))
+        {
+            return self.lanes[idx].placements.iter_mut().find(|p| p.id == id);
+        }
+        self.sections
+            .iter_mut()
+            .flat_map(|s| s.items.iter_mut())
+            .chain(
+                self.instances
+                    .iter_mut()
+                    .flat_map(|i| i.overrides.iter_mut()),
+            )
+            .find_map(|item| item.as_play_mut().filter(|p| p.id == id))
+    }
+
     /// The length and local exceptions of the placement with `id`, on whichever sheet
     /// holds it: the song, a section, or an instance.
     pub fn exceptions_mut(&mut self, id: Id) -> Option<(u32, &mut Vec<StepChange>)> {

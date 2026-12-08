@@ -51,6 +51,14 @@ pub const DOUBLE_CLICK_MAX_DURATION: Duration = Duration::from_millis(320);
 pub const DOUBLE_CLICK_MAX_DIST_PX: f32 = 6.0;
 /// Minimum logical cursor travel before a left press promotes into an active drag (`3.0 px`).
 pub const DRAG_START_SLOP_PX: f32 = 3.0;
+/// Minimum logical cursor travel before a middle press promotes from an `e`-mode toggle into 2D grab-pan (`4.0 px`).
+pub const MIDDLE_PAN_SLOP_PX: f32 = 4.0;
+/// Logical pixel divisor translating `Middle-Drag` 2D canvas grab-pan into deck scroll steps (`28.0 px`).
+pub const MIDDLE_PAN_PX_PER_STEP: f32 = 28.0;
+/// Maximum duration of a stationary 3-finger trackpad tap (`320 ms`).
+pub const THREE_FINGER_TAP_MAX_DURATION: Duration = Duration::from_millis(320);
+/// Maximum normalized `[0..1]` per-finger trackpad drift allowed for a 3-finger tap (`0.055`).
+pub const THREE_FINGER_TAP_MAX_NORM_DRIFT: f32 = 0.055;
 /// Fine-precision drag multiplier when `Shift` is held (`0.2×`).
 pub const FINE_PRECISION_SCALE: f32 = 0.2;
 /// Magnetic input-port snap radius for drag-to-patch cable authoring (`18.0 px`).
@@ -285,6 +293,104 @@ enum RightRayGesture {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum MiddleGesture {
+    /// Middle button is pressed within [`MIDDLE_PAN_SLOP_PX`]; stationary release toggles `e` Mode.
+    Pending {
+        origin: [f32; 2],
+        spot: Option<Spot>,
+        deck: DeckKind,
+    },
+    /// Promoted (`>= 4.0 px`) into 2D canvas grab-panning across the hovered deck.
+    Panning {
+        deck: DeckKind,
+        last_pos: [f32; 2],
+        accum: [f32; 2],
+    },
+}
+
+/// Zero-allocation recognizer distinguishing stationary 3-finger trackpad taps (toggling `e` Mode)
+/// from 2-finger clicks, 3-finger swipes/drags, and 4-finger OS desktop gestures.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThreeFingerTapTracker {
+    started_at: Option<Instant>,
+    peak_fingers: usize,
+    cancelled: bool,
+    origins: [Option<(usize, [f32; 2])>; 6],
+}
+
+impl ThreeFingerTapTracker {
+    /// Construct a fresh idle [`ThreeFingerTapTracker`].
+    pub const fn new() -> Self {
+        Self {
+            started_at: None,
+            peak_fingers: 0,
+            cancelled: false,
+            origins: [None; 6],
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Feed the current snapshot of active indirect trackpad touches `(identity_id, [norm_x, norm_y])`.
+    /// Returns `true` strictly on the falling edge when all 3 fingers lift within `320 ms` and `<= 0.055` drift.
+    pub fn update(
+        &mut self,
+        now: Instant,
+        active_touches: &[(usize, [f32; 2])],
+        any_cancelled: bool,
+    ) -> bool {
+        if any_cancelled {
+            self.reset();
+            return false;
+        }
+        if !active_touches.is_empty() {
+            let t0 = *self.started_at.get_or_insert(now);
+            if now.saturating_duration_since(t0) > THREE_FINGER_TAP_MAX_DURATION {
+                self.cancelled = true;
+            }
+            self.peak_fingers = self.peak_fingers.max(active_touches.len());
+            if self.peak_fingers > 3 {
+                self.cancelled = true;
+            }
+            for &(id, pos) in active_touches {
+                if !pos[0].is_finite() || !pos[1].is_finite() {
+                    self.cancelled = true;
+                    continue;
+                }
+                if let Some((_, orig)) = self
+                    .origins
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .find(|&(oid, _)| oid == id)
+                {
+                    if (pos[0] - orig[0]).hypot(pos[1] - orig[1]) > THREE_FINGER_TAP_MAX_NORM_DRIFT
+                    {
+                        self.cancelled = true;
+                    }
+                } else if let Some(slot) = self.origins.iter_mut().find(|s| s.is_none()) {
+                    *slot = Some((id, pos));
+                } else {
+                    self.cancelled = true;
+                }
+            }
+            return false;
+        }
+
+        let Some(t0) = self.started_at else {
+            return false;
+        };
+        let fired = !self.cancelled
+            && self.peak_fingers == 3
+            && now.saturating_duration_since(t0) <= THREE_FINGER_TAP_MAX_DURATION;
+        self.reset();
+        fired
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 struct HoverState {
     target: HitTarget,
     bounds: Rect,
@@ -444,6 +550,7 @@ pub struct PointerController {
     cursor_pos: Option<[f32; 2]>,
     hovered: Option<HoverState>,
     active_drag: Option<ActiveDrag>,
+    middle_gesture: Option<MiddleGesture>,
     right_ray: Option<RightRayGesture>,
     last_click: Option<(Instant, [f32; 2], HitTarget)>,
     last_radial_request: Option<RadialRequest>,
@@ -473,6 +580,7 @@ impl PointerController {
         self.active_drag
             .as_ref()
             .is_some_and(ActiveDrag::is_promoted)
+            || matches!(self.middle_gesture, Some(MiddleGesture::Panning { .. }))
             || self.right_ray.is_some()
     }
 
@@ -549,6 +657,9 @@ impl PointerController {
     /// and close any active Undo drag coalescing boundary cleanly.
     pub fn cancel_active_drag(&mut self, app: &mut App) -> bool {
         let mut cancelled = false;
+        if self.middle_gesture.take().is_some() {
+            cancelled = true;
+        }
         if let Some(ray) = self.right_ray.take() {
             if matches!(ray, RightRayGesture::ScrubLatched { .. }) {
                 app.end_pointer_drag();
@@ -840,6 +951,10 @@ impl PointerController {
                     return self.handle_right_ray_move(now, x, y, mods, app, frame, hits);
                 }
 
+                if self.middle_gesture.is_some() {
+                    return self.handle_middle_move(x, y, hover_changed, app, frame);
+                }
+
                 if self.active_drag.is_some() {
                     return self.handle_drag_move(x, y, mods, app, frame, hits);
                 }
@@ -884,9 +999,12 @@ impl PointerController {
                         self.handle_left_down(x, y, mods, hover_changed, app, frame, hits)
                     }
                     PointerButtonKind::Right => self.handle_right_down(now, x, y, app, frame, hits),
-                    PointerButtonKind::Middle
-                    | PointerButtonKind::Back
-                    | PointerButtonKind::Forward => self.idle_result(frame, hover_changed),
+                    PointerButtonKind::Middle => {
+                        self.handle_middle_down(x, y, hover_changed, frame, hits)
+                    }
+                    PointerButtonKind::Back | PointerButtonKind::Forward => {
+                        self.idle_result(frame, hover_changed)
+                    }
                 }
             }
             PointerEvent::ButtonUp { x, y, button, mods } => {
@@ -903,9 +1021,12 @@ impl PointerController {
                     PointerButtonKind::Right => {
                         self.handle_right_up(x, y, hover_changed, app, frame)
                     }
-                    PointerButtonKind::Middle
-                    | PointerButtonKind::Back
-                    | PointerButtonKind::Forward => self.idle_result(frame, hover_changed),
+                    PointerButtonKind::Middle => {
+                        self.handle_middle_up(x, y, hover_changed, app, frame)
+                    }
+                    PointerButtonKind::Back | PointerButtonKind::Forward => {
+                        self.idle_result(frame, hover_changed)
+                    }
                 }
             }
             PointerEvent::Wheel {
@@ -943,6 +1064,121 @@ impl PointerController {
         }
     }
 
+    fn handle_middle_down(
+        &mut self,
+        x: f32,
+        y: f32,
+        hover_changed: bool,
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> PointerResult {
+        let spot = self
+            .hovered
+            .and_then(|h| resolve_spot_at(x, y, h.target, frame, hits));
+        let deck = resolve_deck_at(x, y, frame, hits);
+        self.middle_gesture = Some(MiddleGesture::Pending {
+            origin: [x, y],
+            spot,
+            deck,
+        });
+        self.idle_result(frame, hover_changed)
+    }
+
+    fn handle_middle_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        hover_changed: bool,
+        app: &mut App,
+        frame: &FrameView,
+    ) -> PointerResult {
+        let mut outcome = Outcome::default();
+        let mut redraw = hover_changed;
+
+        if let Some(MiddleGesture::Pending { origin, deck, .. }) = self.middle_gesture {
+            let dist = (x - origin[0]).hypot(y - origin[1]);
+            if dist < MIDDLE_PAN_SLOP_PX {
+                return self.idle_result(frame, redraw);
+            }
+            if frame.overlay.is_some() {
+                self.middle_gesture = None;
+                return self.idle_result(frame, redraw);
+            }
+            self.middle_gesture = Some(MiddleGesture::Panning {
+                deck,
+                last_pos: origin,
+                accum: [0.0, 0.0],
+            });
+        }
+
+        if let Some(MiddleGesture::Panning {
+            deck,
+            ref mut last_pos,
+            ref mut accum,
+        }) = self.middle_gesture
+        {
+            let dx_px = x - last_pos[0];
+            let dy_px = y - last_pos[1];
+            *last_pos = [x, y];
+            // Grab-pan moves the canvas directly with the hand (opposite scroll axis).
+            accum[0] -= dx_px / MIDDLE_PAN_PX_PER_STEP;
+            accum[1] -= dy_px / MIDDLE_PAN_PX_PER_STEP;
+            let sx = accum[0].trunc();
+            let sy = accum[1].trunc();
+            accum[0] -= sx;
+            accum[1] -= sy;
+            if sx.abs() >= 1.0 || sy.abs() >= 1.0 {
+                apply_op(
+                    app,
+                    PointerOp::ScrollDeck {
+                        deck,
+                        delta_x: sx,
+                        delta_y: sy,
+                    },
+                    &mut outcome,
+                    &mut redraw,
+                );
+            }
+        }
+
+        PointerResult {
+            outcome,
+            redraw,
+            cursor: self.current_cursor(frame),
+            radial: None,
+            hovered: self.hovered.map(|h| h.target),
+        }
+    }
+
+    fn handle_middle_up(
+        &mut self,
+        x: f32,
+        y: f32,
+        hover_changed: bool,
+        app: &mut App,
+        frame: &FrameView,
+    ) -> PointerResult {
+        let mut outcome = Outcome::default();
+        let mut redraw = hover_changed;
+        if let Some(MiddleGesture::Pending { origin, spot, .. }) = self.middle_gesture.take() {
+            if (x - origin[0]).hypot(y - origin[1]) < MIDDLE_PAN_SLOP_PX {
+                apply_op(
+                    app,
+                    PointerOp::ToggleEditMode { spot },
+                    &mut outcome,
+                    &mut redraw,
+                );
+            }
+        }
+        PointerResult {
+            outcome,
+            redraw,
+            cursor: self.current_cursor(frame),
+            radial: None,
+            hovered: self.hovered.map(|h| h.target),
+        }
+    }
+
     fn update_hover(&mut self, x: f32, y: f32, hits: &HitMap) -> bool {
         let prev = self.hovered;
         let next = hits.hit_test(x, y).map(|entry| HoverState {
@@ -963,6 +1199,9 @@ impl PointerController {
     }
 
     fn current_cursor(&self, frame: &FrameView) -> PointerCursorKind {
+        if matches!(self.middle_gesture, Some(MiddleGesture::Panning { .. })) {
+            return PointerCursorKind::Grabbing;
+        }
         if let Some(drag) = &self.active_drag {
             match drag {
                 ActiveDrag::Pending { target, .. } => cursor_for_target(*target, frame),
@@ -1047,7 +1286,7 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
         _ => theme.accent.focus,
     };
     let ring = theme.focus_ring(accent);
-    let border = theme.subtle_border(accent).with_alpha(0.72);
+    let border = theme.glow_tint(theme.subtle_border(accent), 0.72);
     let wash = theme.translucent_tint(accent, 0.24);
 
     dl.with_clip(hover.clip, |dl| match hover.shape {
@@ -1071,9 +1310,16 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
                     glow_r * 2.0,
                     glow_r * 2.0,
                 ),
-                QuadStyle::radial_glow(ring.with_alpha(0.32), glow_r, 0.18),
+                QuadStyle::radial_glow(theme.glow_tint(ring, 0.32), glow_r, 0.18),
             );
-            draw_circle_outline(dl, center, radius + 1.5, 1.5, ring.with_alpha(0.86), 24);
+            draw_circle_outline(
+                dl,
+                center,
+                radius + 1.5,
+                1.5,
+                theme.glow_tint(ring, 0.86),
+                24,
+            );
         }
         HitShape::AnnulusArc {
             center,
@@ -1104,7 +1350,7 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
             dl.stroke_pts(
                 &pts,
                 4.2,
-                ring.with_alpha(0.34),
+                theme.glow_tint(ring, 0.34),
                 theme.glow.focus_border * 0.5,
             );
         }
@@ -1117,7 +1363,7 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
             dl.stroke_pts(
                 &pts,
                 4.2,
-                ring.with_alpha(0.34),
+                theme.glow_tint(ring, 0.34),
                 theme.glow.focus_border * 0.5,
             );
         }
@@ -1148,7 +1394,7 @@ fn draw_patch_cord_overlay(
             let r = MAGNETIC_PORT_SNAP_RADIUS_PX;
             dl.quad(
                 Rect::new(snap_pt[0] - r, snap_pt[1] - r, r * 2.0, r * 2.0),
-                QuadStyle::radial_glow(col.with_alpha(0.42), r, 0.28),
+                QuadStyle::radial_glow(theme.glow_tint(col, 0.42), r, 0.28),
             );
             draw_circle_outline(dl, snap_pt, 9.0, 1.8, theme.focus_ring(col), 24);
         }
@@ -1170,8 +1416,13 @@ fn draw_patch_cord_overlay(
             pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
         }
 
-        dl.stroke_pts(&pts, 5.4, col.with_alpha(0.24), 0.0);
-        dl.stroke_pts(&pts, 2.2, col.with_alpha(0.96), theme.glow.playhead * 0.65);
+        dl.stroke_pts(&pts, 5.4, theme.glow_tint(col, 0.24), 0.0);
+        dl.stroke_pts(
+            &pts,
+            2.2,
+            theme.glow_tint(col, 0.96),
+            theme.glow.playhead * 0.65,
+        );
 
         let src_r = 4.0;
         dl.rounded(
@@ -1182,7 +1433,7 @@ fn draw_patch_cord_overlay(
         let dst_r = 4.4;
         dl.rounded(
             Rect::new(p3[0] - dst_r, p3[1] - dst_r, dst_r * 2.0, dst_r * 2.0),
-            theme.text.primary.mix(col, 0.55),
+            theme.blend(theme.text.primary, col, 0.55),
             dst_r,
         );
     });

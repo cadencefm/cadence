@@ -161,7 +161,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         })
         .expect("VCO Tune control exposed on Panel tab");
     app.select_control(tune_idx);
-    app.press_keys(["e", "l", "Esc"]).unwrap();
+    app.press_keys(["e", "k", "Esc"]).unwrap();
     app.set_rack_tab(RackTab::Zones);
 
     {

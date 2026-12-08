@@ -79,6 +79,12 @@ impl Project {
             ParamAddress::Lane { lane, .. } => {
                 ensure!(self.lane(lane).is_some(), "Target lane {lane} is missing");
             }
+            ParamAddress::Placement { placement, .. } => {
+                ensure!(
+                    self.any_placement(placement).is_some(),
+                    "Target placement {placement} is missing"
+                );
+            }
             ParamAddress::Song { .. } => {}
             ParamAddress::Section { section, .. } => {
                 ensure!(
@@ -172,7 +178,9 @@ impl Project {
                 "Macro value must be finite and within 0..=1"
             ),
             ParamAddress::Node { param, .. } => param.validate_native(value)?,
-            ParamAddress::Lane { slot, .. } => slot.validate_native(value)?,
+            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+                slot.validate_native(value)?
+            }
             ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
                 slot.validate_native(value)?
             }

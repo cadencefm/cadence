@@ -237,6 +237,9 @@ impl MidiTarget {
                 ParamAddress::Macro { index } => format!("Macro {}", usize::from(index) + 1),
                 ParamAddress::Node { node, param } => format!("Node #{node} · {}", param.label()),
                 ParamAddress::Lane { lane, slot } => format!("Lane #{lane} · {}", slot.label()),
+                ParamAddress::Placement { placement, slot } => {
+                    format!("Placement #{placement} · {}", slot.label())
+                }
                 ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
                 ParamAddress::Section { section, slot } => {
                     format!("Section #{section} · {}", slot.label())

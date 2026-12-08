@@ -365,31 +365,33 @@ fn draw_object_preview(
                 }
             }
 
-            // Vertical beat and bar grid lines.
-            let px_per_beat = plot.w * (4.0 / total_f);
-            let px_per_bar = plot.w * (16.0 / total_f);
+            // Vertical beat and bar grid lines honoring active time signature.
+            let sp_beat = u32::from(preview.steps_per_beat.max(1));
+            let sp_bar = u32::from(preview.steps_per_bar.max(1));
+            let px_per_beat = plot.w * (sp_beat as f32 / total_f);
+            let px_per_bar = plot.w * (sp_bar as f32 / total_f);
             if px_per_beat >= 10.0 {
-                let mut step = 4u32;
+                let mut step = sp_beat;
                 while step < total_steps {
-                    if !step.is_multiple_of(16) {
+                    if !step.is_multiple_of(sp_bar) {
                         let bx = step_to_x(step as f32);
                         dl.fill(
                             Rect::new(bx, plot.y, 1.0, plot.h),
                             theme.dimmed(theme.grid_line(true), 0.50),
                         );
                     }
-                    step += 4;
+                    step += sp_beat;
                 }
             }
             if px_per_bar >= 12.0 {
-                let mut step = 16u32;
+                let mut step = sp_bar;
                 while step < total_steps {
                     let bx = step_to_x(step as f32);
                     dl.fill(
                         Rect::new(bx, plot.y, 1.0, plot.h),
                         theme.dimmed(theme.grid_line(true), 0.85),
                     );
-                    step += 16;
+                    step += sp_bar;
                 }
             }
 
@@ -431,9 +433,12 @@ fn draw_object_preview(
                         .playhead_step
                         .is_some_and(|ph| ph >= note.step && ph <= note.step + gate);
                     let fill = if sounding {
-                        theme.dimmed(base.brighten(0.20), 0.96)
+                        theme.dimmed(theme.lit_accent(base, 0.20), 0.96)
                     } else {
-                        theme.dimmed(base.scale_rgb(0.68 + 0.32 * vel), 0.44 + 0.52 * vel)
+                        theme.dimmed(
+                            theme.shaded_accent(base, 0.68 + 0.32 * vel),
+                            0.44 + 0.52 * vel,
+                        )
                     };
                     let glow = if sounding {
                         theme.glow.active_note
@@ -464,19 +469,6 @@ fn draw_object_preview(
 const CONTROL_LIST_TWO_COL_MIN_WIDTH: f32 = 540.0;
 const CONTROL_LIST_TWO_COL_MIN_ENTRIES: usize = 7;
 
-fn control_list_entry_count(controls: &[ControlView]) -> usize {
-    let multi_group = controls.windows(2).any(|w| w[0].module != w[1].module);
-    let header_count = if multi_group {
-        1 + controls
-            .windows(2)
-            .filter(|w| w[0].module != w[1].module)
-            .count()
-    } else {
-        0
-    };
-    controls.len() + header_count
-}
-
 fn control_list_columns(width: f32, total_entries: usize) -> usize {
     if width >= CONTROL_LIST_TWO_COL_MIN_WIDTH && total_entries >= CONTROL_LIST_TWO_COL_MIN_ENTRIES
     {
@@ -486,31 +478,17 @@ fn control_list_columns(width: f32, total_entries: usize) -> usize {
     }
 }
 
-/// Preferred height needed to render all `controls` (including module group headers and any
-/// 2-column group continuation header) at `width` without clipping or pagination.
-pub(crate) fn control_list_preferred_height(controls: &[ControlView], width: f32) -> f32 {
-    let total_entries = control_list_entry_count(controls);
-    let cols = control_list_columns(width, total_entries);
-    let multi_group = controls.windows(2).any(|w| w[0].module != w[1].module);
-    // Reserve 1 extra visual slot when a multi-group list splits across 2 columns so
-    // keeping a group intact or inserting a `GROUP (CONT.)` header never clips column 2.
-    let padded_entries = total_entries + usize::from(cols == 2 && multi_group);
-    let needed_rows = padded_entries.div_ceil(cols).max(1);
-    let row_h = if needed_rows >= 7 { 21.0 } else { 25.0 };
-    needed_rows as f32 * row_h + 2.0
-}
-
-/// Shared keyboard-navigated parameter bar list (with module group headers and optional Quick
-/// Target domain for co-emitted `ControlRow(idx)` hits inside [`draw_control_list_for`].
+/// Target domain for co-emitted `ControlRow(idx)` hits inside [`draw_control_list_for`]
+/// and [`crate::widgets::draw_param_pill_strip`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ControlHitDomain {
+pub enum ControlHitDomain {
     Object,
     Rack,
     Effect,
 }
 
 impl ControlHitDomain {
-    fn hit_target(self, idx: usize) -> HitTarget {
+    pub(crate) fn hit_target(self, idx: usize) -> HitTarget {
         match self {
             Self::Object => HitTarget::Object(ObjectHit::ControlRow(idx)),
             Self::Rack => HitTarget::Rack(RackHit::ControlRow(idx)),
@@ -820,40 +798,52 @@ pub(crate) fn draw_control_list_with_max_cols(
                     needed_val_w.clamp(76.0, bar_val_cap.max(76.0))
                 };
 
-                // Smooth GPU normalized parameter fill bar when parameter is numeric.
+                // Smooth GPU normalized parameter fill bar (`NormGaugeSpec`: recessed track at 0%,
+                // bipolar center tick + center-outward fill, default detent, live modulation span).
                 let bar_x = label_x + label_w + 8.0;
                 let bar_w = (r.right() - val_w - pills_total_w - bar_x - 10.0).max(0.0);
-                if let Some(norm) = ctrl.normalized {
-                    if bar_w >= 24.0 {
-                        let clamped_norm = norm.clamp(0.0, 1.0);
-                        let track = Rect::new(bar_x, r.y + r.h * 0.5 - 3.0, bar_w, 6.0);
-                        dl.rounded(track, theme.meter.track_bg, 3.0);
-                        let fill_w = (track.w * clamped_norm).max(0.0);
-                        if fill_w > 0.5 {
-                            let bar_col = if ctrl.midi_learning {
-                                theme.accent.warning_key
-                            } else if is_bypassed {
-                                theme.badges.bypass
-                            } else if ctrl.controlled {
-                                theme.accent.modulation
-                            } else if ctrl.selected {
-                                theme.accent.focus
-                            } else {
-                                theme.accent.routing
-                            };
-                            dl.rounded_glow(
-                                Rect::new(track.x, track.y, fill_w, track.h),
-                                bar_col,
-                                3.0,
-                                if ctrl.selected || ctrl.midi_learning {
+                if bar_w >= 24.0 {
+                    let track = Rect::new(bar_x, r.y + r.h * 0.5 - 3.5, bar_w, 7.0);
+                    if ctrl.disabled {
+                        dl.panel(
+                            track,
+                            theme.surface.recessed,
+                            theme.border.hairline,
+                            3.0,
+                            1.0,
+                            0.0,
+                        );
+                    } else if let Some(norm) = ctrl.normalized {
+                        let bar_col = if ctrl.midi_learning {
+                            theme.accent.warning_key
+                        } else if is_bypassed {
+                            theme.badges.bypass
+                        } else if ctrl.controlled {
+                            theme.accent.modulation
+                        } else if ctrl.selected {
+                            theme.accent.focus
+                        } else {
+                            theme.accent.routing
+                        };
+                        crate::widgets::primitives::draw_norm_gauge(
+                            dl,
+                            track,
+                            crate::widgets::primitives::NormGaugeSpec {
+                                base_norm: ctrl.base_normalized.unwrap_or(norm),
+                                effective_norm: norm,
+                                default_norm: ctrl.default_normalized,
+                                bipolar: ctrl.bipolar,
+                                accent: bar_col,
+                                emissive: if ctrl.selected || ctrl.midi_learning {
                                     0.30
                                 } else if is_bypassed {
                                     0.0
                                 } else {
                                     0.10
                                 },
-                            );
-                        }
+                            },
+                            theme,
+                        );
                     }
                 }
 
@@ -963,6 +953,11 @@ mod tests {
                 label: format!("Param A{i}"),
                 display: format!("{i}%"),
                 normalized: Some(i as f32 / 8.0),
+                base_normalized: Some(i as f32 / 8.0),
+                default_normalized: None,
+                bipolar: false,
+                discrete: false,
+                disabled: false,
                 address: None,
                 module: "OSC A",
                 selected: i == 0,
@@ -978,6 +973,11 @@ mod tests {
                 label: format!("Param B{i}"),
                 display: format!("{i}%"),
                 normalized: Some(i as f32 / 3.0),
+                base_normalized: Some(i as f32 / 3.0),
+                default_normalized: None,
+                bipolar: false,
+                discrete: false,
+                disabled: false,
                 address: None,
                 module: "FILTER",
                 selected: false,
@@ -1009,6 +1009,11 @@ mod tests {
                 label: format!("O{i}"),
                 display: "0".into(),
                 normalized: Some(0.5),
+                base_normalized: Some(0.5),
+                default_normalized: None,
+                bipolar: false,
+                discrete: false,
+                disabled: false,
                 address: None,
                 module: "OSC A",
                 selected: i == 0,
@@ -1024,6 +1029,11 @@ mod tests {
                 label: format!("E{i}"),
                 display: "0".into(),
                 normalized: Some(0.5),
+                base_normalized: Some(0.5),
+                default_normalized: None,
+                bipolar: false,
+                discrete: false,
+                disabled: false,
                 address: None,
                 module: "ENV",
                 selected: false,
@@ -1039,6 +1049,11 @@ mod tests {
                 label: format!("L{i}"),
                 display: "0".into(),
                 normalized: Some(0.5),
+                base_normalized: Some(0.5),
+                default_normalized: None,
+                bipolar: false,
+                discrete: false,
+                disabled: false,
                 address: None,
                 module: "LFO",
                 selected: false,
@@ -1082,6 +1097,11 @@ mod tests {
                 label: format!("Row {i}"),
                 display: format!("val {i}"),
                 normalized: Some(0.5),
+                base_normalized: Some(0.5),
+                default_normalized: None,
+                bipolar: false,
+                discrete: false,
+                disabled: false,
                 address: None,
                 controlled: false,
                 driver_pills: if i == 4 {
@@ -1107,6 +1127,8 @@ mod tests {
             preview: Some(ObjectPreviewView {
                 header: "LIVE PREVIEW · 32 steps · 2 notes".into(),
                 total_steps: 32,
+                steps_per_bar: 16,
+                steps_per_beat: 4,
                 min_midi: 36,
                 max_midi: 60,
                 notes: vec![
@@ -1188,6 +1210,8 @@ mod tests {
             preview: Some(ObjectPreviewView {
                 header: "SILENCE · 16 steps · blocks lower sheets".into(),
                 total_steps: 16,
+                steps_per_bar: 16,
+                steps_per_beat: 4,
                 min_midi: 48,
                 max_midi: 72,
                 notes: Vec::new(),
@@ -1266,6 +1290,11 @@ mod tests {
                     label: format!("Control {i}"),
                     display: format!("{i}"),
                     normalized: Some(i as f32 / count.max(1) as f32),
+                    base_normalized: Some(i as f32 / count.max(1) as f32),
+                    default_normalized: None,
+                    bipolar: false,
+                    discrete: false,
+                    disabled: false,
                     address: None,
                     controlled: false,
                     driver_pills: Vec::new(),

@@ -763,7 +763,14 @@ impl App {
                 Some(_) => {}
                 None if self.input.workspace_mode == crate::state::WorkspaceMode::Edit => {
                     self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
+                    self.view_state.pattern_compose.active = false;
+                    self.view_state.pattern_compose.tuplet_split_prompt = false;
                     self.input.count = None;
+                    self.status = "Normal mode".into();
+                }
+                None if self.view_state.pattern_compose.active => {
+                    self.view_state.pattern_compose.active = false;
+                    self.view_state.pattern_compose.tuplet_split_prompt = false;
                     self.status = "Normal mode".into();
                 }
                 None => {}
@@ -980,9 +987,6 @@ impl App {
                 }
                 ControlTarget::PlacementContext(id) => {
                     return self.open_placement_context_picker(id);
-                }
-                ControlTarget::PlacementVoice { placement, slot } => {
-                    return self.begin_placement_voice_value_input(placement, slot, String::new());
                 }
                 ControlTarget::SectionValue { section, address } => {
                     return self.begin_section_value_input(section, address, String::new());

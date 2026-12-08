@@ -130,10 +130,6 @@ pub(super) enum ValueInputTarget {
     PlacementOffset {
         placement: Id,
     },
-    PlacementVoice {
-        placement: Id,
-        slot: VoiceSlotParam,
-    },
     SectionValue {
         section: Id,
         address: ParamAddress,
@@ -203,6 +199,7 @@ enum ParsedValueOp {
         address: ParamAddress,
         native: f32,
     },
+    ResetParam(ParamAddress),
     ZoneField {
         instrument: Id,
         parsed: crate::zones::ParsedZoneField,
@@ -230,11 +227,6 @@ enum ParsedValueOp {
     PlacementOffset {
         placement: Id,
         offset: i32,
-    },
-    PlacementVoice {
-        placement: Id,
-        slot: VoiceSlotParam,
-        value: Option<f32>,
     },
     SectionValue {
         section: Id,
@@ -666,42 +658,6 @@ impl App {
             },
             initial,
             "Exact placement offset (steps) · Enter applies · Esc cancels".into(),
-        )
-    }
-
-    pub(crate) fn begin_placement_voice_value_input(
-        &mut self,
-        placement: Id,
-        slot: VoiceSlotParam,
-        initial: String,
-    ) -> Result<Outcome> {
-        let (lane, pl) = self.placement(placement).context("Placement missing")?;
-        let lane_id = lane.id;
-        let node_name = self.node_name(pl.node);
-        let current_display = match pl.voice.get_slot(slot) {
-            Some(v) => slot.format_native(v),
-            None => match slot {
-                VoiceSlotParam::Transpose => "+0 st".into(),
-                VoiceSlotParam::Dynamics => "100%".into(),
-                VoiceSlotParam::Feel => "Inherited".into(),
-            },
-        };
-        let units_hint = self.param_units_hint(ParamAddress::Lane {
-            lane: lane_id,
-            slot,
-        });
-        let title = format!("{node_name} · {}", slot.label());
-        let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
-        self.open_value_input_state(
-            ValueInputTarget::PlacementVoice { placement, slot },
-            ValueInputPrompt {
-                title,
-                subtitle: format!("PLACEMENT {}", slot.label().to_ascii_uppercase()),
-                units_hint: format!("{units_hint} · or 'clear'"),
-                current_display,
-            },
-            initial,
-            status,
         )
     }
 
@@ -1266,6 +1222,25 @@ impl App {
                 if trimmed.is_empty() {
                     return keep(Some("Kept current value".into()));
                 }
+                if is_clear_keyword(trimmed)
+                    && matches!(
+                        address,
+                        ParamAddress::Placement { .. }
+                            | ParamAddress::Lane {
+                                slot: VoiceSlotParam::Feel,
+                                ..
+                            }
+                            | ParamAddress::Section { .. }
+                            | ParamAddress::Song {
+                                slot: ConductorSlotParam::Feel,
+                            }
+                    )
+                {
+                    return Ok(ParsedValueInput {
+                        preview: Some("Reset to inherited/default".into()),
+                        op: ParsedValueOp::ResetParam(*address),
+                    });
+                }
                 let native = self.parse_param_native(*address, trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(self.describe_param(*address, native)),
@@ -1401,28 +1376,6 @@ impl App {
                     op: ParsedValueOp::PlacementOffset {
                         placement: *placement,
                         offset,
-                    },
-                })
-            }
-            ValueInputTarget::PlacementVoice { placement, slot } => {
-                if trimmed.is_empty() {
-                    return keep(Some(format!(
-                        "Kept current placement {}",
-                        slot.label().to_lowercase()
-                    )));
-                }
-                let (value, preview) = if is_clear_keyword(trimmed) {
-                    (None, "Reset to inherited/default".into())
-                } else {
-                    let v = slot.parse_native(trimmed)?;
-                    (Some(v), slot.format_native(v))
-                };
-                Ok(ParsedValueInput {
-                    preview: Some(preview),
-                    op: ParsedValueOp::PlacementVoice {
-                        placement: *placement,
-                        slot: *slot,
-                        value,
                     },
                 })
             }
@@ -1920,6 +1873,7 @@ impl App {
                 self.append_macro_override_status(address);
                 Ok(out)
             }
+            ParsedValueOp::ResetParam(address) => self.reset_param_default(address),
             ParsedValueOp::ZoneField { instrument, parsed } => {
                 self.commit_parsed_zone_field(instrument, parsed)
             }
@@ -1979,20 +1933,6 @@ impl App {
                     vec![self.put_placement_clock(placement, phase, offset)?],
                     format!("Placement offset → {offset:+} steps"),
                 )
-            }
-            ParsedValueOp::PlacementVoice {
-                placement,
-                slot,
-                value,
-            } => {
-                let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
-                let lane_id = lane.id;
-                let label = match value {
-                    Some(v) => format!("Placement {} → {}", slot.label(), slot.format_native(v)),
-                    None => format!("Reset placement {} → default", slot.label()),
-                };
-                pl.voice.set_slot(slot, value)?;
-                self.commit(vec![self.put_placement(lane_id, pl)?], label)
             }
             ParsedValueOp::SectionValue {
                 section,
@@ -2561,15 +2501,17 @@ mod tests {
             .depth;
         assert!((depth - 0.60).abs() < 1e-6);
 
-        // 4. Placement Dynamics: "60%" -> 0.60, "clear" -> None.
+        // 4. Placement Dynamics via ParamAddress::Placement: "60%" -> 0.60, "clear" -> None.
         let pl_id = app.doc.project().lanes[0].placements[0].id;
-        app.begin_placement_voice_value_input(pl_id, VoiceSlotParam::Dynamics, String::new())
-            .unwrap();
+        let pl_dyn = ParamAddress::Placement {
+            placement: pl_id,
+            slot: VoiceSlotParam::Dynamics,
+        };
+        app.begin_param_value_input(pl_dyn, String::new()).unwrap();
         app.press_keys([KeyStep::text("60%"), KeyStep::stroke("Enter")])
             .unwrap();
         assert!((app.placement(pl_id).unwrap().1.voice.dynamics.unwrap() - 0.60).abs() < 1e-6);
-        app.begin_placement_voice_value_input(pl_id, VoiceSlotParam::Dynamics, String::new())
-            .unwrap();
+        app.begin_param_value_input(pl_dyn, String::new()).unwrap();
         app.press_keys([KeyStep::text("clear"), KeyStep::stroke("Enter")])
             .unwrap();
         assert!(app.placement(pl_id).unwrap().1.voice.dynamics.is_none());

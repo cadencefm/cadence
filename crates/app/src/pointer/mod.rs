@@ -101,6 +101,16 @@ pub enum PointerOp {
     OpenSourceNode {
         node_id: Id,
     },
+    ActivatePatternComposePetal {
+        index: usize,
+    },
+    TogglePatternGhosts,
+    ApplyPatternTonnetz {
+        op: cadence_core::music::NeoRiemannianOp,
+    },
+    SelectPatternTupletOption {
+        divisor: Option<u8>,
+    },
 
     // ── Rack & Effect ──
     SelectRackTab(RackTab),
@@ -238,7 +248,9 @@ pub enum PointerOp {
     },
     PopRadial,
     CloseRadial,
-    ToggleEditMode,
+    ToggleEditMode {
+        spot: Option<Spot>,
+    },
 
     // ── Scroll & Zoom ──
     ScrollDeck {

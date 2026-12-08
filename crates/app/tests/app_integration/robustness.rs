@@ -455,9 +455,9 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     app.set_control_cursor(1);
     app.press_keys(["e"]).unwrap();
     let press =
-        KeyEvent::new_with_kind(KeyCode::Char('l'), KeyModifiers::NONE, KeyEventKind::Press);
+        KeyEvent::new_with_kind(KeyCode::Char('k'), KeyModifiers::NONE, KeyEventKind::Press);
     let repeat =
-        KeyEvent::new_with_kind(KeyCode::Char('l'), KeyModifiers::NONE, KeyEventKind::Repeat);
+        KeyEvent::new_with_kind(KeyCode::Char('k'), KeyModifiers::NONE, KeyEventKind::Repeat);
     app.handle_key(press).unwrap();
     for _ in 0..5 {
         app.handle_key(repeat).unwrap();
@@ -675,13 +675,13 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     app.set_control_cursor(loop_row);
     app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
+        KeyCode::Char('k'),
         KeyModifiers::NONE,
         KeyEventKind::Press,
     ))
     .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
+        KeyCode::Char('k'),
         KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))

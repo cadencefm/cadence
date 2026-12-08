@@ -1,9 +1,9 @@
 //! Parametric Studio EQ response visualizer for the GPU Effect deck.
 use super::{
     build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
-    draw_freq_ticks_and_grid, sample_curve_y,
+    draw_freq_ticks_and_grid, draw_handle_callout_pill, sample_curve_y,
 };
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, EqBandKind, HitTarget};
 use crate::theme::Theme;
 use cadence_app::view::EffectVisualView;
@@ -22,12 +22,15 @@ pub(super) fn draw_eq_visual(
         live_curve_db,
         hpf_norm,
         hpf_active,
+        hpf_hz,
+        low_db,
         mid_db,
         mid_hz,
         mid_q,
         mid_hz_norm,
         mid_q_span,
         mod_mid_hz_norm,
+        high_db,
         band_norms,
         summary,
         ..
@@ -40,24 +43,30 @@ pub(super) fn draw_eq_visual(
         live_curve_db,
         hpf_norm,
         hpf_active,
+        hpf_hz,
+        low_db,
         mid_db,
         mid_hz,
         mid_q,
         mid_hz_norm,
         mid_q_span,
         mod_mid_hz_norm,
+        high_db,
         band_norms,
     ) = (
         *freq_high_hz,
         live_curve_db.as_deref(),
         *hpf_norm,
         *hpf_active,
+        *hpf_hz,
+        *low_db,
         *mid_db,
         *mid_hz,
         *mid_q,
         *mid_hz_norm,
         *mid_q_span,
         *mod_mid_hz_norm,
+        *high_db,
         *band_norms,
     );
     let inner = draw_card_panel(dl, area, theme);
@@ -272,40 +281,52 @@ pub(super) fn draw_eq_visual(
             HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
         );
 
-        if plot.w >= 140.0 && plot.h >= 44.0 {
-            let tag = if mid_db.abs() >= 0.05 {
-                format!("M {} · {:+.1}dB · Q{:.1}", format_hz(mid_hz), mid_db, mid_q)
-            } else {
-                format!("M {} · Q{:.1}", format_hz(mid_hz), mid_q)
-            };
-            let tag_font = theme.font.small - 2.0;
-            let tag_w = (tag.chars().count() as f32 * theme.char_width(tag_font) + 10.0)
-                .min((plot.w - 8.0).max(40.0));
-            let tag_h = 15.0;
-            let tag_x = (mid_x - tag_w * 0.5)
-                .clamp(plot.x + 4.0, (plot.right() - tag_w - 4.0).max(plot.x + 4.0));
-            let tag_y = if mid_y - plot.y >= tag_h + 10.0 {
-                mid_y - tag_h - 8.0
-            } else {
-                (mid_y + 9.0).min(plot.bottom() - tag_h - 3.0)
-            };
-            let tag_rect = Rect::new(tag_x, tag_y, tag_w, tag_h);
-            dl.panel(
-                tag_rect,
-                theme.translucent_overlay(0.94),
-                theme.subtle_border(mid_col),
-                theme.radii.badge,
-                1.0,
-                if bypassed { 0.0 } else { 0.18 },
+        let mid_tag = if mid_db.abs() >= 0.05 {
+            format!("M {} · {:+.1}dB · Q{:.1}", format_hz(mid_hz), mid_db, mid_q)
+        } else {
+            format!("M {} · Q{:.1}", format_hz(mid_hz), mid_q)
+        };
+        draw_handle_callout_pill(dl, plot, [mid_x, mid_y], &mid_tag, mid_col, bypassed, theme);
+
+        if hpf_active && (mid_x - hx).abs() > 86.0 {
+            let hp_tag = format!("HP {}", format_hz(hpf_hz));
+            draw_handle_callout_pill(
+                dl,
+                plot,
+                [hx, hy],
+                &hp_tag,
+                theme.accent.warning_key,
+                bypassed,
+                theme,
             );
-            let max_chars = ((tag_w - 6.0) / theme.char_width(tag_font)).max(1.0) as usize;
-            dl.text(
-                tag_rect,
-                trim_label(&tag, max_chars),
-                tag_font,
-                true,
-                mid_col,
-                TextAlign::Center,
+        }
+        let lx = plot.x + plot.w * band_norms[0].clamp(0.0, 1.0);
+        let ly = sample_curve_y(curve_db, band_norms[0], bounds, plot);
+        if low_db.abs() >= 0.1
+            && (mid_x - lx).abs() > 86.0
+            && (!hpf_active || (lx - hx).abs() > 74.0)
+        {
+            draw_handle_callout_pill(
+                dl,
+                plot,
+                [lx, ly],
+                &format!("L {low_db:+.1}dB"),
+                theme.accent.routing,
+                bypassed,
+                theme,
+            );
+        }
+        let hix = plot.x + plot.w * band_norms[2].clamp(0.0, 1.0);
+        let hiy = sample_curve_y(curve_db, band_norms[2], bounds, plot);
+        if high_db.abs() >= 0.1 && (hix - mid_x).abs() > 86.0 {
+            draw_handle_callout_pill(
+                dl,
+                plot,
+                [hix, hiy],
+                &format!("H {high_db:+.1}dB"),
+                theme.accent.playhead,
+                bypassed,
+                theme,
             );
         }
     });

@@ -1783,8 +1783,8 @@ mod tests {
         let frame = app.frame_view(&AudioSnapshot::default(), "test");
         assert_eq!(frame.chrome.live_values, 1);
 
-        // Nudging in Edit mode moves by parameter-native Macro step (1%), and Backspace releases.
-        app.press_keys(["e", "l"]).unwrap();
+        // Nudging in Inline Console Mix moves by parameter-native Macro step (1%), and Backspace releases.
+        app.press_keys(["e", "k"]).unwrap();
         assert!((app.live.live_value(target).unwrap() - 0.31).abs() < 1e-6);
         app.press_keys(["Backspace", "Esc"]).unwrap();
         assert_eq!(app.live.live_value(target), None);
@@ -1799,7 +1799,7 @@ mod tests {
         let now = app.driven_now(target).unwrap();
         assert!(!now.live);
         app.open_deck(DeckKind::Macros).unwrap();
-        app.press_keys(["e", "l", "Esc"]).unwrap();
+        app.press_keys(["e", "k", "Esc"]).unwrap();
         let expected = app.param_native_nudge_normalized(target, now.value, 1, false);
         assert!((app.live.live_value(target).unwrap() - expected).abs() < 1e-6);
     }

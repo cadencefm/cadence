@@ -181,12 +181,15 @@ fn param_graph_target(project: &Project, address: ParamAddress) -> Option<GraphT
             .map(|_| GraphTarget::Macro(index)),
         ParamAddress::Node { node, .. } => project.node(node).map(|_| GraphTarget::Node(node)),
         ParamAddress::Lane { lane, .. } => project.lane(lane).map(|_| GraphTarget::Lane(lane)),
+        ParamAddress::Placement { placement, .. } => project
+            .any_placement(placement)
+            .and_then(|(lane, _)| project.lane(lane).map(|_| GraphTarget::Lane(lane))),
         ParamAddress::Song { .. } | ParamAddress::Section { .. } => None,
     }
 }
 
 /// Check whether `target` touches the destination of `address` (including Return buses on Send).
-fn target_matches_param_dst(target: GraphTarget, address: ParamAddress) -> bool {
+fn target_matches_param_dst(project: &Project, target: GraphTarget, address: ParamAddress) -> bool {
     match (target, address) {
         (
             GraphTarget::Instrument(id),
@@ -207,6 +210,9 @@ fn target_matches_param_dst(target: GraphTarget, address: ParamAddress) -> bool 
         (GraphTarget::Macro(idx), ParamAddress::Macro { index }) => idx == index,
         (GraphTarget::Node(id), ParamAddress::Node { node, .. }) => id == node,
         (GraphTarget::Lane(id), ParamAddress::Lane { lane, .. }) => id == lane,
+        (GraphTarget::Lane(id), ParamAddress::Placement { placement, .. }) => project
+            .any_placement(placement)
+            .is_some_and(|(lane, _)| lane == id),
         _ => false,
     }
 }
@@ -966,7 +972,7 @@ impl App {
         // 2. Modulations touching this node (source node OR destination target).
         for m in &project.modulations {
             let src_hit = matches!(target, GraphTarget::Node(nid) if m.node == nid);
-            let dst_hit = target_matches_param_dst(target, m.target);
+            let dst_hit = target_matches_param_dst(project, target, m.target);
             if src_hit || dst_hit {
                 let node_name = project
                     .node(m.node)
@@ -1057,7 +1063,7 @@ impl App {
         for mac in macros {
             for (b_idx, binding) in mac.bindings.iter().enumerate() {
                 let macro_hit = matches!(target, GraphTarget::Macro(idx) if idx == mac.index);
-                let dst_hit = target_matches_param_dst(target, binding.target);
+                let dst_hit = target_matches_param_dst(project, target, binding.target);
                 if macro_hit || dst_hit {
                     let (_, target_name) = self.format_macro_target(binding.target);
                     let arrow = if binding.is_inverted() { "↓" } else { "→" };

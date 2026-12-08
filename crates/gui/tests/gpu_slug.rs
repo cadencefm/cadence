@@ -298,7 +298,7 @@ fn headless_metal_slug_on_demand_unicode_and_overlay_bloom() {
     );
     dl.quad_full(
         Rect::new(card_inner.x, card_inner.y, 120.0, card_inner.h),
-        QuadStyle::radial_glow(theme.accent.focus.with_alpha(0.45), 24.0, 0.55),
+        QuadStyle::radial_glow(theme.glow_tint(theme.accent.focus, 0.45), 24.0, 0.55),
     );
     dl.text(
         card_inner,

@@ -244,7 +244,8 @@ pub(super) fn draw_overview_with_zoom(
                     } else {
                         lane_col
                     };
-                    let mut vel_col = base.scale_rgb(0.50 + 0.50 * note.velocity.clamp(0.0, 1.0));
+                    let mut vel_col =
+                        theme.shaded_accent(base, 0.50 + 0.50 * note.velocity.clamp(0.0, 1.0));
                     if displaced {
                         vel_col = theme.dimmed(vel_col, 0.28);
                     } else if note.channel_muted {
@@ -269,7 +270,7 @@ pub(super) fn draw_overview_with_zoom(
                         dl.rounded_glow(
                             nr,
                             if sounding {
-                                base.brighten(0.24)
+                                theme.lit_accent(base, 0.24)
                             } else {
                                 vel_col
                             },
@@ -333,6 +334,8 @@ mod tests {
             song_bars: 8,
             page_start_step: 0,
             page_steps: 128,
+            default_steps_per_bar: 16,
+            default_steps_per_beat: 4,
             bars: (0..8)
                 .map(|i| cadence_app::view::ArrangeBarView {
                     bar_number: i + 1,

@@ -876,11 +876,11 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(48));
 
     // A new note on an empty step starts on the kit's first pad, and a stacked voice takes
-    // the next key up.
-    app.press_keys(["Esc", "l", "e", "o"]).unwrap();
+    // the next key up via `;` Note Radial -> Chord Voicing -> Stack Voice.
+    app.press_keys(["Esc", "l", ";", "c", "s"]).unwrap();
     let kit_low = app.project().instruments[0].rack.lowest_key().unwrap();
     assert_eq!(note_at(&app, 1).pitch, Pitch::Midi(kit_low));
-    app.press_keys(["o"]).unwrap();
+    app.press_keys([";", "c", "s"]).unwrap();
     assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
 
     // Step insert: a piano key writes a fixed note for a kit, a digit still writes a degree.

@@ -180,13 +180,64 @@ pub(crate) fn draw_dry_scope_card(
     }
     dl.with_clip(plot, |dl| {
         Oscilloscope::new(waveform, color)
-            .stroke_width(1.6)
-            .fill_alpha(Some(0.16))
+            .stroke_width(1.35)
+            .fill_alpha(Some(0.10))
             .framed(true)
-            .show_graticules(true)
+            .show_graticules(false)
             .trigger_lock(true)
             .draw(dl, plot, theme);
     });
+}
+
+/// Draw a floating translucent readout callout pill anchored directly above or below a 2D plot
+/// control handle (`[cx, cy]`), clamped cleanly inside `plot`.
+pub(crate) fn draw_handle_callout_pill(
+    dl: &mut DisplayList,
+    plot: Rect,
+    handle: [f32; 2],
+    label: &str,
+    accent: Color,
+    bypassed: bool,
+    theme: &Theme,
+) {
+    if label.is_empty()
+        || plot.w < 112.0
+        || plot.h < 38.0
+        || !handle[0].is_finite()
+        || !handle[1].is_finite()
+    {
+        return;
+    }
+    let tag_font = (theme.font.small - 2.0).max(8.5);
+    let cw = theme.char_width(tag_font);
+    let tag_w = (label.chars().count() as f32 * cw + 10.0).min((plot.w - 8.0).max(36.0));
+    let tag_h = 15.0;
+    let tag_x = (handle[0] - tag_w * 0.5)
+        .clamp(plot.x + 4.0, (plot.right() - tag_w - 4.0).max(plot.x + 4.0));
+    let tag_y = if handle[1] - plot.y >= tag_h + 10.0 {
+        handle[1] - tag_h - 8.0
+    } else {
+        (handle[1] + 9.0).min(plot.bottom() - tag_h - 3.0)
+    };
+    let tag_rect = Rect::new(tag_x, tag_y, tag_w, tag_h);
+    let col = if bypassed { theme.text.muted } else { accent };
+    dl.panel(
+        tag_rect,
+        theme.translucent_overlay(0.94),
+        theme.subtle_border(col),
+        theme.radii.badge,
+        1.0,
+        if bypassed { 0.0 } else { 0.14 },
+    );
+    let max_chars = ((tag_w - 6.0) / cw).max(1.0) as usize;
+    dl.text(
+        tag_rect,
+        trim_label(label, max_chars),
+        tag_font,
+        true,
+        col,
+        TextAlign::Center,
+    );
 }
 
 /// Draw a crisp glowing 2D control handle ring (analytical radial optical halo +

@@ -1129,8 +1129,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "RACK PANEL",
-        keys: "H/L tab · h/l module · j/k param · w/b group · e EDIT (h/l adjust · J/K pin order · Bksp reset) · a/x mod · p/&/r/o/X",
-        summary: "Unified Eurorack Panel: Quick curated pins or per-module faceplate · Enter exact · a/x mod · p pin · & links · r rename · o route",
+        keys: "H/L tab · h/l module · j/k param · e SCULPT (h/l pill · k/j K/J val · 0 reset · = exact) · ; menu · p pin",
+        summary: "Compact Eurorack Panel: top live parameter pills + full-stage 2D plot + quiet DRY SCOPE · e enters Inline Stage Sculpt",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
@@ -1153,14 +1153,14 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "MIXER",
-        keys: "gm/Ctrl+m · h/l strip · j/k row · e EDIT (h/l adjust · J/K reorder · Bksp reset) · a add · o ch · & links · b/r/v fx · C clip",
-        summary: "Strips + vertical FX/SND/OUT/DUCK stack · e enters EDIT · Enter open/exact · f/w/d fx/send/duck · m/s mute/solo · C/tC clears clip",
+        keys: "gm/Ctrl+m · h/l strip · j/k chip · e MIX (h/l strip · k/j K/J fader · [/] chip · 0 unity · = exact) · ; menu · C clip",
+        summary: "Full-height console strips with inline FX/SND/OUT/DUCK chips · e enters Inline Console Mix across strips · C/tC clears clip",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "STUDIO FX",
-        keys: "f (Mixer/Ch) · j/k param · w/b group · e EDIT (h/l adjust · J/K reorder · Bksp reset) · r rename · v move · m bypass · & links · X del",
-        summary: "8 zero-alloc native FX (EQ, Filter, Comp, Limiter, Drive, Delay, Chorus, Reverb) · live modulated values · press e to sculpt",
+        keys: "f (Mixer/Ch) · j/k param · e SCULPT (h/l pill · k/j K/J val · 0 reset · = exact) · ; menu · m bypass · X del",
+        summary: "8 zero-alloc native FX (EQ, Filter, Comp, Limiter, Drive, Delay, Chorus, Reverb) with 2D handle callouts · press e to sculpt",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
@@ -1208,8 +1208,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "MACROS",
-        keys: "gk/Ctrl+k · h/l 1–8 slot · j/k dial/binding · e EDIT (h/l H/L dial/min/max · J/K reorder · Bksp reset) · a/r/&/v/x/X",
-        summary: "1D horizontal M1–M8 strip + scrollable Bindings · e enters EDIT · Enter exact ValueInput or jump target · M MIDI learn",
+        keys: "gk/Ctrl+k · h/l 1–8 slot · j/k dial/binding · e MIX (h/l macro · k/j K/J dial · 0 reset · = exact) · ; menu · a/r/v/x/X",
+        summary: "1D horizontal M1–M8 strip + scrollable Bindings · e enters Inline Console Mix across dials (or binding range sculpt) · M learn",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,

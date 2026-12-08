@@ -182,6 +182,19 @@ pub enum PlacementQuickWrap {
     RatchetDouble,
 }
 
+/// One-click / one-key note-step expression tweaks offered inside the Pattern Note radial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternNoteTweak {
+    VelocityUp,
+    VelocityDown,
+    GateUp,
+    CycleCondition,
+    CycleConditionPrev,
+    ProbabilityDown,
+    RetriggerUp,
+    OffsetFineUp,
+}
+
 /// One-click / one-key in-place transforms offered inside the Pattern radial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatternQuickTransform {
@@ -259,6 +272,9 @@ pub enum RadialCommand {
 
     // ── Pattern ──
     EnterEditMode,
+    EditNodeDefinition {
+        node_id: Id,
+    },
     PatternTransform {
         node_id: Id,
         op: PatternQuickTransform,
@@ -271,6 +287,23 @@ pub enum RadialCommand {
     },
     AuditionNode {
         node_id: Id,
+    },
+    EnterStepInsert,
+    TogglePatternGhosts,
+    PatternVoicing {
+        op: crate::phrase_bloom::PhraseVoicingOp,
+    },
+    PatternStackVoice,
+    PatternTonnetz {
+        op: cadence_core::music::NeoRiemannianOp,
+    },
+    PatternTieMerge,
+    PatternTupletSplit {
+        divisor: u8,
+    },
+    PatternNoteTweak {
+        step: usize,
+        tweak: PatternNoteTweak,
     },
 
     // ── Rack Module / Cable / Zone ──

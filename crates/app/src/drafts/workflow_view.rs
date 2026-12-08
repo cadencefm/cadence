@@ -705,6 +705,41 @@ impl WorkflowDraft {
                         choice: Choice::ModTargetNode(ModTargetNode::Section(sec.id)),
                     });
                 }
+                for lane in &project.lanes {
+                    for pl in &lane.placements {
+                        let nname = project
+                            .node(pl.node)
+                            .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
+                        out.push(Candidate {
+                            view: DraftCandidate {
+                                id: Some(pl.id),
+                                key: None,
+                                label: format!("{} · {} #{}", lane.name, nname, pl.id),
+                                detail: "Placement voice · Transpose / Dynamics / Feel".into(),
+                            },
+                            choice: Choice::ModTargetNode(ModTargetNode::Placement(pl.id)),
+                        });
+                    }
+                }
+                for item in project.sheet_items() {
+                    if let Some(pl) = item.as_play() {
+                        let lname = project
+                            .lane(item.lane())
+                            .map_or("Lane", |l| l.name.as_str());
+                        let nname = project
+                            .node(pl.node)
+                            .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
+                        out.push(Candidate {
+                            view: DraftCandidate {
+                                id: Some(pl.id),
+                                key: None,
+                                label: format!("{lname} · {nname} #{}", pl.id),
+                                detail: "Placement voice · Transpose / Dynamics / Feel".into(),
+                            },
+                            choice: Choice::ModTargetNode(ModTargetNode::Placement(pl.id)),
+                        });
+                    }
+                }
             }
             DraftField::ModParam => {
                 if let Some(node) = self.modulation.target_node {
@@ -939,6 +974,27 @@ impl WorkflowDraft {
                                     },
                                     choice: Choice::ModTarget(ParamAddress::Lane {
                                         lane: lane_id,
+                                        slot,
+                                    }),
+                                });
+                            }
+                        }
+                        ModTargetNode::Placement(placement_id) => {
+                            let pl_label =
+                                format_mod_node(project, ModTargetNode::Placement(placement_id));
+                            for &slot in VoiceSlotParam::ALL {
+                                out.push(Candidate {
+                                    view: DraftCandidate {
+                                        id: None,
+                                        key: None,
+                                        label: slot.label().into(),
+                                        detail: format!(
+                                            "Voice slot on placement '{pl_label}' ({})",
+                                            slot.slug()
+                                        ),
+                                    },
+                                    choice: Choice::ModTarget(ParamAddress::Placement {
+                                        placement: placement_id,
                                         slot,
                                     }),
                                 });
@@ -2174,6 +2230,18 @@ fn format_mod_node(project: &Project, node: ModTargetNode) -> String {
         ModTargetNode::Lane(id) => project
             .lane(id)
             .map_or_else(|| format!("Lane #{id}"), |l| l.name.clone()),
+        ModTargetNode::Placement(id) => project.any_placement(id).map_or_else(
+            || format!("Placement #{id}"),
+            |(lane_id, pl)| {
+                let lname = project
+                    .lane(lane_id)
+                    .map_or_else(|| format!("Lane #{lane_id}"), |l| l.name.clone());
+                let nname = project
+                    .node(pl.node)
+                    .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
+                format!("{lname} · {nname} #{id}")
+            },
+        ),
         ModTargetNode::Song => "Song".into(),
         ModTargetNode::Section(id) => project
             .section(id)
@@ -2194,7 +2262,9 @@ fn format_mod_param(project: &Project, target: ParamAddress) -> String {
         ),
         ParamAddress::Macro { index } => format!("M{} Value", usize::from(index) + 1),
         ParamAddress::Node { param, .. } => param.label().into(),
-        ParamAddress::Lane { slot, .. } => slot.label().into(),
+        ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
+            slot.label().into()
+        }
         ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => slot.label().into(),
         ParamAddress::Rack { .. }
         | ParamAddress::Zone { .. }

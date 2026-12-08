@@ -1100,7 +1100,7 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         .unwrap();
     }
 
-    // 4 Score targets bound on M6 (index 5).
+    // 5 Score targets bound on M6 (index 5).
     let score_targets = vec![
         ParamAddress::Node {
             node: tr_node_id,
@@ -1109,6 +1109,10 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         ParamAddress::Lane {
             lane: lead_lane_id,
             slot: VoiceSlotParam::Transpose,
+        },
+        ParamAddress::Placement {
+            placement: first_pl_id,
+            slot: VoiceSlotParam::Dynamics,
         },
         ParamAddress::Song {
             slot: ConductorSlotParam::Tempo,
@@ -1193,6 +1197,13 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
                         .target
                         .clone();
                     assert_eq!(app.detail(), Detail::Lane(lane));
+                    assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
+                }
+                ParamAddress::Placement { placement, .. } => {
+                    let focused_target = app.control_descriptors()[app.control_cursor()]
+                        .target
+                        .clone();
+                    assert_eq!(app.detail(), Detail::Placement(placement));
                     assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
                 ParamAddress::Song { .. } => {

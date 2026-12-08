@@ -152,94 +152,51 @@ fn draw_audio_tab(dl: &mut DisplayList, area: Rect, audio: &AudioDeckView, theme
     }
 }
 
-enum AudioInspectorItem<'a> {
-    Header { title: &'static str, accent: Color },
-    Row(usize, &'a AudioDeckRowView),
-}
-
 fn draw_audio_inspector_panel(
     dl: &mut DisplayList,
     area: Rect,
     audio: &AudioDeckView,
     theme: &Theme,
 ) {
+    use crate::widgets::{draw_vertical_scrollbar, layout_grouped_rows_custom, GroupedListItem};
+
     let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (body, footer) = inner.split_bottom(18.0);
     let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
 
-    let hdr_h = 18.0_f32;
-    let row_h = 30.0_f32;
-    let mut items: Vec<(f32, f32, AudioInspectorItem<'_>)> =
-        Vec::with_capacity(audio.rows.len() + 3);
-    let mut y_acc = 0.0_f32;
-    let mut sel_top = 0.0_f32;
-    let mut sel_bot = row_h;
-    let mut last_group: Option<&'static str> = None;
-
-    for (row_idx, row) in audio.rows.iter().enumerate() {
-        let is_group_start = last_group != Some(row.group);
-        let group_top = if is_group_start {
-            if last_group.is_some() {
-                y_acc += 8.0;
-            }
-            let top = y_acc;
-            let accent = if row.group == "AUDIO INTERFACE" {
-                theme.accent.focus
-            } else if row.group == "AUDIO INPUT & RECORDING" {
-                theme.accent.playhead
-            } else {
-                theme.accent.warning_key
-            };
-            items.push((
-                y_acc,
-                hdr_h,
-                AudioInspectorItem::Header {
-                    title: row.group,
-                    accent,
-                },
-            ));
-            y_acc += hdr_h + 3.0;
-            last_group = Some(row.group);
-            top
-        } else {
-            y_acc
-        };
-        if row.selected {
-            sel_top = if is_group_start { group_top } else { y_acc };
-            sel_bot = y_acc + row_h;
-        }
-        items.push((y_acc, row_h, AudioInspectorItem::Row(row_idx, row)));
-        y_acc += row_h + 3.0;
-    }
-
-    let total_h = y_acc;
-    let max_scroll = (total_h - body.h).max(0.0);
-    let scroll_y = if max_scroll <= 0.0 {
-        0.0
-    } else {
-        let desired = ((sel_top + sel_bot) * 0.5 - body.h * 0.5).clamp(0.0, max_scroll);
-        if sel_bot - desired > body.h {
-            (sel_bot - body.h + 4.0).clamp(0.0, max_scroll)
-        } else if sel_top < desired {
-            sel_top.clamp(0.0, max_scroll)
-        } else {
-            desired
-        }
-    };
-
+    let layout = layout_grouped_rows_custom(
+        &audio.rows,
+        0.0,
+        body.h,
+        18.0,
+        3.0,
+        30.0,
+        3.0,
+        8.0,
+        |row| row.group,
+        |row| row.selected,
+    );
+    let max_scroll = (layout.content_h - body.h).max(0.0);
     let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
     let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
     let cw = theme.char_width(theme.font.small);
 
     dl.with_clip(body, |dl| {
-        for (iy, ih, item) in items {
-            let y = body.y + iy - scroll_y;
+        for (iy, ih, item) in layout.items {
+            let y = body.y + iy - layout.scroll_y;
             if y + ih < body.y - 2.0 || y > body.bottom() + 2.0 {
                 continue;
             }
             let r = Rect::new(body.x, y, content_w, ih);
             match item {
-                AudioInspectorItem::Header { title, accent } => {
+                GroupedListItem::Header(title) => {
+                    let accent = if title == "AUDIO INTERFACE" {
+                        theme.accent.focus
+                    } else if title == "AUDIO INPUT & RECORDING" {
+                        theme.accent.playhead
+                    } else {
+                        theme.accent.warning_key
+                    };
                     dl.text(
                         Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
                         title,
@@ -249,25 +206,22 @@ fn draw_audio_inspector_panel(
                         TextAlign::Left,
                     );
                 }
-                AudioInspectorItem::Row(row_idx, row) => {
+                GroupedListItem::Row(row_idx, row) => {
                     draw_audio_row(dl, r, row, cw, theme);
                     dl.push_hit_rect(r, HitTarget::Devices(DevicesHit::Row(row_idx)));
                 }
             }
         }
 
-        if max_scroll > 0.5 {
-            let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
-            dl.rounded(track, theme.meter.track_bg, 3.0);
-            let frac = (body.h / total_h).clamp(0.12, 1.0);
-            let thumb_h = (body.h * frac).max(18.0);
-            let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
-            dl.rounded(
-                Rect::new(track.x, thumb_y, track.w, thumb_h),
-                theme.dimmed(theme.accent.focus, 0.70),
-                3.0,
-            );
-        }
+        draw_vertical_scrollbar(
+            dl,
+            body,
+            scrollbar_w,
+            layout.content_h,
+            layout.scroll_y,
+            max_scroll,
+            theme,
+        );
     });
 
     let pos_text = format!("{}/{}", audio.cursor + 1, audio.rows.len().max(1));
@@ -1534,19 +1488,8 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     }
 
     let total_h = y_acc;
-    let max_scroll = (total_h - body.h).max(0.0);
-    let scroll_y = if max_scroll <= 0.0 {
-        0.0
-    } else {
-        let desired = ((sel_top + sel_bot) * 0.5 - body.h * 0.5).clamp(0.0, max_scroll);
-        if sel_bot - desired > body.h {
-            (sel_bot - body.h + 4.0).clamp(0.0, max_scroll)
-        } else if sel_top < desired {
-            sel_top.clamp(0.0, max_scroll)
-        } else {
-            desired
-        }
-    };
+    let (scroll_y, max_scroll) =
+        crate::widgets::compute_grouped_scroll_y(total_h, body.h, sel_top, sel_bot);
 
     let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
     let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
@@ -1598,18 +1541,15 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
             }
         }
 
-        if max_scroll > 0.5 {
-            let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
-            dl.rounded(track, theme.meter.track_bg, 3.0);
-            let frac = (body.h / total_h).clamp(0.12, 1.0);
-            let thumb_h = (body.h * frac).max(18.0);
-            let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
-            dl.rounded(
-                Rect::new(track.x, thumb_y, track.w, thumb_h),
-                theme.dimmed(theme.accent.focus, 0.70),
-                3.0,
-            );
-        }
+        crate::widgets::draw_vertical_scrollbar(
+            dl,
+            body,
+            scrollbar_w,
+            total_h,
+            scroll_y,
+            max_scroll,
+            theme,
+        );
     });
 
     // Footer action cue bar aligned with modal Edit grammar.

@@ -4,8 +4,9 @@
 use super::{
     resolve_prefix_binding, resolve_scoped_binding, ChordContext, ChordMod, ChordScope, ChordSpec,
     ChordVerb, ConfirmVerb, EditVerb, FileHubExportVerb, FileHubSaveVerb, GoVerb, HelpVerb,
-    InspectVerb, NormalScope, NormalVerb, OverlayModeSet, OverlaySubMode, PrefixBinding, ScopeSet,
-    ScopedBinding, SettingsVerb, SongPropsVerb, TransportVerb, TutorialVerb, Unscoped, WindowVerb,
+    InspectVerb, MacrosEditKey, NormalScope, NormalVerb, OverlayModeSet, OverlaySubMode,
+    PrefixBinding, ScopeSet, ScopedBinding, SettingsVerb, SongPropsVerb, TransportVerb,
+    TutorialVerb, Unscoped, WindowVerb,
 };
 use crate::arrangement::ArrangeView;
 use crate::layout::DeckKind;
@@ -1141,7 +1142,244 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
         EditVerb::JumpGroupPrev,
         true,
     ),
-    // Mixer / Channel / Effect / Macros specifics inside Edit
+    // Inline Stage Sculpt (`DetailInstrumentPanel`, `DetailEffect`, `DetailFilterEffect`):
+    // `h/l` steps top parameter pills, `k/j` (fine) & `K/J` (coarse) adjust value up/down,
+    // `0`/`Backspace` reset, `=`/`Enter` exact, `{`/`}` reorder pins/fx, `[`/`]` module pill.
+    sbind(ScopeSet::StageSculpt, ch('h'), EditVerb::StepRowPrev, true),
+    sbind(
+        ScopeSet::StageSculpt,
+        KeyCode::Left,
+        EditVerb::StepRowPrev,
+        true,
+    ),
+    sbind(ScopeSet::StageSculpt, ch('l'), EditVerb::StepRowNext, true),
+    sbind(
+        ScopeSet::StageSculpt,
+        KeyCode::Right,
+        EditVerb::StepRowNext,
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('k'),
+        EditVerb::AdjustScalar {
+            direction: 1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        KeyCode::Up,
+        EditVerb::AdjustScalar {
+            direction: 1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('j'),
+        EditVerb::AdjustScalar {
+            direction: -1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        KeyCode::Down,
+        EditVerb::AdjustScalar {
+            direction: -1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('K'),
+        EditVerb::AdjustScalar {
+            direction: 1,
+            coarse: true,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('J'),
+        EditVerb::AdjustScalar {
+            direction: -1,
+            coarse: true,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('0'),
+        EditVerb::ResetFocused,
+        false,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('='),
+        EditVerb::ExactOrActivate,
+        false,
+    ),
+    sbind(ScopeSet::StageSculpt, ch('{'), EditVerb::ReorderUp, false),
+    sbind(ScopeSet::StageSculpt, ch('}'), EditVerb::ReorderDown, false),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('w'),
+        EditVerb::JumpGroupNext,
+        true,
+    ),
+    sbind(
+        ScopeSet::StageSculpt,
+        ch('b'),
+        EditVerb::JumpGroupPrev,
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::DetailInstrumentPanel),
+        ch('['),
+        EditVerb::RackPanelStepPill(-1),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::DetailInstrumentPanel),
+        ch(']'),
+        EditVerb::RackPanelStepPill(1),
+        true,
+    ),
+    // Inline Console Mix (`Mixer` & `Macros`):
+    // `h/l` switches strips/macros across console, `k/j` (fine) & `K/J` (coarse) ride vertical
+    // fader/dial up & down, `0`/`Backspace` unity/default, `=`/`Enter` exact, `[`/`]` step chips.
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('h'),
+        EditVerb::MoveChannel(-1),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        KeyCode::Left,
+        EditVerb::MoveChannel(-1),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('l'),
+        EditVerb::MoveChannel(1),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        KeyCode::Right,
+        EditVerb::MoveChannel(1),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('H'),
+        EditVerb::MoveChannel(-1),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('L'),
+        EditVerb::MoveChannel(1),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('k'),
+        EditVerb::AdjustScalar {
+            direction: 1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        KeyCode::Up,
+        EditVerb::AdjustScalar {
+            direction: 1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('j'),
+        EditVerb::AdjustScalar {
+            direction: -1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        KeyCode::Down,
+        EditVerb::AdjustScalar {
+            direction: -1,
+            coarse: false,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('K'),
+        EditVerb::AdjustScalar {
+            direction: 1,
+            coarse: true,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('J'),
+        EditVerb::AdjustScalar {
+            direction: -1,
+            coarse: true,
+        },
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('0'),
+        EditVerb::ResetFocused,
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('='),
+        EditVerb::ExactOrActivate,
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('['),
+        EditVerb::StepRowPrev,
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch(']'),
+        EditVerb::StepRowNext,
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('{'),
+        EditVerb::ReorderUp,
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Mixer),
+        ch('}'),
+        EditVerb::ReorderDown,
+        false,
+    ),
     sbind(
         ScopeSet::Exact(NormalScope::Mixer),
         ch('m'),
@@ -1160,6 +1398,103 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
         EditVerb::ToggleInsertBypass,
         false,
     ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('h'),
+        EditVerb::MacrosAxis(MacrosEditKey::LeftFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        KeyCode::Left,
+        EditVerb::MacrosAxis(MacrosEditKey::LeftFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('l'),
+        EditVerb::MacrosAxis(MacrosEditKey::RightFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        KeyCode::Right,
+        EditVerb::MacrosAxis(MacrosEditKey::RightFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('H'),
+        EditVerb::MacrosAxis(MacrosEditKey::LeftCoarse),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('L'),
+        EditVerb::MacrosAxis(MacrosEditKey::RightCoarse),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('j'),
+        EditVerb::MacrosAxis(MacrosEditKey::DownFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        KeyCode::Down,
+        EditVerb::MacrosAxis(MacrosEditKey::DownFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('k'),
+        EditVerb::MacrosAxis(MacrosEditKey::UpFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        KeyCode::Up,
+        EditVerb::MacrosAxis(MacrosEditKey::UpFine),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('J'),
+        EditVerb::MacrosAxis(MacrosEditKey::DownCoarse),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('K'),
+        EditVerb::MacrosAxis(MacrosEditKey::UpCoarse),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('['),
+        EditVerb::MacrosAxis(MacrosEditKey::StepBindingPrev),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch(']'),
+        EditVerb::MacrosAxis(MacrosEditKey::StepBindingNext),
+        true,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('0'),
+        EditVerb::ResetFocused,
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::Macros),
+        ch('='),
+        EditVerb::ExactOrActivate,
+        false,
+    ),
+    // Detail::Channel / Placement / Lane / Effect specifics inside Edit
     sbind(
         ScopeSet::Exact(NormalScope::DetailChannel),
         ch('m'),
@@ -1595,7 +1930,133 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
         EditVerb::WrapPlacementChain,
         false,
     ),
-    // Pattern Notes sculpting inside Edit
+    // Pattern Notes (`Phrase Bloom` Compose Halo + in-place note sculpting inside Edit)
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('u'),
+        EditVerb::ComposePetal('u'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('i'),
+        EditVerb::ComposePetal('i'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('o'),
+        EditVerb::ComposePetal('o'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('p'),
+        EditVerb::ComposePetal('p'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('y'),
+        EditVerb::ComposePetal('y'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('m'),
+        EditVerb::ComposePetal('m'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('n'),
+        EditVerb::ComposePetal('n'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('b'),
+        EditVerb::ComposePetal('b'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('r'),
+        EditVerb::ComposePetal('r'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('1'),
+        EditVerb::ComposeDuration('1'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('2'),
+        EditVerb::ComposeDuration('2'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('3'),
+        EditVerb::ComposeDuration('3'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('4'),
+        EditVerb::ComposeDuration('4'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('.'),
+        EditVerb::ComposeDuration('.'),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('/'),
+        EditVerb::ComposeToggleTupletPrompt,
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('='),
+        EditVerb::ComposeTieMerge,
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('c'),
+        EditVerb::ComposeCycleVoicing,
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('P'),
+        EditVerb::ComposeTonnetz(cadence_core::music::NeoRiemannianOp::Parallel),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('L'),
+        EditVerb::ComposeTonnetz(cadence_core::music::NeoRiemannianOp::Leittonwechsel),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('R'),
+        EditVerb::ComposeTonnetz(cadence_core::music::NeoRiemannianOp::Relative),
+        false,
+    ),
+    sbind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('G'),
+        EditVerb::TogglePatternGhosts,
+        false,
+    ),
     sbind(
         ScopeSet::Exact(NormalScope::PatternNotes),
         ch('j'),
@@ -1697,27 +2158,9 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
     ),
     sbind(
         ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('L'),
-        EditVerb::EditNoteGate {
-            direction: 1,
-            coarse: true,
-        },
-        true,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
         ch(','),
         EditVerb::EditNoteVelocity {
             direction: -1,
-            coarse: false,
-        },
-        true,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('.'),
-        EditVerb::EditNoteVelocity {
-            direction: 1,
             coarse: false,
         },
         true,
@@ -1760,27 +2203,9 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
     ),
     sbind(
         ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('c'),
+        ch('C'),
         EditVerb::CycleStepCondition(1),
         false,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('C'),
-        EditVerb::CycleStepCondition(-1),
-        false,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('p'),
-        EditVerb::EditNoteProbability(1),
-        true,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('P'),
-        EditVerb::EditNoteProbability(-1),
-        true,
     ),
     sbind(
         ScopeSet::Exact(NormalScope::PatternNotes),
@@ -1792,12 +2217,6 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
         ScopeSet::Exact(NormalScope::PatternNotes),
         ch('T'),
         EditVerb::EditNoteRetrigger(-1),
-        false,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('o'),
-        EditVerb::StackChordVoice,
         false,
     ),
     sbind(
@@ -1832,15 +2251,6 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
     ),
     sbind(
         ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('n'),
-        EditVerb::EditNoteOffset {
-            direction: 1,
-            grid: false,
-        },
-        true,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
         ch('N'),
         EditVerb::EditNoteOffset {
             direction: -1,
@@ -1862,12 +2272,6 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
     ),
     sbind(
         ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('m'),
-        EditVerb::ToggleNoteMute,
-        false,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
         ch('x'),
         EditVerb::DeleteSelectedVoice,
         false,
@@ -1880,7 +2284,7 @@ pub(crate) const EDIT_BINDINGS: &[ScopedBinding<ScopeSet, EditVerb>] = &[
     ),
     sbind(
         ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('i'),
+        ch('I'),
         EditVerb::SwitchToStepInsert,
         false,
     ),

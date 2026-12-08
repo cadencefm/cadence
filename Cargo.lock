@@ -530,6 +530,7 @@ name = "cadence-gui"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "block2 0.5.1",
  "bytemuck",
  "cadence-app",
  "cadence-core",

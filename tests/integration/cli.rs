@@ -624,7 +624,7 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
             }),
             json!({
                 "label": "Switch to lane piano roll and open a local placement exception",
-                "keys": ["v", "r", "g", "e", "b", "Enter", "o", "e", ".", "Esc"],
+                "keys": ["v", "r", "g", "e", "b", "Enter", "o", "e", ">", "Esc"],
                 "expect": {"revision": 1}
             }),
             json!({

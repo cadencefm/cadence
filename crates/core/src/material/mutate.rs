@@ -845,6 +845,7 @@ impl Project {
                 self.prune_address_refs(
                     |addr| matches!(addr, ParamAddress::Lane { lane, .. } if lane == *id),
                 );
+                self.prune_missing_placement_refs();
             }
             Edit::ReorderLane { lane, target_index } => {
                 let pos = self
@@ -901,6 +902,9 @@ impl Project {
                 for instance in &mut self.instances {
                     instance.overrides.retain(|item| item.id() != *id);
                 }
+                self.prune_address_refs(
+                    |addr| matches!(addr, ParamAddress::Placement { placement, .. } if placement == *id),
+                );
             }
             Edit::SetException {
                 placement,
@@ -928,7 +932,10 @@ impl Project {
                     exceptions.sort_by_key(|o| o.step);
                 }
             }
-            Edit::PutSection { section } => upsert(&mut self.sections, section.clone(), |p| p.id),
+            Edit::PutSection { section } => {
+                upsert(&mut self.sections, section.clone(), |p| p.id);
+                self.prune_missing_placement_refs();
+            }
             Edit::RemoveSection { id } => {
                 remove(&mut self.sections, *id, |p| p.id, "Section")?;
                 let removed_instances: Vec<Id> = self
@@ -944,13 +951,16 @@ impl Project {
                 self.prune_address_refs(
                     |addr| matches!(addr, ParamAddress::Section { section, .. } if section == *id),
                 );
+                self.prune_missing_placement_refs();
             }
             Edit::PutInstance { instance } => {
                 upsert(&mut self.instances, instance.clone(), |p| p.id);
+                self.prune_missing_placement_refs();
             }
             Edit::RemoveInstance { id } => {
                 remove(&mut self.instances, *id, |p| p.id, "Section instance")?;
                 self.reset_instance_context_refs(*id);
+                self.prune_missing_placement_refs();
             }
             Edit::SetSectionValue {
                 section,
@@ -1278,6 +1288,12 @@ impl Project {
                 let target = self.lane_mut(lane).context("Lane is missing")?;
                 target.voice.set_slot(slot, Some(value))?;
             }
+            ParamAddress::Placement { placement, slot } => {
+                let target = self
+                    .any_placement_mut(placement)
+                    .context("Placement is missing")?;
+                target.voice.set_slot(slot, Some(value))?;
+            }
             ParamAddress::Song { slot } => {
                 slot.validate_native(value)?;
                 match slot {
@@ -1295,6 +1311,18 @@ impl Project {
             | ParamAddress::Cable { .. } => unreachable!(),
         }
         Ok(())
+    }
+
+    fn prune_missing_placement_refs(&mut self) {
+        let valid: HashSet<Id> = self
+            .lanes
+            .iter()
+            .flat_map(|l| l.placements.iter().map(|p| p.id))
+            .chain(self.sheet_items().filter_map(|i| i.as_play().map(|p| p.id)))
+            .collect();
+        self.prune_address_refs(|addr| {
+            matches!(addr, ParamAddress::Placement { placement, .. } if !valid.contains(&placement))
+        });
     }
 }
 

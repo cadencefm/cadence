@@ -30,6 +30,7 @@ pub(super) enum ModTargetNode {
     Macro(u8),
     Node(Id),
     Lane(Id),
+    Placement(Id),
     Song,
     Section(Id),
 }
@@ -48,6 +49,7 @@ impl ModTargetNode {
             ParamAddress::Macro { index } => Self::Macro(index),
             ParamAddress::Node { node, .. } => Self::Node(node),
             ParamAddress::Lane { lane, .. } => Self::Lane(lane),
+            ParamAddress::Placement { placement, .. } => Self::Placement(placement),
             ParamAddress::Song { .. } => Self::Song,
             ParamAddress::Section { section, .. } => Self::Section(section),
         }

@@ -42,7 +42,7 @@ impl Color {
         }
     }
 
-    pub const fn with_alpha(mut self, a: f32) -> Self {
+    const fn with_alpha(mut self, a: f32) -> Self {
         self.a = a;
         self
     }
@@ -58,7 +58,7 @@ impl Color {
 
     /// Gently brighten an RGB color toward white by `amount` (`0.0..=1.0`), preserving alpha.
     #[inline]
-    pub fn brighten(self, amount: f32) -> Self {
+    fn brighten(self, amount: f32) -> Self {
         let t = amount.clamp(0.0, 1.0);
         Self {
             r: (f32::from(self.r) + (255.0 - f32::from(self.r)) * t).round() as u8,
@@ -68,7 +68,7 @@ impl Color {
         }
     }
 
-    pub fn scale_rgb(self, factor: f32) -> Self {
+    fn scale_rgb(self, factor: f32) -> Self {
         let f = factor.clamp(0.0, 2.0);
         Self {
             r: ((f32::from(self.r) * f).round().clamp(0.0, 255.0)) as u8,
@@ -78,7 +78,7 @@ impl Color {
         }
     }
 
-    pub fn mix(self, other: Self, t: f32) -> Self {
+    fn mix(self, other: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         let inv = 1.0 - t;
         Self {
@@ -97,6 +97,19 @@ impl Color {
             srgb_to_linear(self.b),
             self.a.clamp(0.0, 1.0),
         ]
+    }
+
+    /// Convert to linear-space RGBA floats with an explicit `[0.0, 1.0]` alpha override.
+    #[inline]
+    pub fn to_linear_with_alpha(self, alpha: f32) -> [f32; 4] {
+        self.with_alpha(alpha.clamp(0.0, 1.0)).to_linear()
+    }
+
+    /// Convert to linear-space RGBA floats multiplying `self.a` by `scale`.
+    #[inline]
+    pub fn to_linear_scaled_alpha(self, scale: f32) -> [f32; 4] {
+        self.with_alpha((self.a * scale).clamp(0.0, 1.0))
+            .to_linear()
     }
 
     pub fn to_wgpu_clear(self) -> wgpu::Color {
@@ -591,7 +604,7 @@ impl Theme {
             MacroTargetKind::Send => self.accent.warning_key,
             MacroTargetKind::Macro => self.badges.target_macro,
             MacroTargetKind::Node => self.badges.target_node,
-            MacroTargetKind::Lane => self.badges.target_lane,
+            MacroTargetKind::Lane | MacroTargetKind::Placement => self.badges.target_lane,
             MacroTargetKind::Song => self.badges.target_song,
             MacroTargetKind::Section => self.badges.target_section,
         }
@@ -661,6 +674,92 @@ impl Theme {
     #[inline]
     pub fn substep_note_accent(&self, accent: Color) -> Color {
         self.accent.modulation.mix(accent, 0.55)
+    }
+
+    /// Straight-alpha translucent tint (`0.0..=1.0`) for GPU glow quads, hover outlines,
+    /// patch cords, and scrollbar thumbs.
+    #[inline]
+    pub fn glow_tint(&self, color: Color, alpha: f32) -> Color {
+        color.with_alpha(alpha.clamp(0.0, 1.0))
+    }
+
+    /// Blend two semantic theme colors by `t` (`0.0..=1.0`).
+    #[inline]
+    pub fn blend(&self, a: Color, b: Color, t: f32) -> Color {
+        a.mix(b, t)
+    }
+
+    /// Polarity-aware highlighted/sounding accent: lifts toward specular white on dark themes
+    /// and deepens crisply on daylight surfaces so active elements never wash out.
+    #[inline]
+    pub fn lit_accent(&self, accent: Color, amount: f32) -> Color {
+        let t = amount.clamp(0.0, 1.0);
+        if self.is_light() {
+            accent.scale_rgb((1.0 - t * 0.42).clamp(0.50, 1.0))
+        } else {
+            accent.brighten(t)
+        }
+    }
+
+    /// Shade an accent color by `factor` (`0.0..=1.0`) for gradient bottoms and velocity shading.
+    #[inline]
+    pub fn shaded_accent(&self, accent: Color, factor: f32) -> Color {
+        if self.is_light() {
+            self.surface.elevated.mix(accent, factor.clamp(0.35, 1.0))
+        } else {
+            accent.scale_rgb(factor)
+        }
+    }
+
+    /// Semantic RMS inner waveform envelope color.
+    #[inline]
+    pub fn waveform_rms_color(&self) -> Color {
+        if self.is_light() {
+            self.accent.focus.scale_rgb(0.72)
+        } else {
+            self.accent.focus.scale_rgb(0.58)
+        }
+    }
+
+    /// Semantic accent color for any Rack [`cadence_app::view::ModuleKindTag`].
+    #[inline]
+    pub fn module_tag_accent(&self, tag: cadence_app::view::ModuleKindTag) -> Color {
+        use cadence_app::view::ModuleKindTag;
+        match tag {
+            ModuleKindTag::Vco => self.accent.routing,
+            ModuleKindTag::Sampler => self.accent.focus,
+            ModuleKindTag::Noise => self.accent.routing.mix(self.text.secondary, 0.35),
+            ModuleKindTag::Env => self.accent.playhead,
+            ModuleKindTag::Lfo => self.accent.modulation,
+            ModuleKindTag::Filter => self.accent.warning_key,
+            ModuleKindTag::Vca => self.accent.playhead.mix(self.accent.focus, 0.50),
+            ModuleKindTag::Drive => self.accent.alert,
+            ModuleKindTag::LoFi => self.accent.warning_key.mix(self.accent.alert, 0.45),
+            ModuleKindTag::Resonator => self.accent.routing.mix(self.accent.playhead, 0.48),
+            ModuleKindTag::Out => self.accent.focus,
+        }
+    }
+
+    /// Selected cable/jack highlight color.
+    #[inline]
+    pub fn cable_selected_accent(&self, base: Color) -> Color {
+        base.mix(self.accent.warning_key, 0.35)
+    }
+
+    /// Depth-of-field background cable color when a foreground signal path is focused.
+    #[inline]
+    pub fn cable_dim_color(&self, base: Color, has_focus_path: bool) -> Color {
+        if has_focus_path {
+            base.mix(self.text.muted, 0.25)
+        } else {
+            base
+        }
+    }
+
+    /// Active/selected cable core color lifted toward primary ink by `lift`.
+    #[inline]
+    pub fn cable_core_color(&self, base: Color, lift: f32) -> Color {
+        base.mix(self.text.primary, lift.clamp(0.0, 1.0))
     }
 
     /// Polarity- and WCAG-contrast-verified (`>= 4.5:1`) `(fill_top, fill_bottom, border_active, label_text)`

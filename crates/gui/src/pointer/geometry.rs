@@ -18,6 +18,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
     match target {
         HitTarget::Chrome(h) => match h {
             ChromeHit::PlayToggle
+            | ChromeHit::ModeToggle
             | ChromeHit::ClipClear
             | ChromeHit::FollowToggle
             | ChromeHit::MacroBadge
@@ -40,7 +41,13 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             PatternHit::StepRuler
             | PatternHit::NoteBar { .. }
             | PatternHit::RhythmPad { .. }
-            | PatternHit::SourceChip { .. } => PointerCursorKind::Pointer,
+            | PatternHit::SourceChip { .. }
+            | PatternHit::ComposeToggle
+            | PatternHit::GhostsToggle
+            | PatternHit::HarmonyOp(_)
+            | PatternHit::ComposePetal(_)
+            | PatternHit::TupletOption(_) => PointerCursorKind::Pointer,
+            PatternHit::TupletBackdrop => PointerCursorKind::Default,
             PatternHit::NoteResizeRight { .. } => PointerCursorKind::EwResize,
             PatternHit::VelocityStem { .. } | PatternHit::ValuePoint { .. } => {
                 PointerCursorKind::NsResize

@@ -744,6 +744,14 @@ pub(super) fn dispatch_left_click(
             ChromeHit::PlayToggle | ChromeHit::AuditionBadge => {
                 apply_op(app, PointerOp::TogglePlay, outcome, redraw);
             }
+            ChromeHit::ModeToggle => {
+                apply_op(
+                    app,
+                    PointerOp::ToggleEditMode { spot: None },
+                    outcome,
+                    redraw,
+                );
+            }
             ChromeHit::ClipClear => {
                 apply_op(app, PointerOp::ClearClips, outcome, redraw);
             }
@@ -793,6 +801,42 @@ pub(super) fn dispatch_left_click(
             PatternHit::SourceChip { node_id } => {
                 apply_op(app, PointerOp::OpenSourceNode { node_id }, outcome, redraw);
             }
+            PatternHit::ComposeToggle => {
+                apply_op(
+                    app,
+                    PointerOp::ToggleEditMode { spot: None },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::GhostsToggle => {
+                apply_op(app, PointerOp::TogglePatternGhosts, outcome, redraw);
+            }
+            PatternHit::HarmonyOp(idx) => {
+                let op = match idx {
+                    0 => cadence_core::music::NeoRiemannianOp::Parallel,
+                    1 => cadence_core::music::NeoRiemannianOp::Leittonwechsel,
+                    _ => cadence_core::music::NeoRiemannianOp::Relative,
+                };
+                apply_op(app, PointerOp::ApplyPatternTonnetz { op }, outcome, redraw);
+            }
+            PatternHit::ComposePetal(index) => {
+                apply_op(
+                    app,
+                    PointerOp::ActivatePatternComposePetal { index },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::TupletOption(divisor) => {
+                apply_op(
+                    app,
+                    PointerOp::SelectPatternTupletOption { divisor },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::TupletBackdrop => {}
             _ => {}
         },
         HitTarget::Rack(RackHit::Tab(tab)) => {
@@ -955,6 +999,12 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
                 | PatternHit::RhythmPad { .. }
                 | PatternHit::ValuePoint { .. }
                 | PatternHit::SourceChip { .. }
+                | PatternHit::ComposeToggle
+                | PatternHit::GhostsToggle
+                | PatternHit::HarmonyOp(_)
+                | PatternHit::ComposePetal(_)
+                | PatternHit::TupletOption(_)
+                | PatternHit::TupletBackdrop
         ) | HitTarget::Rack(
             RackHit::ModulePill(_)
                 | RackHit::ZonePill(_)
@@ -1311,16 +1361,22 @@ pub(super) fn radial_target_for_hit(
                     .or(Some(RadialTarget::DeckGeneric {
                         deck: DeckKind::Pattern,
                     })),
-                PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas => {
-                    node_id
-                        .map(|id| RadialTarget::PatternStep {
-                            node_id: id,
-                            step: app.cursor(),
-                        })
-                        .or(Some(RadialTarget::DeckGeneric {
-                            deck: DeckKind::Pattern,
-                        }))
-                }
+                PatternHit::StepRuler
+                | PatternHit::PianoRollBody
+                | PatternHit::ValueCanvas
+                | PatternHit::ComposeToggle
+                | PatternHit::GhostsToggle
+                | PatternHit::HarmonyOp(_)
+                | PatternHit::ComposePetal(_)
+                | PatternHit::TupletOption(_)
+                | PatternHit::TupletBackdrop => node_id
+                    .map(|id| RadialTarget::PatternStep {
+                        node_id: id,
+                        step: app.cursor(),
+                    })
+                    .or(Some(RadialTarget::DeckGeneric {
+                        deck: DeckKind::Pattern,
+                    })),
             }
         }
         HitTarget::Rack(h) => {
@@ -1369,14 +1425,34 @@ pub(super) fn radial_target_for_hit(
                     instrument_id: inst_id,
                     zone_id,
                 }),
-                RackHit::Tab(_)
-                | RackHit::ControlRow(_)
-                | RackHit::FilterHandle
-                | RackHit::EnvPoint(_) => Some(app.radial_target_from_focus()),
+                RackHit::ControlRow(_) => {
+                    if let Some(address) = app.focused_automatable_control_param() {
+                        Some(RadialTarget::FocusedParam { address })
+                    } else {
+                        Some(app.radial_target_from_focus())
+                    }
+                }
+                RackHit::Tab(_) | RackHit::FilterHandle | RackHit::EnvPoint(_) => {
+                    Some(app.radial_target_from_focus())
+                }
             }
             .or(Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Instrument,
             }))
+        }
+        HitTarget::Effect(EffectHit::ControlRow(_)) => {
+            if let Some(address) = app.focused_automatable_control_param() {
+                Some(RadialTarget::FocusedParam { address })
+            } else {
+                find_effect_view(frame)
+                    .and_then(|fx| {
+                        app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
+                            channel,
+                            device_id: fx.id,
+                        })
+                    })
+                    .or_else(|| Some(app.radial_target_from_focus()))
+            }
         }
         HitTarget::Effect(_) => find_effect_view(frame)
             .and_then(|fx| {

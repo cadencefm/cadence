@@ -347,11 +347,11 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .expect("Filter env Source control");
     app.set_control_cursor(src_row);
 
-    // Cycle through every candidate in Mode::Edit with `l` — never errors and skips Values(Degrees).
+    // Cycle through every candidate in Inline Stage Sculpt with `k` — never errors and skips Values(Degrees).
     app.press_keys(["e"]).unwrap();
     let mut seen = Vec::new();
     for _ in 0..8 {
-        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE))
             .unwrap();
         let EffectKind::Filter(FilterPatch { env_node_id, .. }) = app.effect(fx_id).unwrap().1.kind
         else {

@@ -419,7 +419,6 @@ pub fn draw_take(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::Color;
     use cadence_app::view::TakeBarSummary;
 
     fn sample_bar(idx: usize, selected: bool, in_mark: bool, muted_lanes: usize) -> TakeBarSummary {
@@ -458,17 +457,6 @@ mod tests {
             ],
             events: Vec::new(),
         }
-    }
-
-    fn relative_luminance(c: Color) -> f32 {
-        let [r, g, b, _] = c.to_linear();
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    }
-
-    fn contrast_ratio(a: Color, b: Color) -> f32 {
-        let l1 = relative_luminance(a);
-        let l2 = relative_luminance(b);
-        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
     }
 
     #[test]
@@ -578,12 +566,12 @@ mod tests {
                     .expect("selected bar muted label");
                 assert_ne!(sel_body.color, theme.text.muted);
                 assert!(
-                    contrast_ratio(sel_hdr.color, sel_bg) >= 7.0,
+                    Theme::contrast_ratio(sel_hdr.color, sel_bg) >= 7.0,
                     "{} visual={visual}: selected header contrast too low",
                     theme.name
                 );
                 assert!(
-                    contrast_ratio(sel_body.color, sel_bg) >= 7.0,
+                    Theme::contrast_ratio(sel_body.color, sel_bg) >= 7.0,
                     "{} visual={visual}: selected body contrast too low",
                     theme.name
                 );
@@ -602,12 +590,12 @@ mod tests {
                     .expect("marked bar body");
                 assert_ne!(mark_body.color, theme.text.muted);
                 assert!(
-                    contrast_ratio(mark_hdr.color, mark_bg) >= 7.0,
+                    Theme::contrast_ratio(mark_hdr.color, mark_bg) >= 7.0,
                     "{} visual={visual}: marked header contrast too low",
                     theme.name
                 );
                 assert!(
-                    contrast_ratio(mark_body.color, mark_bg) >= 4.5,
+                    Theme::contrast_ratio(mark_body.color, mark_bg) >= 4.5,
                     "{} visual={visual}: marked body contrast too low",
                     theme.name
                 );

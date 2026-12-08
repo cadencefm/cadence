@@ -380,6 +380,7 @@ impl App {
             | ParamAddress::Macro { .. }
             | ParamAddress::Node { .. }
             | ParamAddress::Lane { .. }
+            | ParamAddress::Placement { .. }
             | ParamAddress::Song { .. }
             | ParamAddress::Section { .. } => false,
         }

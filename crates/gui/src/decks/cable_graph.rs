@@ -925,7 +925,7 @@ fn draw_visible_edge(
             }
         }
         EdgeTier::Selected => {
-            let jack_col = edge.color.mix(theme.accent.warning_key, 0.35);
+            let jack_col = theme.cable_selected_accent(edge.color);
             if let (Some(&start_pt), Some(&end_pt)) = (pts.first(), pts.last()) {
                 visible_jacks.push(VisibleJack {
                     pos: start_pt,
@@ -1074,7 +1074,7 @@ fn draw_offscreen_edge(
             });
         }
         EdgeTier::Selected => {
-            let sel_col = edge.color.mix(theme.accent.warning_key, 0.35);
+            let sel_col = theme.cable_selected_accent(edge.color);
             if above {
                 tracker.strip_hl_above[off_col] = Some(sel_col);
             } else {
@@ -1120,11 +1120,7 @@ fn emit_edge_stroke(
         EdgeTier::Dim => {
             // Depth-of-field attenuation: softly recede background wires when an active
             // signal path or focused cable is illuminated in the foreground.
-            let dof_col = if has_focus_path {
-                base_col.mix(theme.text.muted, 0.25)
-            } else {
-                base_col
-            };
+            let dof_col = theme.cable_dim_color(base_col, has_focus_path);
             let base_alpha = if has_focus_path {
                 if offscreen {
                     0.14
@@ -1173,7 +1169,7 @@ fn emit_edge_stroke(
                     0.36 + act * 0.26,
                     dashed,
                 );
-                let core = base_col.mix(theme.text.primary, act * 0.18);
+                let core = theme.cable_core_color(base_col, act * 0.18);
                 stroke_curve(
                     dl,
                     pts,
@@ -1190,11 +1186,9 @@ fn emit_edge_stroke(
             // Luminous outer selective-bloom halo + high-contrast core stroke so focused
             // cables pop cleanly across both dark phosphor and studio-light themes.
             let halo_alpha = if live { 0.34 + act * 0.16 } else { 0.34 };
-            let halo = theme.dimmed(base_col.mix(theme.accent.warning_key, 0.35), halo_alpha);
-            let core = base_col.mix(
-                theme.text.primary,
-                if live { 0.32 + act * 0.14 } else { 0.32 },
-            );
+            let halo = theme.dimmed(theme.cable_selected_accent(base_col), halo_alpha);
+            let core =
+                theme.cable_core_color(base_col, if live { 0.32 + act * 0.14 } else { 0.32 });
             let halo_w = if live { 5.4 + act * 1.6 } else { 5.4 };
             let core_glow = if live { 0.78 + act * 0.20 } else { 0.78 };
             stroke_curve(dl, pts, halo_w, halo, 0.60 + act * 0.16, dashed);

@@ -249,16 +249,28 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
     if let Some(w_idx) = working_idx {
         let mut y = main.y;
         if !stacked.is_empty() {
-            let max_stack = (main.h * 0.48).max(120.0);
+            let max_stack = if stacked.len() >= 3 {
+                (main.h * 0.64).max(180.0)
+            } else if stacked.len() == 2 {
+                (main.h * 0.56).max(150.0)
+            } else {
+                (main.h * 0.46).max(120.0)
+            };
+            let equal_share = max_stack / stacked.len() as f32;
             let per_deck: Vec<f32> = stacked
                 .iter()
                 .map(|&i| match &frame.decks[i].view {
                     DeckView::Arrange(a) if a.evaluated.is_none() => {
                         let lane_rows = a.lanes.len() as f32
                             + a.lanes.iter().filter(|l| l.override_info.is_some()).count() as f32;
-                        (62.0 + lane_rows * 28.0).clamp(130.0_f32.min(max_stack), max_stack)
+                        (58.0 + lane_rows * 26.0).clamp(112.0_f32.min(max_stack), max_stack)
                     }
-                    _ => max_stack / stacked.len() as f32,
+                    DeckView::Macros(_) => equal_share.clamp(84.0_f32.min(max_stack), 132.0),
+                    DeckView::Effect(_) | DeckView::Sample(_) => {
+                        equal_share.clamp(124.0_f32.min(max_stack), 212.0)
+                    }
+                    DeckView::Instrument(_) => equal_share.clamp(142.0_f32.min(max_stack), 232.0),
+                    _ => equal_share,
                 })
                 .collect();
             let total_wanted: f32 = per_deck.iter().sum::<f32>() + GAP * (stacked.len() as f32);
@@ -268,7 +280,7 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
                 1.0
             };
             for (&idx, &wanted) in stacked.iter().zip(&per_deck) {
-                let h = (wanted * scale).max(72.0);
+                let h = (wanted * scale).max(64.0);
                 decks.push((idx, Rect::new(main.x, y, main.w, h)));
                 y += h + GAP;
             }

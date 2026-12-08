@@ -242,6 +242,21 @@ pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) 
                 .map_or_else(|| format!("Lane #{lane}"), |l| l.name.clone());
             format!("{name} · {}", slot.label())
         }
+        ParamAddress::Placement { placement, slot } => {
+            let label = project.any_placement(placement).map_or_else(
+                || format!("Placement #{placement}"),
+                |(lane_id, pl)| {
+                    let lname = project
+                        .lane(lane_id)
+                        .map_or_else(|| format!("Lane #{lane_id}"), |l| l.name.clone());
+                    let nname = project
+                        .node(pl.node)
+                        .map_or_else(|| format!("Node #{}", pl.node), Node::display_name);
+                    format!("{lname} · {nname} #{placement}")
+                },
+            );
+            format!("{label} · {}", slot.label())
+        }
         ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
         ParamAddress::Section { section, slot } => {
             let name = project
@@ -280,6 +295,10 @@ impl App {
                 .map(|n| self.format_param_normalized_value(addr, n))
                 .unwrap_or_else(|| match addr {
                     ParamAddress::Lane {
+                        slot: VoiceSlotParam::Feel,
+                        ..
+                    }
+                    | ParamAddress::Placement {
                         slot: VoiceSlotParam::Feel,
                         ..
                     }
@@ -398,13 +417,31 @@ impl App {
             }
         }
 
-        // 9. Lane voice slots (Transpose, Dynamics, Feel).
+        // 9. Lane & Placement voice slots (Transpose, Dynamics, Feel).
         for lane in &project.lanes {
             for &slot in VoiceSlotParam::ALL {
                 push_addr(ParamAddress::Lane {
                     lane: lane.id,
                     slot,
                 });
+            }
+            for pl in &lane.placements {
+                for &slot in VoiceSlotParam::ALL {
+                    push_addr(ParamAddress::Placement {
+                        placement: pl.id,
+                        slot,
+                    });
+                }
+            }
+        }
+        for item in project.sheet_items() {
+            if let Some(pl) = item.as_play() {
+                for &slot in VoiceSlotParam::ALL {
+                    push_addr(ParamAddress::Placement {
+                        placement: pl.id,
+                        slot,
+                    });
+                }
             }
         }
 
@@ -518,6 +555,10 @@ impl App {
             }
             ParamAddress::Lane { lane, .. } => {
                 self.open_lane(lane)?;
+                self.focus_control_for_param(target);
+            }
+            ParamAddress::Placement { placement, .. } => {
+                self.select_placement(placement)?;
                 self.focus_control_for_param(target);
             }
             ParamAddress::Song { slot } => {

@@ -1,12 +1,12 @@
 //! Unified Element & Per-Parameter Bind Radial builders across all schema v2 domain entities.
 
 use super::{
-    dynamic_petal_tag, PatternQuickTransform, PlacementQuickWrap, RadialCommand, RadialPetal,
-    RadialRing, RadialTarget,
+    dynamic_petal_tag, PatternNoteTweak, PatternQuickTransform, PlacementQuickWrap, RadialCommand,
+    RadialPetal, RadialRing, RadialTarget,
 };
 use crate::layout::DeckKind;
 use crate::sample_deck::{active_slice_index_for_cursor, effective_sampler_bounds};
-use crate::{App, ControlTarget, Detail, MixerSlot, RackTab, SampleEditOp};
+use crate::{App, ControlTarget, Detail, EditScope, MixerSlot, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{Id, Node, NodeBody, NodeType};
 use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind, EffectKindTag};
@@ -331,7 +331,7 @@ impl App {
         }
     }
 
-    pub(crate) fn focused_automatable_control_param(&self) -> Option<ParamAddress> {
+    pub fn focused_automatable_control_param(&self) -> Option<ParamAddress> {
         let controls = self.control_descriptors();
         controls
             .get(self.control_cursor)
@@ -605,6 +605,22 @@ impl App {
 
         let mut sculpt_sub = Vec::new();
         let mut p_idx = 0usize;
+        if play_item.is_some() {
+            for &slot in VoiceSlotParam::ALL {
+                let addr = ParamAddress::Placement {
+                    placement: placement_id,
+                    slot,
+                };
+                sculpt_sub.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(p_idx),
+                    format!("Placement {}", slot.label()),
+                    addr,
+                    Some(format!("Clip {}", slot.label())),
+                    false,
+                ));
+                p_idx += 1;
+            }
+        }
         if let Some(l) = lane {
             for &slot in VoiceSlotParam::ALL {
                 let addr = ParamAddress::Lane { lane: l.id, slot };
@@ -765,19 +781,19 @@ impl App {
             ));
         }
 
-        petals.push(RadialPetal::action(
-            'd',
-            "Duplicate",
-            RadialCommand::DuplicatePlacement {
-                lane_id,
-                placement_id,
-                start_step,
-            },
-            None,
-            false,
-        ));
-
         if !is_silence {
+            petals.push(RadialPetal::action(
+                'd',
+                "Duplicate",
+                RadialCommand::DuplicatePlacement {
+                    lane_id,
+                    placement_id,
+                    start_step,
+                },
+                None,
+                false,
+            ));
+
             let more_actions = vec![
                 RadialPetal::action(
                     'f',
@@ -808,6 +824,16 @@ impl App {
                 "Fork & Bounce",
                 "PLACEMENT · ACTIONS",
                 more_actions,
+            ));
+        } else {
+            petals.push(RadialPetal::action(
+                'z',
+                "Reset Zoom",
+                RadialCommand::ResetDeckZoom {
+                    deck: DeckKind::Arrange,
+                },
+                None,
+                false,
             ));
         }
 
@@ -1078,6 +1104,11 @@ impl App {
                 NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
             )
         });
+        let is_editable_notes = node_ty == Some(NodeType::Notes)
+            && (matches!(self.scope, EditScope::Placement(_))
+                || node.is_some_and(|n| {
+                    matches!(n.body, NodeBody::Notes { .. } | NodeBody::Variation { .. })
+                }));
 
         let mut petals = Vec::new();
         if let Some(n) = node {
@@ -1189,39 +1220,347 @@ impl App {
             false,
         ));
 
-        petals.extend([
-            RadialPetal::action(
+        if is_editable_notes {
+            use crate::phrase_bloom::PhraseVoicingOp;
+            use cadence_core::music::NeoRiemannianOp;
+
+            let voicing_petals = vec![
+                RadialPetal::action(
+                    '1',
+                    "Single Note",
+                    RadialCommand::PatternVoicing {
+                        op: PhraseVoicingOp::Single,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    '3',
+                    "Triad (1-3-5)",
+                    RadialCommand::PatternVoicing {
+                        op: PhraseVoicingOp::Triad,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    '7',
+                    "7th Chord",
+                    RadialCommand::PatternVoicing {
+                        op: PhraseVoicingOp::Seventh,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    '9',
+                    "9th Chord",
+                    RadialCommand::PatternVoicing {
+                        op: PhraseVoicingOp::Ninth,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'i',
+                    "Invert Voicing ↑",
+                    RadialCommand::PatternVoicing {
+                        op: PhraseVoicingOp::InvertUp,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    's',
+                    "Stack Voice (+1)",
+                    RadialCommand::PatternStackVoice,
+                    None,
+                    false,
+                ),
+            ];
+            let harmony_rhythm_petals = vec![
+                RadialPetal::action(
+                    'p',
+                    "Parallel (P)",
+                    RadialCommand::PatternTonnetz {
+                        op: NeoRiemannianOp::Parallel,
+                    },
+                    Some("C↔Cm".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'l',
+                    "Leittonwechsel (L)",
+                    RadialCommand::PatternTonnetz {
+                        op: NeoRiemannianOp::Leittonwechsel,
+                    },
+                    Some("C↔Em".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'r',
+                    "Relative (R)",
+                    RadialCommand::PatternTonnetz {
+                        op: NeoRiemannianOp::Relative,
+                    },
+                    Some("C↔Am".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    '=',
+                    "Tie Merge Next",
+                    RadialCommand::PatternTieMerge,
+                    Some("SPAN".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    '2',
+                    "Split ÷2",
+                    RadialCommand::PatternTupletSplit { divisor: 2 },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    '3',
+                    "Split ÷3 ╰3╯",
+                    RadialCommand::PatternTupletSplit { divisor: 3 },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    '4',
+                    "Split ÷4",
+                    RadialCommand::PatternTupletSplit { divisor: 4 },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    '5',
+                    "Split ÷5 ╰5╯",
+                    RadialCommand::PatternTupletSplit { divisor: 5 },
+                    None,
+                    false,
+                ),
+            ];
+            let note_expr_petals = vec![
+                RadialPetal::action(
+                    'v',
+                    "Velocity +10%",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::VelocityUp,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'd',
+                    "Velocity -10%",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::VelocityDown,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'g',
+                    "Gate +0.25",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::GateUp,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'c',
+                    "Condition Next",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::CycleCondition,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'b',
+                    "Condition Prev",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::CycleConditionPrev,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'p',
+                    "Probability -25%",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::ProbabilityDown,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'r',
+                    "Retrigger +1",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::RetriggerUp,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'o',
+                    "Offset +0.05s",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::OffsetFineUp,
+                    },
+                    None,
+                    false,
+                ),
+            ];
+            let more_pattern_petals = vec![
+                RadialPetal::action(
+                    'f',
+                    "Fork Pattern",
+                    RadialCommand::ForkNode { node_id },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'i',
+                    "Step Insert (Piano)",
+                    RadialCommand::EnterStepInsert,
+                    Some("KEYS".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'z',
+                    "Reset Zoom",
+                    RadialCommand::ResetDeckZoom {
+                        deck: DeckKind::Pattern,
+                    },
+                    None,
+                    false,
+                ),
+            ];
+
+            petals.push(RadialPetal::action(
                 'e',
-                "Edit Mode",
+                "Compose Halo",
                 RadialCommand::EnterEditMode,
-                Some("EDIT".into()),
+                Some("COMPOSE".into()),
                 false,
-            ),
-            RadialPetal::subring('t', "Transform", "PATTERN · TRANSFORM", transform_petals),
-            RadialPetal::action(
-                'f',
-                "Fork Pattern",
-                RadialCommand::ForkNode { node_id },
-                None,
+            ));
+            petals.push(RadialPetal::subring(
+                'c',
+                "Chord Voicing",
+                "NOTE · CHORD VOICING",
+                voicing_petals,
+            ));
+            petals.push(RadialPetal::subring(
+                'h',
+                "Tonnetz & Tuplet",
+                "NOTE · TONNETZ & TUPLET",
+                harmony_rhythm_petals,
+            ));
+            petals.push(RadialPetal::subring(
+                'n',
+                "Note Expression",
+                "NOTE · EXPRESSION",
+                note_expr_petals,
+            ));
+            petals.push(RadialPetal::subring(
+                't',
+                "Transform",
+                "PATTERN · TRANSFORM",
+                transform_petals,
+            ));
+            petals.push(RadialPetal::action(
+                'g',
+                "Ghost Notes",
+                RadialCommand::TogglePatternGhosts,
+                Some(
+                    if self.view_state.pattern_compose.ghosts_visible {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                    .into(),
+                ),
                 false,
-            ),
-            RadialPetal::action(
+            ));
+            petals.push(RadialPetal::action(
                 'a',
                 "Audition",
                 RadialCommand::AuditionNode { node_id },
                 None,
                 false,
-            ),
-            RadialPetal::action(
-                'z',
-                "Reset Zoom",
-                RadialCommand::ResetDeckZoom {
-                    deck: DeckKind::Pattern,
-                },
+            ));
+            petals.push(RadialPetal::subring(
+                'f',
+                "Fork & Tools",
+                "PATTERN · TOOLS",
+                more_pattern_petals,
+            ));
+
+            return RadialRing::new(format!("NOTES · {name}"), subtitle, petals);
+        }
+
+        let has_params = node.is_some_and(|n| !n.body.supported_params().is_empty());
+        if is_literal || has_params {
+            petals.push(RadialPetal::action(
+                'e',
+                "Edit Mode",
+                RadialCommand::EnterEditMode,
+                Some("EDIT".into()),
+                false,
+            ));
+        } else {
+            petals.push(RadialPetal::action(
+                'r',
+                "Edit Definition…",
+                RadialCommand::EditNodeDefinition { node_id },
+                Some("FORM".into()),
+                false,
+            ));
+        }
+        petals.push(RadialPetal::subring(
+            't',
+            "Transform",
+            "PATTERN · TRANSFORM",
+            transform_petals,
+        ));
+        petals.push(RadialPetal::action(
+            'f',
+            "Fork Pattern",
+            RadialCommand::ForkNode { node_id },
+            None,
+            false,
+        ));
+        if node_ty == Some(NodeType::Notes) {
+            petals.push(RadialPetal::action(
+                'a',
+                "Audition",
+                RadialCommand::AuditionNode { node_id },
                 None,
                 false,
-            ),
-        ]);
+            ));
+        }
+        petals.push(RadialPetal::action(
+            'z',
+            "Reset Zoom",
+            RadialCommand::ResetDeckZoom {
+                deck: DeckKind::Pattern,
+            },
+            None,
+            false,
+        ));
 
         RadialRing::new(format!("PATTERN · {name}"), subtitle, petals)
     }

@@ -81,6 +81,7 @@ fn draw_pinned_overview(
         osc_curve,
         filter_label,
         filter_curve,
+        filter_base_curve,
         filter_cutoff_norm,
         filter_mod_cutoff_norm,
         env_label,
@@ -154,10 +155,11 @@ fn draw_pinned_overview(
                     dl,
                     plot,
                     filter_curve,
-                    None,
+                    (!filter_base_curve.is_empty()).then_some(filter_base_curve.as_slice()),
                     *freq_high_hz,
                     *filter_cutoff_norm,
                     *filter_mod_cutoff_norm,
+                    None,
                     false,
                     theme,
                 );
@@ -173,7 +175,7 @@ fn draw_pinned_overview(
                     theme.accent.playhead,
                     theme,
                 );
-                draw_env_plot(dl, plot, env_curve, theme);
+                draw_env_plot(dl, plot, env_curve, &[], theme);
             }
             Slot::Scope => {
                 draw_dry_scope_card(
@@ -336,6 +338,7 @@ fn draw_env_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         label,
         mode_label,
         curve,
+        stage_callouts,
         bursts,
         live_waveform,
         ..
@@ -352,7 +355,7 @@ fn draw_env_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
             badges.push((&burst_txt, theme.accent.warning_key));
         }
         draw_badge_header(dl, hdr, &badges, label, None, accent, theme);
-        draw_env_plot(dl, plot, curve, theme);
+        draw_env_plot(dl, plot, curve, stage_callouts, theme);
     });
 }
 
@@ -408,6 +411,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
         curve,
         cutoff_norm,
         mod_cutoff_norm,
+        handle_callout,
         mix,
         live_waveform,
         ..
@@ -433,6 +437,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
             *freq_high_hz,
             *cutoff_norm,
             *mod_cutoff_norm,
+            (!handle_callout.is_empty()).then_some(handle_callout.as_str()),
             true,
             theme,
         );
@@ -492,7 +497,7 @@ fn draw_drive_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
         let accent = match *mode_label {
             "Fold" => theme.accent.modulation,
             "HardClip" | "Hard Clip" => theme.accent.alert,
-            _ => theme.accent.warning_key.mix(theme.accent.alert, 0.45),
+            _ => theme.blend(theme.accent.warning_key, theme.accent.alert, 0.45),
         };
         draw_badge_header(
             dl,

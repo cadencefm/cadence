@@ -571,7 +571,7 @@ pub fn draw_jam_hud(
                 );
                 let (top_c, bot_c) = if held {
                     (
-                        theme.accent.playhead.brighten(0.22),
+                        theme.lit_accent(theme.accent.playhead, 0.22),
                         theme.dimmed(theme.accent.playhead, 0.86),
                     )
                 } else {
@@ -613,8 +613,8 @@ pub fn draw_jam_hud(
                 let kr = Rect::new(bx, kb_area.y + 4.0, bw, bh);
                 let (top_c, bot_c, border_c, label_c) = if held {
                     (
-                        theme.accent.focus.brighten(0.18),
-                        theme.accent.focus.scale_rgb(0.86),
+                        theme.lit_accent(theme.accent.focus, 0.18),
+                        theme.shaded_accent(theme.accent.focus, 0.86),
                         theme.accent.focus,
                         theme.text.inverted,
                     )

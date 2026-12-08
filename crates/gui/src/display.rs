@@ -56,12 +56,12 @@ pub struct QuadStyle {
 }
 
 impl QuadStyle {
-    pub fn solid(color: Color) -> Self {
+    pub const fn solid(color: Color) -> Self {
         Self {
             color_top: color,
             color_bottom: color,
             radius: 0.0,
-            border_color: color.with_alpha(0.0),
+            border_color: Color::TRANSPARENT,
             border_width: 0.0,
             emissive: 0.0,
             hatch_period: 0.0,
@@ -886,8 +886,8 @@ impl DisplayList {
         if let Some((base_y, fill_alpha)) =
             fill_to_y.filter(|(by, a)| by.is_finite() && a.is_finite())
         {
-            let top_col = color.with_alpha(fill_alpha.clamp(0.0, 1.0)).to_linear();
-            let bot_col = color.with_alpha(POLYLINE_FILL_BOTTOM_ALPHA).to_linear();
+            let top_col = color.to_linear_with_alpha(fill_alpha);
+            let bot_col = color.to_linear_with_alpha(POLYLINE_FILL_BOTTOM_ALPHA);
             let by = base_y * s;
             for seg in pts.windows(2) {
                 let (x0, y0) = seg[0];
@@ -1048,12 +1048,8 @@ impl DisplayList {
         let phys_clip = clip.scale(s);
         let layer = self.layer_mut();
         let start = layer.curve_vertices.len() as u32;
-        let col_top = color
-            .with_alpha((color.a * PEAK_TOP_ALPHA).clamp(0.0, 1.0))
-            .to_linear();
-        let col_mid = color
-            .with_alpha((color.a * PEAK_MID_ALPHA).clamp(0.0, 1.0))
-            .to_linear();
+        let col_top = color.to_linear_scaled_alpha(PEAK_TOP_ALPHA);
+        let col_mid = color.to_linear_scaled_alpha(PEAK_MID_ALPHA);
         let mid_y = (rect.y + rect.h * 0.5) * s;
         let half_h = rect.h * PEAK_HALF_HEIGHT_RATIO * s;
         let safe_emissive = if emissive.is_finite() {
@@ -1909,7 +1905,7 @@ mod tests {
         let mut dl = DisplayList::new(400.0, 400.0, 2.0);
         dl.quad_full(
             Rect::new(40.0, 40.0, 120.0, 120.0),
-            QuadStyle::radial_glow(theme.accent.focus.with_alpha(0.35), 60.0, 0.25),
+            QuadStyle::radial_glow(theme.glow_tint(theme.accent.focus, 0.35), 60.0, 0.25),
         );
         assert_eq!(dl.base.quads.len(), 1);
         assert_eq!(dl.base.quads[0].params[3], RADIAL_GLOW_MODE_SENTINEL);

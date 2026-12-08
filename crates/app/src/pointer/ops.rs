@@ -2,11 +2,43 @@
 use super::*;
 
 impl App {
-    /// Apply one typed [`PointerOp`] through the session's authoritative controller paths.
+    ///Apply one typed [`PointerOp`] through the session's authoritative controller paths.
     pub fn apply_pointer_op(&mut self, op: PointerOp) -> Result<Outcome> {
         let res = self.apply_pointer_op_inner(op);
         self.sync_viewports();
         res
+    }
+
+    pub(super) fn focus_spot_if_focusable(&mut self, spot: Spot) {
+        if self.layout.deck(spot).is_some_and(|d| d.kind.focusable()) {
+            let prev = self.layout.focus();
+            self.stash_focused();
+            if self.layout.set_focus(spot) {
+                let target_is_pattern = self
+                    .layout
+                    .deck(spot)
+                    .is_some_and(|d| d.kind == DeckKind::Pattern);
+                if spot != prev
+                    && matches!(
+                        self.input.workspace_mode,
+                        state::WorkspaceMode::Edit | state::WorkspaceMode::Insert
+                    )
+                {
+                    self.input.workspace_mode = state::WorkspaceMode::Normal;
+                }
+                self.load_focused();
+                if target_is_pattern
+                    && self.view_state.pattern_compose.active
+                    && self.normal_scope() == crate::commands::NormalScope::PatternNotes
+                {
+                    self.input.workspace_mode = state::WorkspaceMode::Edit;
+                }
+                if spot != prev {
+                    self.reset_midi_pickup();
+                }
+                self.sync_view();
+            }
+        }
     }
 
     fn apply_pointer_op_inner(&mut self, op: PointerOp) -> Result<Outcome> {
@@ -19,25 +51,7 @@ impl App {
             PointerOp::ClearClips => self.apply(Action::ClearMeters { channel: None }),
             PointerOp::CycleFollow => self.apply(Action::ToggleFollow),
             PointerOp::FocusSpot(spot) => {
-                if self.layout.deck(spot).is_some_and(|d| d.kind.focusable()) {
-                    let prev = self.layout.focus();
-                    self.stash_focused();
-                    if self.layout.set_focus(spot) {
-                        if spot != prev
-                            && matches!(
-                                self.input.workspace_mode,
-                                state::WorkspaceMode::Edit | state::WorkspaceMode::Insert
-                            )
-                        {
-                            self.input.workspace_mode = state::WorkspaceMode::Normal;
-                        }
-                        self.load_focused();
-                        if spot != prev {
-                            self.reset_midi_pickup();
-                        }
-                        self.sync_view();
-                    }
-                }
+                self.focus_spot_if_focusable(spot);
                 Ok(Outcome::default())
             }
             PointerOp::OpenDeck(kind) => self.pointer_open_deck(kind),
@@ -222,6 +236,29 @@ impl App {
                     self.select_node(node_id)?;
                 }
                 Ok(Outcome::default())
+            }
+            PointerOp::ActivatePatternComposePetal { index } => {
+                self.suspend_follow();
+                if self.view_state.pattern_compose.active {
+                    self.input.workspace_mode = state::WorkspaceMode::Edit;
+                }
+                self.apply_compose_petal_by_index(index)
+            }
+            PointerOp::TogglePatternGhosts => Ok(self.toggle_pattern_ghosts()),
+            PointerOp::ApplyPatternTonnetz { op } => {
+                self.suspend_follow();
+                self.apply_phrase_plr(op)
+            }
+            PointerOp::SelectPatternTupletOption { divisor } => {
+                self.suspend_follow();
+                match divisor {
+                    Some(d @ 2..=5) => self.apply_phrase_tuplet_split(d),
+                    _ => {
+                        self.view_state.pattern_compose.tuplet_split_prompt = false;
+                        self.status = "Cancelled tuplet split".into();
+                        Ok(Outcome::default())
+                    }
+                }
             }
 
             // ── Rack & Effect ──
@@ -655,18 +692,28 @@ impl App {
                 self.close_radial();
                 Ok(Outcome::default())
             }
-            PointerOp::ToggleEditMode => {
+            PointerOp::ToggleEditMode { spot } => {
                 if !self.overlays.is_empty() {
-                    return Ok(Outcome::default());
+                    return self.dismiss_active_overlay();
                 }
-                if self.is_edit() || self.is_insert() {
-                    self.input.workspace_mode = state::WorkspaceMode::Normal;
-                    self.status = "Normal mode".into();
-                    Ok(self.release_held())
-                } else if self.is_normal() {
-                    self.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
-                } else {
-                    Ok(Outcome::default())
+                if let Some(target_spot) = spot {
+                    self.focus_spot_if_focusable(target_spot);
+                }
+                match self.input.workspace_mode {
+                    state::WorkspaceMode::Edit
+                    | state::WorkspaceMode::Insert
+                    | state::WorkspaceMode::Jam => {
+                        self.input.workspace_mode = state::WorkspaceMode::Normal;
+                        self.view_state.pattern_compose.active = false;
+                        self.view_state.pattern_compose.tuplet_split_prompt = false;
+                        self.input.count = None;
+                        self.status = "Normal mode".into();
+                        Ok(self.release_held())
+                    }
+                    state::WorkspaceMode::Normal => {
+                        let scope = self.normal_scope();
+                        self.enter_edit_mode(scope)
+                    }
                 }
             }
 

@@ -32,6 +32,7 @@ pub enum HitLayer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChromeHit {
     PlayToggle,
+    ModeToggle,
     ClipClear,
     FollowToggle,
     MacroBadge,
@@ -85,6 +86,12 @@ pub enum PatternHit {
     ValuePoint { index: usize },
     ValueCanvas,
     SourceChip { node_id: u64 },
+    ComposeToggle,
+    GhostsToggle,
+    HarmonyOp(u8),
+    ComposePetal(usize),
+    TupletOption(Option<u8>),
+    TupletBackdrop,
 }
 
 /// Interactive targets inside the modular Instrument / Rack deck (`Panel`, `Patchbay`, `Zones`).

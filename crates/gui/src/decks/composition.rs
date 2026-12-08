@@ -18,7 +18,9 @@ use cadence_app::view::{
 
 fn edge_color(kind: CompositionEdgeKind, color_index: usize, theme: &Theme) -> Color {
     match kind {
-        CompositionEdgeKind::Main => theme.track_color(color_index).mix(theme.accent.focus, 0.35),
+        CompositionEdgeKind::Main => {
+            theme.blend(theme.track_color(color_index), theme.accent.focus, 0.35)
+        }
         CompositionEdgeKind::Side => theme.accent.audition,
         CompositionEdgeKind::Control => theme.accent.modulation,
         CompositionEdgeKind::Placed => theme.accent.playhead,
@@ -28,10 +30,11 @@ fn edge_color(kind: CompositionEdgeKind, color_index: usize, theme: &Theme) -> C
 
 fn node_accent(node: &CompositionNode, theme: &Theme) -> Color {
     match node.target {
-        CompositionTarget::Instrument(_) => theme
-            .accent
-            .routing
-            .mix(theme.track_color(node.color_index), 0.5),
+        CompositionTarget::Instrument(_) => theme.blend(
+            theme.accent.routing,
+            theme.track_color(node.color_index),
+            0.5,
+        ),
         CompositionTarget::Node(_) | CompositionTarget::Lane(_) => {
             theme.track_color(node.color_index)
         }

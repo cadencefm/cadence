@@ -1014,6 +1014,75 @@ impl ArrangeUiState {
     }
 }
 
+/// Persistent `Phrase Bloom` Compose Halo & Piano Roll state on Pattern `Notes`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternComposeState {
+    /// True when the persistent `Phrase Bloom` 9-petal Compose Halo is active (`e` on Pattern `Notes`),
+    /// staying live across note clicks, velocity-stem drags, and lane/material switches until `Esc`.
+    pub active: bool,
+    /// Base duration in `960 PPQ` rational ticks (`240` = 1/16, `480` = 1/8, `320` = 1/12T, `960` = 1/4).
+    pub base_dur_ticks: u32,
+    /// Dotted duration multiplier (`× 3 / 2`).
+    pub dotted: bool,
+    /// Active floating `/` Tuplet Subdivision Prompt (`2..=5`).
+    pub tuplet_split_prompt: bool,
+    /// Render pitched ghost capsules from concurrent sibling lanes behind foreground notes.
+    pub ghosts_visible: bool,
+    /// Remembered MIDI pitch anchor (`0..=127`) when chaining across rests or empty steps.
+    pub cursor_midi: u8,
+    /// Fractional sub-step tick offset (`0..240`) anchored to `sub_tick_anchor`.
+    pub sub_tick_offset: u32,
+    /// `(selected_node, cursor_step)` for which `sub_tick_offset` is valid.
+    pub sub_tick_anchor: Option<(Option<Id>, usize)>,
+}
+
+impl Default for PatternComposeState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            base_dur_ticks: cadence_core::music::TICKS_PER_STEP,
+            dotted: false,
+            tuplet_split_prompt: false,
+            ghosts_visible: true,
+            cursor_midi: 60,
+            sub_tick_offset: 0,
+            sub_tick_anchor: None,
+        }
+    }
+}
+
+impl PatternComposeState {
+    #[inline]
+    pub fn effective_dur_ticks(&self) -> u32 {
+        if self.dotted {
+            (self.base_dur_ticks.saturating_mul(3)) / 2
+        } else {
+            self.base_dur_ticks
+        }
+    }
+
+    #[inline]
+    pub fn sub_ticks_for(&self, node: Option<Id>, step: usize) -> u32 {
+        if self.sub_tick_anchor == Some((node, step)) {
+            self.sub_tick_offset
+                .min(cadence_core::music::TICKS_PER_STEP - 1)
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub fn set_sub_ticks(&mut self, node: Option<Id>, step: usize, sub_ticks: u32) {
+        if sub_ticks == 0 {
+            self.sub_tick_offset = 0;
+            self.sub_tick_anchor = None;
+        } else {
+            self.sub_tick_offset = sub_ticks.min(cadence_core::music::TICKS_PER_STEP - 1);
+            self.sub_tick_anchor = Some((node, step));
+        }
+    }
+}
+
 /// Deck-level view/cursor/zoom parameters and workspace chrome visibility flags.
 #[derive(Clone, Debug)]
 pub struct ViewState {
@@ -1023,6 +1092,8 @@ pub struct ViewState {
     pub pattern_v_zoom: f32,
     /// Vertical pitch-row scroll offset applied when Pattern Piano Roll rows exceed viewport height.
     pub pattern_pitch_scroll: isize,
+    /// Persistent `Phrase Bloom` Compose Halo & Piano Roll visual state on Pattern `Notes`.
+    pub pattern_compose: PatternComposeState,
     /// Horizontal node-column scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
     pub graph_zoom: f32,
     /// Vertical node-row scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
@@ -1063,6 +1134,7 @@ impl Default for ViewState {
             pattern_zoom: 1.0,
             pattern_v_zoom: 1.0,
             pattern_pitch_scroll: 0,
+            pattern_compose: PatternComposeState::default(),
             graph_zoom: 1.0,
             graph_v_zoom: 1.0,
             mixer_slot: MixerSlot::Fader,

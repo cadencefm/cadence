@@ -54,8 +54,16 @@ pub(super) fn draw_placements_with_zoom(
         .find(|b| {
             view.cursor_step >= b.start_step && view.cursor_step < b.start_step + b.length_steps
         })
-        .map_or(((view.cursor_step / 16) * 16, 16), |b| {
-            (b.start_step, b.length_steps)
+        .map(|b| (b.start_step, b.length_steps))
+        .unwrap_or_else(|| {
+            if let Some(last) = view.bars.last() {
+                let sp_bar = last.length_steps.max(1);
+                let after = view.cursor_step.saturating_sub(last.start_step);
+                (last.start_step + (after / sp_bar) * sp_bar, sp_bar)
+            } else {
+                let sp_bar = u32::from(view.default_steps_per_bar.max(1));
+                ((view.cursor_step / sp_bar) * sp_bar, sp_bar)
+            }
         });
     let cx0 = geom.step_to_x(f64::from(cur_bar_start));
     let cx1 = geom.step_to_x(f64::from(cur_bar_start + cur_bar_len));
@@ -769,6 +777,8 @@ mod tests {
             song_bars: 8,
             page_start_step: 0,
             page_steps: 128,
+            default_steps_per_bar: 16,
+            default_steps_per_beat: 4,
             bars: (0..8)
                 .map(|i| cadence_app::view::ArrangeBarView {
                     bar_number: i + 1,
@@ -1154,7 +1164,7 @@ mod tests {
         // 136px tall outer Arrange deck -> inner ~99px -> minus 22px ruler = ~77px body -> 3 rows at 24px.
         let compact = Rect::new(0.0, 0.0, 920.0, 136.0);
         let expected_track_col = theme.meter.track_bg.to_linear();
-        let expected_thumb_col = theme.accent.focus.with_alpha(0.75).to_linear();
+        let expected_thumb_col = theme.glow_tint(theme.accent.focus, 0.75).to_linear();
 
         for (selected_idx, expected_badge, expected_visible) in [
             (0, "▼2", ["Kick", "Hats", "Bass"]),

@@ -875,7 +875,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         })
         .expect("EnvPattern control");
     app.select_control(pat_ctrl_idx);
-    app.press_keys(["e", "l", "Esc"]).unwrap();
+    app.press_keys(["e", "k", "Esc"]).unwrap();
     let fp_after_step = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp,
         _ => unreachable!(),
@@ -1084,7 +1084,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         })
         .unwrap();
     disk_app.select_control(pat_idx);
-    disk_app.press_keys(["e", "l", "l", "Esc"]).unwrap();
+    disk_app.press_keys(["e", "k", "k", "Esc"]).unwrap();
     let stepped_55 = match disk_app.effect(disk_flt).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => unreachable!(),

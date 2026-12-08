@@ -10,18 +10,16 @@ mod reverb;
 mod time;
 
 use crate::chrome::{draw_deck_frame_with_badge_hit, DeckFrameSpec};
-use crate::decks::object::{
-    control_list_preferred_height, draw_control_list_for, ControlHitDomain,
-};
+use crate::decks::object::{draw_control_list_for, ControlHitDomain};
 pub(super) use crate::decks::vis::{
     draw_card_panel, draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid,
-    draw_meter_bar_row,
+    draw_handle_callout_pill, draw_meter_bar_row,
 };
 pub(super) use crate::display::{build_curve_pts, sample_curve_y};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
-use crate::widgets::{GrMeter, MeterOrientation};
+use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, GrMeter, MeterOrientation};
 use cadence_app::view::{EffectDeckView, EffectVisualView, UiModeKind};
 
 pub fn draw_effect(
@@ -63,69 +61,81 @@ pub fn draw_effect(
         theme,
     );
 
-    if inner.w < 160.0 || inner.h < 96.0 {
+    if inner.w < 160.0 || inner.h < 56.0 {
         return;
     }
     dl.with_clip(inner, |dl| {
         let body = inner;
-        // Size visualizer card so all FX controls (including STATE / ROUTING) stay visible without clipping.
-        let needed_ctrl_h = control_list_preferred_height(&view.controls, body.w);
-        let max_vis_h = (body.h - needed_ctrl_h).max(84.0);
-        let vis_h = (body.h * 0.50).clamp(84.0, 236.0).min(max_vis_h);
-        let (vis_outer, ctrl_area) = body.split_top(vis_h);
-        let vis_area = Rect::new(
-            vis_outer.x,
-            vis_outer.y,
-            vis_outer.w,
-            (vis_outer.h - 5.0).max(0.0),
-        );
-
         let bypassed = view.bypassed;
         if matches!(view.visual, EffectVisualView::Missing) {
-            draw_control_list_for(
-                dl,
-                body,
-                &view.controls,
-                view.control_cursor,
-                ControlHitDomain::Effect,
-                theme,
-            );
-        } else {
-            match &view.visual {
-                EffectVisualView::Eq { .. } => {
-                    eq::draw_eq_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Filter { .. } => {
-                    filter::draw_filter_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Compressor { .. } => {
-                    dynamics::draw_compressor_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Limiter { .. } => {
-                    dynamics::draw_limiter_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Drive { .. } => {
-                    drive::draw_drive_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Delay { .. } => {
-                    time::draw_delay_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Chorus { .. } => {
-                    time::draw_chorus_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Reverb { .. } => {
-                    reverb::draw_reverb_visual(dl, vis_area, &view.visual, bypassed, theme);
-                }
-                EffectVisualView::Missing => unreachable!(),
+            if !view.controls.is_empty() && body.h <= param_pill_strip_height(theme) + 24.0 {
+                draw_param_pill_strip(
+                    dl,
+                    body,
+                    &view.controls,
+                    view.control_cursor,
+                    ControlHitDomain::Effect,
+                    focused,
+                    mode,
+                    theme,
+                );
+            } else {
+                draw_control_list_for(
+                    dl,
+                    body,
+                    &view.controls,
+                    view.control_cursor,
+                    ControlHitDomain::Effect,
+                    theme,
+                );
             }
-            draw_control_list_for(
+            return;
+        }
+
+        let param_h = param_pill_strip_height(theme);
+        let vis_area = if !view.controls.is_empty() && body.h >= param_h + 64.0 {
+            let (pill_row, stage) = body.split_top(param_h);
+            draw_param_pill_strip(
                 dl,
-                ctrl_area,
+                pill_row,
                 &view.controls,
                 view.control_cursor,
                 ControlHitDomain::Effect,
+                focused,
+                mode,
                 theme,
             );
+            Rect::new(stage.x, stage.y + 5.0, stage.w, (stage.h - 5.0).max(0.0))
+        } else {
+            body
+        };
+
+        match &view.visual {
+            EffectVisualView::Eq { .. } => {
+                eq::draw_eq_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Filter { .. } => {
+                filter::draw_filter_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Compressor { .. } => {
+                dynamics::draw_compressor_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Limiter { .. } => {
+                dynamics::draw_limiter_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Drive { .. } => {
+                drive::draw_drive_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Delay { .. } => {
+                time::draw_delay_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Chorus { .. } => {
+                time::draw_chorus_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Reverb { .. } => {
+                reverb::draw_reverb_visual(dl, vis_area, &view.visual, bypassed, theme);
+            }
+            EffectVisualView::Missing => unreachable!(),
         }
     });
 }
@@ -420,7 +430,7 @@ impl TransferPlot {
         glow: f32,
         bypassed: bool,
         theme: &Theme,
-    ) {
+    ) -> [f32; 2] {
         let idx = ((norm_x * (transfer_curve.len() - 1) as f32).round() as usize)
             .min(transfer_curve.len() - 1);
         let (kx, ky) = transfer_curve[idx];
@@ -437,5 +447,6 @@ impl TransferPlot {
             10.0,
             HitTarget::Effect(EffectHit::DynamicsThresholdHandle),
         );
+        [px, py]
     }
 }

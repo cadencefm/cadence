@@ -87,10 +87,6 @@ pub(super) enum CoalesceKey {
         zone_idx: usize,
         field: ZoneControl,
     },
-    PlacementVoice {
-        placement: Id,
-        slot: VoiceSlotParam,
-    },
     PlacementOffset(Id),
     DuckDepth(Id),
     DuckRecovery(Id),

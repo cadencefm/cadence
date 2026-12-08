@@ -1962,12 +1962,12 @@ mod tests {
         assert_eq!(foc.len(), 1);
         assert!((foc[0] - 0.5).abs() < 1e-4);
 
-        // `(` snaps to 1/3; `)` snaps to 1/2 then 2/3; `n` nudges +0.05; `N` nudges -0.05.
+        // `(` snaps to 1/3; `)` snaps to 1/2 then 2/3; `; -> n -> o` nudges +0.05; `N` nudges -0.05.
         app.press_keys(["("]).unwrap();
         assert!((app.current_notes().unwrap()[1].offset - (1.0 / 3.0)).abs() < 1e-3);
         app.press_keys([")", ")"]).unwrap();
         assert!((app.current_notes().unwrap()[1].offset - (2.0 / 3.0)).abs() < 1e-3);
-        app.press_keys(["n"]).unwrap();
+        app.press_keys([";", "n", "o"]).unwrap();
         assert!((app.current_notes().unwrap()[1].offset - 0.72).abs() < 1e-2);
         app.press_keys(["N"]).unwrap();
         assert!((app.current_notes().unwrap()[1].offset - 0.67).abs() < 1e-2);
@@ -1993,12 +1993,12 @@ mod tests {
         assert_eq!(ev1.len(), 1);
         assert!((ev1[0].offset - 0.0).abs() < 1e-4);
 
-        // Exact fractional offset via ValueInputTarget::NoteOffset + Undo!
+        // Exact fractional offset via ValueInputTarget::NoteOffset + Ctrl+z Undo inside Compose/Edit!
         app.begin_note_offset_value_input().unwrap();
         app.press_keys([KeyStep::text("2/3"), KeyStep::stroke("Enter")])
             .unwrap();
         assert!((app.current_notes().unwrap()[0].offset - (2.0 / 3.0)).abs() < 1e-3);
-        app.press_keys(["u"]).unwrap();
+        app.press_keys(["Ctrl+z"]).unwrap();
         assert!((app.current_notes().unwrap()[0].offset - 0.0).abs() < 1e-4);
     }
 

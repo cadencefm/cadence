@@ -57,10 +57,9 @@ pub(super) fn draw_drive_visual(
         theme.text.muted
     } else {
         match mode {
-            DriveMode::Tape => theme
-                .accent
-                .warning_key
-                .mix(theme.accent.alert, drive * 0.45),
+            DriveMode::Tape => {
+                theme.blend(theme.accent.warning_key, theme.accent.alert, drive * 0.45)
+            }
             DriveMode::HardClip => theme.accent.alert,
             DriveMode::Fold => theme.accent.modulation,
         }

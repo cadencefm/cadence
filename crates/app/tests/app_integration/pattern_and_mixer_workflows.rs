@@ -1375,7 +1375,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .expect("EffectChannel control in Detail::Effect");
     app.set_control_cursor(ch_ctrl);
     let owner_before = app.effect(fx0).unwrap().0;
-    app.press_keys(["e", "l", "Esc"]).unwrap();
+    app.press_keys(["e", "k", "Esc"]).unwrap();
     assert_ne!(app.effect(fx0).unwrap().0, owner_before);
 
     // Attach a modulation to fx0, then press `X` in Detail::Effect — must prune modulation cleanly!
@@ -2384,7 +2384,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     };
     let revision = app.revision();
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
-    app.press_keys(["e", "l"]).unwrap();
+    app.press_keys(["e", "k"]).unwrap();
     assert_eq!(app.live().live_value(throw), Some(0.51));
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     assert_eq!(app.revision(), revision);

@@ -839,6 +839,7 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             mode_fg,
             TextAlign::Center,
         );
+        dl.push_hit_rect(mode_rect, HitTarget::Chrome(ChromeHit::ModeToggle));
 
         let right_rect = Rect::new(
             mode_rect.right() + 10.0,
@@ -1059,38 +1060,32 @@ pub fn draw_deck_frame_with_badge_hit(
     } = *spec;
     let is_jam = focused && mode == UiModeKind::Jam;
     let is_edit = focused && mode == UiModeKind::Edit;
-    let (border_col, border_w, glow, header_accent) = if is_jam {
-        (
-            theme.focus_ring(theme.accent.jam),
-            2.2,
-            theme.glow.jam_border,
-            theme.accent.jam,
-        )
+    let header_accent = if is_jam {
+        theme.accent.jam
     } else if is_edit {
-        (
-            theme.focus_ring(theme.accent.edit),
-            2.0,
-            theme.glow.edit_border,
-            theme.accent.edit,
-        )
-    } else if focused {
-        (
-            theme.focus_ring(accent),
-            1.5,
-            theme.glow.focus_border,
-            accent,
-        )
+        theme.accent.edit
     } else {
-        (theme.border.hairline, 1.0, 0.0, accent)
+        accent
     };
-    let (panel_top, panel_bot, _) = theme.card_surface(header_accent, false, false);
-    dl.quad_full(
-        area,
-        QuadStyle::gradient(panel_top, panel_bot)
-            .with_radius(theme.radii.panel)
-            .with_border(border_col, border_w)
-            .with_emissive(glow),
-    );
+    let border_col = if is_jam || is_edit {
+        theme.subtle_border(header_accent)
+    } else if focused {
+        theme.subtle_border(accent)
+    } else {
+        theme.border.hairline
+    };
+    let _ = crate::widgets::CardShell {
+        radius: theme.radii.panel,
+        opacity: 0.98,
+        pad_x: 0.0,
+        pad_y: 0.0,
+        shadow_offset_y: 2.0,
+        shadow_expand: 0.5,
+        shadow_alpha: if focused { 0.22 } else { 0.14 },
+        border_override: Some(border_col),
+        sheen_inset_x: 10.0,
+    }
+    .draw(dl, area, theme);
 
     let inner_radius = (theme.radii.panel - DECK_FRAME_BORDER_INSET).max(1.0);
     let header_h = deck_frame_header_height(theme.ui_scale());
@@ -1098,23 +1093,19 @@ pub fn draw_deck_frame_with_badge_hit(
         .inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
         .split_top(header_h);
     let (hdr_top, hdr_bot) = if focused {
-        let top_emph = if is_jam || is_edit { 0.56 } else { 0.42 };
-        let bot_emph = if is_jam || is_edit { 0.28 } else { 0.18 };
+        let top_emph = if is_jam || is_edit { 0.36 } else { 0.22 };
+        let bot_emph = if is_jam || is_edit { 0.16 } else { 0.08 };
         (
             theme.tint_surface(header_accent, top_emph),
             theme.tint_surface(header_accent, bot_emph),
         )
     } else {
-        (theme.surface.header, panel_top)
+        (theme.surface.header, theme.surface.elevated)
     };
-    let divider_col = if is_jam {
-        theme.subtle_border(theme.accent.jam)
-    } else if is_edit {
-        theme.subtle_border(theme.accent.edit)
-    } else if focused {
-        theme.subtle_border(accent)
+    let divider_col = if focused {
+        theme.subtle_border(header_accent)
     } else {
-        theme.border.subtle
+        theme.border.hairline
     };
 
     dl.with_clip(hdr, |dl| {
@@ -1126,12 +1117,20 @@ pub fn draw_deck_frame_with_badge_hit(
             QuadStyle::gradient(hdr_top, hdr_bot).with_radius(inner_radius),
         );
         draw_glass_top_sheen(dl, hdr, inner_radius + 1.0, theme.glass.highlight);
+        if focused {
+            let bar_h = (hdr.h - 8.0).max(8.0);
+            dl.rounded(
+                Rect::new(hdr.x + 3.0, hdr.y + (hdr.h - bar_h) * 0.5, 2.5, bar_h),
+                header_accent,
+                1.25,
+            );
+        }
         dl.fill(
             Rect::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0),
             divider_col,
         );
 
-        let title_x = hdr.x + 8.0;
+        let title_x = hdr.x + if focused { 9.5 } else { 8.0 };
 
         let small_cw = theme.char_width(theme.font.small).max(1.0);
         let title_min_w = (title.chars().count() as f32 * small_cw + 8.0).min(hdr.w * 0.45);

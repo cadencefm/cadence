@@ -29,6 +29,11 @@ pub struct ControlView {
     pub label: String,
     pub display: String,
     pub normalized: Option<f32>,
+    pub base_normalized: Option<f32>,
+    pub default_normalized: Option<f32>,
+    pub bipolar: bool,
+    pub discrete: bool,
+    pub disabled: bool,
     pub address: Option<ParamAddress>,
     pub controlled: bool,
     pub driver_pills: Vec<String>,
@@ -92,6 +97,7 @@ pub enum ModuleVisualView {
         osc_curve: Vec<f32>,
         filter_label: Option<String>,
         filter_curve: Vec<f32>,
+        filter_base_curve: Vec<f32>,
         filter_cutoff_norm: f32,
         filter_mod_cutoff_norm: Option<f32>,
         env_label: Option<String>,
@@ -144,6 +150,8 @@ pub enum ModuleVisualView {
         mode_label: &'static str,
         /// Normalized `(x in 0..=1, y in 0..=1)` breakpoints strictly via `eval_modular_env_curve`.
         curve: Vec<(f32, f32)>,
+        /// Floating readout callout pills aligned to the extracted envelope stage breakpoints.
+        stage_callouts: Vec<String>,
         bursts: u8,
         live_waveform: Vec<f32>,
     },
@@ -170,6 +178,7 @@ pub enum ModuleVisualView {
         curve: Vec<f32>,
         cutoff_norm: f32,
         mod_cutoff_norm: Option<f32>,
+        handle_callout: String,
         mix: f32,
         live_waveform: Vec<f32>,
     },
@@ -351,6 +360,8 @@ pub struct ObjectPreviewNote {
 pub struct ObjectPreviewView {
     pub header: String,
     pub total_steps: u32,
+    pub steps_per_bar: u8,
+    pub steps_per_beat: u8,
     pub min_midi: u8,
     pub max_midi: u8,
     pub notes: Vec<ObjectPreviewNote>,
@@ -536,11 +547,23 @@ pub(in crate::view) fn map_controls_with_cache(
                     false,
                 ),
             };
+            let default_normalized = address.and_then(|addr| {
+                app.default_param_native(addr)
+                    .and_then(|v| app.normalized_for_native(addr, v))
+            });
+            let bipolar = address.is_some_and(ParamAddress::is_bipolar);
+            let discrete = address.is_some_and(ParamAddress::is_discrete);
+            let disabled = address.is_some_and(|addr| app.param_is_disabled_in_ui(addr));
             ControlView {
                 module: c.group,
                 label: c.label.clone(),
                 display,
                 normalized,
+                base_normalized: c.normalized,
+                default_normalized,
+                bipolar,
+                discrete,
+                disabled,
                 address,
                 controlled: c.controlled || live_active,
                 driver_pills,
@@ -1081,11 +1104,14 @@ impl App {
     ) -> ObjectPreviewView {
         let project = self.project();
         let lane_name = self.lane(block.lane).map_or("lane", |l| l.name.as_str());
+        let block_meter = project.time_signature_at(block.start_step().max(0) as u64);
         let BlockKind::Play { placement, .. } = &block.kind else {
             let length_steps = block.length_steps();
             return ObjectPreviewView {
                 header: format!("SILENCE · {length_steps} steps · blocks lower sheets"),
                 total_steps: length_steps.max(1),
+                steps_per_bar: block_meter.steps_per_bar() as u8,
+                steps_per_beat: block_meter.steps_per_beat() as u8,
                 min_midi: 48,
                 max_midi: 72,
                 notes: Vec::new(),
@@ -1109,6 +1135,8 @@ impl App {
             return ObjectPreviewView {
                 header: format!("LIVE PREVIEW · {total_steps} steps · 0 notes"),
                 total_steps,
+                steps_per_bar: block_meter.steps_per_bar() as u8,
+                steps_per_beat: block_meter.steps_per_beat() as u8,
                 min_midi,
                 max_midi,
                 notes: Vec::new(),
@@ -1246,9 +1274,12 @@ impl App {
             "No notes in span".into()
         };
 
+        let window_meter = project.time_signature_at(u64::from(window_start));
         ObjectPreviewView {
             header,
             total_steps: window_steps,
+            steps_per_bar: window_meter.steps_per_bar() as u8,
+            steps_per_beat: window_meter.steps_per_beat() as u8,
             min_midi,
             max_midi,
             notes,
@@ -1262,10 +1293,13 @@ impl App {
         let project = self.project();
         let Some((_, node_id)) = self.lane_representative_chain(lane.id) else {
             let fallback_root = project.key_at(u64::from(self.arrange_ui.step)).0;
+            let meter = project.time_signature_at(u64::from(self.arrange_ui.step));
             let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
             return ObjectPreviewView {
                 header: "LIVE PREVIEW · no material yet".into(),
                 total_steps: OBJECT_PREVIEW_MIN_STEPS,
+                steps_per_bar: meter.steps_per_bar() as u8,
+                steps_per_beat: meter.steps_per_beat() as u8,
                 min_midi,
                 max_midi,
                 notes: Vec::new(),
@@ -1364,9 +1398,12 @@ impl App {
             "No notes in span".into()
         };
 
+        let origin_meter = project.time_signature_at(song_origin);
         ObjectPreviewView {
             header,
             total_steps,
+            steps_per_bar: origin_meter.steps_per_bar() as u8,
+            steps_per_beat: origin_meter.steps_per_beat() as u8,
             min_midi,
             max_midi,
             notes,
