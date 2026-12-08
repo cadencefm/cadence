@@ -49,6 +49,7 @@ const MIN_CHAR_WIDTH_PX: f32 = 1.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontTokens {
     pub family: &'static str,
+    pub ui_scale: f32,
     pub title: f32,
     pub body: f32,
     pub small: f32,
@@ -70,6 +71,7 @@ impl FontTokens {
         let s = sanitize_ui_scale(ui_scale);
         Self {
             family: family.label(),
+            ui_scale: s,
             title: BASE_TITLE_PX * s,
             body: BASE_BODY_PX * s,
             small: BASE_SMALL_PX * s,
@@ -216,7 +218,7 @@ impl UiMetrics {
 }
 
 #[inline]
-fn sanitize_ui_scale(ui_scale: f32) -> f32 {
+pub fn sanitize_ui_scale(ui_scale: f32) -> f32 {
     if ui_scale.is_finite() {
         ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
     } else {

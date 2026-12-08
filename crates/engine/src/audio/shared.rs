@@ -480,6 +480,7 @@ pub(super) struct Shared {
     pub(super) transport_pending: AtomicUsize,
     pub(super) audition_generation: AtomicU32,
     pub(super) audition_pending: AtomicU32,
+    pub(super) audition_pending_seq: AtomicU64,
     pub(super) input_track_count: AtomicUsize,
     pub(super) input_track_ids: [AtomicU64; MAX_INSTRUMENTS],
     pub(super) transport_events: [AtomicU64; TRANSPORT_MAILBOXES],
@@ -692,6 +693,7 @@ impl Shared {
             transport_pending: AtomicUsize::new(0),
             audition_generation: AtomicU32::new(0),
             audition_pending: AtomicU32::new(0),
+            audition_pending_seq: AtomicU64::new(0),
             input_track_count: AtomicUsize::new(0),
             input_track_ids: std::array::from_fn(|_| AtomicU64::new(0)),
             transport_events: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -953,10 +955,17 @@ impl Shared {
         }
     }
 
-    /// Increment the monotonic non-zero audition generation and mark it pending
-    /// before publishing the corresponding mailbox/slot request.
     #[inline]
-    pub(super) fn mark_audition_pending(&self) -> u32 {
+    pub(super) fn next_event_sequence(&self) -> u64 {
+        self.event_sequence
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    /// Increment the monotonic non-zero audition generation and mark it pending
+    /// at global `sequence` before publishing the corresponding mailbox/slot request.
+    #[inline]
+    pub(super) fn mark_audition_pending_at(&self, sequence: u64) -> u32 {
         let mut cur = self.audition_generation.load(Ordering::Relaxed);
         let next = loop {
             let mut candidate = cur.wrapping_add(1);
@@ -973,6 +982,18 @@ impl Shared {
                 Err(actual) => cur = actual,
             }
         };
+        let mut prev_seq = self.audition_pending_seq.load(Ordering::Relaxed);
+        while sequence > prev_seq {
+            match self.audition_pending_seq.compare_exchange_weak(
+                prev_seq,
+                sequence,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => prev_seq = actual,
+            }
+        }
         self.audition_pending.store(next, Ordering::Release);
         next
     }
@@ -991,11 +1012,42 @@ impl Shared {
         }
     }
 
-    /// Clear both pending and active audition indicators (on emergency silence, reset,
-    /// or stream reconfigure).
+    /// Clear `audition_pending` only if the latest pending audition was ordered at or
+    /// before `max_sequence` (preserving post-Reset auditions queued with `seq > max_sequence`).
+    #[inline]
+    pub(super) fn clear_audition_pending_up_to(&self, max_sequence: u64) {
+        loop {
+            let gen = self.audition_pending.load(Ordering::Acquire);
+            if gen == 0 {
+                break;
+            }
+            let seq = self.audition_pending_seq.load(Ordering::Acquire);
+            if seq > max_sequence {
+                break;
+            }
+            if self
+                .audition_pending
+                .compare_exchange_weak(gen, 0, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                break;
+            }
+        }
+    }
+
+    /// Clear active audition and any pending audition ordered at or before `max_sequence`.
+    #[inline]
+    pub(super) fn clear_audition_state_up_to(&self, max_sequence: u64) {
+        self.clear_audition_pending_up_to(max_sequence);
+        self.audition_active.store(false, Ordering::Release);
+    }
+
+    /// Clear both pending and active audition indicators unconditionally (on emergency
+    /// circuit-breaker silence or off-RT stream reconfigure).
     #[inline]
     pub(super) fn clear_audition_state(&self) {
         self.audition_pending.store(0, Ordering::Release);
+        self.audition_pending_seq.store(0, Ordering::Release);
         self.audition_active.store(false, Ordering::Release);
     }
 
@@ -1160,15 +1212,19 @@ impl Shared {
         track_id: u64,
         binding: Option<u64>,
     ) -> bool {
-        self.push_event_with_audition(packed, track_id, binding, 0)
+        self.push_event_inner(packed, track_id, binding, false)
     }
 
-    pub(super) fn push_event_with_audition(
+    pub(super) fn push_audition_event(&self, packed: u64, track_id: u64) -> bool {
+        self.push_event_inner(packed, track_id, None, true)
+    }
+
+    fn push_event_inner(
         &self,
         packed: u64,
         track_id: u64,
         binding: Option<u64>,
-        audition_generation: u32,
+        is_audition: bool,
     ) -> bool {
         let packed = packed
             | if binding.is_some() {
@@ -1190,12 +1246,14 @@ impl Shared {
                     self.input_generation.load(Ordering::Acquire),
                     Ordering::Relaxed,
                 );
+                let sequence = self.next_event_sequence();
+                let audition_generation = if is_audition {
+                    self.mark_audition_pending_at(sequence)
+                } else {
+                    0
+                };
                 self.event_audition_generations[index]
                     .store(audition_generation, Ordering::Relaxed);
-                let sequence = self
-                    .event_sequence
-                    .fetch_add(1, Ordering::AcqRel)
-                    .wrapping_add(1);
                 self.event_sequences[index].store(sequence, Ordering::Relaxed);
                 slot.store(packed, Ordering::Release);
                 return true;

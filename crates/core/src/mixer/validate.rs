@@ -1,8 +1,8 @@
 //! Mixer topology, routing acyclicity, send/insert, duck, and automation validation.
 
 use super::{
-    Channel, ChannelKind, ChannelRef, ChannelSend, EffectDevice, Mixer, MixerParamTarget,
-    MAX_AUDIO_CHANNELS, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_GROUPS, MAX_INSERTS,
+    Channel, ChannelKind, ChannelRef, ChannelSend, CompiledMixerTarget, EffectDevice, Mixer,
+    MixerParamTarget, MAX_AUDIO_CHANNELS, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_GROUPS, MAX_INSERTS,
     MAX_MIXER_AUTOMATIONS, MAX_RETURNS, MAX_SENDS,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -167,11 +167,11 @@ impl Mixer {
                 ChannelRef::Channel(id) => self.channel(id).is_some(),
             };
             match lane.target {
-                MixerParamTarget::Channel { channel, .. }
-                | MixerParamTarget::ChannelGainScale { channel } => {
+                CompiledMixerTarget::Param(MixerParamTarget::Channel { channel, .. })
+                | CompiledMixerTarget::ChannelGainScale { channel } => {
                     ensure!(has_channel(channel), "Mixer automation channel is missing");
                 }
-                MixerParamTarget::Device { device_id, param } => {
+                CompiledMixerTarget::Param(MixerParamTarget::Device { device_id, param }) => {
                     let device = self
                         .all_inserts()
                         .find(|d| d.id == device_id)
@@ -181,7 +181,7 @@ impl Mixer {
                         "Mixer automation parameter is unsupported by its device"
                     );
                 }
-                MixerParamTarget::Send { channel, target } => {
+                CompiledMixerTarget::Param(MixerParamTarget::Send { channel, target }) => {
                     let sends = match channel {
                         ChannelRef::Master => None,
                         ChannelRef::Channel(id) => self.channel(id).map(|c| c.sends.as_slice()),

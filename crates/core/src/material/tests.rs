@@ -2994,7 +2994,7 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
 
 /// The values compiled for the demo's driven channel gain, one per step of the window.
 fn demo_gain_curve(score: &crate::score::ScoreWindow) -> Vec<f32> {
-    use crate::mixer::{ChannelRef, MixerParamTarget};
+    use crate::mixer::{ChannelRef, CompiledMixerTarget};
     score
         .mixer
         .automations
@@ -3002,7 +3002,7 @@ fn demo_gain_curve(score: &crate::score::ScoreWindow) -> Vec<f32> {
         .find(|a| {
             matches!(
                 a.target,
-                MixerParamTarget::ChannelGainScale {
+                CompiledMixerTarget::ChannelGainScale {
                     channel: ChannelRef::Channel(4)
                 }
             )
@@ -7003,4 +7003,69 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
     };
     let live_score = p.compile_live(&flags, 0, &[seg_none]).unwrap();
     assert!(!live_score.events.is_empty());
+}
+
+#[test]
+fn resolve_param_at_composes_fader_trim_and_multiplicative_channel_gain_scale() {
+    use crate::mixer::{Channel, ChannelKind, ChannelParam, ChannelRef};
+    use crate::params::{ModuleParam, ParamAddress, ValueMode};
+
+    assert_eq!(
+        ModuleParam::SampleStart.normalize_with_frames(100.0, 0),
+        None
+    );
+    assert_eq!(
+        ModuleParam::SampleStart.normalize_with_frames(250.0, 1_000),
+        Some(0.25)
+    );
+
+    let mut p = Project::empty();
+    let mut ch = Channel::new(1, ChannelKind::Audio, "Synth");
+    ch.strip.gain = 0.5;
+    p.mixer.channels.push(ch);
+    p.nodes.push(Node::named(
+        10,
+        "Shape",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 1.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 0.5,
+                },
+            ],
+        },
+    ));
+    let gain_addr = ParamAddress::Channel {
+        channel: ChannelRef::Channel(1),
+        param: ChannelParam::Gain,
+    };
+    p.modulations.push(Modulation {
+        id: 1,
+        name: "GainShape".into(),
+        target: gain_addr,
+        node: 10,
+    });
+
+    // At step 0, scale = 1.0 multiplies fader 0.5 -> effective 0.5 (never +6 dB 2.0!).
+    let nat_0 = p.resolve_param_native_at(gain_addr, Some(0), &[]).unwrap();
+    assert!((nat_0 - 0.5).abs() < 1e-5, "got {nat_0}");
+    let norm_0 = p.resolve_param_at(gain_addr, Some(0), &[]).unwrap();
+    assert!((norm_0 - ChannelParam::Gain.normalize(0.5)).abs() < 1e-5);
+
+    // At step 8, scale = 0.5 multiplies fader 0.5 -> effective 0.25.
+    let nat_8 = p.resolve_param_native_at(gain_addr, Some(8), &[]).unwrap();
+    assert!((nat_8 - 0.25).abs() < 1e-5, "got {nat_8}");
+
+    // Live value rides multiplicative scale (`0.8 * 0.5 = 0.4`).
+    let nat_live = p
+        .resolve_param_native_at(gain_addr, Some(8), &[(gain_addr, 0.8)])
+        .unwrap();
+    assert!((nat_live - 0.4).abs() < 1e-5, "got {nat_live}");
 }

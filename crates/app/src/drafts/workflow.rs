@@ -1742,6 +1742,37 @@ impl WorkflowDraft {
         }
     }
 
+    pub(crate) fn focus_search(&mut self) -> bool {
+        if is_picker(self.field) {
+            self.searching = true;
+            self.error = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn step_candidate(&mut self, project: &Project, delta: isize) {
+        if delta != 0 && is_picker(self.field) {
+            self.move_choice(project, delta);
+        }
+    }
+
+    pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {
+        if !is_picker(self.field) {
+            return false;
+        }
+        let choices = self.choices(project, self.field);
+        if choices.is_empty() {
+            return false;
+        }
+        let idx = row.min(choices.len() - 1);
+        self.set_choice(project, self.field, choices[idx].choice.clone());
+        self.searching = false;
+        self.error = None;
+        true
+    }
+
     fn move_choice(&mut self, project: &Project, delta: isize) {
         let choices = self.choices(project, self.field);
         if choices.is_empty() {

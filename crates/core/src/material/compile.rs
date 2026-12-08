@@ -9,7 +9,8 @@ use super::{
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
-    ChannelParam, ChannelRef, EffectKind, Mixer, MixerAutomation, MixerBreakpoint, MixerParamTarget,
+    ChannelParam, ChannelRef, CompiledMixerTarget, EffectKind, Mixer, MixerAutomation,
+    MixerBreakpoint, MixerParamTarget,
 };
 use crate::music::{self, EndRule, NoteEvent, StepCondition, TimeSignature};
 use crate::params::{
@@ -1258,7 +1259,7 @@ fn write_sound_automation_into<'a>(
         upsert_mixer_automation(
             &mut mixer.automations,
             MixerAutomation {
-                target: MixerParamTarget::ChannelGainScale { channel: *channel },
+                target: CompiledMixerTarget::ChannelGainScale { channel: *channel },
                 mode,
                 points,
             },
@@ -1326,7 +1327,8 @@ fn write_sound_automation_into<'a>(
                         target: MixerParamTarget::Device {
                             device_id: device,
                             param,
-                        },
+                        }
+                        .into(),
                         mode,
                         points: make_points(&values),
                     },
@@ -1336,7 +1338,7 @@ fn write_sound_automation_into<'a>(
                 upsert_mixer_automation(
                     &mut mixer.automations,
                     MixerAutomation {
-                        target: MixerParamTarget::Channel { channel, param },
+                        target: MixerParamTarget::Channel { channel, param }.into(),
                         mode,
                         points: make_points(&values),
                     },
@@ -1354,7 +1356,7 @@ fn write_sound_automation_into<'a>(
                     upsert_mixer_automation(
                         &mut mixer.automations,
                         MixerAutomation {
-                            target: MixerParamTarget::Send { channel, target },
+                            target: MixerParamTarget::Send { channel, target }.into(),
                             mode,
                             points: make_points(&values),
                         },

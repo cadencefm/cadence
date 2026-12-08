@@ -280,7 +280,7 @@ impl WindowGpu {
     fn populate_live_display_list(
         &mut self,
         frame: &cadence_app::view::FrameView,
-        pointer: Option<&PointerController>,
+        pointer: Option<&mut PointerController>,
     ) -> Theme {
         let (logical_w, logical_h, scale) = self.viewport_info();
         let active_theme = Theme::from_id(frame.chrome.theme);
@@ -294,6 +294,7 @@ impl WindowGpu {
         );
         self.hits_valid = true;
         if let Some(ptr) = pointer {
+            ptr.sync_hover(self.display_list.hits());
             ptr.draw_pointer_overlays(&mut self.display_list, &active_theme);
         }
         active_theme
@@ -302,7 +303,7 @@ impl WindowGpu {
     fn render_with_pointer(
         &mut self,
         frame: &cadence_app::view::FrameView,
-        pointer: Option<&PointerController>,
+        pointer: Option<&mut PointerController>,
     ) -> SurfacePresentResult {
         let active_theme = self.populate_live_display_list(frame, pointer);
         match self.surface.get_current_texture() {
@@ -345,7 +346,7 @@ impl WindowGpu {
         out_path: &std::path::Path,
         width_override: Option<u32>,
         height_override: Option<u32>,
-        pointer: Option<&PointerController>,
+        pointer: Option<&mut PointerController>,
     ) -> Result<CapturedFrame> {
         let surface_w = self.surface_config.width.max(64);
         let surface_h = self.surface_config.height.max(64);
@@ -404,6 +405,7 @@ impl WindowGpu {
             );
             self.hits_valid = true;
             if let Some(ptr) = pointer {
+                ptr.sync_hover(self.display_list.hits());
                 ptr.draw_pointer_overlays(&mut self.display_list, &active_theme);
             }
             self.renderer.render(
@@ -483,7 +485,7 @@ impl FrameCapture for LiveFrameCapture<'_> {
             out_path,
             width_override,
             height_override,
-            Some(self.pointer),
+            Some(&mut *self.pointer),
         )
     }
 
@@ -754,6 +756,7 @@ impl GuiApp<'_> {
             let frame_view = self.app.frame_view(&snapshot, self.host.audio_status());
             if let Some(gpu) = &mut self.gpu {
                 let _ = gpu.populate_live_display_list(&frame_view, None);
+                self.pointer.sync_hover(gpu.display_list.hits());
             }
             self.last_frame = Some(frame_view);
         }
@@ -930,6 +933,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 self.modifiers = mods.state();
             }
             WindowEvent::Focused(false) => {
+                self.modifiers = ModifiersState::empty();
                 if self.pointer.cancel_active_drag(self.app) {
                     self.set_cursor_if_changed(PointerCursorKind::Default);
                 }
@@ -1121,6 +1125,11 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 let Some(key) = keys::from_winit(&event, self.modifiers) else {
                     return;
                 };
+                if key.kind == cadence_app::keys::KeyEventKind::Press
+                    && self.pointer.cancel_active_drag(self.app)
+                {
+                    self.set_cursor_if_changed(PointerCursorKind::Default);
+                }
                 if self.poll_background().quit {
                     self.shutdown();
                     event_loop.exit();
@@ -1173,7 +1182,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
 
                 let frame_view = self.app.frame_view(&snapshot, self.host.audio_status());
                 if let Some(gpu) = &mut self.gpu {
-                    match gpu.render_with_pointer(&frame_view, Some(&self.pointer)) {
+                    match gpu.render_with_pointer(&frame_view, Some(&mut self.pointer)) {
                         SurfacePresentResult::Presented => {
                             self.surface_occluded = false;
                             self.next_surface_probe = None;

@@ -632,13 +632,7 @@ impl ModularVoice {
             return;
         };
         if slot < self.op_count {
-            if self.nodes[slot].write_target_normalized(param, norm, total_frames)
-                && param == ModuleParam::RootMidi
-            {
-                if let ModuleNode::Sampler(smp) = &self.nodes[slot] {
-                    self.zone_root_midi = smp.target.root_midi;
-                }
-            }
+            let _ = self.nodes[slot].write_target_normalized(param, norm, total_frames);
             if lock {
                 self.record_lock(VoiceLockKey::Module { module_id, param });
             }

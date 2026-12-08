@@ -429,7 +429,9 @@ impl App {
             let same_sample = slot.as_ref().is_some_and(|c| {
                 c.target == target
                     && c.total_frames == total_frames
-                    && std::ptr::eq(c.sample.as_ptr(), Arc::as_ptr(&sample))
+                    && c.sample
+                        .upgrade()
+                        .is_some_and(|prev| Arc::ptr_eq(&prev, &sample))
             });
             if same_sample
                 && slot.as_ref().is_some_and(|c| {

@@ -43,6 +43,7 @@ pub struct TakeEventMarker {
 
 fn take_cache_key(
     is_active: bool,
+    take_generation: u64,
     header: &TakeHeader,
     events: &[TakeEvent],
     end_step: u64,
@@ -53,9 +54,17 @@ fn take_cache_key(
         .div_ceil(steps_per_bar)
         .max(1) as usize;
     let last = events.last();
+    let p = header.project.as_ref();
     let key = TakeSummaryCacheKey {
         is_active,
-        header_project_ptr: std::ptr::from_ref(header.project.as_ref()) as usize,
+        take_generation,
+        header_fingerprint: (
+            p.nodes.len(),
+            p.lanes.len(),
+            p.instruments.len(),
+            p.sections.len(),
+            p.instances.len(),
+        ),
         title: header.title.clone(),
         start_step: header.start_step,
         total_bars,
@@ -198,7 +207,8 @@ impl App {
             };
         };
 
-        let (key, take_bar_steps, total_bars) = take_cache_key(is_active, header, events, end_step);
+        let (key, take_bar_steps, total_bars) =
+            take_cache_key(is_active, self.takes.generation, header, events, end_step);
         let mut cache_slot = self.takes.summary_cache.borrow_mut();
         let hit = cache_slot.as_ref().is_some_and(|c| c.key == key);
         if !hit {

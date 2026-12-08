@@ -960,7 +960,7 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     let mut edited = score;
     edited.bpm = 128.0;
     edited.instruments[0].rack.cutoff_hz = 300.0;
-    engine.publish_score_update(edited);
+    engine.publish_score_update(edited, None);
     engine.poll_controls();
     let surviving_layers = engine
         .voices()
@@ -1087,7 +1087,8 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
             target: cadence_core::mixer::MixerParamTarget::Channel {
                 channel: ChannelRef::Channel(1),
                 param: cadence_core::mixer::ChannelParam::Gain,
-            },
+            }
+            .into(),
             mode: ValueMode::Ramp,
             points: vec![
                 cadence_core::mixer::MixerBreakpoint {
@@ -1589,7 +1590,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
             mode: ValueMode::Hold,
             points: vec![ValuePoint {
                 step: 0,
-                value: ModuleParam::Cutoff.normalize(500.0),
+                value: ModuleParam::Cutoff.normalize_with_frames(500.0, 0).unwrap(),
             }],
         },
     ));
@@ -1618,7 +1619,9 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
             mode: ValueMode::Hold,
             points: vec![ValuePoint {
                 step: 0,
-                value: ModuleParam::Cutoff.normalize(12_000.0),
+                value: ModuleParam::Cutoff
+                    .normalize_with_frames(12_000.0, 0)
+                    .unwrap(),
             }],
         },
     ));
@@ -1631,7 +1634,9 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
             mode: ValueMode::Hold,
             points: vec![ValuePoint {
                 step: 0,
-                value: ModuleParam::Resonance.normalize(0.6),
+                value: ModuleParam::Resonance
+                    .normalize_with_frames(0.6, 0)
+                    .unwrap(),
             }],
         },
     ));
@@ -3650,7 +3655,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
             bypassed: false,
             kind: EffectKind::Limiter(LimiterPatch::default()),
         });
-        eng.publish_score_update(p.compile().unwrap());
+        eng.publish_score_update(p.compile().unwrap(), None);
         eng.poll_controls();
         let health = sh.read_health();
         assert_eq!(
@@ -4130,7 +4135,7 @@ fn kitchen_sink_sleeping_matches_always_awake_across_audio_meters_and_gr() {
         let mut guard_blocks = 0usize;
         while engine.play_step() < total_steps && guard_blocks < 4096 {
             if !swapped && engine.play_step() >= swap_step {
-                engine.publish_score_update(hotswap_score.clone());
+                engine.publish_score_update(hotswap_score.clone(), None);
                 swapped = true;
             }
             if !disable_sleep {
@@ -5339,10 +5344,9 @@ fn instrument_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
 
     // Enqueue tag=1 audition for instrument 1.
-    let aud_gen = shared.mark_audition_pending();
     let vel_bits = (0.9_f32 * 65_535.0).round() as u64;
     let packed = 1 | ((60u64) << 11) | (vel_bits << 18);
-    assert!(shared.push_event_with_audition(packed, 1, None, aud_gen));
+    assert!(shared.push_audition_event(packed, 1));
     engine.poll_controls();
     assert!(shared.audition_active());
     assert!(!shared.audition_pending());
@@ -5396,8 +5400,7 @@ fn instrument_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_
     );
 
     // Re-trigger audition and verify explicit AuditionKind::Stop clears audition_active immediately.
-    let aud_gen2 = shared.mark_audition_pending();
-    assert!(shared.push_event_with_audition(packed, 1, None, aud_gen2));
+    assert!(shared.push_audition_event(packed, 1));
     engine.poll_controls();
     assert!(shared.audition_active());
     let _ = render_ms(&mut engine, 100);
@@ -5469,14 +5472,8 @@ fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition(
     //    preserve an active audition voice, and apply full velocity (not 0.85x).
     let shared = Shared::new_arc();
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
-    let aud_gen = shared.mark_audition_pending();
     let full_vel = 65_535u64;
-    assert!(shared.push_event_with_audition(
-        1 | ((48u64) << 11) | (full_vel << 18),
-        1,
-        None,
-        aud_gen,
-    ));
+    assert!(shared.push_audition_event(1 | ((48u64) << 11) | (full_vel << 18), 1));
     engine.poll_controls();
     assert!(shared.audition_active());
 
@@ -5526,9 +5523,8 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
     let mut buf = vec![0.0_f32; frames * channels];
 
     // Start an audition so master waveform, dry track_waveform, and audition_active are all populated.
-    let aud_gen = shared.mark_audition_pending();
     let vel = 60_000u64;
-    assert!(shared.push_event_with_audition(1 | ((60u64) << 11) | (vel << 18), 1, None, aud_gen,));
+    assert!(shared.push_audition_event(1 | ((60u64) << 11) | (vel << 18), 1));
     render_output_slice_with_elapsed(
         &mut engine,
         &mut watchdog,
@@ -5598,8 +5594,7 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
     assert!(engine.voices().iter().all(|v| !v.active));
 
     // Explicit fresh audition while tripped clears overload_tripped and produces audible audio!
-    let aud_gen2 = shared.mark_audition_pending();
-    assert!(shared.push_event_with_audition(1 | ((60u64) << 11) | (vel << 18), 1, None, aud_gen2,));
+    assert!(shared.push_audition_event(1 | ((60u64) << 11) | (vel << 18), 1));
     render_output_slice_with_elapsed(
         &mut engine,
         &mut watchdog,
@@ -5752,4 +5747,213 @@ fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_
     let report_384k = render_schedule_measure(&[(0, &score)], 0, 1, Vec::new(), 384_000).unwrap();
     assert_eq!(report_384k.sample_rate, 384_000);
     assert!(report_384k.frames > 0);
+}
+
+#[test]
+fn post_cutoff_audition_request_survives_simultaneous_transport_reset() {
+    use crate::audio::shared::{AuditionKind, AuditionRequest};
+    use cadence_core::rack::{compile_zone_graph, RackPatch};
+
+    let sr = 24_000u32;
+    let score = rack_project(16, Vec::new(), RackPatch::default_synth())
+        .compile()
+        .unwrap();
+    let shared = Shared::new_arc();
+    let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
+
+    // Producer posts Reset (seq 1), then RT snapshots `cutoff = 1` right before producer
+    // publishes a newer AuditionRequest (seq 2) into `audition_slot`.
+    assert!(shared.push_transport(TransportIntent::Reset { step: 0 }));
+    let cutoff_seq = shared.event_sequence.load(Ordering::Acquire);
+    let post_reset_seq = cutoff_seq + 1;
+    let aud_gen = shared.mark_audition_pending_at(post_reset_seq);
+    let patch = RackPatch::default_synth();
+    let compiled_zones = vec![compile_zone_graph(&patch.zones[0]).unwrap()];
+    shared.audition_slot.publish(Some(AuditionRequest {
+        kind: AuditionKind::Rack {
+            patch,
+            compiled_zones,
+            midi: 60,
+            velocity: 0.9,
+        },
+        sequence: post_reset_seq,
+        project_generation: shared.input_generation.load(Ordering::Acquire),
+        audition_generation: aud_gen,
+    }));
+
+    // Poll 1: `event_sequence` is still `cutoff_seq`, so Reset drains while the seq-2
+    // audition is popped from `audition_slot` and deferred (`post_reset_seq > cutoff_seq`).
+    engine.poll_controls();
+    assert!(
+        shared.audition_pending(),
+        "post-Reset audition pending generation must survive Reset"
+    );
+    assert!(!shared.audition_active());
+
+    // Advance producer `event_sequence` to `post_reset_seq` so Poll 2 crosses the cutoff.
+    shared
+        .event_sequence
+        .store(post_reset_seq, Ordering::Release);
+    engine.poll_controls();
+    assert!(
+        shared.audition_active(),
+        "deferred post-Reset audition must trigger on the following poll instead of being dropped"
+    );
+    assert!(!shared.audition_pending());
+}
+
+#[test]
+fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
+    use crate::audio::render_schedule_segments_f32;
+    use cadence_core::assets::load_schedule_segment_samples;
+    use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleLibrary, SampleMetadata};
+
+    let dir = tempfile::tempdir().unwrap();
+    let quiet_sine: Vec<f32> = (0..4096)
+        .map(|i| ((i as f32 * 0.15).sin()) * 0.15)
+        .collect();
+    let loud_sine: Vec<f32> = (0..4096)
+        .map(|i| ((i as f32 * 0.15).sin()) * 0.85)
+        .collect();
+    let bytes_quiet =
+        encode_wav_with_metadata_bytes(&quiet_sine, None, 24_000, &SampleMetadata::default())
+            .unwrap();
+    let bytes_loud =
+        encode_wav_with_metadata_bytes(&loud_sine, None, 24_000, &SampleMetadata::default())
+            .unwrap();
+    std::fs::write(dir.path().join("quiet.wav"), bytes_quiet).unwrap();
+    std::fs::write(dir.path().join("loud.wav"), bytes_loud).unwrap();
+
+    let mk_score = |rel: &str| {
+        let mut rack = RackPatch::default_sampler();
+        {
+            let (_, _, smp) = rack.sampler_modules_mut().next().unwrap();
+            smp.path = Some(rel.into());
+            smp.one_shot = true;
+        }
+        let mut p = rack_project(8, vec![note(0, 1), note(4, 1)], rack);
+        p.bars = 1;
+        p.lanes[0].placements[0].length_steps = 8;
+        p.compile().unwrap()
+    };
+    let score_a = mk_score("./quiet.wav");
+    let score_b = mk_score("./loud.wav");
+    let mut lib = SampleLibrary::from_roots_only(&[], Some(&dir.path().join("project.json")));
+    let loaded = load_schedule_segment_samples([&score_a, &score_b], &mut lib);
+    loaded.ensure_ready().unwrap();
+
+    let (_, frames) = render_schedule_segments_f32(
+        &[(0, &score_a), (4, &score_b)],
+        loaded.segments,
+        0,
+        8,
+        24_000,
+    )
+    .unwrap();
+    let mid = frames.len() / 2;
+    let peak_first = frames[..mid - 64]
+        .iter()
+        .map(|f| f[0].abs())
+        .fold(0.0_f32, f32::max);
+    let peak_second = frames[mid..]
+        .iter()
+        .map(|f| f[0].abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        peak_first > 0.03 && peak_second > peak_first * 3.0,
+        "mid-schedule sample swap on identical module slot must switch sample buffer: first={peak_first}, second={peak_second}"
+    );
+}
+
+#[test]
+fn multi_sampler_zone_root_midi_preserves_relative_sampler_pitch_offsets() {
+    use cadence_core::params::{InstrumentParam, ModuleParam, ZoneParam};
+    use cadence_core::rack::{
+        InPort, ModuleKind, PatchCable, RackModule, RackPatch, RackZone, SamplerModule,
+    };
+
+    let mut zone = RackZone::blank_sample(1, "Layered");
+    zone.root_midi = 60;
+    zone.modules = vec![
+        RackModule::new(
+            1,
+            "LowLayer",
+            ModuleKind::Sampler(SamplerModule {
+                root_midi: 60,
+                ..SamplerModule::default()
+            }),
+        ),
+        RackModule::new(
+            2,
+            "HighLayer",
+            ModuleKind::Sampler(SamplerModule {
+                root_midi: 72,
+                ..SamplerModule::default()
+            }),
+        ),
+        RackModule::new(3, "Out", ModuleKind::Out(Default::default())),
+    ];
+    zone.cables = vec![
+        PatchCable::new(1, 1, 3, InPort::In, 0.5),
+        PatchCable::new(2, 2, 3, InPort::In, 0.5),
+    ];
+    let mut patch = RackPatch::default_sampler();
+    patch.zones = vec![zone];
+
+    // 1. Per-module RootMidi write must NOT overwrite zone.root_midi or sibling samplers.
+    patch
+        .write_param_native(
+            InstrumentParam::Module {
+                zone: 1,
+                module: 2,
+                param: ModuleParam::RootMidi,
+            },
+            76.0,
+        )
+        .unwrap();
+    assert_eq!(patch.zones[0].root_midi, 60);
+    assert_eq!(
+        patch.read_param_native(InstrumentParam::Module {
+            zone: 1,
+            module: 1,
+            param: ModuleParam::RootMidi,
+        }),
+        Some(60.0)
+    );
+    assert_eq!(
+        patch.read_param_native(InstrumentParam::Module {
+            zone: 1,
+            module: 2,
+            param: ModuleParam::RootMidi,
+        }),
+        Some(76.0)
+    );
+
+    // 2. ZoneParam::RootMidi shifts all samplers by the relative delta (+4 st -> 64 and 80).
+    patch
+        .write_param_native(
+            InstrumentParam::Zone {
+                zone: 1,
+                param: ZoneParam::RootMidi,
+            },
+            64.0,
+        )
+        .unwrap();
+    assert_eq!(patch.zones[0].root_midi, 64);
+    assert_eq!(
+        patch.read_param_native(InstrumentParam::Module {
+            zone: 1,
+            module: 1,
+            param: ModuleParam::RootMidi,
+        }),
+        Some(64.0)
+    );
+    assert_eq!(
+        patch.read_param_native(InstrumentParam::Module {
+            zone: 1,
+            module: 2,
+            param: ModuleParam::RootMidi,
+        }),
+        Some(80.0)
+    );
 }

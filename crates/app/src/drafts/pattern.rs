@@ -1393,6 +1393,62 @@ impl Draft {
         self.set_reference(field, selected);
     }
 
+    pub(crate) fn focus_search(&mut self) -> bool {
+        if self.field.is_reference() {
+            self.searching = true;
+            self.error = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn step_candidate(&mut self, project: &Project, delta: isize) {
+        if delta == 0 {
+            return;
+        }
+        if self.field.is_choice() {
+            let options = self.choices();
+            if options.is_empty() {
+                return;
+            }
+            let cur = self.choice_index();
+            let next = (cur as isize + delta).clamp(0, options.len() as isize - 1) as usize;
+            self.choose(next, project);
+            self.error = None;
+        } else if self.field.is_reference() {
+            let steps = delta.unsigned_abs();
+            let dir = if delta > 0 { 1 } else { -1 };
+            for _ in 0..steps {
+                self.move_reference(project, dir);
+            }
+        }
+    }
+
+    pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {
+        if self.field.is_choice() {
+            let options = self.choices();
+            if options.is_empty() {
+                return false;
+            }
+            self.choose(row.min(options.len() - 1), project);
+            self.error = None;
+            true
+        } else if self.field.is_reference() {
+            let candidates = self.references(project, self.field);
+            if candidates.is_empty() {
+                return false;
+            }
+            let idx = row.min(candidates.len() - 1);
+            self.set_reference(self.field, candidates[idx].id);
+            self.searching = false;
+            self.error = None;
+            true
+        } else {
+            false
+        }
+    }
+
     fn move_reference(&mut self, project: &Project, direction: i8) {
         let candidates = self.references(project, self.field);
         if candidates.is_empty() {

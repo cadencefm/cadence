@@ -261,6 +261,116 @@ pub fn render_rack_activity_snapshot(
     Ok(engine.rack_activity_snapshot())
 }
 
+/// Renders `steps` steps from `start_step` in memory with per-segment sample banks
+/// (preserving mid-schedule WAV swaps on the same sampler module) and returns its report.
+pub fn render_schedule_segments_measure(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    render_schedule_segments_inner(
+        schedule,
+        segment_samples,
+        start_step,
+        steps,
+        sample_rate,
+        |_, _| Ok(()),
+    )
+}
+
+/// Renders `steps` steps from `start_step` into memory with per-segment sample banks,
+/// returning both the report and raw stereo 16-bit PCM frames.
+pub fn render_schedule_segments_pcm(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<[i16; 2]>)> {
+    let mut frames = Vec::new();
+    let report = render_schedule_segments_inner(
+        schedule,
+        segment_samples,
+        start_step,
+        steps,
+        sample_rate,
+        |_, pcm| {
+            frames.push(pcm);
+            Ok(())
+        },
+    )?;
+    Ok((report, frames))
+}
+
+/// Renders `steps` steps from `start_step` into memory with per-segment sample banks,
+/// returning both the report and raw sanitized 32-bit float stereo frames.
+pub fn render_schedule_segments_f32(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<[f32; 2]>)> {
+    let mut frames = Vec::new();
+    let report = render_schedule_segments_inner(
+        schedule,
+        segment_samples,
+        start_step,
+        steps,
+        sample_rate,
+        |stereo, _| {
+            frames.push(stereo);
+            Ok(())
+        },
+    )?;
+    Ok((report, frames))
+}
+
+/// Renders `steps` steps from `start_step`, adopting each scheduled score
+/// and its corresponding per-segment [`SampleBank`] at its scheduled step.
+pub fn render_schedule_segments_report(
+    schedule: &[(u64, &ScoreWindow)],
+    mut segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    path: impl AsRef<Path>,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    for bank in &mut segment_samples {
+        sort_sample_bank(bank);
+    }
+    let frames = validate_render_schedule_banks(
+        schedule,
+        Some(&segment_samples),
+        None,
+        start_step,
+        steps,
+        sample_rate,
+    )?;
+    let mut iter = segment_samples.into_iter();
+    let initial = iter.next().unwrap_or_default();
+    let rest: Vec<Option<SampleBank>> = iter.map(Some).collect();
+    write_stereo_wav_atomic(path.as_ref(), sample_rate, 16, frames, |writer| {
+        render_schedule_validated(
+            schedule,
+            start_step,
+            steps,
+            frames,
+            initial,
+            rest,
+            sample_rate,
+            |_, pcm| {
+                for sample in pcm {
+                    writer.write_sample(sample)?;
+                }
+                Ok(())
+            },
+        )
+    })
+}
+
 /// Renders `steps` steps from `start_step`, adopting each scheduled score
 /// exactly when the transport reaches its step. The first score plays from
 /// the start; later ones carry tempo, patch or mixer changes.
@@ -274,6 +384,7 @@ pub fn render_schedule_report(
 ) -> Result<RenderReport> {
     sort_sample_bank(&mut samples);
     let frames = validate_render_schedule(schedule, start_step, steps, &samples, sample_rate)?;
+    let rest = vec![None; schedule.len().saturating_sub(1)];
     write_stereo_wav_atomic(path.as_ref(), sample_rate, 16, frames, |writer| {
         render_schedule_validated(
             schedule,
@@ -281,6 +392,7 @@ pub fn render_schedule_report(
             steps,
             frames,
             samples,
+            rest,
             sample_rate,
             |_, pcm| {
                 for sample in pcm {
@@ -491,14 +603,47 @@ fn validate_render_schedule(
     samples: &SampleBank,
     sample_rate: u32,
 ) -> Result<u64> {
+    validate_render_schedule_banks(
+        schedule,
+        None,
+        Some(samples),
+        start_step,
+        steps,
+        sample_rate,
+    )
+}
+
+fn validate_render_schedule_banks(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_banks: Option<&[SampleBank]>,
+    fallback_samples: Option<&SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<u64> {
     let _ = schedule.first().context("Render needs a score")?;
     ensure!(
         schedule.windows(2).all(|w| w[0].0 <= w[1].0),
         "Render schedule must be ordered"
     );
-    for (_, score) in schedule {
-        score.validate()?;
-        ensure_sample_bank_ready(score, samples)?;
+    if let Some(banks) = segment_banks {
+        ensure!(
+            banks.len() == schedule.len(),
+            "Per-segment sample banks ({}) must match schedule segments ({})",
+            banks.len(),
+            schedule.len()
+        );
+        for ((_, score), bank) in schedule.iter().zip(banks) {
+            score.validate()?;
+            ensure_sample_bank_ready(score, bank)?;
+        }
+    } else {
+        let empty = Vec::new();
+        let bank = fallback_samples.unwrap_or(&empty);
+        for (_, score) in schedule {
+            score.validate()?;
+            ensure_sample_bank_ready(score, bank)?;
+        }
     }
     if !(MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate) {
         bail!(
@@ -540,23 +685,61 @@ fn render_schedule_inner(
 ) -> Result<RenderReport> {
     sort_sample_bank(&mut samples);
     let frames = validate_render_schedule(schedule, start_step, steps, &samples, sample_rate)?;
+    let rest = vec![None; schedule.len().saturating_sub(1)];
     render_schedule_validated(
         schedule,
         start_step,
         steps,
         frames,
         samples,
+        rest,
         sample_rate,
         sink,
     )
 }
 
+fn render_schedule_segments_inner(
+    schedule: &[(u64, &ScoreWindow)],
+    mut segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+    sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
+) -> Result<RenderReport> {
+    for bank in &mut segment_samples {
+        sort_sample_bank(bank);
+    }
+    let frames = validate_render_schedule_banks(
+        schedule,
+        Some(&segment_samples),
+        None,
+        start_step,
+        steps,
+        sample_rate,
+    )?;
+    let mut iter = segment_samples.into_iter();
+    let initial = iter.next().unwrap_or_default();
+    let rest: Vec<Option<SampleBank>> = iter.map(Some).collect();
+    render_schedule_validated(
+        schedule,
+        start_step,
+        steps,
+        frames,
+        initial,
+        rest,
+        sample_rate,
+        sink,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_schedule_validated(
     schedule: &[(u64, &ScoreWindow)],
     start_step: u64,
     steps: u64,
     frames: u64,
     samples: SampleBank,
+    subsequent_samples: Vec<Option<SampleBank>>,
     sample_rate: u32,
     mut sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
 ) -> Result<RenderReport> {
@@ -568,7 +751,7 @@ fn render_schedule_validated(
         engine.seek_to_step(start_step);
         engine.snap_controls_to_current_step();
     }
-    let mut upcoming = schedule.iter().skip(1).peekable();
+    let mut upcoming = schedule.iter().skip(1).zip(subsequent_samples).peekable();
     let fade_frames = (sample_rate as u64 / 200).max(1);
     let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
     let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
@@ -579,9 +762,11 @@ fn render_schedule_validated(
     while index < frames {
         // Publish after the previous step played and before this one does;
         // the engine adopts pending scores at the start of each step.
-        while let Some((at, score)) = upcoming.next_if(|(at, _)| engine.play_step() >= *at) {
+        while let Some(((at, score), seg_samples)) =
+            upcoming.next_if(|((at, _), _)| engine.play_step() >= *at)
+        {
             let _ = at;
-            engine.publish_score_update((*score).clone());
+            engine.publish_score_update((*score).clone(), seg_samples);
         }
         let chunk = (frames - index).min(AUDIO_SUB_BLOCK_FRAMES as u64) as usize;
         let rendered = if upcoming.peek().is_some() {

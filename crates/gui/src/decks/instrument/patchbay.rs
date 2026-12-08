@@ -15,6 +15,8 @@ pub(super) fn draw_patchbay_tab(
     dl: &mut DisplayList,
     body: Rect,
     pb: &PatchbayDeckView,
+    zoom_h: f32,
+    zoom_v: f32,
     theme: &Theme,
 ) {
     let footer_h = if body.h >= 240.0 { 44.0 } else { 34.0 };
@@ -118,7 +120,8 @@ pub(super) fn draw_patchbay_tab(
         })
         .collect();
 
-    let cable_graph = CableGraph::new(&columns, &edges, Some(pb.selected_col), pb.selected_row);
+    let cable_graph = CableGraph::new(&columns, &edges, Some(pb.selected_col), pb.selected_row)
+        .with_zoom(zoom_h, zoom_v);
     draw_cable_graph(dl, graph_canvas, &cable_graph, theme);
 
     // Bottom footer strip: selected module/cable summary + compact live oscilloscope strip.

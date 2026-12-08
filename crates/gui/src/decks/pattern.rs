@@ -13,6 +13,110 @@ use cadence_core::material::ValueUnit;
 use cadence_core::music::note_name;
 use cadence_core::playback::PlaybackUse;
 
+/// Shared Piano Roll pitch-row layout calculator composed by both `decks/pattern.rs` rendering
+/// and `pointer.rs` coordinate hit-testing (`pattern_midi_at_y`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PianoRollPitchLayout {
+    pub lo: u8,
+    pub hi: u8,
+    pub rows: usize,
+    pub top_row: usize,
+    pub grid_y: f32,
+    pub grid_h: f32,
+    pub row_h: f32,
+}
+
+impl PianoRollPitchLayout {
+    pub fn from_view(
+        bounds: Rect,
+        view: &PatternDeckView,
+        v_zoom: f32,
+        pitch_scroll: isize,
+    ) -> Option<Self> {
+        let PatternContentView::Notes {
+            steps, pitch_range, ..
+        } = &view.content
+        else {
+            return None;
+        };
+        let focused_midi = steps.iter().find(|s| s.selected && s.active).map(|s| {
+            s.voices
+                .iter()
+                .find(|v| v.selected)
+                .map_or(s.midi, |v| v.midi)
+        });
+        Some(Self::new(
+            *pitch_range,
+            bounds,
+            v_zoom,
+            focused_midi,
+            pitch_scroll,
+        ))
+    }
+
+    pub fn new(
+        pitch_range: (u8, u8),
+        grid: Rect,
+        v_zoom: f32,
+        focused_midi: Option<u8>,
+        pitch_scroll: isize,
+    ) -> Self {
+        let (lo, hi) = pitch_range;
+        let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
+        let vz = if v_zoom.is_finite() && v_zoom > 0.0 {
+            v_zoom.clamp(0.5, 2.5)
+        } else {
+            1.0
+        };
+        let grid_h = grid.h.max(1.0);
+        let base_row_h = (grid_h / rows as f32).max(5.0);
+        let row_h = if (vz - 1.0).abs() <= 1e-4 {
+            base_row_h
+        } else {
+            (base_row_h * vz).clamp(5.0, 48.0)
+        };
+        let visible_rows = (grid_h / row_h).floor().max(1.0) as usize;
+        let max_top = rows.saturating_sub(visible_rows);
+        let base_top = if max_top == 0 || (vz - 1.0).abs() <= 1e-4 {
+            0
+        } else if let Some(fm) = focused_midi {
+            let focus_row = hi.saturating_sub(fm.clamp(lo, hi)) as usize;
+            focus_row.saturating_sub(visible_rows / 2).min(max_top)
+        } else {
+            max_top / 2
+        };
+        let top_row = (base_top as isize + pitch_scroll).clamp(0, max_top as isize) as usize;
+        Self {
+            lo,
+            hi,
+            rows,
+            top_row,
+            grid_y: grid.y,
+            grid_h,
+            row_h,
+        }
+    }
+
+    #[inline]
+    pub fn y_for_row(&self, r_idx: usize) -> f32 {
+        self.grid_y + (r_idx as f32 - self.top_row as f32) * self.row_h
+    }
+
+    #[inline]
+    pub fn y_for_midi(&self, midi: u8) -> f32 {
+        let r_idx = self.hi.saturating_sub(midi) as usize;
+        self.y_for_row(r_idx)
+    }
+
+    #[inline]
+    pub fn midi_at_y(&self, y: f32) -> u8 {
+        let rel_y = (y - self.grid_y).clamp(0.0, (self.grid_h - 1e-3).max(0.0));
+        let row_offset = (rel_y / self.row_h.max(1.0)).floor().max(0.0) as usize;
+        let r_idx = (self.top_row + row_offset).min(self.rows.saturating_sub(1));
+        self.hi.saturating_sub(r_idx as u8).max(self.lo)
+    }
+}
+
 pub fn draw_pattern(
     dl: &mut DisplayList,
     area: Rect,
@@ -20,7 +124,7 @@ pub fn draw_pattern(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_pattern_with_zoom(dl, area, view, 1.0, mode, theme);
+    draw_pattern_with_zoom_and_scroll(dl, area, view, 1.0, 0, mode, theme);
 }
 
 pub fn draw_pattern_with_zoom(
@@ -28,6 +132,18 @@ pub fn draw_pattern_with_zoom(
     area: Rect,
     view: &PatternDeckView,
     v_zoom: f32,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_pattern_with_zoom_and_scroll(dl, area, view, v_zoom, 0, mode, theme);
+}
+
+pub fn draw_pattern_with_zoom_and_scroll(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &PatternDeckView,
+    v_zoom: f32,
+    pitch_scroll: isize,
     mode: UiModeKind,
     theme: &Theme,
 ) {
@@ -334,6 +450,7 @@ pub fn draw_pattern_with_zoom(
                         pitch_range: *pitch_range,
                         zone_labels,
                         v_zoom,
+                        pitch_scroll,
                     },
                     accent,
                     theme,
@@ -404,6 +521,7 @@ struct NotesRollData<'a> {
     pitch_range: (u8, u8),
     zone_labels: &'a [(u8, String)],
     v_zoom: f32,
+    pitch_scroll: isize,
 }
 
 struct PatternSubHeader<'a> {
@@ -502,6 +620,7 @@ fn draw_notes_roll(
         pitch_range,
         zone_labels,
         v_zoom,
+        pitch_scroll,
     } = *data;
     let has_zones = !zone_labels.is_empty();
     let gutter_w = if has_zones {
@@ -771,30 +890,24 @@ fn draw_notes_roll(
     }
 
     // Pitch rows with scale-degree highlighting (or Kit pad-zone highlighting).
-    let (lo, hi) = pitch_range;
-    let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
-    let base_row_h = (grid.h / rows as f32).max(5.0);
-    let row_h = if (v_zoom - 1.0).abs() <= 1e-4 {
-        base_row_h
-    } else {
-        (base_row_h * v_zoom).clamp(5.0, 48.0)
-    };
-    let active_zone_midi = if has_zones {
-        steps.iter().find(|s| s.selected && s.active).map(|s| {
-            s.voices
-                .iter()
-                .find(|v| v.selected)
-                .map_or(s.midi, |v| v.midi)
-        })
-    } else {
-        None
-    };
+    let focused_midi = steps.iter().find(|s| s.selected && s.active).map(|s| {
+        s.voices
+            .iter()
+            .find(|v| v.selected)
+            .map_or(s.midi, |v| v.midi)
+    });
+    let pitch_layout =
+        PianoRollPitchLayout::new(pitch_range, grid, v_zoom, focused_midi, pitch_scroll);
+    let (lo, hi) = (pitch_layout.lo, pitch_layout.hi);
+    let rows = pitch_layout.rows;
+    let row_h = pitch_layout.row_h;
+    let active_zone_midi = if has_zones { focused_midi } else { None };
     let root_zone_midi = zone_labels.first().map(|(m, _)| *m);
 
     dl.with_clip(grid, |dl| {
-        for r_idx in 0..rows {
+        for r_idx in pitch_layout.top_row..rows {
             let midi = hi.saturating_sub(r_idx as u8);
-            let y = grid.y + r_idx as f32 * row_h;
+            let y = pitch_layout.y_for_row(r_idx);
             if y >= grid.bottom() {
                 break;
             }
@@ -837,9 +950,9 @@ fn draw_notes_roll(
         roll_body.h,
     );
     dl.with_clip(gutter_clip, |dl| {
-        for r_idx in 0..rows {
+        for r_idx in pitch_layout.top_row..rows {
             let midi = hi.saturating_sub(r_idx as u8);
-            let y = grid.y + r_idx as f32 * row_h;
+            let y = pitch_layout.y_for_row(r_idx);
             if y >= grid.bottom() {
                 break;
             }
@@ -948,8 +1061,10 @@ fn draw_notes_roll(
                     let is_overridden = step_meta.is_some_and(|s| s.overridden);
                     let is_inherited = step_meta.is_some_and(|s| s.inherited);
                     let sx = grid.x + (ev.step_rel as f32 + ev.offset) * step_w;
-                    let r_idx = hi.saturating_sub(ev.midi) as f32;
-                    let ny = grid.y + r_idx * row_h + 1.0;
+                    let ny = pitch_layout.y_for_midi(ev.midi) + 1.0;
+                    if ny + row_h < grid.y || ny > grid.bottom() {
+                        continue;
+                    }
                     let nw = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
                     let nr = Rect::new(sx + 0.5, ny, nw, (row_h - 2.0).max(4.0));
                     let base_col = if is_overridden {
@@ -957,25 +1072,22 @@ fn draw_notes_roll(
                     } else if is_inherited {
                         theme.accent.routing
                     } else if ev.offset > 0.001 {
-                        theme.accent.modulation.mix(accent, 0.55)
+                        theme.substep_note_accent(accent)
                     } else {
                         accent
                     };
                     let sibling_on_cursor = ev.selected && !ev.focused_voice;
-                    let vel_scale = if sibling_on_cursor {
-                        0.36 + 0.34 * ev.velocity.clamp(0.0, 1.0)
-                    } else {
-                        0.48 + 0.52 * ev.velocity.clamp(0.0, 1.0)
-                    };
-                    let mut fill = base_col.scale_rgb(vel_scale);
-                    if is_inherited {
-                        fill = theme.dimmed(fill, 0.78);
-                    }
                     let hit = view.playheads.iter().any(|ph| {
                         let start = ev.step_index as f64 + f64::from(ev.offset);
                         let end = start + f64::from(ev.gate.max(0.12));
                         ph.position >= start && ph.position < end
                     });
+                    let (mut fill_top, mut fill_bot, hit_border_col, label_col) =
+                        theme.note_bar_colors(base_col, ev.velocity, hit, sibling_on_cursor);
+                    if is_inherited && !hit {
+                        fill_top = theme.dimmed(fill_top, 0.78);
+                        fill_bot = theme.dimmed(fill_bot, 0.78);
+                    }
                     let (border_col, border_w, glow) = if ev.focused_voice && view.insert_mode {
                         (theme.focus_ring(theme.accent.playhead), 2.0, 0.34)
                     } else if ev.focused_voice && view.edit_mode {
@@ -993,7 +1105,7 @@ fn draw_notes_roll(
                     } else if sibling_on_cursor {
                         (theme.dimmed(theme.accent.warning_key, 0.55), 1.0, 0.0)
                     } else if hit {
-                        (base_col.brighten(0.20), 1.0, theme.glow.active_note)
+                        (hit_border_col, 1.0, theme.glow.active_note)
                     } else {
                         (base_col, 0.8, 0.0)
                     };
@@ -1007,9 +1119,6 @@ fn draw_notes_roll(
                             ),
                         );
                     }
-                    let active_fill = if hit { base_col.brighten(0.24) } else { fill };
-                    let fill_top = active_fill.brighten(if hit { 0.16 } else { 0.12 });
-                    let fill_bot = active_fill.scale_rgb(0.84);
                     dl.quad_full(
                         nr,
                         QuadStyle::gradient(fill_top, fill_bot)
@@ -1030,11 +1139,7 @@ fn draw_notes_roll(
                             &ev.note_name,
                             theme.font.small - 1.5,
                             true,
-                            if sibling_on_cursor {
-                                theme.dimmed(theme.text.inverted, 0.90)
-                            } else {
-                                theme.text.inverted
-                            },
+                            label_col,
                             TextAlign::Left,
                         );
                     }
@@ -1084,23 +1189,19 @@ fn draw_notes_roll(
                         if v.midi < lo || v.midi > hi {
                             continue;
                         }
-                        let r_idx = hi.saturating_sub(v.midi) as f32;
-                        let ny = grid.y + r_idx * row_h + 1.0;
+                        let ny = pitch_layout.y_for_midi(v.midi) + 1.0;
+                        if ny + row_h < grid.y || ny > grid.bottom() {
+                            continue;
+                        }
                         let nw = (step_w * v.gate.max(0.25) - 2.0).max(5.0);
                         let nr = Rect::new(sx + 1.0, ny, nw, (row_h - 2.0).max(4.0));
                         let sibling_on_cursor = st.selected && multi_voice && !v.selected;
-                        let vel_scale = if sibling_on_cursor {
-                            0.36 + 0.34 * v.velocity.clamp(0.0, 1.0)
-                        } else {
-                            0.48 + 0.52 * v.velocity.clamp(0.0, 1.0)
-                        };
-                        let mut fill = base_col.scale_rgb(vel_scale);
-                        if st.inherited && !st.selected {
-                            fill = theme.dimmed(fill, 0.78);
-                        }
                         let hit = is_step_sounding(&view.playheads, st.step_index, v.gate);
-                        if hit {
-                            fill = base_col.brighten(0.24);
+                        let (mut fill_top, mut fill_bot, hit_border_col, label_col) =
+                            theme.note_bar_colors(base_col, v.velocity, hit, sibling_on_cursor);
+                        if st.inherited && !st.selected && !hit {
+                            fill_top = theme.dimmed(fill_top, 0.78);
+                            fill_bot = theme.dimmed(fill_bot, 0.78);
                         }
                         let (border_col, border_w, glow) = if v.selected && view.insert_mode {
                             (theme.focus_ring(theme.accent.playhead), 2.0, 0.32)
@@ -1119,7 +1220,7 @@ fn draw_notes_roll(
                         } else if sibling_on_cursor {
                             (theme.dimmed(base_col, 0.75), 1.0, 0.0)
                         } else if hit {
-                            (base_col.brighten(0.20), 1.0, theme.glow.active_note)
+                            (hit_border_col, 1.0, theme.glow.active_note)
                         } else {
                             (base_col, 0.8, 0.0)
                         };
@@ -1133,8 +1234,6 @@ fn draw_notes_roll(
                                 ),
                             );
                         }
-                        let fill_top = fill.brighten(if hit { 0.16 } else { 0.12 });
-                        let fill_bot = fill.scale_rgb(0.84);
                         dl.quad_full(
                             nr,
                             QuadStyle::gradient(fill_top, fill_bot)
@@ -1160,11 +1259,7 @@ fn draw_notes_roll(
                                 lbl,
                                 theme.font.small - 1.5,
                                 v.selected || v.is_root,
-                                if sibling_on_cursor {
-                                    theme.dimmed(theme.text.inverted, 0.92)
-                                } else {
-                                    theme.text.inverted
-                                },
+                                label_col,
                                 TextAlign::Left,
                             );
                         }

@@ -2077,7 +2077,6 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         DeckKind::Bank,
         DeckKind::Instrument,
         DeckKind::Macros,
-        DeckKind::Graph,
     ] {
         if deck == DeckKind::Instrument {
             app.open_instrument(inst_id).unwrap();
@@ -2099,11 +2098,36 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             "focus {deck:?} must not mutate pattern zoom"
         );
         assert!(
-            app.status.contains("Arrange, Pattern, or Sample"),
+            app.status
+                .contains("Arrange, Pattern, Sample, Graph, or Patchbay"),
             "focus {deck:?} must report zoom hint, got {}",
             app.status
         );
     }
+
+    // Graph and Rack Patchbay zoom independently on Ctrl+=/−/0 without mutating Arrange/Pattern.
+    app.open_deck(DeckKind::Graph).unwrap();
+    app.view_state.graph_v_zoom = 1.4;
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.view_state.graph_zoom > 1.0);
+    app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!((app.view_state.graph_zoom - 1.0).abs() < 1e-6);
+    assert!((app.view_state.graph_v_zoom - 1.0).abs() < 1e-6);
+    assert!((app.arrange_ui.zoom - 2.0).abs() < 1e-6);
+    assert!((app.view_state.pattern_zoom - 2.0).abs() < 1e-6);
+
+    app.open_instrument(inst_id).unwrap();
+    app.rack_ui.tab = crate::RackTab::Patchbay;
+    app.rack_ui.patchbay_v_zoom = 1.4;
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.rack_ui.patchbay_zoom > 1.0);
+    app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!((app.rack_ui.patchbay_zoom - 1.0).abs() < 1e-6);
+    assert!((app.rack_ui.patchbay_v_zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]

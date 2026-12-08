@@ -32,12 +32,12 @@ impl SampleLoadReport {
     }
 }
 
-/// Per-segment sample banks for a multi-segment schedule (e.g. a recorded [`crate::take::Take`]),
-/// preserving mid-take sample swaps on the same `(instrument, zone, module)` slot without collision.
+/// Per-segment cumulative sample banks for a multi-segment schedule (e.g. a recorded
+/// [`crate::take::Take`]), preserving earlier sampler voices' release tails while overwriting
+/// mid-take sample swaps on the same `(instrument, zone, module)` slot without collision.
 #[derive(Debug)]
 pub struct ScheduleSampleLoadReport {
     pub segments: Vec<SampleBank>,
-    pub merged_bank: SampleBank,
     pub issues: Vec<SampleIssue>,
 }
 
@@ -113,44 +113,36 @@ pub fn load_project_samples_with(
     report
 }
 
-/// Prepare per-segment sample banks across a sequence of compiled [`ScoreWindow`]s
-/// (such as every segment of a recorded [`crate::take::Take`]), preserving distinct samples
-/// when a mid-take edit swaps the WAV assigned to the same sampler module.
+/// Prepare cumulative per-segment sample banks across a sequence of compiled [`ScoreWindow`]s
+/// (such as every segment of a recorded [`crate::take::Take`]). Each segment bank retains
+/// earlier segments' keys (so ringing release tails on removed or replaced instruments continue
+/// smoothly) while overwriting any `(instrument, zone, module)` key whose WAV changed in that
+/// segment.
 pub fn load_schedule_segment_samples<'a>(
     scores: impl IntoIterator<Item = &'a ScoreWindow>,
     library: &mut SampleLibrary,
 ) -> ScheduleSampleLoadReport {
     let mut report = ScheduleSampleLoadReport {
         segments: Vec::new(),
-        merged_bank: Vec::new(),
         issues: Vec::new(),
     };
+    let mut cumulative: SampleBank = Vec::new();
     for score in scores {
         let segment = load_project_samples(score, library);
-        report.merged_bank.extend(segment.bank.iter().cloned());
-        report.segments.push(segment.bank);
+        for (key, sample) in segment.bank {
+            match cumulative.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(idx) => cumulative[idx].1 = sample,
+                Err(idx) => cumulative.insert(idx, (key, sample)),
+            }
+        }
+        report.segments.push(cumulative.clone());
         for issue in segment.issues {
             if !report.issues.contains(&issue) {
                 report.issues.push(issue);
             }
         }
     }
-    sort_sample_bank(&mut report.merged_bank);
     report
-}
-
-/// Prepare and merge all sampler assets across a sequence of compiled [`ScoreWindow`]s
-/// (such as every segment of a recorded [`crate::take::Take`]), preserving samples from
-/// earlier segments whose sampler instruments were later replaced or removed.
-pub fn load_schedule_samples<'a>(
-    scores: impl IntoIterator<Item = &'a ScoreWindow>,
-    library: &mut SampleLibrary,
-) -> SampleLoadReport {
-    let report = load_schedule_segment_samples(scores, library);
-    SampleLoadReport {
-        bank: report.merged_bank,
-        issues: report.issues,
-    }
 }
 
 /// Defend public DSP/export APIs against incomplete caller-provided banks.

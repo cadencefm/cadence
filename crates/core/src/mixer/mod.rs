@@ -16,8 +16,8 @@ pub use crate::dsp::gain::{
 };
 pub use channel::{
     normalize_duck_recovery_ms, Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend,
-    ChannelStrip, Duck, MasterChannel, MixerAutomation, MixerBreakpoint, MixerParamTarget,
-    DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS,
+    ChannelStrip, CompiledMixerTarget, Duck, MasterChannel, MixerAutomation, MixerBreakpoint,
+    MixerParamTarget, DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS,
 };
 pub use effect_params::{EffectParam, EffectParamDescriptor, ParameterUnit};
 pub use effects::{
@@ -29,7 +29,6 @@ pub use validate::valid_output_targets;
 
 use crate::filter_patterns::CompiledFilterPattern;
 use crate::params::ValueMode;
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub const MAX_AUDIO_CHANNELS: usize = 16;
@@ -44,20 +43,16 @@ pub const MAX_SENDS: usize = 4;
 pub const MAX_MIXER_AUTOMATIONS: usize = 256;
 pub const MAX_DELAY_SECONDS: f64 = 12.0;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mixer {
     pub master: MasterChannel,
     pub channels: Vec<Channel>,
     pub automations: Vec<MixerAutomation>,
     pub ducks: Vec<Duck>,
-    #[serde(default, skip_serializing_if = "LiveFlags::is_empty")]
     pub flags: LiveFlags,
     /// Compiled custom project-node trigger grids for `Filter` inserts with `env_node_id: Some(..)`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filter_env_triggers: Vec<(u64, CompiledFilterPattern)>,
     /// Lock-free snapshot of external rhythmic filter grooves prepared off the audio thread.
-    #[serde(skip)]
     pub filter_grooves: Arc<[CompiledFilterPattern]>,
 }
 

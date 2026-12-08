@@ -245,7 +245,7 @@ fn channel_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
     );
     assert_eq!(gain_target.format_normalized(1.0), "+6.0 dB");
 
-    let scale_target = MixerParamTarget::ChannelGainScale {
+    let scale_target = CompiledMixerTarget::ChannelGainScale {
         channel: ChannelRef::Master,
     };
     assert_eq!(scale_target.format_normalized(0.75), "75%");

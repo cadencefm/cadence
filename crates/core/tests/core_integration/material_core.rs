@@ -3,7 +3,7 @@ use cadence_core::{
         Edit, InstrumentInstance, Lane, LiveFlags, Modulation, Node, NodeBody, NodeType, NodeValue,
         PhaseMode, Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
     },
-    mixer::{Channel, ChannelKind, ChannelParam, ChannelRef, MixerParamTarget},
+    mixer::{Channel, ChannelKind, ChannelParam, ChannelRef, CompiledMixerTarget},
     music::{NoteEvent, StepCondition},
     params::{InstrumentParam, ParamAddress, ValueMode},
     rack::{ModuleParam, RackPatch},
@@ -370,7 +370,7 @@ fn channel_trim_is_not_flattened_into_level_shape_or_ducking() {
             value: 0.3,
         })
         .unwrap();
-    let target = MixerParamTarget::ChannelGainScale {
+    let target = CompiledMixerTarget::ChannelGainScale {
         channel: ChannelRef::Channel(4),
     };
     assert!((prepared.resolve_mixer_param(target, 0.0) - 0.65).abs() < 1e-6);

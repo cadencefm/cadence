@@ -498,22 +498,22 @@ impl ParamDomain {
         }
     }
 
-    fn normalize(self, value: f32) -> f32 {
+    fn normalize(self, value: f32) -> Option<f32> {
         if !value.is_finite() {
-            return 0.0;
+            return None;
         }
         let (a, b) = self.range();
         match self {
-            Self::Log(_, _) => log_to_norm(value, a, b),
+            Self::Log(_, _) => Some(log_to_norm(value, a, b)),
             Self::Division => {
                 let i = LFO_DIVISIONS
                     .iter()
                     .position(|&v| (v - value).abs() < LFO_DIVISION_EPS)
                     .unwrap_or(0);
-                i as f32 / (LFO_DIVISIONS.len() - 1) as f32
+                Some(i as f32 / (LFO_DIVISIONS.len() - 1) as f32)
             }
-            Self::Frame => 0.0,
-            _ => ((value - a) / (b - a)).clamp(0.0, 1.0),
+            Self::Frame => None,
+            _ => Some(((value - a) / (b - a)).clamp(0.0, 1.0)),
         }
     }
 
@@ -762,10 +762,6 @@ impl ModuleParam {
         Ok(())
     }
 
-    pub fn normalize(self, native: f32) -> f32 {
-        self.spec().domain.normalize(native)
-    }
-
     /// Normalize a native parameter value, requiring `total_frames > 0` for frame-based
     /// `Sampler` parameters (`SampleStart`, `SampleEnd`, `LoopStart`, `LoopEnd`).
     /// Returns `None` when a frame parameter cannot be normalized because `total_frames == 0`
@@ -782,7 +778,7 @@ impl ModuleParam {
             };
             return Some((eff / total_frames as f32).clamp(0.0, 1.0));
         }
-        Some(self.normalize(native))
+        self.spec().domain.normalize(native)
     }
 
     pub fn denormalize(self, norm: f32, sample_frames: usize) -> f32 {

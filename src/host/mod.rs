@@ -127,14 +127,14 @@ pub fn start_audio_with_config(
     }
 }
 
-/// Collect and load every sample referenced across all compiled [`ScoreWindow`] segments
-/// of a recorded [`Take`], so takes whose earlier segments referenced replaced or removed
-/// sampler instruments render identically in both CLI `--render --take` and GUI Take export.
+/// Collect and load per-segment cumulative sample banks across all compiled [`ScoreWindow`]
+/// segments of a recorded [`Take`], preserving earlier release tails while keeping mid-take
+/// WAV swaps on the same sampler module distinct in both CLI `--render --take` and GUI export.
 pub fn load_take_samples(
     scores: &[(u64, cadence_core::score::ScoreWindow)],
     library: &mut cadence_core::sampler::SampleLibrary,
-) -> Result<cadence_core::runtime::SampleBank> {
-    let report = cadence_core::assets::load_schedule_samples(
+) -> Result<Vec<cadence_core::runtime::SampleBank>> {
+    let report = cadence_core::assets::load_schedule_segment_samples(
         scores.iter().map(|(_, compiled)| compiled),
         library,
     );
@@ -143,7 +143,7 @@ pub fn load_take_samples(
             .ensure_ready()
             .context("Take needs unavailable samples; open it with --project in its folder")?;
     }
-    Ok(report.bank)
+    Ok(report.segments)
 }
 
 /// Execute a WAV or Master+Stems `ExportRequest` and return rich post-export telemetry.
@@ -158,22 +158,16 @@ pub fn execute_export_request(
                 .ok_or_else(|| anyhow!("No recorded take available to export"))?;
             let grooves = app.filter_grooves().compiled_bank();
             let scores = take.compile_with_grooves(2, grooves)?;
-            let bar_steps = take.steps_per_bar();
-            let tail_steps = 2u64.saturating_mul(bar_steps);
-            let steps = take
-                .steps()
-                .max(bar_steps)
-                .checked_add(tail_steps)
-                .context("Take export length overflowed")?;
-            (scores, take.header.start_step, steps)
+            let (start_step, steps) = take.render_step_span(2)?;
+            (scores, start_step, steps)
         };
-        let bank = load_take_samples(&scores, &mut app.assets.library)?;
+        let segment_banks = load_take_samples(&scores, &mut app.assets.library)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let report = cadence_engine::audio::render_schedule_report(
+        let report = cadence_engine::audio::render_schedule_segments_report(
             &schedule,
+            segment_banks,
             start_step,
             steps,
-            bank,
             &export.path,
             export.sample_rate,
         )?;

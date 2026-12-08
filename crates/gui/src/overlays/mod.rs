@@ -308,7 +308,8 @@ pub(super) fn draw_modal_sheet(
     shell.opacity = 1.0;
     let frame_inner = shell.draw(dl, rect, theme);
     dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
-    let (hdr, body) = frame_inner.split_top(28.0);
+    let hdr_h = theme.scale_px(28.0).max(24.0);
+    let (hdr, body) = frame_inner.split_top(hdr_h);
     dl.quad_full(
         hdr,
         QuadStyle::gradient(
@@ -354,39 +355,46 @@ pub(super) struct GroupedListLayout<'a, T> {
     pub content_h: f32,
 }
 
-/// Lay out a grouped vertical list of 42px rows (46px stride) with 18px group headers and compute
+/// Lay out a grouped vertical list of `ui_scale`-calibrated rows and group headers and compute
 /// a clamped scroll offset and total content height that keeps the selected row and its group
 /// header inside `viewport_h`.
 pub(super) fn layout_grouped_rows<'a, T>(
     rows: &'a [T],
     top_pad: f32,
     viewport_h: f32,
+    ui_scale: f32,
     group_of: impl Fn(&T) -> &'static str,
     selected_of: impl Fn(&T) -> bool,
 ) -> GroupedListLayout<'a, T> {
+    let s = crate::metrics::sanitize_ui_scale(ui_scale);
+    let group_gap = (6.0 * s).round().max(4.0);
+    let header_h = (18.0 * s).round().max(16.0);
+    let row_h = (42.0 * s).round().max(36.0);
+    let row_stride = row_h + (4.0 * s).round().max(3.0);
+
     let mut items = Vec::with_capacity(rows.len() + 6);
     let mut cursor_y = top_pad;
     let mut selected_top = 0.0_f32;
-    let mut selected_bottom = 44.0_f32;
+    let mut selected_bottom = row_stride;
     let mut last_group = "";
     for (row_idx, row) in rows.iter().enumerate() {
         let mut group_top = cursor_y;
         let group = group_of(row);
         if group != last_group {
             if !last_group.is_empty() {
-                cursor_y += 6.0;
+                cursor_y += group_gap;
             }
             group_top = cursor_y;
-            items.push((cursor_y, 18.0, GroupedListItem::Header(group)));
-            cursor_y += 18.0;
+            items.push((cursor_y, header_h, GroupedListItem::Header(group)));
+            cursor_y += header_h;
             last_group = group;
         }
         if selected_of(row) {
             selected_top = group_top;
-            selected_bottom = cursor_y + 42.0;
+            selected_bottom = cursor_y + row_h;
         }
-        items.push((cursor_y, 42.0, GroupedListItem::Row(row_idx, row)));
-        cursor_y += 46.0;
+        items.push((cursor_y, row_h, GroupedListItem::Row(row_idx, row)));
+        cursor_y += row_stride;
     }
     let content_h = cursor_y;
     let max_scroll = (content_h - viewport_h).max(0.0);

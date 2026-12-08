@@ -1296,11 +1296,11 @@ impl App {
     /// Clear any active/loaded take, sealed path, visual anchor, and range marks,
     /// removing unkept session take journal files via `HostIo::remove_file`.
     pub(crate) fn discard_take_action(&mut self) -> Result<Outcome> {
-        let active_journal = self.takes.active.take();
+        let active_journal = self.takes.take_active();
         let had_active = active_journal.is_some();
         let active_path = active_journal.as_ref().and_then(|t| t.path.clone());
         drop(active_journal);
-        let had_last = self.takes.last.take().is_some();
+        let had_last = self.takes.take_last().is_some();
         let sealed_path = self.takes.last_sealed_path.take();
         let was_saved = self.takes.saved;
         if let Some(dir) = &self.takes.session_dir {
@@ -1349,15 +1349,16 @@ impl App {
             }
             None => (None, None),
         };
-        self.takes.active = Some(cadence_core::take::TakeJournal::open_with_sink(
-            path,
-            sink,
-            self.live.heard(),
-            self.live.heard_flags(),
-            self.live.active(),
-            start,
-            Some(self.live.heard_segment()),
-        )?);
+        self.takes
+            .set_active(Some(cadence_core::take::TakeJournal::open_with_sink(
+                path,
+                sink,
+                self.live.heard(),
+                self.live.heard_flags(),
+                self.live.active(),
+                start,
+                Some(self.live.heard_segment()),
+            )?));
         self.takes.saved = false;
         Ok(())
     }
@@ -1438,7 +1439,7 @@ impl App {
         self.finish_active_take()?;
         let bars = take.bars();
         let events = take.events.len();
-        self.takes.last = Some(take);
+        self.takes.set_last(Some(take));
         self.takes.last_sealed_path = Some(resolved.clone());
         self.takes.cursor_bar = 0;
         self.takes.mark_start = None;

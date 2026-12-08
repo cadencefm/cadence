@@ -294,7 +294,8 @@ impl RbsSong {
                                     (
                                         s,
                                         ModuleParam::Cutoff
-                                            .normalize((sd_pair.cutoff_fn)(v, false)),
+                                            .normalize_with_frames((sd_pair.cutoff_fn)(v, false), 0)
+                                            .unwrap_or(0.0),
                                     )
                                 })
                                 .collect();
@@ -319,7 +320,9 @@ impl RbsSong {
                                 .map(|(s, v)| {
                                     (
                                         s,
-                                        ModuleParam::Level.normalize((sd_pair.snappy_noise_fn)(v)),
+                                        ModuleParam::Level
+                                            .normalize_with_frames((sd_pair.snappy_noise_fn)(v), 0)
+                                            .unwrap_or(0.0),
                                     )
                                 })
                                 .collect();
@@ -347,7 +350,12 @@ impl RbsSong {
                         let vt = series_val(&tone_series, s, tone_init);
                         let vs = series_val(&snap_series, s, snap_init);
                         let hz = (sd_pair.cutoff_fn)(vt, true).min(rbs_presence_cutoff_hz(vs));
-                        mapped.insert(s, ModuleParam::Cutoff.normalize(hz));
+                        mapped.insert(
+                            s,
+                            ModuleParam::Cutoff
+                                .normalize_with_frames(hz, 0)
+                                .unwrap_or(0.0),
+                        );
                     }
                     push_mod(
                         format!("{prefix} SD Cutoff"),

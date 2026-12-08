@@ -513,7 +513,7 @@ impl Default for ChannelMeter {
             output_peak: [0.0; 2],
             output_peak_hold: [0.0; 2],
             output_rms: [0.0; 2],
-            stereo_correlation: 1.0,
+            stereo_correlation: 0.0,
             hot: false,
             clipped: false,
         }
@@ -1266,7 +1266,7 @@ mod tests {
 
         let meter = ChannelMeter::default();
         assert_eq!(meter.output_rms, [0.0, 0.0]);
-        assert_eq!(meter.stereo_correlation, 1.0);
+        assert_eq!(meter.stereo_correlation, 0.0);
 
         snap.audition_active = true;
         assert!(snap.has_visual_activity());

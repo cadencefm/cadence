@@ -26,11 +26,20 @@ pub const PATTERN_V_ZOOM_MAX: f32 = 2.5;
 /// Minimum and maximum vertical waveform amplitude magnification for the Sample deck.
 pub const SAMPLE_V_ZOOM_MIN: f32 = 0.5;
 pub const SAMPLE_V_ZOOM_MAX: f32 = 4.0;
-/// Minimum and maximum horizontal and vertical zoom for the Graph deck.
+/// Minimum and maximum horizontal and vertical zoom for the Graph and Patchbay decks.
 pub const GRAPH_ZOOM_MIN: f32 = 0.65;
 pub const GRAPH_ZOOM_MAX: f32 = 1.75;
 pub const GRAPH_V_ZOOM_MIN: f32 = 0.65;
 pub const GRAPH_V_ZOOM_MAX: f32 = 1.75;
+
+/// Sanitize and clamp a zoom scale factor, falling back to `1.0` on non-finite or non-positive inputs.
+pub fn sanitize_zoom(val: f32, min: f32, max: f32) -> f32 {
+    if val.is_finite() && val > 0.0 {
+        val.clamp(min, max)
+    } else {
+        1.0
+    }
+}
 
 /// Creation workflow suspended while the Sample Browser picks an audio file.
 pub(crate) struct SuspendedWorkflow {
@@ -42,6 +51,13 @@ pub(crate) struct SuspendedWorkflow {
 pub(crate) struct TakenBrowser {
     pub state: Box<browser::BrowserState>,
     pub return_workflow: Option<Box<SuspendedWorkflow>>,
+}
+
+/// Owned payload extracted when closing or committing [`ActiveModal::ValueInput`].
+pub(crate) struct TakenValueInput {
+    pub state: Box<value_editor::ValueInput>,
+    pub return_song_props: Option<song_props::SongPropertiesState>,
+    pub return_context_menu: Option<Box<context_menu::ContextMenuState>>,
 }
 
 /// Mutually exclusive modal / overlay payload active on [`App`].
@@ -73,6 +89,8 @@ pub(crate) enum ActiveModal {
         state: Box<value_editor::ValueInput>,
         /// Suspended `SongProperties` modal when ValueInput was opened from Song Properties.
         return_song_props: Option<song_props::SongPropertiesState>,
+        /// Suspended `ContextMenu` / Radial modal when ValueInput was opened from a menu slider.
+        return_context_menu: Option<Box<context_menu::ContextMenuState>>,
     },
     FileHub(Box<file_hub::FileHubState>),
     PresetBrowser(Box<preset_browser::PresetBrowserState>),
@@ -124,6 +142,13 @@ impl ActiveModal {
     }
 
     pub(crate) fn authoring(&self) -> Option<&Draft> {
+        match self {
+            Self::Authoring { draft, .. } => Some(draft),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn authoring_mut(&mut self) -> Option<&mut Draft> {
         match self {
             Self::Authoring { draft, .. } => Some(draft),
             _ => None,
@@ -245,18 +270,18 @@ impl ActiveModal {
         }
     }
 
-    pub(crate) fn take_value_input(
-        &mut self,
-    ) -> Option<(
-        Box<value_editor::ValueInput>,
-        Option<song_props::SongPropertiesState>,
-    )> {
+    pub(crate) fn take_value_input(&mut self) -> Option<TakenValueInput> {
         if matches!(self, Self::ValueInput { .. }) {
             match std::mem::take(self) {
                 Self::ValueInput {
                     state,
                     return_song_props,
-                } => Some((state, return_song_props)),
+                    return_context_menu,
+                } => Some(TakenValueInput {
+                    state,
+                    return_song_props,
+                    return_context_menu,
+                }),
                 _ => unreachable!(),
             }
         } else {
@@ -407,6 +432,17 @@ impl ActiveModal {
         }
     }
 
+    pub(crate) fn take_context_menu(&mut self) -> Option<Box<context_menu::ContextMenuState>> {
+        if matches!(self, Self::ContextMenu(_)) {
+            match std::mem::take(self) {
+                Self::ContextMenu(cm) => Some(cm),
+                _ => unreachable!(),
+            }
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn has_search_origin(&self) -> bool {
         matches!(self, Self::Search { origin: Some(_) })
     }
@@ -490,7 +526,8 @@ pub(crate) struct CachedTakeBar {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TakeSummaryCacheKey {
     pub is_active: bool,
-    pub header_project_ptr: usize,
+    pub take_generation: u64,
+    pub header_fingerprint: (usize, usize, usize, usize, usize),
     pub title: String,
     pub start_step: u64,
     pub total_bars: usize,
@@ -528,6 +565,7 @@ pub struct TakeSession {
     pub(crate) session_dir: Option<PathBuf>,
     pub(crate) growing_keeps: Vec<overrides::GrowingKeep>,
     pub(crate) growing_keep_revision: Option<u64>,
+    pub(crate) generation: u64,
     pub(crate) summary_cache: RefCell<Option<TakeSummaryCache>>,
 }
 
@@ -546,8 +584,40 @@ impl TakeSession {
             session_dir: None,
             growing_keeps: Vec::new(),
             growing_keep_revision: None,
+            generation: 0,
             summary_cache: RefCell::new(None),
         }
+    }
+
+    pub(crate) fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.summary_cache.get_mut().take();
+    }
+
+    pub(crate) fn set_active(&mut self, journal: Option<cadence_core::take::TakeJournal>) {
+        self.active = journal;
+        self.bump_generation();
+    }
+
+    pub(crate) fn take_active(&mut self) -> Option<cadence_core::take::TakeJournal> {
+        let out = self.active.take();
+        if out.is_some() {
+            self.bump_generation();
+        }
+        out
+    }
+
+    pub(crate) fn set_last(&mut self, take: Option<cadence_core::take::Take>) {
+        self.last = take;
+        self.bump_generation();
+    }
+
+    pub(crate) fn take_last(&mut self) -> Option<cadence_core::take::Take> {
+        let out = self.last.take();
+        if out.is_some() {
+            self.bump_generation();
+        }
+        out
     }
 }
 
@@ -720,8 +790,8 @@ impl Default for SampleDeckUiState {
     }
 }
 
-/// Instrument Rack deck tab, Panel module pill cursor, Zone cursor, and 2D Patchbay selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Instrument Rack deck tab, Panel module pill cursor, Zone cursor, and 2D Patchbay selection/zoom.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackUiState {
     pub tab: RackTab,
     pub panel_slot: usize,
@@ -729,6 +799,23 @@ pub struct RackUiState {
     pub patchbay_col: usize,
     pub patchbay_row: usize,
     pub patchbay_cable_id: Option<u16>,
+    pub patchbay_zoom: f32,
+    pub patchbay_v_zoom: f32,
+}
+
+impl Default for RackUiState {
+    fn default() -> Self {
+        Self {
+            tab: RackTab::default(),
+            panel_slot: 0,
+            zone_cursor: 0,
+            patchbay_col: 0,
+            patchbay_row: 0,
+            patchbay_cable_id: None,
+            patchbay_zoom: 1.0,
+            patchbay_v_zoom: 1.0,
+        }
+    }
 }
 
 /// Arrange deck mode, paging/zoom, playhead/event selection, pitch-bank anchor, and inspection cache.
@@ -779,6 +866,8 @@ pub struct ViewState {
     pub pattern_zoom: f32,
     /// Vertical pitch/row zoom factor for Pattern (`0.5..=2.5`, default `1.0`).
     pub pattern_v_zoom: f32,
+    /// Vertical pitch-row scroll offset applied when Pattern Piano Roll rows exceed viewport height.
+    pub pattern_pitch_scroll: isize,
     /// Horizontal node-column scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
     pub graph_zoom: f32,
     /// Vertical node-row scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
@@ -823,6 +912,7 @@ impl Default for ViewState {
         Self {
             pattern_zoom: 1.0,
             pattern_v_zoom: 1.0,
+            pattern_pitch_scroll: 0,
             graph_zoom: 1.0,
             graph_v_zoom: 1.0,
             mixer_slot: MixerSlot::Fader,

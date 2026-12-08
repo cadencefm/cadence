@@ -417,7 +417,7 @@ fn song_phase_overrides_and_modulations_follow_timeline_loop_passes_and_continui
             }],
         )
         .unwrap();
-    let target = cadence_core::mixer::MixerParamTarget::ChannelGainScale {
+    let target = cadence_core::mixer::CompiledMixerTarget::ChannelGainScale {
         channel: cadence_core::mixer::ChannelRef::Channel(4),
     };
     let at_end = compiled.resolve_mixer_param(target, (song_len - 1) as f64);

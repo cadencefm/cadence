@@ -220,13 +220,14 @@ impl Engine {
         *self.rack_activity
     }
 
-    /// Stage a score update into the lock-free publication slot for the current generation.
-    pub(super) fn publish_score_update(&self, score: ScoreWindow) {
+    /// Stage a score (and optional per-segment sample bank) update into the lock-free
+    /// publication slot for the current generation.
+    pub(super) fn publish_score_update(&self, score: ScoreWindow, samples: Option<SampleBank>) {
         let prepared_effects = self.shared.prepare_effects(&score, false);
         self.shared.project_slot.publish_merged(
             ProjectPublication {
                 project: Some(Box::new(score)),
-                samples: None,
+                samples: samples.map(Box::new),
                 prepared_effects,
                 retired_effects: Vec::with_capacity(MAX_EFFECT_DEVICES),
                 generation: self.project_generation,
@@ -381,13 +382,32 @@ impl Engine {
     /// state, and mixer FX tails/meters so ringing voices and reverbs/delays stop
     /// burning CPU immediately and scopes drop cleanly to zero.
     pub(super) fn silence_in_place(&mut self) {
+        self.silence_in_place_up_to(None);
+    }
+
+    fn silence_in_place_up_to(&mut self, max_sequence: Option<u64>) {
         self.voice_pool.clear_all();
         self.voice_pool.clear_held_notes();
         self.scheduler.clear_pending();
         self.mixer.reset();
         self.monitor_drain.reset();
-        self.audition_pending = false;
-        self.shared.clear_audition_state();
+        match max_sequence {
+            Some(seq) => {
+                if self
+                    .audition
+                    .as_ref()
+                    .as_ref()
+                    .is_none_or(|req| req.sequence <= seq)
+                {
+                    self.audition_pending = false;
+                }
+                self.shared.clear_audition_state_up_to(seq);
+            }
+            None => {
+                self.audition_pending = false;
+                self.shared.clear_audition_state();
+            }
+        }
         self.wave_peak = 0.0;
         self.track_wave_peak.fill(0.0);
         for sample in self.shared.waveform.iter() {
@@ -424,14 +444,14 @@ impl Engine {
         }
     }
 
-    fn hard_reset(&mut self, start_step: u64) {
+    fn hard_reset(&mut self, start_step: u64, sequence: u64) {
         self.shared.playing.store(false, Ordering::Release);
         self.shared.clear_overload_latch();
         self.play_step = start_step;
         self.scheduler.reset(start_step);
         self.set_active_bpm(bpm_for_step(&self.project, start_step));
         self.control_counter = 0;
-        self.silence_in_place();
+        self.silence_in_place_up_to(Some(sequence));
         self.shared
             .step_position
             .store(pack_step_position(start_step, 0.0), Ordering::Release);
@@ -458,7 +478,7 @@ impl Engine {
         self.control_counter = 0;
     }
 
-    fn apply_transport(&mut self, intent: TransportIntent) {
+    fn apply_transport(&mut self, intent: TransportIntent, sequence: u64) {
         match intent {
             TransportIntent::Play { playing } => {
                 if playing {
@@ -467,7 +487,7 @@ impl Engine {
                 self.shared.playing.store(playing, Ordering::Release);
             }
             TransportIntent::Seek { step } => self.seek_to_step(step),
-            TransportIntent::Reset { step } => self.hard_reset(step),
+            TransportIntent::Reset { step } => self.hard_reset(step, sequence),
         }
     }
 
@@ -614,7 +634,7 @@ impl Engine {
         }
         if tag == 5 {
             if let Some(intent) = unpack_transport_intent(event.packed >> 3) {
-                self.apply_transport(intent);
+                self.apply_transport(intent, event.sequence);
             }
             return;
         }

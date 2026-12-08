@@ -369,7 +369,8 @@ impl App {
         let frames = self
             .loaded_sample_for(inst, zone, module)
             .map_or(0, |s| s.frames);
-        let prev = self.sample_ui.zoom.clamp(SAMPLE_ZOOM_MIN, SAMPLE_ZOOM_MAX);
+        let prev =
+            crate::state::sanitize_zoom(self.sample_ui.zoom, SAMPLE_ZOOM_MIN, SAMPLE_ZOOM_MAX);
         let next = if direction > 0 {
             (prev * 1.5).min(SAMPLE_ZOOM_MAX)
         } else {
@@ -399,9 +400,10 @@ impl App {
         self.status = format!("Sample zoom {:.1}×", self.sample_ui.zoom);
     }
 
-    /// Reset Sample deck horizontal zoom to 1.0× (full file).
+    /// Reset Sample deck horizontal and vertical zoom to 1.0× (full file).
     pub(crate) fn zoom_sample_deck_reset(&mut self) {
         self.sample_ui.zoom = 1.0;
+        self.sample_ui.v_zoom = 1.0;
         self.sample_ui.view_start_frame.set(0);
         self.status = "Sample zoom 1.0× · full waveform".into();
     }

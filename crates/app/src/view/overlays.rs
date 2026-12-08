@@ -1095,38 +1095,56 @@ impl App {
                         address,
                         label_override,
                     } => {
-                        let live_norm =
-                            self.evaluate_live_param_cached(*address, query_time, &mut cache);
-                        let raw_native = self.read_param_native(*address);
-                        let base_norm = self
-                            .read_param_normalized(*address)
-                            .or_else(|| {
-                                self.default_param_native(*address)
-                                    .and_then(|v| self.normalized_for_native(*address, v))
-                            })
-                            .unwrap_or(0.0);
-                        let norm = live_norm.unwrap_or(base_norm).clamp(0.0, 1.0);
-                        let is_inherited_unset = live_norm.is_none()
-                            && raw_native.is_none()
-                            && matches!(
-                                address,
-                                ParamAddress::Section { .. }
-                                    | ParamAddress::Lane {
-                                        slot: VoiceSlotParam::Feel,
-                                        ..
-                                    }
-                            );
-                        let value_label = if let Some(ln) = live_norm {
-                            self.format_param_normalized_value(*address, ln)
-                        } else if is_inherited_unset {
-                            "Inherited".into()
-                        } else if let Some(native) = raw_native {
-                            self.format_param(*address, native)
+                        let (norm, value_label, is_dynamic) = if let ParamAddress::Channel {
+                            channel,
+                            param: cadence_core::mixer::ChannelParam::Gain,
+                        } = *address
+                        {
+                            let base_gain = self.read_param_native(*address).unwrap_or(1.0);
+                            let (eff_gain, _scale, dynamic) = self
+                                .evaluate_effective_channel_gain_at(channel, base_gain, query_time);
+                            (
+                                cadence_core::mixer::ChannelParam::Gain
+                                    .normalize(eff_gain)
+                                    .clamp(0.0, 1.0),
+                                cadence_core::dsp::format_gain_db(eff_gain),
+                                dynamic,
+                            )
                         } else {
-                            self.format_param_normalized_value(*address, norm)
+                            let live_norm =
+                                self.evaluate_live_param_cached(*address, query_time, &mut cache);
+                            let raw_native = self.read_param_native(*address);
+                            let base_norm = self
+                                .read_param_normalized(*address)
+                                .or_else(|| {
+                                    self.default_param_native(*address)
+                                        .and_then(|v| self.normalized_for_native(*address, v))
+                                })
+                                .unwrap_or(0.0);
+                            let norm = live_norm.unwrap_or(base_norm).clamp(0.0, 1.0);
+                            let is_inherited_unset = live_norm.is_none()
+                                && raw_native.is_none()
+                                && matches!(
+                                    address,
+                                    ParamAddress::Section { .. }
+                                        | ParamAddress::Lane {
+                                            slot: VoiceSlotParam::Feel,
+                                            ..
+                                        }
+                                );
+                            let value_label = if let Some(ln) = live_norm {
+                                self.format_param_normalized_value(*address, ln)
+                            } else if is_inherited_unset {
+                                "Inherited".into()
+                            } else if let Some(native) = raw_native {
+                                self.format_param(*address, native)
+                            } else {
+                                self.format_param_normalized_value(*address, norm)
+                            };
+                            (norm, value_label, live_norm.is_some())
                         };
                         let pills = self.param_driver_pills_cached(*address, &mut cache);
-                        let automated = live_norm.is_some() || !pills.is_empty();
+                        let automated = is_dynamic || !pills.is_empty();
                         let driver_badge = pills.into_iter().next();
                         let display_label = label_override
                             .clone()

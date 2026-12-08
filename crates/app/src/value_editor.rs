@@ -251,10 +251,10 @@ pub(super) enum ValueInputTarget {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ValueInput {
+pub(crate) struct ValueInput {
     target: ValueInputTarget,
     text: String,
-    return_mode: Mode,
+    pub(crate) return_mode: Mode,
     live_preview: Option<String>,
     error: Option<String>,
 }
@@ -638,8 +638,30 @@ impl App {
         match self.input.mode {
             Mode::SongProperties => Mode::SongProperties,
             Mode::Settings => Mode::Settings,
+            Mode::ContextMenu => Mode::ContextMenu,
             Mode::Edit => Mode::Edit,
             _ => Mode::Normal,
+        }
+    }
+
+    pub(crate) fn restore_after_value_input(
+        &mut self,
+        return_mode: Mode,
+        return_song_props: Option<crate::song_props::SongPropertiesState>,
+        return_context_menu: Option<Box<crate::context_menu::ContextMenuState>>,
+    ) {
+        if let Some(sp) = return_song_props {
+            self.modal = ActiveModal::SongProperties(sp);
+            self.input.mode = Mode::SongProperties;
+        } else if let Some(cm) = return_context_menu {
+            self.modal = ActiveModal::ContextMenu(cm);
+            self.input.mode = Mode::ContextMenu;
+        } else {
+            self.modal = ActiveModal::None;
+            self.input.mode = match return_mode {
+                Mode::SongProperties | Mode::ContextMenu => Mode::Normal,
+                other => other,
+            };
         }
     }
 
@@ -651,9 +673,14 @@ impl App {
         status: String,
     ) -> Result<Outcome> {
         let return_song_props = self.modal.take_song_props();
-        let return_mode = if return_mode == Mode::Normal && self.input.mode == Mode::Edit {
+        let return_context_menu = self.modal.take_context_menu();
+        let return_mode = if return_context_menu.is_some() {
+            Mode::ContextMenu
+        } else if return_song_props.is_some() {
+            Mode::SongProperties
+        } else if return_mode == Mode::Normal && self.input.mode == Mode::Edit {
             Mode::Edit
-        } else if return_mode == Mode::SongProperties && return_song_props.is_none() {
+        } else if matches!(return_mode, Mode::SongProperties | Mode::ContextMenu) {
             Mode::Normal
         } else {
             return_mode
@@ -671,6 +698,7 @@ impl App {
             ActiveModal::ValueInput {
                 state: Box::new(state),
                 return_song_props,
+                return_context_menu,
             },
         );
         self.status = status;
@@ -705,6 +733,7 @@ impl App {
         let (title, subtitle, current_display) = self.param_value_input_meta(address);
         let units_hint = self.param_units_hint(address);
         let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
+        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::Param {
                 address,
@@ -714,7 +743,7 @@ impl App {
                 units_hint,
             },
             initial,
-            Mode::Normal,
+            return_mode,
             status,
         )
     }
@@ -1705,14 +1734,17 @@ impl App {
         if key.code == KeyCode::Esc
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
         {
-            let (ret, sp) = self
-                .modal
-                .take_value_input()
-                .map_or((Mode::Normal, None), |(v, sp)| (v.return_mode, sp));
-            if let Some(sp) = sp {
-                self.modal = ActiveModal::SongProperties(sp);
-            }
-            self.input.mode = ret;
+            let (ret, sp, cm) =
+                self.modal
+                    .take_value_input()
+                    .map_or((Mode::Normal, None, None), |taken| {
+                        (
+                            taken.state.return_mode,
+                            taken.return_song_props,
+                            taken.return_context_menu,
+                        )
+                    });
+            self.restore_after_value_input(ret, sp, cm);
             self.status = "Value entry cancelled".into();
             return Ok(Outcome::default());
         }
@@ -1733,11 +1765,11 @@ impl App {
             let result = self.commit_value_input(&input);
             return match result {
                 Ok(outcome) => {
-                    let return_sp = self.modal.take_value_input().and_then(|(_, sp)| sp);
-                    if let Some(sp) = return_sp {
-                        self.modal = ActiveModal::SongProperties(sp);
-                    }
-                    self.input.mode = input.return_mode;
+                    let (return_sp, return_cm) =
+                        self.modal.take_value_input().map_or((None, None), |taken| {
+                            (taken.return_song_props, taken.return_context_menu)
+                        });
+                    self.restore_after_value_input(input.return_mode, return_sp, return_cm);
                     Ok(outcome)
                 }
                 Err(error) => {
@@ -1751,7 +1783,12 @@ impl App {
                 }
             };
         }
-        let Some((mut state, return_song_props)) = self.modal.take_value_input() else {
+        let Some(state::TakenValueInput {
+            mut state,
+            return_song_props,
+            return_context_menu,
+        }) = self.modal.take_value_input()
+        else {
             return Ok(Outcome::default());
         };
         let mut mutated = false;
@@ -1782,6 +1819,7 @@ impl App {
         self.modal = ActiveModal::ValueInput {
             state,
             return_song_props,
+            return_context_menu,
         };
         Ok(Outcome::default())
     }

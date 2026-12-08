@@ -1104,18 +1104,23 @@ impl VoicePool {
             rack_bus.tune,
         );
 
-        // Propagate modulated/locked ZoneParam::RootMidi onto zone Samplers unless overridden.
+        // Propagate modulated/locked ZoneParam::RootMidi as a relative semitone delta across
+        // zone Samplers (preserving multi-sampler pitch offsets) unless overridden per module.
         if zone_state.root_midi != base_zone_root {
-            let root_norm = ModuleParam::RootMidi.normalize(f32::from(zone_state.root_midi));
+            let delta = i16::from(zone_state.root_midi) - i16::from(base_zone_root);
             for m in &zone.modules {
-                if matches!(m.kind, ModuleKind::Sampler(_)) {
-                    voice.modular.apply_trigger_module_param(
-                        m.id,
-                        ModuleParam::RootMidi,
-                        root_norm,
-                        0,
-                        false,
-                    );
+                if let ModuleKind::Sampler(smp) = &m.kind {
+                    let shifted = (i16::from(smp.root_midi) + delta).clamp(0, 127) as f32;
+                    if let Some(root_norm) = ModuleParam::RootMidi.normalize_with_frames(shifted, 0)
+                    {
+                        voice.modular.apply_trigger_module_param(
+                            m.id,
+                            ModuleParam::RootMidi,
+                            root_norm,
+                            0,
+                            false,
+                        );
+                    }
                 }
             }
         }

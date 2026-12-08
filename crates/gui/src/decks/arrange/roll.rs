@@ -143,27 +143,27 @@ pub(super) fn draw_roll(
                 } else {
                     theme.track_color(note.lane_index)
                 };
-                let mut fill = base.scale_rgb(0.48 + 0.52 * note.velocity.clamp(0.0, 1.0));
-                let mut border = if note.selected {
-                    theme.accent.warning_key
-                } else {
-                    base
-                };
-                if displaced {
-                    fill = theme.dimmed(fill, 0.24);
-                    border = theme.dimmed(border, 0.35);
-                } else if note.channel_muted {
-                    fill = theme.dimmed(fill, 0.50);
-                    border = theme.dimmed(border, 0.65);
-                }
                 let sounding = !displaced
                     && view.playing
                     && view
                         .playhead_step
                         .is_some_and(|ph| ph >= onset && ph <= onset + f64::from(note.gate));
-                let active_fill = if sounding { base.brighten(0.22) } else { fill };
-                let fill_top = active_fill.brighten(if sounding { 0.14 } else { 0.10 });
-                let fill_bot = active_fill.scale_rgb(0.86);
+                let (mut fill_top, mut fill_bot, active_border, label_col) =
+                    theme.note_bar_colors(base, note.velocity, sounding, false);
+                let mut border = if note.selected {
+                    theme.accent.warning_key
+                } else {
+                    active_border
+                };
+                if displaced {
+                    fill_top = theme.dimmed(fill_top, 0.24);
+                    fill_bot = theme.dimmed(fill_bot, 0.24);
+                    border = theme.dimmed(border, 0.35);
+                } else if note.channel_muted {
+                    fill_top = theme.dimmed(fill_top, 0.50);
+                    fill_bot = theme.dimmed(fill_bot, 0.50);
+                    border = theme.dimmed(border, 0.65);
+                }
                 dl.quad_full(
                     nr,
                     QuadStyle::gradient(fill_top, fill_bot)
@@ -197,7 +197,7 @@ pub(super) fn draw_roll(
                         note.note_name.as_str(),
                         theme.font.small - 1.5,
                         true,
-                        theme.text.inverted,
+                        label_col,
                         TextAlign::Left,
                     );
                 }

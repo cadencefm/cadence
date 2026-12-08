@@ -20,7 +20,9 @@ mod zones;
 #[cfg(test)]
 mod tests;
 
-use crate::chrome::{draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec};
+use crate::chrome::{
+    deck_tab_bar_height, draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec,
+};
 use crate::decks::object::{draw_control_list_for, ControlHitDomain};
 pub(super) use crate::decks::vis::{draw_card_panel, draw_dry_scope_card};
 use crate::display::{DisplayList, Rect};
@@ -40,12 +42,48 @@ pub fn draw_instrument(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let badge = if view.channel_name.is_empty() {
-        Some("P presets · r rename".to_string())
-    } else if area.w >= 560.0 {
-        Some(format!("P presets · r rename  ·  → {}", view.channel_name))
+    draw_instrument_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_instrument_with_zoom(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &InstrumentDeckView,
+    patchbay_zoom_h: f32,
+    patchbay_zoom_v: f32,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    let zh = if patchbay_zoom_h.is_finite() {
+        patchbay_zoom_h.clamp(0.5, 2.5)
     } else {
-        Some(format!("P presets · → {}", view.channel_name))
+        1.0
+    };
+    let zv = if patchbay_zoom_v.is_finite() {
+        patchbay_zoom_v.clamp(0.5, 2.5)
+    } else {
+        1.0
+    };
+    let is_patchbay = matches!(
+        &view.visual,
+        InstrumentVisualView::Rack(r) if r.active_tab == RackTab::Patchbay
+    );
+    let zoom_tag = if is_patchbay && ((zh - 1.0).abs() > 0.02 || (zv - 1.0).abs() > 0.02) {
+        format!("  ·  H {:.0}% V {:.0}%", zh * 100.0, zv * 100.0)
+    } else {
+        String::new()
+    };
+    let badge = if view.channel_name.is_empty() {
+        Some(format!("P presets · r rename{zoom_tag}"))
+    } else if area.w >= 560.0 {
+        Some(format!(
+            "P presets · r rename  ·  → {}{zoom_tag}",
+            view.channel_name
+        ))
+    } else {
+        Some(format!("P presets · → {}{zoom_tag}", view.channel_name))
     };
     let title = format!("RACK  ·  {}", view.name);
     let inner = draw_deck_frame(
@@ -65,7 +103,7 @@ pub fn draw_instrument(
     }
     dl.with_clip(inner, |dl| match &view.visual {
         InstrumentVisualView::Rack(rack) => {
-            draw_rack_deck(dl, inner, view, rack, theme);
+            draw_rack_deck(dl, inner, view, rack, zh, zv, theme);
         }
         InstrumentVisualView::Missing => {
             draw_control_list_for(
@@ -85,10 +123,12 @@ fn draw_rack_deck(
     area: Rect,
     view: &InstrumentDeckView,
     rack: &RackDeckView,
+    patchbay_zoom_h: f32,
+    patchbay_zoom_v: f32,
     theme: &Theme,
 ) {
     // Top bar: Mode Tabs (`Panel | Patchbay | Zones`) + active zone badge (when multi-zone) + hints.
-    let (tab_bar, body) = area.split_top(26.0);
+    let (tab_bar, body) = area.split_top(deck_tab_bar_height(theme));
     draw_rack_mode_bar(dl, tab_bar, rack, theme);
 
     if body.h < 56.0 {
@@ -97,7 +137,14 @@ fn draw_rack_deck(
 
     match rack.active_tab {
         RackTab::Panel => panel::draw_panel_tab(dl, body, view, rack, theme),
-        RackTab::Patchbay => patchbay::draw_patchbay_tab(dl, body, &rack.patchbay, theme),
+        RackTab::Patchbay => patchbay::draw_patchbay_tab(
+            dl,
+            body,
+            &rack.patchbay,
+            patchbay_zoom_h,
+            patchbay_zoom_v,
+            theme,
+        ),
         RackTab::Zones => zones::draw_zones_tab(dl, body, view, rack, theme),
     }
 }

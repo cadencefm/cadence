@@ -222,7 +222,8 @@ fn mixer_automation_ramps_channel_gain_and_device_parameters() {
         target: MixerParamTarget::Channel {
             channel: ChannelRef::Channel(1),
             param: ChannelParam::Gain,
-        },
+        }
+        .into(),
         mode: ValueMode::Ramp,
         points: vec![
             MixerBreakpoint {
@@ -341,7 +342,8 @@ fn filter_and_compressor_inserts_process_with_zero_allocations() {
         target: MixerParamTarget::Device {
             device_id: 21,
             param: cadence_core::mixer::EffectParam::Cutoff,
-        },
+        }
+        .into(),
         mode: ValueMode::Ramp,
         points: vec![
             MixerBreakpoint {
@@ -869,7 +871,8 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
         target: MixerParamTarget::Device {
             device_id: 201,
             param: EffectParam::DelayMode,
-        },
+        }
+        .into(),
         mode: ValueMode::Hold,
         points: vec![
             MixerBreakpoint {
@@ -886,7 +889,8 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
         target: MixerParamTarget::Device {
             device_id: 202,
             param: EffectParam::DriveMode,
-        },
+        }
+        .into(),
         mode: ValueMode::Hold,
         points: vec![
             MixerBreakpoint {
@@ -969,7 +973,7 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     let boost_3db = db_to_lin(3.0);
     scaled_score.mixer.channel_mut(1).unwrap().strip.gain = boost_3db;
     scaled_score.mixer.automations.push(MixerAutomation {
-        target: MixerParamTarget::ChannelGainScale {
+        target: CompiledMixerTarget::ChannelGainScale {
             channel: ChannelRef::Channel(1),
         },
         mode: ValueMode::Hold,
@@ -2212,4 +2216,42 @@ fn channel_meters_track_stereo_correlation_and_independent_lr_rms() {
         "render L/R RMS must match exact sine RMS: got {:?} vs [{expected_l}, {expected_r}]",
         rm.output_rms
     );
+}
+
+#[test]
+fn extreme_finite_samples_never_latch_rms_or_stereo_correlation_to_inf_or_nan() {
+    assert_eq!(ChannelMeter::default().stereo_correlation, 0.0);
+
+    let score = stereo_score();
+    let mut mix = MixerEngine::new(&score, RATE);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
+
+    let mut blk = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
+    let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    // Finite sample > sqrt(f32::MAX) (~1.84e19) overflows `l * l` in f32 to +Inf,
+    // which must never poison `out_sq` or `stereo_correlation`.
+    blk[0].fill([1.0e25_f32, -1.0e25_f32]);
+    mix.process_block(&blk, 1, &[], &[], &mut out);
+
+    for m in mix.meters().chain(mix.render_channel_meters()) {
+        assert!(
+            m.output_rms[0].is_finite() && m.output_rms[1].is_finite(),
+            "output_rms must remain finite after extreme finite burst: {:?}",
+            m.output_rms
+        );
+        assert!(
+            m.stereo_correlation.is_finite() && (-1.0..=1.0).contains(&m.stereo_correlation),
+            "stereo_correlation must remain finite in -1..=1: {}",
+            m.stereo_correlation
+        );
+    }
+
+    // Subsequent silence + normal audio decays cleanly without any latched +Inf/NaN.
+    blk[0].fill([0.0, 0.0]);
+    for _ in 0..8000 {
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+    }
+    let settled = meter(&mix, ChannelRef::Channel(1));
+    assert_eq!(settled.output_rms, [0.0, 0.0]);
+    assert_eq!(settled.stereo_correlation, 0.0);
 }

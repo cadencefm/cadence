@@ -1100,7 +1100,9 @@ fn continuous_updates_respect_per_voice_locks_and_on_trigger_policy() {
     voice.apply_trigger_module_param(
         2,
         ModuleParam::Cutoff,
-        ModuleParam::Cutoff.normalize(7_000.0),
+        ModuleParam::Cutoff
+            .normalize_with_frames(7_000.0, 0)
+            .unwrap(),
         0,
         true,
     );
@@ -2344,7 +2346,9 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
         ],
     );
     let graph = compile_zone_graph(&short_zone).unwrap();
-    let norm_4000 = ModuleParam::ResonatorDecay.normalize(4_000.0);
+    let norm_4000 = ModuleParam::ResonatorDecay
+        .normalize_with_frames(4_000.0, 0)
+        .unwrap();
 
     // 1. Across 44.1 / 48 / 96 / 192 kHz, raising ResonatorDecay post-trigger extends tail_frames
     //    when entering tail countdown, with zero heap allocations.
@@ -2466,8 +2470,12 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
         &spec(&stuck_zone, &g_stuck, stuck_sr, 120.0),
         start(60, Some(80)),
     );
-    let norm_8000 = ModuleParam::ResonatorDecay.normalize(8_000.0);
-    let norm_7500 = ModuleParam::ResonatorDecay.normalize(7_500.0);
+    let norm_8000 = ModuleParam::ResonatorDecay
+        .normalize_with_frames(8_000.0, 0)
+        .unwrap();
+    let norm_7500 = ModuleParam::ResonatorDecay
+        .normalize_with_frames(7_500.0, 0)
+        .unwrap();
     let max_frames = (stuck_sr * (MAX_RESONATOR_TAIL_SEC + 0.5)) as usize;
     for i in 0..max_frames {
         if !v_stuck.is_active() {

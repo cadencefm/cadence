@@ -140,6 +140,15 @@ pub(super) enum CoalesceKey {
     },
     ParamPair(ParamAddress, ParamAddress),
     PointerDrag(u64),
+    PointerParamDrag {
+        gesture_id: u64,
+        address: ParamAddress,
+    },
+    PointerParamPairDrag {
+        gesture_id: u64,
+        a: ParamAddress,
+        b: ParamAddress,
+    },
 }
 
 /// The authored document: the project and its compiled score, its live flags
@@ -1108,6 +1117,102 @@ impl App {
         self.commit_param_with_key(address, value, label, CoalesceKey::Param(address), coalesce)
     }
 
+    fn build_param_edits(
+        &self,
+        address: ParamAddress,
+        value: f32,
+        default_label: String,
+    ) -> Result<(Vec<Edit>, String)> {
+        if let ParamAddress::Module {
+            instrument,
+            zone,
+            module,
+            param: cadence_core::params::ModuleParam::LoopMode,
+        } = address
+        {
+            let mut rack = self
+                .instrument(instrument)
+                .context("Instrument missing")?
+                .rack
+                .clone();
+            let ip = cadence_core::params::InstrumentParam::Module {
+                zone,
+                module,
+                param: cadence_core::params::ModuleParam::LoopMode,
+            };
+            let frames = self.total_frames_for_instrument_param(instrument, ip);
+            rack.write_param_native(ip, value)?;
+            if let Some(cadence_core::rack::ModuleKind::Sampler(smp)) = rack
+                .zone_mut(zone)
+                .and_then(|z| z.module_mut(module))
+                .map(|m| &mut m.kind)
+            {
+                if smp.loop_mode != cadence_core::sampler::SampleLoopMode::Off {
+                    smp.one_shot = false;
+                    if smp.loop_end <= smp.loop_start && frames > 1 {
+                        smp.loop_end = frames;
+                    }
+                }
+            }
+            let formatted = rack
+                .format_param(ip, frames)
+                .unwrap_or_else(|| "Off".into());
+            let label = if default_label.starts_with("Reset ") {
+                default_label
+            } else {
+                format!("{} → {formatted}", self.param_label(address))
+            };
+            return Ok((
+                vec![Edit::UpdateRackPatch {
+                    id: instrument,
+                    rack,
+                }],
+                label,
+            ));
+        }
+
+        if let ParamAddress::Effect {
+            device,
+            param: cadence_core::mixer::EffectParam::EnvPattern,
+        } = address
+        {
+            if self.effect(device).is_some_and(|(_, dev)| {
+                matches!(
+                    dev.kind,
+                    cadence_core::mixer::EffectKind::Filter(p) if p.env_node_id.is_some()
+                )
+            }) {
+                let edit = self.effect_edit(device, |d| {
+                    if let cadence_core::mixer::EffectKind::Filter(fp) = &mut d.kind {
+                        fp.env_node_id = None;
+                        fp.env_pattern = value
+                            .round()
+                            .clamp(0.0, f32::from(crate::param_ops::FILTER_BANK_MAX_INDEX))
+                            as u8;
+                    }
+                    Ok(())
+                })?;
+                return Ok((vec![edit], default_label));
+            }
+        }
+
+        if let ParamAddress::Song {
+            slot: cadence_core::params::ConductorSlotParam::Feel,
+        } = address
+        {
+            if value <= 0.0 {
+                let label = if default_label.starts_with("Reset ") {
+                    default_label
+                } else {
+                    "Song feel is straight".into()
+                };
+                return Ok((vec![Edit::SetFeel { amount: None }], label));
+            }
+        }
+
+        Ok((vec![Edit::SetParam { address, value }], default_label))
+    }
+
     pub(super) fn commit_param_with_key(
         &mut self,
         address: ParamAddress,
@@ -1141,15 +1246,11 @@ impl App {
                 .get(self.control_cursor)
                 .is_some_and(|c| matches!(c.target, ControlTarget::Param(a) if a == address));
 
+        let (edits, label) = self.build_param_edits(address, value, label)?;
         let out = if self.from_here && matches!(address, ParamAddress::Node { .. }) {
-            self.commit(vec![Edit::SetParam { address, value }], label)?
+            self.commit(edits, label)?
         } else {
-            self.commit_inner(
-                vec![Edit::SetParam { address, value }],
-                label,
-                Some((key, coalesce)),
-                None,
-            )?
+            self.commit_inner(edits, label, Some((key, coalesce)), None)?
         };
 
         if let Some((ch_id, target)) = focused_mixer_send {
@@ -1242,12 +1343,12 @@ impl App {
     }
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
     pub(super) fn finish_active_take(&mut self) -> Result<()> {
-        if let Some(mut journal) = self.takes.active.take() {
+        if let Some(mut journal) = self.takes.take_active() {
             let path = journal.path.clone();
             let landed = self.live.land_due();
             journal.record(&landed);
             if let Some(sealed) = journal.seal(self.live.next_step)? {
-                self.takes.last = Some(sealed);
+                self.takes.set_last(Some(sealed));
                 self.takes.last_sealed_path = path;
                 if let Some(dir) = &self.takes.session_dir {
                     let _ = self
@@ -1279,6 +1380,9 @@ impl App {
     /// after New, Open or cross-document undo/redo.
     fn reset_session_for_document(&mut self, invalidate_cache: bool) -> Result<Outcome> {
         self.follow.clear_anchors();
+        self.arrange_ui.zoom = 1.0;
+        self.arrange_ui.v_zoom = 1.0;
+        self.arrange_ui.page_steps = None;
         self.arrange_ui.step = 0;
         self.arrange_ui.viewport_start_step.set(0);
         self.arrange_ui.event = None;
@@ -1287,6 +1391,11 @@ impl App {
         self.arrange_ui.source_cursor = 0;
         self.arrange_ui.folded_instruments.clear();
         self.arrange_ui.inspection_cache.borrow_mut().take();
+        self.view_state.pattern_zoom = 1.0;
+        self.view_state.pattern_v_zoom = 1.0;
+        self.view_state.pattern_pitch_scroll = 0;
+        self.view_state.graph_zoom = 1.0;
+        self.view_state.graph_v_zoom = 1.0;
         self.view_state.mixer_slot = MixerSlot::Fader;
         self.view_state.mixer_scroll.set(0);
         self.view_state.mixer_detail_scroll.set(0);

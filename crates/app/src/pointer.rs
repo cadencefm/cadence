@@ -223,6 +223,7 @@ pub enum PointerOp {
     ActivateOverlayButton {
         index: usize,
     },
+    FocusOverlaySearch,
 
     // ── Anchored Context & Sculpt Menu ──
     OpenContextMenu {
@@ -335,6 +336,38 @@ impl App {
         }
     }
 
+    fn pointer_param_coalesce_key(&self, address: ParamAddress) -> CoalesceKey {
+        if self.pointer_drag.active {
+            CoalesceKey::PointerParamDrag {
+                gesture_id: self.pointer_drag.gesture_id,
+                address,
+            }
+        } else {
+            CoalesceKey::Param(address)
+        }
+    }
+
+    fn pointer_param_pair_coalesce_key(&self, a: ParamAddress, b: ParamAddress) -> CoalesceKey {
+        if self.pointer_drag.active {
+            CoalesceKey::PointerParamPairDrag {
+                gesture_id: self.pointer_drag.gesture_id,
+                a,
+                b,
+            }
+        } else {
+            CoalesceKey::ParamPair(a, b)
+        }
+    }
+
+    /// True whenever an exclusive modal sheet, value prompt, confirm dialog, or radial/context menu
+    /// is open and must absorb wheel/pinch gestures without leaking into background decks.
+    pub fn has_blocking_overlay(&self) -> bool {
+        !matches!(
+            self.input.mode,
+            Mode::Normal | Mode::Edit | Mode::Insert | Mode::Jam
+        )
+    }
+
     fn record_pointer_drag_edit(&mut self, out: &Outcome) {
         if self.pointer_drag.active && out.changed {
             self.pointer_drag.edits_committed = self.pointer_drag.edits_committed.saturating_add(1);
@@ -349,7 +382,7 @@ impl App {
         if dx == 0 && dy == 0 {
             return;
         }
-        if self.scroll_active_overlay(dx, dy) {
+        if self.scroll_active_overlay(dx, dy) || self.has_blocking_overlay() {
             return;
         }
         match deck {
@@ -393,12 +426,21 @@ impl App {
                     self.clamp_note_voice();
                 }
                 if dy != 0 {
-                    let voices = self.current_step_voices();
-                    if voices.len() > 1 {
-                        self.step_note_voice(-dy, false);
-                    } else if dx == 0 && len > 0 {
-                        self.cursor = step_clamped(self.cursor, dy, len);
-                        self.clamp_note_voice();
+                    let is_notes = self
+                        .selected_node
+                        .and_then(|id| self.doc.project().node_type(id).ok())
+                        .is_some_and(|t| t == cadence_core::material::NodeType::Notes);
+                    if is_notes && self.view_state.pattern_v_zoom > 1.0001 {
+                        self.view_state.pattern_pitch_scroll =
+                            (self.view_state.pattern_pitch_scroll + dy).clamp(-127, 127);
+                    } else {
+                        let voices = self.current_step_voices();
+                        if voices.len() > 1 {
+                            self.step_note_voice(-dy, false);
+                        } else if dx == 0 && len > 0 {
+                            self.cursor = step_clamped(self.cursor, dy, len);
+                            self.clamp_note_voice();
+                        }
                     }
                 }
             }
@@ -675,7 +717,38 @@ impl App {
                     step_clamped(self.help_ui.tutorial_step, delta, TUTORIAL.len());
                 true
             }
-            _ => false,
+            Mode::ArrangementInspect => {
+                let count = self
+                    .arrangement_inspection()
+                    .map_or(0, |view| view.sources.len());
+                self.arrange_ui.source_cursor =
+                    step_clamped(self.arrange_ui.source_cursor, delta, count);
+                true
+            }
+            Mode::Authoring => {
+                let project = self.doc.project().clone();
+                if let Some(draft) = self.modal.authoring_mut() {
+                    draft.step_candidate(&project, delta);
+                }
+                true
+            }
+            Mode::Workflow => {
+                let project = self.doc.project().clone();
+                if let Some(draft) = self.modal.workflow_mut() {
+                    draft.step_candidate(&project, delta);
+                }
+                true
+            }
+            Mode::Confirm(_)
+            | Mode::ValueInput
+            | Mode::Search(_)
+            | Mode::Go
+            | Mode::Transport
+            | Mode::Window
+            | Mode::ArrangeViews
+            | Mode::Stage
+            | Mode::Interpolation => true,
+            Mode::Normal | Mode::Edit | Mode::Insert | Mode::Jam => false,
         }
     }
 
@@ -1187,7 +1260,7 @@ impl App {
                 if self.doc.project().is_driven(target) || self.live.live_value(target).is_some() {
                     return self.set_macro_by_hand(index, clamped, true);
                 }
-                let key = self.pointer_coalesce_key(CoalesceKey::Macro(index));
+                let key = self.pointer_param_coalesce_key(target);
                 let out = self.commit_macro_value_with_key(index, clamped, key, true)?;
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
@@ -1281,6 +1354,7 @@ impl App {
             PointerOp::ActivateOverlayButton { index } => {
                 self.pointer_activate_overlay_button(index)
             }
+            PointerOp::FocusOverlaySearch => self.pointer_focus_overlay_search(),
 
             // ── Anchored Context & Sculpt Menu ──
             PointerOp::OpenContextMenu {
@@ -1303,9 +1377,23 @@ impl App {
             }
             PointerOp::ActivateContextMenuItem { index } => self.activate_context_menu_item(index),
             PointerOp::ScrubContextMenuParam { index, norm } => {
-                let key = self.pointer_coalesce_key(CoalesceKey::PointerDrag(
-                    self.pointer_drag.gesture_id.max(1),
-                ));
+                let addr = self
+                    .modal
+                    .context_menu()
+                    .and_then(crate::context_menu::ContextMenuState::active_page)
+                    .and_then(|p| p.entries.get(index))
+                    .and_then(|e| match e.kind {
+                        crate::context_menu::ContextMenuEntryKind::ParamBar { address, .. } => {
+                            Some(address)
+                        }
+                        _ => None,
+                    });
+                let key = match addr {
+                    Some(address) => self.pointer_param_coalesce_key(address),
+                    None => self.pointer_coalesce_key(CoalesceKey::PointerDrag(
+                        self.pointer_drag.gesture_id.max(1),
+                    )),
+                };
                 let out = self.scrub_context_menu_param(index, norm, key)?;
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
@@ -1329,11 +1417,15 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::ZoomDeckHorizontal { deck, factor } => {
-                self.zoom_deck_horizontal(deck, factor);
+                if !self.has_blocking_overlay() {
+                    self.zoom_deck_horizontal(deck, factor);
+                }
                 Ok(Outcome::default())
             }
             PointerOp::ZoomDeckVertical { deck, factor } => {
-                self.zoom_deck_vertical(deck, factor);
+                if !self.has_blocking_overlay() {
+                    self.zoom_deck_vertical(deck, factor);
+                }
                 Ok(Outcome::default())
             }
             PointerOp::ResetDeckZoom { deck } => {
@@ -1412,13 +1504,17 @@ impl App {
                 Ok(Outcome::default())
             }
             Mode::ValueInput => {
-                if let Some((_, Some(sp))) = self.modal.take_value_input() {
-                    self.modal = ActiveModal::SongProperties(sp);
-                    self.input.mode = Mode::SongProperties;
-                } else {
-                    self.modal = ActiveModal::None;
-                    self.input.mode = Mode::Normal;
-                }
+                let (ret, sp, cm) =
+                    self.modal
+                        .take_value_input()
+                        .map_or((Mode::Normal, None, None), |taken| {
+                            (
+                                taken.state.return_mode,
+                                taken.return_song_props,
+                                taken.return_context_menu,
+                            )
+                        });
+                self.restore_after_value_input(ret, sp, cm);
                 Ok(Outcome::default())
             }
             Mode::Pick => {
@@ -1719,7 +1815,7 @@ impl App {
         address: ParamAddress,
         norm: f32,
     ) -> Result<Outcome> {
-        let key = self.pointer_coalesce_key(CoalesceKey::Param(address));
+        let key = self.pointer_param_coalesce_key(address);
         let out = self.set_param_normalized_with_key(address, norm, Some(key))?;
         self.record_pointer_drag_edit(&out);
         Ok(out)
@@ -1769,7 +1865,7 @@ impl App {
         }
         if !edits.is_empty() {
             let label = format!("{name_a} {val_a} · {name_b} {val_b}");
-            let key = self.pointer_coalesce_key(CoalesceKey::ParamPair(addr_a, addr_b));
+            let key = self.pointer_param_pair_coalesce_key(addr_a, addr_b);
             let committed = self.commit_coalesced(edits, label, key, true)?;
             self.record_pointer_drag_edit(&committed);
             let suffix_a = (!driven_a)
@@ -1831,11 +1927,7 @@ impl App {
         let new_end = end.map(|e| {
             if frames > 0 {
                 let min_e = eff_start.saturating_add(min_span).min(frames);
-                let raw = if e == 0 {
-                    frames
-                } else {
-                    e.clamp(min_e, frames)
-                };
+                let raw = e.clamp(min_e, frames);
                 let snapped = if !self.pointer_drag.active {
                     sample
                         .as_ref()
@@ -1929,11 +2021,7 @@ impl App {
         let new_le = end.map(|e| {
             if frames > 0 {
                 let min_le = eff_ls.saturating_add(min_span).min(end_b);
-                let clamped = if e == 0 {
-                    end_b
-                } else {
-                    e.clamp(min_le, end_b)
-                };
+                let clamped = e.clamp(min_le, end_b);
                 if !self.pointer_drag.active {
                     sample.as_ref().map_or(clamped, |buf| {
                         self.maybe_snap_frame(buf, clamped, min_le, end_b)
@@ -2169,6 +2257,63 @@ impl App {
                 self.help_ui.tutorial_step = row.min(TUTORIAL.len().saturating_sub(1));
                 Ok(Outcome::default())
             }
+            Mode::ArrangementInspect => {
+                let count = self
+                    .arrangement_inspection()
+                    .map_or(0, |view| view.sources.len());
+                if count > 0 {
+                    self.arrange_ui.source_cursor = row.min(count - 1);
+                    if activate {
+                        return self.handle_arrangement_inspection(KeyEvent::new(
+                            KeyCode::Enter,
+                            KeyModifiers::NONE,
+                        ));
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            Mode::Authoring => {
+                let project = self.doc.project().clone();
+                let selected = self
+                    .modal
+                    .authoring_mut()
+                    .is_some_and(|draft| draft.select_candidate_row(&project, row));
+                if selected && activate {
+                    self.handle_authoring(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            Mode::Workflow => {
+                let project = self.doc.project().clone();
+                let selected = self
+                    .modal
+                    .workflow_mut()
+                    .is_some_and(|draft| draft.select_candidate_row(&project, row));
+                if selected && activate {
+                    self.handle_workflow(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            Mode::Go
+            | Mode::Transport
+            | Mode::Window
+            | Mode::ArrangeViews
+            | Mode::Stage
+            | Mode::Interpolation => {
+                if activate {
+                    if let Some((keys, _)) = self.hints().get(row) {
+                        if let Some(first_ch) = keys.chars().next() {
+                            return self.handle_key(KeyEvent::new(
+                                KeyCode::Char(first_ch),
+                                KeyModifiers::NONE,
+                            ));
+                        }
+                    }
+                }
+                Ok(Outcome::default())
+            }
             Mode::Confirm(_) => {
                 if activate {
                     self.pointer_activate_overlay_button(row)
@@ -2178,6 +2323,51 @@ impl App {
             }
             _ => Ok(Outcome::default()),
         }
+    }
+
+    fn pointer_focus_overlay_search(&mut self) -> Result<Outcome> {
+        match self.input.mode {
+            Mode::Browser => {
+                if let Some(b) = self.modal.browser_mut() {
+                    b.searching = true;
+                }
+            }
+            Mode::PresetBrowser => {
+                if let Some(pb) = self.modal.preset_browser_mut() {
+                    pb.searching = true;
+                }
+            }
+            Mode::GrooveBrowser => {
+                if let Some(gb) = self.modal.groove_browser_mut() {
+                    gb.searching = true;
+                }
+            }
+            Mode::Pick => {
+                let _ = self.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+            }
+            Mode::Help => {
+                self.help_ui.searching = true;
+            }
+            Mode::FileHub => {
+                if let Some(hub) = self.modal.file_hub_mut() {
+                    if hub.tab.is_list_tab() {
+                        hub.searching = true;
+                    }
+                }
+            }
+            Mode::Authoring => {
+                if let Some(draft) = self.modal.authoring_mut() {
+                    let _ = draft.focus_search();
+                }
+            }
+            Mode::Workflow => {
+                if let Some(draft) = self.modal.workflow_mut() {
+                    let _ = draft.focus_search();
+                }
+            }
+            _ => {}
+        }
+        Ok(Outcome::default())
     }
 
     fn pointer_activate_overlay_button(&mut self, index: usize) -> Result<Outcome> {
@@ -3104,5 +3294,181 @@ mod tests {
             delta_y: 0.0,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset() {
+        let mut app = demo_app();
+
+        // 1. Sample CropEnd / LoopEnd `end: Some(0)` clamps to `start + min_span` instead of teleporting to end.
+        let inst_id = app.project().instruments[0].id;
+        let zone_id = app.project().instruments[0].rack.zones[0].id;
+        app.apply(Action::RackAddModule {
+            instrument: inst_id,
+            zone: zone_id,
+            kind: cadence_core::rack::ModuleKindTag::Sampler,
+            name: Some("TestSmp".into()),
+        })
+        .unwrap();
+        let mod_id = app
+            .instrument(inst_id)
+            .unwrap()
+            .rack
+            .zone(zone_id)
+            .unwrap()
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, cadence_core::rack::ModuleKind::Sampler(_)))
+            .unwrap()
+            .id;
+        app.assets.samples.insert(
+            cadence_core::rack::module_sample_key(inst_id, zone_id, mod_id),
+            std::sync::Arc::new(cadence_core::sampler::SampleData {
+                name: "test.wav".into(),
+                path_label: "test.wav".into(),
+                resolved_path: std::path::PathBuf::from("/virtual/test.wav"),
+                sample_rate: 48_000,
+                channels: 1,
+                frames: 1_000,
+                left: vec![0.1_f32; 1_000].into_boxed_slice(),
+                right: None,
+                peaks: vec![(0.1_f32, -0.1_f32); 16].into_boxed_slice(),
+                meta: cadence_core::sampler::SampleMetadata::default(),
+            }),
+        );
+        app.open_sample_deck_for(inst_id, zone_id, mod_id).unwrap();
+        app.apply_pointer_op(PointerOp::SetSampleCrop {
+            start: Some(100),
+            end: Some(800),
+        })
+        .unwrap();
+        app.begin_pointer_drag();
+        app.apply_pointer_op(PointerOp::SetSampleCrop {
+            start: None,
+            end: Some(0),
+        })
+        .unwrap();
+        app.end_pointer_drag();
+        let smp = app.sampler_module_at(inst_id, zone_id, mod_id).unwrap();
+        assert_eq!(smp.sample_end, 116);
+        app.begin_pointer_drag();
+        app.apply_pointer_op(PointerOp::SetSampleLoop {
+            start: Some(100),
+            end: Some(0),
+        })
+        .unwrap();
+        app.end_pointer_drag();
+        let smp = app.sampler_module_at(inst_id, zone_id, mod_id).unwrap();
+        assert_eq!(smp.loop_end, 116);
+
+        // 2. Bank 2 (lane index >= 10) menu & actions target project.lanes[lane_idx] directly.
+        while app.project().lanes.len() < 12 {
+            let idx = app.project().lanes.len() + 1;
+            app.apply(Action::CreateLane {
+                name: format!("ExtraLane{idx}"),
+                instrument: inst_id,
+            })
+            .unwrap();
+        }
+        let lane_10_id = app.project().lanes[10].id;
+        let lane_10_name = app.project().lanes[10].name.clone();
+        app.apply_pointer_op(PointerOp::OpenContextMenu {
+            target: ContextMenuTarget::Bank {
+                lane_idx: 10,
+                slot_idx: None,
+            },
+            anchor_x: 100.0,
+            anchor_y: 100.0,
+        })
+        .unwrap();
+        let page_title = app
+            .context_menu()
+            .and_then(|cm| cm.active_page())
+            .unwrap()
+            .title
+            .clone();
+        assert!(
+            page_title.contains(&lane_10_name),
+            "Bank menu for lane_idx=10 must show {lane_10_name}, got {page_title}"
+        );
+        app.press_keys(["m"]).unwrap();
+        assert!(app.effective_lane_muted(lane_10_id));
+
+        // 3. Per-`(gesture_id, ParamAddress)` coalescing & ValueInput return_mode preservation.
+        let ch = app.selected_channel;
+        app.apply_pointer_op(PointerOp::OpenContextMenu {
+            target: ContextMenuTarget::MixerChannel { channel: ch },
+            anchor_x: 120.0,
+            anchor_y: 120.0,
+        })
+        .unwrap();
+        app.press_keys(["s"]).unwrap();
+        let rev_before = app.doc.revision();
+        app.apply_pointer_op(PointerOp::ScrubContextMenuParam {
+            index: 0,
+            norm: 0.40,
+        })
+        .unwrap();
+        app.apply_pointer_op(PointerOp::ScrubContextMenuParam {
+            index: 1,
+            norm: 0.75,
+        })
+        .unwrap();
+        assert!(app.doc.revision() >= rev_before + 2);
+        // Undo once must revert ONLY Pan (index 1), preserving Fader (index 0).
+        app.press_keys(["Esc", "u"]).unwrap();
+        let fader_norm = app
+            .read_param_normalized(ParamAddress::Channel {
+                channel: ch,
+                param: ChannelParam::Gain,
+            })
+            .unwrap();
+        assert!((fader_norm - 0.40).abs() < 0.02);
+
+        // `=` on ParamBar opens ValueInput and returns to ContextMenu on Enter AND backdrop dismiss.
+        app.apply_pointer_op(PointerOp::OpenContextMenu {
+            target: ContextMenuTarget::MixerChannel { channel: ch },
+            anchor_x: 120.0,
+            anchor_y: 120.0,
+        })
+        .unwrap();
+        app.press_keys(["s", "="]).unwrap();
+        assert_eq!(app.input.mode, Mode::ValueInput);
+        app.apply_pointer_op(PointerOp::DismissOverlay).unwrap();
+        assert_eq!(app.input.mode, Mode::ContextMenu);
+
+        // 4. Hard modal barrier blocks background ZoomDeck* & ScrollDeck while an overlay is open.
+        app.arrange_ui.zoom = 1.0;
+        let step_before = app.arrange_ui.step;
+        app.apply_pointer_op(PointerOp::ZoomDeckHorizontal {
+            deck: DeckKind::Arrange,
+            factor: 1.5,
+        })
+        .unwrap();
+        app.apply_pointer_op(PointerOp::ScrollDeck {
+            deck: DeckKind::Arrange,
+            delta_x: 3.0,
+            delta_y: 0.0,
+        })
+        .unwrap();
+        assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+        assert_eq!(app.arrange_ui.step, step_before);
+        app.apply_pointer_op(PointerOp::CloseContextMenu).unwrap();
+
+        // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
+        app.arrange_ui.v_zoom = f32::NAN;
+        app.view_state.pattern_v_zoom = f32::INFINITY;
+        app.view_state.pattern_pitch_scroll = 5;
+        app.rack_ui.patchbay_zoom = 1.6;
+        let fv = app.frame_view(&AudioSnapshot::default(), "ok");
+        assert!(fv.deck_zoom.arrange_v.is_finite());
+        assert!(fv.deck_zoom.pattern_v.is_finite());
+        app.apply(Action::New { title: None }).unwrap();
+        assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+        assert!((app.arrange_ui.v_zoom - 1.0).abs() < 1e-6);
+        assert!((app.view_state.pattern_zoom - 1.0).abs() < 1e-6);
+        assert!((app.view_state.pattern_v_zoom - 1.0).abs() < 1e-6);
+        assert_eq!(app.view_state.pattern_pitch_scroll, 0);
+        assert!((app.rack_ui.patchbay_zoom - 1.0).abs() < 1e-6);
     }
 }

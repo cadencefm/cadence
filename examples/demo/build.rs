@@ -2660,12 +2660,42 @@ fn build_afterglow() -> Result<Project> {
             period: 64,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, ModuleParam::CoarseTune.normalize(0.0)),
-                (32, ModuleParam::CoarseTune.normalize(2.4)),
-                (48, ModuleParam::CoarseTune.normalize(5.76)),
-                (55, ModuleParam::CoarseTune.normalize(12.0)),
-                (56, ModuleParam::CoarseTune.normalize(0.0)),
-                (63, ModuleParam::CoarseTune.normalize(0.0)),
+                (
+                    0,
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(0.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    32,
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(2.4, 0)
+                        .unwrap(),
+                ),
+                (
+                    48,
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(5.76, 0)
+                        .unwrap(),
+                ),
+                (
+                    55,
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(12.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    56,
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(0.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    63,
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(0.0, 0)
+                        .unwrap(),
+                ),
             ]),
         },
     );
@@ -2677,10 +2707,30 @@ fn build_afterglow() -> Result<Project> {
             period: 64,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, ModuleParam::Cutoff.normalize(4_200.0)),
-                (48, ModuleParam::Cutoff.normalize(14_000.0)),
-                (55, ModuleParam::Cutoff.normalize(18_500.0)),
-                (63, ModuleParam::Cutoff.normalize(16_500.0)),
+                (
+                    0,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4_200.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    48,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(14_000.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    55,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(18_500.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    63,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(16_500.0, 0)
+                        .unwrap(),
+                ),
             ]),
         },
     );
@@ -3553,7 +3603,7 @@ fn build_afterglow() -> Result<Project> {
                         module: SUPERSAW_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(520.0),
+                    ModuleParam::Cutoff.normalize_with_frames(520.0, 0).unwrap(),
                     0.90, // ~10.0 kHz wide-open Supersaw bloom
                 ),
                 MacroBinding::new(
@@ -3563,7 +3613,7 @@ fn build_afterglow() -> Result<Project> {
                         module: LEAD_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(950.0),
+                    ModuleParam::Cutoff.normalize_with_frames(950.0, 0).unwrap(),
                     0.89, // ~9.35 kHz soaring octave Lead bloom
                 ),
                 MacroBinding::new(
@@ -3573,8 +3623,10 @@ fn build_afterglow() -> Result<Project> {
                         module: ARP_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(850.0),
-                    ModuleParam::Cutoff.normalize(8_400.0),
+                    ModuleParam::Cutoff.normalize_with_frames(850.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(8_400.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -3583,8 +3635,12 @@ fn build_afterglow() -> Result<Project> {
                         module: SUPERSAW_FILTER_MOD,
                         param: ModuleParam::Resonance,
                     },
-                    ModuleParam::Resonance.normalize(0.12),
-                    ModuleParam::Resonance.normalize(0.24),
+                    ModuleParam::Resonance
+                        .normalize_with_frames(0.12, 0)
+                        .unwrap(),
+                    ModuleParam::Resonance
+                        .normalize_with_frames(0.24, 0)
+                        .unwrap(),
                 ),
             ],
         },
@@ -3657,8 +3713,12 @@ fn build_afterglow() -> Result<Project> {
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(4_200.0),
-                    ModuleParam::Cutoff.normalize(20_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4_200.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(20_000.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -3667,8 +3727,12 @@ fn build_afterglow() -> Result<Project> {
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(5_000.0),
-                    ModuleParam::Cutoff.normalize(20_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(5_000.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(20_000.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Effect {
@@ -3693,8 +3757,10 @@ fn build_afterglow() -> Result<Project> {
                         module: BASS_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(280.0),
-                    ModuleParam::Cutoff.normalize(2_400.0),
+                    ModuleParam::Cutoff.normalize_with_frames(280.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(2_400.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -3703,8 +3769,8 @@ fn build_afterglow() -> Result<Project> {
                         module: BASS_FILTER_MOD,
                         param: ModuleParam::Drive,
                     },
-                    ModuleParam::Drive.normalize(0.10),
-                    ModuleParam::Drive.normalize(0.65),
+                    ModuleParam::Drive.normalize_with_frames(0.10, 0).unwrap(),
+                    ModuleParam::Drive.normalize_with_frames(0.65, 0).unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Effect {

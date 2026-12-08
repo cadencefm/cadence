@@ -626,6 +626,15 @@ impl PointerController {
 
     /// Render crisp floating hover halos and active magnetic drag-to-patch cubic Bézier cables
     /// into `dl` strictly using semantic `&Theme` tokens.
+    /// Re-synchronize cached hover state against a freshly rebuilt [`HitMap`] so hover halos never
+    /// linger at stale positions or across closed overlay layers after `Esc`, scroll, zoom, or resize.
+    pub fn sync_hover(&mut self, hits: &HitMap) -> bool {
+        match self.cursor_pos {
+            Some([x, y]) if x.is_finite() && y.is_finite() => self.update_hover(x, y, hits),
+            _ => self.hovered.take().is_some(),
+        }
+    }
+
     pub fn draw_pointer_overlays(&self, dl: &mut DisplayList, theme: &Theme) {
         let patch_state = match &self.active_drag {
             Some(ActiveDrag::PatchCable {
@@ -638,6 +647,17 @@ impl PointerController {
         };
         let hover_state = if patch_state.is_some() {
             None
+        } else if let (false, Some([x, y])) = (dl.hits().entries().is_empty(), self.cursor_pos) {
+            dl.hits()
+                .hit_test(x, y)
+                .map(|entry| HoverState {
+                    target: entry.target,
+                    bounds: entry.bounds,
+                    shape: entry.shape,
+                    clip: entry.clip,
+                    layer: entry.layer,
+                })
+                .filter(|h| should_highlight_hover(h.target))
         } else {
             self.hovered.filter(|h| should_highlight_hover(h.target))
         };
@@ -654,9 +674,11 @@ impl PointerController {
         }
 
         if let Some(hover) = hover_state {
-            let layer_compatible =
-                current_layer != HitLayer::Overlay || hover.layer == HitLayer::Overlay;
-            if layer_compatible && !hover.clip.is_empty() && !hover.shape.is_empty() {
+            let expected_layer = match current_layer {
+                HitLayer::Overlay => HitLayer::Overlay,
+                HitLayer::Base | HitLayer::BaseFloat => HitLayer::Base,
+            };
+            if hover.layer == expected_layer && !hover.clip.is_empty() && !hover.shape.is_empty() {
                 draw_hover_halo(dl, hover, theme);
             }
         }
@@ -1075,9 +1097,10 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = true;
 
-        let effective_target = match entry.target {
+        let (effective_target, effective_bounds) = match entry.target {
             HitTarget::Overlay(OverlayHit::Backdrop) => {
                 apply_op(app, PointerOp::DismissOverlay, &mut outcome, &mut redraw);
+                self.last_context_request = None;
                 return PointerResult {
                     outcome,
                     redraw,
@@ -1097,7 +1120,7 @@ impl PointerController {
                     })
                     .copied();
                 if let Some(under) = underlying {
-                    under.target
+                    (under.target, under.bounds)
                 } else {
                     apply_op(app, PointerOp::CloseContextMenu, &mut outcome, &mut redraw);
                     self.last_context_request = None;
@@ -1121,34 +1144,59 @@ impl PointerController {
                     hovered: self.hovered.map(|h| h.target),
                 };
             }
-            other => other,
+            other => (other, entry.bounds),
         };
 
         // Focus clicked deck & select entity non-destructively before opening the anchored menu.
-        if !matches!(
-            effective_target,
-            HitTarget::Overlay(_) | HitTarget::ContextMenu(_) | HitTarget::Chrome(_)
-        ) {
-            if let Some(spot) = resolve_spot_at(x, y, effective_target, frame, hits) {
+        match effective_target {
+            HitTarget::Chrome(ChromeHit::DeckBody { spot, .. } | ChromeHit::DeckFrame(spot)) => {
                 if spot != frame.focused {
                     apply_op(app, PointerOp::FocusSpot(spot), &mut outcome, &mut redraw);
                 }
             }
+            HitTarget::Overlay(_) | HitTarget::ContextMenu(_) | HitTarget::Chrome(_) => {}
+            _ => {
+                if let Some(spot) = resolve_spot_at(x, y, effective_target, frame, hits) {
+                    if spot != frame.focused {
+                        apply_op(app, PointerOp::FocusSpot(spot), &mut outcome, &mut redraw);
+                    }
+                }
+            }
         }
-        select_for_context_menu(effective_target, app, &mut outcome, &mut redraw);
+        select_for_context_menu(
+            effective_target,
+            effective_bounds,
+            [x, y],
+            frame,
+            app,
+            &mut outcome,
+            &mut redraw,
+        );
 
-        if let Some(cm_target) = context_menu_target_for_hit(effective_target, app, frame) {
-            apply_op(
-                app,
-                PointerOp::OpenContextMenu {
-                    target: cm_target,
-                    anchor_x: x,
-                    anchor_y: y,
-                },
-                &mut outcome,
-                &mut redraw,
-            );
-        }
+        let Some(cm_target) = context_menu_target_for_hit(effective_target, app, frame) else {
+            if matches!(frame.overlay, Some(OverlayView::ContextMenu(_))) {
+                apply_op(app, PointerOp::CloseContextMenu, &mut outcome, &mut redraw);
+            }
+            self.last_context_request = None;
+            return PointerResult {
+                outcome,
+                redraw,
+                cursor: self.current_cursor(frame),
+                context_menu: None,
+                hovered: self.hovered.map(|h| h.target),
+            };
+        };
+
+        apply_op(
+            app,
+            PointerOp::OpenContextMenu {
+                target: cm_target,
+                anchor_x: x,
+                anchor_y: y,
+            },
+            &mut outcome,
+            &mut redraw,
+        );
 
         let req = ContextMenuRequest {
             target: effective_target,
@@ -1184,21 +1232,30 @@ impl PointerController {
             return self.idle_result(frame, false);
         }
 
+        let overlay_open = frame.overlay.is_some();
         let deck = resolve_deck_at(x, y, frame, hits);
         let mut outcome = Outcome::default();
         let mut redraw = false;
 
         let op = if mods.ctrl || mods.meta {
+            if overlay_open {
+                return self.idle_result(frame, false);
+            }
             let steps = if dy.abs() >= dx.abs() { dy } else { dx };
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
             PointerOp::ZoomDeckHorizontal { deck, factor }
         } else if mods.alt {
+            if overlay_open {
+                return self.idle_result(frame, false);
+            }
             let steps = if dy.abs() >= dx.abs() { dy } else { dx };
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
             PointerOp::ZoomDeckVertical { deck, factor }
         } else if mods.shift {
-            // `Shift+Wheel` swaps vertical scroll into horizontal timeline/bank pan.
-            let horiz = if dx.abs() > 1e-4 { -dx } else { -dy };
+            // `Shift+Wheel` remaps primary 1D wheel scroll into horizontal scroll across both
+            // raw `dy` mice (Linux/Windows) and OS-swapped `dx` devices (macOS).
+            let raw = if dx.abs() >= dy.abs() { dx } else { dy };
+            let horiz = -raw;
             PointerOp::ScrollDeck {
                 deck,
                 delta_x: horiz,
@@ -1231,6 +1288,9 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
+        if frame.overlay.is_some() {
+            return self.idle_result(frame, false);
+        }
         let factor = (1.0 + delta).clamp(PINCH_MIN_FACTOR, PINCH_MAX_FACTOR);
         if (factor - 1.0).abs() < 1e-4 {
             return self.idle_result(frame, false);
@@ -1740,18 +1800,15 @@ fn pattern_step_at_x(bounds: Rect, x: f32, view: &PatternDeckView) -> usize {
     (view.page_start + rel.min(steps - 1)).min(view.period.saturating_sub(1))
 }
 
-fn pattern_midi_at_y(bounds: Rect, y: f32, view: &PatternDeckView) -> Option<u8> {
-    let PatternContentView::Notes {
-        pitch_range: (lo, hi),
-        ..
-    } = &view.content
-    else {
-        return None;
-    };
-    let rows = (hi.saturating_sub(*lo) as usize + 1).max(1);
-    let ny = ((y - bounds.y) / bounds.h.max(1.0)).clamp(0.0, 0.999_999);
-    let row_idx = (ny * rows as f32).floor() as usize;
-    Some(hi.saturating_sub(row_idx.min(rows - 1) as u8))
+fn pattern_midi_at_y(
+    bounds: Rect,
+    y: f32,
+    view: &PatternDeckView,
+    v_zoom: f32,
+    pitch_scroll: isize,
+) -> Option<u8> {
+    crate::decks::pattern::PianoRollPitchLayout::from_view(bounds, view, v_zoom, pitch_scroll)
+        .map(|layout| layout.midi_at_y(y))
 }
 
 fn pattern_value_at_y(bounds: Rect, y: f32, unit: ValueUnit, range: (f32, f32)) -> f32 {
@@ -2846,7 +2903,13 @@ fn dispatch_left_click(
                 if let Some(pat) = find_pattern_view(frame) {
                     let step = pattern_step_at_x(bounds, pos[0], pat);
                     if is_double_click {
-                        if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat) {
+                        if let Some(midi) = pattern_midi_at_y(
+                            bounds,
+                            pos[1],
+                            pat,
+                            frame.deck_zoom.pattern_v,
+                            frame.deck_zoom.pattern_pitch_scroll,
+                        ) {
                             apply_op(
                                 app,
                                 PointerOp::TogglePatternNote { step, midi },
@@ -3191,7 +3254,10 @@ fn dispatch_left_click(
                     redraw,
                 );
             }
-            OverlayHit::Card | OverlayHit::Search => {}
+            OverlayHit::Search => {
+                apply_op(app, PointerOp::FocusOverlaySearch, outcome, redraw);
+            }
+            OverlayHit::Card => {}
         },
         HitTarget::ContextMenu(h) => match h {
             ContextMenuHit::Backdrop => {
@@ -3214,10 +3280,9 @@ fn dispatch_left_click(
                         redraw,
                     );
                 } else {
-                    let norm = ((pos[0] - bounds.x) / bounds.w.max(1.0)).clamp(0.0, 1.0);
                     apply_op(
                         app,
-                        PointerOp::ScrubContextMenuParam { index, norm },
+                        PointerOp::HoverContextMenuItem { index },
                         outcome,
                         redraw,
                     );
@@ -3238,6 +3303,9 @@ fn overlay_row_is_single_click_action(frame: &FrameView, row: usize) -> bool {
 
 fn select_for_context_menu(
     target: HitTarget,
+    bounds: Rect,
+    pos: [f32; 2],
+    frame: &FrameView,
     app: &mut App,
     outcome: &mut Outcome,
     redraw: &mut bool,
@@ -3297,11 +3365,28 @@ fn select_for_context_menu(
         ) => {
             apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
         }
+        HitTarget::Pattern(
+            PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas,
+        ) => {
+            if let Some(pat) = find_pattern_view(frame) {
+                let step = pattern_step_at_x(bounds, pos[0], pat);
+                apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
+            }
+        }
         HitTarget::Rack(RackHit::ModulePill(slot)) => {
             apply_op(app, PointerOp::SelectRackModule(slot), outcome, redraw);
         }
         HitTarget::Rack(RackHit::ZonePill(idx)) => {
             apply_op(app, PointerOp::SelectRackZone(idx), outcome, redraw);
+        }
+        HitTarget::Rack(RackHit::ZoneBlock { zone_id }) => {
+            if let Some(inst) = find_instrument_view(frame) {
+                if let InstrumentVisualView::Rack(rack) = &inst.visual {
+                    if let Some(idx) = rack.zones.iter().position(|z| z.id == zone_id) {
+                        apply_op(app, PointerOp::SelectRackZone(idx), outcome, redraw);
+                    }
+                }
+            }
         }
         HitTarget::Rack(RackHit::PatchbayNode { col, row, .. }) => {
             apply_op(
@@ -3314,6 +3399,29 @@ fn select_for_context_menu(
                 outcome,
                 redraw,
             );
+        }
+        HitTarget::Rack(RackHit::PatchbayPort { module_id, .. }) => {
+            if let Some(inst) = find_instrument_view(frame) {
+                if let InstrumentVisualView::Rack(rack) = &inst.visual {
+                    if let Some(node) = rack
+                        .patchbay
+                        .nodes
+                        .iter()
+                        .find(|n| n.module_id == module_id)
+                    {
+                        apply_op(
+                            app,
+                            PointerOp::SelectPatchbayNode {
+                                col: node.col,
+                                row: node.row,
+                                open: false,
+                            },
+                            outcome,
+                            redraw,
+                        );
+                    }
+                }
+            }
         }
         HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
             apply_op(app, PointerOp::SelectRackCable(cable_id), outcome, redraw);
@@ -4745,5 +4853,132 @@ mod tests {
         assert!(app.playing());
         assert!(res.redraw);
         assert_eq!(res.hovered, Some(HitTarget::Chrome(ChromeHit::PlayToggle)));
+    }
+
+    #[test]
+    fn non_destructive_param_bar_click_piano_roll_zoom_hit_shift_wheel_and_hover_layer_sync() {
+        let mut app = demo_app();
+        let ch = app.selected_channel;
+        let gain_addr = ParamAddress::Channel {
+            channel: ch,
+            param: ChannelParam::Gain,
+        };
+        let initial_gain = app.read_param_normalized(gain_addr).unwrap();
+
+        // 1. Single Left-Click on ContextMenuHit::ParamBar focuses row without jumping value.
+        app.apply_pointer_op(PointerOp::OpenContextMenu {
+            target: ContextMenuTarget::MixerChannel { channel: ch },
+            anchor_x: 200.0,
+            anchor_y: 200.0,
+        })
+        .unwrap();
+        app.press_keys(["s", "j"]).unwrap();
+        let frame = snapshot_frame(&app);
+        let theme = Theme::from_id(frame.chrome.theme);
+        let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+        let bar0 = dl
+            .hits()
+            .find_target(HitTarget::ContextMenu(ContextMenuHit::ParamBar(0)))
+            .expect("ParamBar(0) hit target");
+        let mut ctrl = PointerController::new();
+        dispatch_pointer_gesture_on_frame(
+            &mut ctrl,
+            SyntheticPointerGesture::Click {
+                x: bar0.bounds.x + bar0.bounds.w * 0.92,
+                y: bar0.bounds.y + bar0.bounds.h * 0.5,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(
+            (app.read_param_normalized(gain_addr).unwrap() - initial_gain).abs() < 1e-5,
+            "single Left-Click on ParamBar must select row without jumping parameter value"
+        );
+
+        // 2. Pinch & Ctrl+Wheel are blocked while an overlay is open, and closing the overlay never renders stale Overlay hover halo on Base.
+        let zoom_before = app.arrange_ui.zoom;
+        ctrl.handle_event(
+            PointerEvent::Pinch {
+                x: 400.0,
+                y: 300.0,
+                delta: 0.4,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame,
+            dl.hits(),
+        );
+        assert!((app.arrange_ui.zoom - zoom_before).abs() < 1e-6);
+
+        app.press_keys(["Esc"]).unwrap();
+        let base_frame = snapshot_frame(&app);
+        let mut base_dl = build_display_list(&base_frame, 1440.0, 900.0, 1.0, &theme);
+        ctrl.sync_hover(base_dl.hits());
+        ctrl.draw_pointer_overlays(&mut base_dl, &theme);
+        assert!(
+            !matches!(ctrl.hovered(), Some((HitTarget::ContextMenu(_), _))),
+            "sync_hover after Esc must clear stale ContextMenu hover target"
+        );
+
+        // 3. Right-click on non-menu ChromeHit::PlayToggle returns context_menu: None.
+        let play_hit = base_dl
+            .hits()
+            .find_target(HitTarget::Chrome(ChromeHit::PlayToggle))
+            .unwrap();
+        let [px, py] = play_hit.shape.anchor_point();
+        let right_res = ctrl.handle_event(
+            PointerEvent::ButtonDown {
+                x: px,
+                y: py,
+                button: PointerButtonKind::Right,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &base_frame,
+            base_dl.hits(),
+        );
+        assert!(right_res.context_menu.is_none());
+
+        // 4. `Shift+Wheel` remaps 1D vertical wheel delta_y into horizontal Arrange scroll.
+        let arrange_hit = base_dl
+            .hits()
+            .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+            .or_else(|| {
+                base_dl
+                    .hits()
+                    .find_target(HitTarget::Arrange(ArrangeHit::Ruler))
+            })
+            .unwrap();
+        let [ax, ay] = arrange_hit.shape.anchor_point();
+        let step0 = app.arrange_ui.step;
+        ctrl.handle_event(
+            PointerEvent::Wheel {
+                x: ax,
+                y: ay,
+                delta_x: 0.0,
+                delta_y: -2.0,
+                mods: PointerMods {
+                    shift: true,
+                    ..PointerMods::default()
+                },
+            },
+            &mut app,
+            &base_frame,
+            base_dl.hits(),
+        );
+        assert!(app.arrange_ui.step > step0);
+
+        // 5. PianoRollPitchLayout matches zoomed & scrolled row geometry for pattern_midi_at_y.
+        let grid = Rect::new(100.0, 200.0, 400.0, 100.0);
+        let layout =
+            crate::decks::pattern::PianoRollPitchLayout::new((48, 72), grid, 2.0, Some(60), 2);
+        let target_midi = 58;
+        let row_center_y = layout.y_for_midi(target_midi) + layout.row_h * 0.5;
+        assert_eq!(layout.midi_at_y(row_center_y), target_midi);
     }
 }

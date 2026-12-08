@@ -84,14 +84,17 @@ use cadence_core::mixer::ChannelRef;
 use cadence_core::music::{note_name, scale_label, EndRule};
 use cadence_core::runtime::AudioSnapshot;
 
-/// Vertical and graph zoom factors for scalable decks (`Arrange`, `Pattern`, `Sample`, `Graph`).
+/// Vertical, pitch-scroll, and graph zoom factors for scalable decks (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeckZoomView {
     pub arrange_v: f32,
     pub pattern_v: f32,
+    pub pattern_pitch_scroll: isize,
     pub sample_v: f32,
     pub graph_h: f32,
     pub graph_v: f32,
+    pub patchbay_h: f32,
+    pub patchbay_v: f32,
 }
 
 /// Complete semantic snapshot of one Cadence frame.
@@ -296,23 +299,39 @@ impl App {
         let lane_layer = self.build_lane_layer_hud();
         let overlay = self.build_overlay_view(snapshot);
         let deck_zoom = DeckZoomView {
-            arrange_v: self.arrange_ui.v_zoom.clamp(
+            arrange_v: crate::state::sanitize_zoom(
+                self.arrange_ui.v_zoom,
                 crate::state::ARRANGE_V_ZOOM_MIN,
                 crate::state::ARRANGE_V_ZOOM_MAX,
             ),
-            pattern_v: self.view_state.pattern_v_zoom.clamp(
+            pattern_v: crate::state::sanitize_zoom(
+                self.view_state.pattern_v_zoom,
                 crate::state::PATTERN_V_ZOOM_MIN,
                 crate::state::PATTERN_V_ZOOM_MAX,
             ),
-            sample_v: self.sample_ui.v_zoom.clamp(
+            pattern_pitch_scroll: self.view_state.pattern_pitch_scroll,
+            sample_v: crate::state::sanitize_zoom(
+                self.sample_ui.v_zoom,
                 crate::state::SAMPLE_V_ZOOM_MIN,
                 crate::state::SAMPLE_V_ZOOM_MAX,
             ),
-            graph_h: self
-                .view_state
-                .graph_zoom
-                .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX),
-            graph_v: self.view_state.graph_v_zoom.clamp(
+            graph_h: crate::state::sanitize_zoom(
+                self.view_state.graph_zoom,
+                crate::state::GRAPH_ZOOM_MIN,
+                crate::state::GRAPH_ZOOM_MAX,
+            ),
+            graph_v: crate::state::sanitize_zoom(
+                self.view_state.graph_v_zoom,
+                crate::state::GRAPH_V_ZOOM_MIN,
+                crate::state::GRAPH_V_ZOOM_MAX,
+            ),
+            patchbay_h: crate::state::sanitize_zoom(
+                self.rack_ui.patchbay_zoom,
+                crate::state::GRAPH_ZOOM_MIN,
+                crate::state::GRAPH_ZOOM_MAX,
+            ),
+            patchbay_v: crate::state::sanitize_zoom(
+                self.rack_ui.patchbay_v_zoom,
                 crate::state::GRAPH_V_ZOOM_MIN,
                 crate::state::GRAPH_V_ZOOM_MAX,
             ),

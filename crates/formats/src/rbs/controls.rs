@@ -183,15 +183,27 @@ impl Tb303ControlSpec {
     pub(super) fn normalized(self, raw: u8, vintage: bool) -> f32 {
         let native = self.native(raw, vintage);
         match self.target {
-            Tb303TargetKind::Cutoff => ModuleParam::Cutoff.normalize(native),
-            Tb303TargetKind::Resonance => ModuleParam::Resonance.normalize(native),
+            Tb303TargetKind::Cutoff => ModuleParam::Cutoff
+                .normalize_with_frames(native, 0)
+                .unwrap_or(0.0),
+            Tb303TargetKind::Resonance => ModuleParam::Resonance
+                .normalize_with_frames(native, 0)
+                .unwrap_or(0.0),
             Tb303TargetKind::EnvMod => {
                 normalize_cable_amount(ModuleKindTag::Filter, InPort::Cv, native)
             }
-            Tb303TargetKind::FilterDecay => ModuleParam::Decay.normalize(native),
-            Tb303TargetKind::Accent => ModuleParam::VelAmount.normalize(native),
-            Tb303TargetKind::Tune => ModuleParam::Tune.normalize(native),
-            Tb303TargetKind::Waveform => ModuleParam::Waveform.normalize(native),
+            Tb303TargetKind::FilterDecay => ModuleParam::Decay
+                .normalize_with_frames(native, 0)
+                .unwrap_or(0.0),
+            Tb303TargetKind::Accent => ModuleParam::VelAmount
+                .normalize_with_frames(native, 0)
+                .unwrap_or(0.0),
+            Tb303TargetKind::Tune => ModuleParam::Tune
+                .normalize_with_frames(native, 0)
+                .unwrap_or(0.0),
+            Tb303TargetKind::Waveform => ModuleParam::Waveform
+                .normalize_with_frames(native, 0)
+                .unwrap_or(0.0),
         }
     }
 
@@ -585,7 +597,9 @@ impl DrumZoneControlSpec {
     pub(super) fn normalize_param(kit: &RackPatch, param: InstrumentParam, native: f32) -> f32 {
         match param {
             InstrumentParam::Zone { param: zp, .. } => zp.normalize(native),
-            InstrumentParam::Module { param: mp, .. } => mp.normalize(native),
+            InstrumentParam::Module { param: mp, .. } => {
+                mp.normalize_with_frames(native, 0).unwrap_or(0.0)
+            }
             InstrumentParam::Rack { param: rp } => rp.normalize(native),
             InstrumentParam::Cable { zone, cable } => kit
                 .zones

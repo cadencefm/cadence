@@ -1049,13 +1049,16 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
             let c0 = proj.value_at(bd808_cut.node, 0.0).unwrap();
             let c32 = proj.value_at(bd808_cut.node, 32.0).unwrap();
             assert!(
-                (c0 - ModuleParam::Cutoff.normalize(calibration::rbs_808_bd_cutoff_hz(25, false)))
-                    .abs()
+                (c0 - ModuleParam::Cutoff
+                    .normalize_with_frames(calibration::rbs_808_bd_cutoff_hz(25, false), 0)
+                    .unwrap())
+                .abs()
                     < 1e-3
             );
             assert!(
                 (c32 - ModuleParam::Cutoff
-                    .normalize(calibration::rbs_808_bd_cutoff_hz(120, false)))
+                    .normalize_with_frames(calibration::rbs_808_bd_cutoff_hz(120, false), 0)
+                    .unwrap())
                 .abs()
                     < 1e-3
             );

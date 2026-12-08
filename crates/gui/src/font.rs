@@ -80,6 +80,30 @@ const LINEAR_SLOPE_EPS: f32 = 1e-6;
 const COVERAGE_WEIGHT_FLOOR: f32 = 1.0 / 65536.0;
 const INITIAL_BUILDER_CURVES_CAP: usize = 32_768;
 const INITIAL_BUILDER_BANDS_CAP: usize = 96_000;
+/// Maximum on-demand positive Unicode glyphs cached per `(family, weight)` face.
+const MAX_DYNAMIC_EXTRA_GLYPHS_PER_FACE: usize = 2_048;
+/// Fixed-size direct-mapped negative lookup slots per `(family, weight)` face (zero heap growth).
+const MISSING_GLYPH_CACHE_SLOTS: usize = 256;
+
+/// True for C0/C1 control characters and zero-width Unicode formatting characters
+/// that carry no visible ink and should never render `.notdef` tofu boxes.
+#[inline]
+pub(crate) fn is_ignorable_control_char(ch: char) -> bool {
+    let code = ch as u32;
+    code < ASCII_START
+        || code == 0x7F
+        || (0x80..=0x9F).contains(&code)
+        || matches!(
+            code,
+            0x00AD
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+        )
+}
 
 /// Printable ASCII range (`0x20..=0x7E`, 95 glyphs) stored in a flat `O(1)` lookup table.
 const ASCII_START: u32 = 0x20;
@@ -228,6 +252,10 @@ pub struct CompiledGlyph {
     pub band_offset: u32,
     /// Number of horizontal/vertical bands (`BAND_COUNT` for outlined glyphs, `0` if empty).
     pub band_count: u32,
+    /// First curve index in `slug_curves` (used for cross-family fallback metric retargeting).
+    pub curve_start: u32,
+    /// Number of curves in `slug_curves`.
+    pub curve_count: u32,
     /// True when the source character was absent from the font's `cmap` and fell back to `.notdef`.
     pub is_missing: bool,
 }
@@ -241,6 +269,8 @@ impl CompiledGlyph {
             em_rect: [0.0; 4],
             band_offset: u32::MAX,
             band_count: 0,
+            curve_start: 0,
+            curve_count: 0,
             is_missing,
         }
     }
@@ -343,7 +373,69 @@ impl SlugBuilder {
         )
     }
 
-    /// Pack an arbitrary em-space slice of closed quadratic curves into 8×8 sorted bands.
+    /// Scale and horizontally re-center an already-compiled fallback glyph from `src_metrics`
+    /// into `dst_metrics` (`cap_height_em` scale + `advance_em` centering) without re-parsing TTF bytes.
+    pub fn retarget_glyph(
+        &mut self,
+        src: CompiledGlyph,
+        src_metrics: &FontMetrics,
+        dst_metrics: &FontMetrics,
+    ) -> CompiledGlyph {
+        if !src.has_outline() || src.curve_count == 0 {
+            return CompiledGlyph::empty(src.glyph_id, dst_metrics.advance_em, false);
+        }
+        let start = src.curve_start as usize;
+        let end = start.saturating_add(src.curve_count as usize);
+        if end > self.curves.len() {
+            return CompiledGlyph::empty(src.glyph_id, dst_metrics.advance_em, false);
+        }
+        let scale =
+            (dst_metrics.cap_height_em / src_metrics.cap_height_em.max(1e-4)).clamp(0.5, 2.0);
+        let src_adv = if src.advance_em > 0.0 {
+            src.advance_em
+        } else {
+            src_metrics.advance_em
+        };
+        let dx = (dst_metrics.advance_em - src_adv * scale) * 0.5;
+        let same_metrics = (scale - 1.0).abs() < 1e-4 && dx.abs() < 1e-4;
+        if same_metrics {
+            return CompiledGlyph {
+                advance_em: dst_metrics.advance_em,
+                is_missing: false,
+                ..src
+            };
+        }
+
+        let mut transformed = Vec::with_capacity(src.curve_count as usize);
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let map_pt = |p: [f32; 2]| -> [f32; 2] { [dx + p[0] * scale, p[1] * scale] };
+        for &c in &self.curves[start..end] {
+            let p0 = map_pt(c.p0());
+            let p1 = map_pt(c.p1());
+            let p2 = map_pt(c.p2());
+            for pt in [p0, p1, p2] {
+                min_x = min_x.min(pt[0]);
+                min_y = min_y.min(pt[1]);
+                max_x = max_x.max(pt[0]);
+                max_y = max_y.max(pt[1]);
+            }
+            transformed.push(SlugCurve::new(p0, p1, p2));
+        }
+        self.pack_curves(
+            src.glyph_id,
+            dst_metrics.advance_em,
+            &transformed,
+            [min_x, min_y, max_x, max_y],
+            false,
+        )
+    }
+
+    /// Pack an arbitrary em-space slice of closed quadratic curves into 8×8 sorted bands,
+    /// enforcing release-safe bounds on `u32` curve indices, 28-bit `band_offset`, and
+    /// 16-bit per-band `(rel_off, count)` header words.
     pub fn pack_curves(
         &mut self,
         glyph_id: u32,
@@ -356,7 +448,22 @@ impl SlugBuilder {
             return CompiledGlyph::empty(glyph_id, advance_em, is_missing);
         }
 
-        let first_cid = self.curves.len() as u32;
+        let orig_curves_len = self.curves.len();
+        let Some(end_curves_len) = orig_curves_len.checked_add(glyph_curves.len()) else {
+            return CompiledGlyph::empty(glyph_id, advance_em, true);
+        };
+        if u32::try_from(end_curves_len).is_err() {
+            return CompiledGlyph::empty(glyph_id, advance_em, true);
+        }
+        let Ok(base) = u32::try_from(self.bands.len()) else {
+            return CompiledGlyph::empty(glyph_id, advance_em, true);
+        };
+        if base > BAND_LOC_OFFSET_MASK {
+            return CompiledGlyph::empty(glyph_id, advance_em, true);
+        }
+
+        let first_cid = orig_curves_len as u32;
+        let curve_count = glyph_curves.len() as u32;
         self.curves.extend_from_slice(glyph_curves);
 
         let [min_x, min_y, max_x, max_y] = em_rect;
@@ -422,13 +529,26 @@ impl SlugBuilder {
             });
         }
 
-        let base = self.bands.len() as u32;
+        // Enforce release-safe 16-bit `(rel_off, count)` packed band header limits before writing.
+        let max_hdr_val = BAND_HEADER_OFFSET_MASK as usize;
+        let mut running_rel = BAND_COUNT * 2;
+        for band in h_bands.iter().chain(v_bands.iter()) {
+            if running_rel > max_hdr_val || band.len() > max_hdr_val {
+                self.curves.truncate(orig_curves_len);
+                return CompiledGlyph::empty(glyph_id, advance_em, true);
+            }
+            running_rel = running_rel.saturating_add(band.len());
+        }
+        if self.bands.len().checked_add(running_rel).is_none() {
+            self.curves.truncate(orig_curves_len);
+            return CompiledGlyph::empty(glyph_id, advance_em, true);
+        }
+
         self.bands.resize(self.bands.len() + BAND_COUNT * 2, 0);
 
         for (h, band) in h_bands.iter().enumerate() {
             let rel_off = (self.bands.len() as u32) - base;
             let count = band.len() as u32;
-            debug_assert!(rel_off <= BAND_HEADER_OFFSET_MASK && count <= BAND_HEADER_OFFSET_MASK);
             self.bands[base as usize + h] = (rel_off & BAND_HEADER_OFFSET_MASK)
                 | ((count & BAND_HEADER_OFFSET_MASK) << BAND_HEADER_COUNT_SHIFT);
             self.bands.extend_from_slice(band);
@@ -437,7 +557,6 @@ impl SlugBuilder {
         for (v, band) in v_bands.iter().enumerate() {
             let rel_off = (self.bands.len() as u32) - base;
             let count = band.len() as u32;
-            debug_assert!(rel_off <= BAND_HEADER_OFFSET_MASK && count <= BAND_HEADER_OFFSET_MASK);
             self.bands[base as usize + BAND_COUNT + v] = (rel_off & BAND_HEADER_OFFSET_MASK)
                 | ((count & BAND_HEADER_OFFSET_MASK) << BAND_HEADER_COUNT_SHIFT);
             self.bands.extend_from_slice(band);
@@ -449,6 +568,8 @@ impl SlugBuilder {
             em_rect,
             band_offset: base,
             band_count: BAND_COUNT as u32,
+            curve_start: first_cid,
+            curve_count,
             is_missing,
         }
     }
@@ -631,16 +752,15 @@ impl FontFaceAtlas {
                              builder: &mut SlugBuilder,
                              font: &FontRef<'_>,
                              metrics: &FontMetrics,
-                             fb_map: Option<&HashMap<char, CompiledGlyph>>,
+                             fb: Option<(&HashMap<char, CompiledGlyph>, &FontMetrics)>,
                              ch: char| {
             if let std::collections::hash_map::Entry::Vacant(slot) = map.entry(ch) {
                 if let Some(gid) = font.charmap().map(ch).filter(|&g| g != GlyphId::NOTDEF) {
                     slot.insert(builder.compile_glyph(font, metrics, gid, false));
-                } else if let Some(mut fb_glyph) = fb_map.and_then(|m| m.get(&ch).copied()) {
-                    // Hermetic symbol fallback retains this family's exact monospace cell advance.
-                    fb_glyph.advance_em = metrics.advance_em;
-                    fb_glyph.is_missing = false;
-                    slot.insert(fb_glyph);
+                } else if let Some((fb_map, fb_metrics)) = fb {
+                    if let Some(&fb_glyph) = fb_map.get(&ch) {
+                        slot.insert(builder.retarget_glyph(fb_glyph, fb_metrics, metrics));
+                    }
                 }
             }
         };
@@ -650,7 +770,7 @@ impl FontFaceAtlas {
                 builder,
                 &regular_font,
                 &metrics_regular,
-                fallback.map(|f| &f.symbols_regular),
+                fallback.map(|f| (&f.symbols_regular, &f.metrics_regular)),
                 ch,
             );
             insert_symbol(
@@ -658,7 +778,7 @@ impl FontFaceAtlas {
                 builder,
                 &bold_font,
                 &metrics_bold,
-                fallback.map(|f| &f.symbols_bold),
+                fallback.map(|f| (&f.symbols_bold, &f.metrics_bold)),
                 ch,
             );
         }
@@ -691,6 +811,9 @@ struct DynamicAtlas {
     builder: SlugBuilder,
     extra_regular: [HashMap<char, CompiledGlyph>; FONT_FAMILY_COUNT],
     extra_bold: [HashMap<char, CompiledGlyph>; FONT_FAMILY_COUNT],
+    /// Direct-mapped 256-slot negative lookup table per `(family, bold)` face (`'\0'` = empty),
+    /// avoiding unbounded `HashMap` growth when arbitrary missing Unicode codepoints are queried.
+    missing_cache: [[char; MISSING_GLYPH_CACHE_SLOTS]; FONT_FAMILY_COUNT * 2],
 }
 
 /// Hermetic dual-font Slug & vector micro-icon atlas (`Intel One Mono` + `JetBrains Mono`).
@@ -735,24 +858,32 @@ impl SlugFontAtlas {
             FontFaceAtlas::compile(&mut builder, secondary.0, secondary.1, Some(&jetbrains));
 
         // Symmetrical precompiled symbol backfill: any symbol native to `intel_one` that was
-        // absent from `jetbrains` inherits a metric-aligned compiled outline for lock-free O(1) lookup.
-        for (&ch, &src_g) in &intel_one.symbols_regular {
-            if !src_g.is_missing {
-                jetbrains
-                    .symbols_regular
-                    .entry(ch)
-                    .or_insert(CompiledGlyph {
-                        advance_em: jetbrains.metrics_regular.advance_em,
-                        ..src_g
-                    });
+        // absent from `jetbrains` inherits a metric-scaled & centered outline for lock-free O(1) lookup.
+        let intel_reg_entries: Vec<(char, CompiledGlyph)> = intel_one
+            .symbols_regular
+            .iter()
+            .map(|(&c, &g)| (c, g))
+            .collect();
+        for (ch, src_g) in intel_reg_entries {
+            if !src_g.is_missing && !jetbrains.symbols_regular.contains_key(&ch) {
+                let retargeted = builder.retarget_glyph(
+                    src_g,
+                    &intel_one.metrics_regular,
+                    &jetbrains.metrics_regular,
+                );
+                jetbrains.symbols_regular.insert(ch, retargeted);
             }
         }
-        for (&ch, &src_g) in &intel_one.symbols_bold {
-            if !src_g.is_missing {
-                jetbrains.symbols_bold.entry(ch).or_insert(CompiledGlyph {
-                    advance_em: jetbrains.metrics_bold.advance_em,
-                    ..src_g
-                });
+        let intel_bold_entries: Vec<(char, CompiledGlyph)> = intel_one
+            .symbols_bold
+            .iter()
+            .map(|(&c, &g)| (c, g))
+            .collect();
+        for (ch, src_g) in intel_bold_entries {
+            if !src_g.is_missing && !jetbrains.symbols_bold.contains_key(&ch) {
+                let retargeted =
+                    builder.retarget_glyph(src_g, &intel_one.metrics_bold, &jetbrains.metrics_bold);
+                jetbrains.symbols_bold.insert(ch, retargeted);
             }
         }
 
@@ -766,17 +897,19 @@ impl SlugFontAtlas {
             builder.compile_unit_quads(&quads, default_icon_metrics)
         });
 
-        // Synthesize vector warning sign ('⚠') from IconId::Warning if neither embedded TTF provides it.
+        // Synthesize vector warning sign ('⚠') from IconId::Warning if neither embedded TTF provides it,
+        // scaled and centered to each face's exact cap height and advance.
         let warn_icon = icons[IconId::Warning.index()];
+        let icon_src_metrics = *default_icon_metrics;
         for face in [&mut jetbrains, &mut intel_one] {
-            face.symbols_regular.entry('⚠').or_insert(CompiledGlyph {
-                advance_em: face.metrics_regular.advance_em,
-                ..warn_icon
-            });
-            face.symbols_bold.entry('⚠').or_insert(CompiledGlyph {
-                advance_em: face.metrics_bold.advance_em,
-                ..warn_icon
-            });
+            if !face.symbols_regular.contains_key(&'⚠') {
+                let g = builder.retarget_glyph(warn_icon, &icon_src_metrics, &face.metrics_regular);
+                face.symbols_regular.insert('⚠', g);
+            }
+            if !face.symbols_bold.contains_key(&'⚠') {
+                let g = builder.retarget_glyph(warn_icon, &icon_src_metrics, &face.metrics_bold);
+                face.symbols_bold.insert('⚠', g);
+            }
         }
 
         let curves_len = AtomicUsize::new(builder.curves.len());
@@ -789,6 +922,7 @@ impl SlugFontAtlas {
                 builder,
                 extra_regular: std::array::from_fn(|_| HashMap::new()),
                 extra_bold: std::array::from_fn(|_| HashMap::new()),
+                missing_cache: [['\0'; MISSING_GLYPH_CACHE_SLOTS]; FONT_FAMILY_COUNT * 2],
             }),
             curves_len,
             bands_len,
@@ -817,6 +951,9 @@ impl SlugFontAtlas {
     /// compiling unseen Unicode characters on demand from embedded font bytes (with hermetic
     /// symbol fallback onto the sibling embedded family when absent from the active family).
     pub fn ensure_char_for(&self, family: FontFamily, ch: char, bold: bool) -> CompiledGlyph {
+        if is_ignorable_control_char(ch) {
+            return CompiledGlyph::empty(0, 0.0, false);
+        }
         let fidx = family_index(family);
         let face = &self.faces[fidx];
         let code = ch as u32;
@@ -838,7 +975,15 @@ impl SlugFontAtlas {
             return glyph;
         }
 
-        // Fast read-lock check for previously on-demand compiled Unicode characters.
+        let notdef = if bold {
+            face.notdef_bold
+        } else {
+            face.notdef_regular
+        };
+        let miss_face_idx = fidx * 2 + usize::from(bold);
+        let miss_slot = (code as usize) & (MISSING_GLYPH_CACHE_SLOTS - 1);
+
+        // Fast read-lock check for previously on-demand compiled or known-missing characters.
         {
             let guard = self.dynamic.read().expect("SlugFontAtlas lock poisoned");
             let map = if bold {
@@ -849,9 +994,12 @@ impl SlugFontAtlas {
             if let Some(&glyph) = map.get(&ch) {
                 return glyph;
             }
+            if ch != '\0' && guard.missing_cache[miss_face_idx][miss_slot] == ch {
+                return notdef;
+            }
         }
 
-        // Cold path: compile on demand under write lock and bump atomic GPU upload watermarks.
+        // Cold path: compile on demand under write lock with bounded cache capacity.
         let mut guard = self.dynamic.write().expect("SlugFontAtlas lock poisoned");
         let existing = if bold {
             guard.extra_bold[fidx].get(&ch).copied()
@@ -861,50 +1009,96 @@ impl SlugFontAtlas {
         if let Some(glyph) = existing {
             return glyph;
         }
+        if ch != '\0' && guard.missing_cache[miss_face_idx][miss_slot] == ch {
+            return notdef;
+        }
+        let face_map_len = if bold {
+            guard.extra_bold[fidx].len()
+        } else {
+            guard.extra_regular[fidx].len()
+        };
+        if face_map_len >= MAX_DYNAMIC_EXTRA_GLYPHS_PER_FACE {
+            return notdef;
+        }
 
-        let (bytes, metrics, notdef) = if bold {
-            (face.bold_bytes, &face.metrics_bold, face.notdef_bold)
+        let (bytes, metrics) = if bold {
+            (face.bold_bytes, &face.metrics_bold)
+        } else {
+            (face.regular_bytes, &face.metrics_regular)
+        };
+        let peer_idx = 1 - fidx;
+        let peer = &self.faces[peer_idx];
+        let (p_bytes, p_metrics, p_symbols) = if bold {
+            (peer.bold_bytes, &peer.metrics_bold, &peer.symbols_bold)
         } else {
             (
-                face.regular_bytes,
-                &face.metrics_regular,
-                face.notdef_regular,
+                peer.regular_bytes,
+                &peer.metrics_regular,
+                &peer.symbols_regular,
             )
         };
+
         let compiled = FontRef::new(bytes)
             .ok()
             .and_then(|font| {
                 let gid = font.charmap().map(ch).filter(|&g| g != GlyphId::NOTDEF)?;
-                Some(guard.builder.compile_glyph(&font, metrics, gid, false))
+                let g = guard.builder.compile_glyph(&font, metrics, gid, false);
+                (!g.is_missing).then_some(g)
             })
             .or_else(|| {
-                let peer_idx = 1 - fidx;
-                let peer = &self.faces[peer_idx];
-                let (p_bytes, p_metrics) = if bold {
-                    (peer.bold_bytes, &peer.metrics_bold)
-                } else {
-                    (peer.regular_bytes, &peer.metrics_regular)
-                };
-                FontRef::new(p_bytes).ok().and_then(|font| {
+                let cached_peer = p_symbols
+                    .get(&ch)
+                    .copied()
+                    .filter(|g| !g.is_missing)
+                    .or_else(|| {
+                        let p_extra = if bold {
+                            &guard.extra_bold[peer_idx]
+                        } else {
+                            &guard.extra_regular[peer_idx]
+                        };
+                        p_extra.get(&ch).copied().filter(|g| !g.is_missing)
+                    });
+                if let Some(peer_g) = cached_peer {
+                    let g = guard.builder.retarget_glyph(peer_g, p_metrics, metrics);
+                    return (!g.is_missing).then_some(g);
+                }
+                let peer_g = FontRef::new(p_bytes).ok().and_then(|font| {
                     let gid = font.charmap().map(ch).filter(|&g| g != GlyphId::NOTDEF)?;
-                    let mut g = guard.builder.compile_glyph(&font, p_metrics, gid, false);
-                    g.advance_em = metrics.advance_em;
-                    g.is_missing = false;
-                    Some(g)
-                })
-            })
-            .unwrap_or(notdef);
+                    let g = guard.builder.compile_glyph(&font, p_metrics, gid, false);
+                    (!g.is_missing).then_some(g)
+                })?;
+                let peer_map = if bold {
+                    &mut guard.extra_bold[peer_idx]
+                } else {
+                    &mut guard.extra_regular[peer_idx]
+                };
+                if peer_map.len() < MAX_DYNAMIC_EXTRA_GLYPHS_PER_FACE {
+                    peer_map.insert(ch, peer_g);
+                }
+                let g = guard.builder.retarget_glyph(peer_g, p_metrics, metrics);
+                (!g.is_missing).then_some(g)
+            });
 
-        if bold {
-            guard.extra_bold[fidx].insert(ch, compiled);
-        } else {
-            guard.extra_regular[fidx].insert(ch, compiled);
+        match compiled {
+            Some(g) => {
+                if bold {
+                    guard.extra_bold[fidx].insert(ch, g);
+                } else {
+                    guard.extra_regular[fidx].insert(ch, g);
+                }
+                self.curves_len
+                    .store(guard.builder.curves.len(), Ordering::Release);
+                self.bands_len
+                    .store(guard.builder.bands.len(), Ordering::Release);
+                g
+            }
+            None => {
+                if ch != '\0' {
+                    guard.missing_cache[miss_face_idx][miss_slot] = ch;
+                }
+                notdef
+            }
         }
-        self.curves_len
-            .store(guard.builder.curves.len(), Ordering::Release);
-        self.bands_len
-            .store(guard.builder.bands.len(), Ordering::Release);
-        compiled
     }
 
     /// Look up `ch` for the default `Intel One Mono` face and `bold` weight.
@@ -921,7 +1115,7 @@ impl SlugFontAtlas {
         bold: bool,
     ) -> Option<char> {
         for ch in text.chars() {
-            if ch == '\n' || ch == '\r' || ch == '\t' {
+            if is_ignorable_control_char(ch) {
                 continue;
             }
             if self.ensure_char_for(family, ch, bold).is_missing {
@@ -1418,5 +1612,72 @@ mod tests {
 
         let io_e_acute = atlas.ensure_char_for(FontFamily::IntelOneMono, 'é', false);
         assert!(!io_e_acute.is_missing && io_e_acute.has_outline());
+    }
+
+    #[test]
+    fn pack_curves_bounds_control_chars_fallback_scaling_and_negative_cache_are_bounded() {
+        let atlas = SlugFontAtlas::new_embedded();
+
+        // 1. Control characters and zero-width formatters never trigger missing-glyph tofu or advance.
+        for ctrl in [
+            '\u{0000}', '\u{0007}', '\u{001B}', '\u{007F}', '\u{200B}', '\u{FEFF}',
+        ] {
+            let g = atlas.ensure_char(ctrl, false);
+            assert!(!g.is_missing);
+            assert!(!g.has_outline());
+            assert_eq!(g.advance_em, 0.0);
+        }
+        assert!(atlas
+            .first_missing_glyph("Clean\u{200B}\u{FEFF}\u{007F}Label", false)
+            .is_none());
+
+        // 2. Thousands of unmapped Unicode codepoints never grow extra_regular HashMap unboundedly.
+        let (c_before, b_before) = atlas.buffer_lengths();
+        for code in 0x1F600u32..0x1F800u32 {
+            if let Some(ch) = char::from_u32(code) {
+                let g = atlas.ensure_char(ch, false);
+                assert!(g.is_missing);
+            }
+        }
+        assert_eq!(
+            atlas.buffer_lengths(),
+            (c_before, b_before),
+            "unmapped codepoints must not append duplicate curves/bands"
+        );
+        {
+            let guard = atlas.dynamic.read().unwrap();
+            assert!(
+                guard.extra_regular[family_index(FontFamily::default())].is_empty(),
+                "unmapped codepoints must use bounded missing_cache instead of growing extra_regular"
+            );
+        }
+
+        // 3. Cross-family retarget_glyph scales height and centers horizontally across metrics.
+        let mut builder = SlugBuilder::with_capacity(8, 32);
+        let src_m = *atlas.metrics_for(FontFamily::JetBrainsMono, false);
+        let dst_m = *atlas.metrics_for(FontFamily::IntelOneMono, false);
+        let src_icon = builder.compile_unit_quads(&icon_unit_quads(IconId::Warning), &src_m);
+        let dst_icon = builder.retarget_glyph(src_icon, &src_m, &dst_m);
+        let src_h = src_icon.em_rect[3] - src_icon.em_rect[1];
+        let dst_h = dst_icon.em_rect[3] - dst_icon.em_rect[1];
+        let expected_scale = dst_m.cap_height_em / src_m.cap_height_em;
+        assert!(
+            ((dst_h / src_h) - expected_scale).abs() < 1e-3,
+            "retarget_glyph must scale cap height ({dst_h}/{src_h} vs {expected_scale})"
+        );
+        let dst_center_x = (dst_icon.em_rect[0] + dst_icon.em_rect[2]) * 0.5;
+        assert!(
+            (dst_center_x - dst_m.advance_em * 0.5).abs() < 0.02,
+            "retarget_glyph must center glyph in destination cell: center={dst_center_x}, half_adv={}",
+            dst_m.advance_em * 0.5
+        );
+
+        // 4. Release-mode band overflow returns empty missing glyph safely without truncation or panic.
+        let mut overflow_builder = SlugBuilder::with_capacity(0, 0);
+        let huge_curve = SlugCurve::new([0.0, 0.0], [0.5, 0.5], [1.0, 1.0]);
+        let too_many = vec![huge_curve; (BAND_HEADER_OFFSET_MASK as usize) + 2];
+        let safe = overflow_builder.pack_curves(42, 0.6, &too_many, [0.0, 0.0, 1.0, 1.0], false);
+        assert!(safe.is_missing && !safe.has_outline());
+        assert!(overflow_builder.curves.is_empty());
     }
 }

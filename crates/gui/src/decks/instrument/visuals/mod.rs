@@ -630,7 +630,7 @@ fn draw_out_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
     draw_dry_scope_card(
         dl,
         scope_card,
-        "STEREO DRY SCOPE",
+        "DRY SCOPE",
         right_badge.as_deref(),
         live_waveform,
         theme.accent.focus,

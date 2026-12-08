@@ -218,11 +218,6 @@ pub enum MixerParamTarget {
         channel: ChannelRef,
         param: ChannelParam,
     },
-    /// Internal multiplicative level-shape envelope driven by a direct modulation of
-    /// `ParamAddress::Channel { param: ChannelParam::Gain, .. }`.
-    ChannelGainScale {
-        channel: ChannelRef,
-    },
     Send {
         channel: ChannelRef,
         target: u64,
@@ -237,7 +232,6 @@ impl MixerParamTarget {
     pub fn label(self) -> String {
         match self {
             Self::Channel { channel, param } => format!("{channel} {}", param.label()),
-            Self::ChannelGainScale { channel } => format!("{channel} Level Shape"),
             Self::Send { channel, target } => format!("{channel} send → channel:{target}"),
             Self::Device { device_id, param } => format!("device:{device_id} {}", param.label()),
         }
@@ -271,7 +265,57 @@ impl MixerParamTarget {
                 ..
             } => crate::params::format_pan(ChannelParam::Pan.denormalize(sanitized)),
             Self::Device { param, .. } => format_device(param, sanitized),
-            _ => format!("{:.0}%", sanitized * 100.0),
+            Self::Send { .. } => format!("{:.0}%", sanitized * 100.0),
+        }
+    }
+}
+
+/// Compiled-only automation target in a flat [`crate::score::ScoreWindow`] mixer.
+/// Keeps internal multiplicative `ChannelGainScale` envelopes out of the public
+/// serializable [`MixerParamTarget`] address space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompiledMixerTarget {
+    Param(MixerParamTarget),
+    /// Internal multiplicative level-shape envelope (`0.0..=1.0`) driven by a direct
+    /// modulation (or live ride) of `ParamAddress::Channel { param: ChannelParam::Gain, .. }`.
+    ChannelGainScale {
+        channel: ChannelRef,
+    },
+}
+
+impl From<MixerParamTarget> for CompiledMixerTarget {
+    #[inline]
+    fn from(target: MixerParamTarget) -> Self {
+        Self::Param(target)
+    }
+}
+
+impl PartialEq<MixerParamTarget> for CompiledMixerTarget {
+    #[inline]
+    fn eq(&self, other: &MixerParamTarget) -> bool {
+        matches!(self, Self::Param(p) if p == other)
+    }
+}
+
+impl CompiledMixerTarget {
+    pub fn label(self) -> String {
+        match self {
+            Self::Param(target) => target.label(),
+            Self::ChannelGainScale { channel } => format!("{channel} Level Shape"),
+        }
+    }
+
+    pub fn format_normalized(self, value: f32) -> String {
+        match self {
+            Self::Param(target) => target.format_normalized(value),
+            Self::ChannelGainScale { .. } => {
+                let sanitized = if value.is_finite() {
+                    value.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                format!("{:.0}%", sanitized * 100.0)
+            }
         }
     }
 }
@@ -283,10 +327,9 @@ pub struct MixerBreakpoint {
     pub value: f32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MixerAutomation {
-    pub target: MixerParamTarget,
+    pub target: CompiledMixerTarget,
     pub mode: ValueMode,
     pub points: Vec<MixerBreakpoint>,
 }

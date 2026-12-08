@@ -417,12 +417,51 @@ impl Project {
 
     /// Resolve dynamic overrides (`live value -> direct modulation -> section value -> macro
     /// fan-out`) for one address without reading its written constant.
+    /// Resolve the fader-trim layer (`section value -> macro fan-out -> written fader`)
+    /// in linear gain (`0.0..=MAX_CHANNEL_GAIN`) for a channel gain parameter, excluding
+    /// direct `ChannelGainScale` modulation and live rides on that scale.
+    pub(super) fn resolve_channel_fader_trim_native_at(
+        &self,
+        address: ParamAddress,
+        song_step: Option<u64>,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Option<f32> {
+        if let Some(step) = song_step {
+            if let Some(native) = self.section_value_at(address, step) {
+                return Some(native.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN));
+            }
+        }
+        if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
+            return Some(ChannelParam::Gain.denormalize(norm));
+        }
+        self.read_param_native(address)
+            .map(|g| g.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN))
+    }
+
     fn resolve_dynamic_native_at(
         &self,
         address: ParamAddress,
         song_step: Option<u64>,
         live_values: &[(ParamAddress, f32)],
     ) -> Option<f32> {
+        if address.is_channel_gain() && self.driver(address).is_some() {
+            let scale = lookup_live_value(live_values, address)
+                .or_else(|| song_step.and_then(|step| self.direct_mod_at(address, step)));
+            let has_section = song_step
+                .and_then(|step| self.section_value_at(address, step))
+                .is_some();
+            let has_macro = self
+                .macro_fanout_at(address, song_step, live_values)
+                .is_some();
+            if scale.is_some() || has_section || has_macro {
+                let trim =
+                    self.resolve_channel_fader_trim_native_at(address, song_step, live_values)?;
+                return Some(
+                    (trim * scale.unwrap_or(1.0)).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
+                );
+            }
+            return None;
+        }
         if let Some(norm) = lookup_live_value(live_values, address) {
             return self.denormalize_param(address, norm);
         }
@@ -767,13 +806,24 @@ impl Project {
     }
 
     /// Unified normalized (`0.0..=1.0`) parameter resolution SPOT:
-    /// `live value -> direct modulation -> section value -> macro fan-out -> written constant`.
+    /// `live value -> direct modulation -> section value -> macro fan-out -> written constant`
+    /// (composing multiplicative `ChannelGainScale` `0..=1` with fader trim `0..=2` when a
+    /// direct modulation drives `ChannelParam::Gain`, matching compiled `Mixer` audio).
     pub fn resolve_param_at(
         &self,
         address: ParamAddress,
         song_step: Option<u64>,
         live_values: &[(ParamAddress, f32)],
     ) -> Option<f32> {
+        if address.is_channel_gain() && self.driver(address).is_some() {
+            let trim =
+                self.resolve_channel_fader_trim_native_at(address, song_step, live_values)?;
+            let scale = lookup_live_value(live_values, address)
+                .or_else(|| song_step.and_then(|step| self.direct_mod_at(address, step)))
+                .unwrap_or(1.0);
+            let effective = (trim * scale).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN);
+            return Some(ChannelParam::Gain.normalize(effective));
+        }
         if let Some(norm) = lookup_live_value(live_values, address) {
             return Some(norm);
         }

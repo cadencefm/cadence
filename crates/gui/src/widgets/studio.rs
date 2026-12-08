@@ -451,7 +451,7 @@ impl StereoMeter {
                             break;
                         }
                         let seg_end = rms_norm.min(b1);
-                        let rms_dark = theme.surface.recessed.mix(col, 0.56);
+                        let rms_dark = theme.meter_rms_core(col);
                         let rms_rect = if horizontal {
                             Rect::new(
                                 inner.x + inner.w * b0,

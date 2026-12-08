@@ -1155,10 +1155,6 @@ impl DisplayList {
         if text.is_empty() || rect.is_empty() || !size.is_finite() || size <= MIN_TEXT_SIZE_PX {
             return;
         }
-        let clip = self.current_clip().intersect(rect);
-        if clip.is_empty() {
-            return;
-        }
         let atlas = global_slug_atlas();
         let family = self.font_family;
         let metrics = *atlas.metrics_for(family, bold);
@@ -1168,6 +1164,19 @@ impl DisplayList {
         let allow_wrap = text.contains('\n')
             || (single_line_w > rect.w + WRAP_WIDTH_SLOP_PX
                 && rect.h >= line_h * WRAP_MIN_LINES_HEIGHT_RATIO);
+
+        // Keep horizontal clipping tight to `rect` while giving single-line pill/badge labels
+        // vertical ascender/descender clearance bounded strictly by `self.current_clip()`.
+        let ink_pad_y = if allow_wrap || rect.h >= line_h {
+            0.0
+        } else {
+            ((line_h - rect.h) * 0.5 + 0.5).min(4.0)
+        };
+        let text_clip_box = Rect::new(rect.x, rect.y - ink_pad_y, rect.w, rect.h + ink_pad_y * 2.0);
+        let clip = self.current_clip().intersect(text_clip_box);
+        if clip.is_empty() {
+            return;
+        }
 
         let lines: Vec<&str> = if allow_wrap {
             let max_lines = (rect.h / line_h).floor().max(1.0) as usize;
@@ -1452,6 +1461,9 @@ fn resolve_text_glyphs(
         if ch == '\n' || ch == '\r' || ch == '\t' {
             total_adv_em += metrics.advance_em;
             resolved.push(CompiledGlyph::empty(0, metrics.advance_em, false));
+            continue;
+        }
+        if crate::font::is_ignorable_control_char(ch) {
             continue;
         }
         let g = atlas.ensure_char_for(family, ch, bold);

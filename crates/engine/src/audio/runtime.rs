@@ -1048,17 +1048,13 @@ impl AudioRuntime {
 
     fn publish_audition(&self, kind: AuditionKind) {
         if self.shared.alive.load(Ordering::Acquire) {
+            let sequence = self.shared.next_event_sequence();
             let audition_generation = if matches!(kind, AuditionKind::Stop) {
-                self.shared.audition_pending.store(0, Ordering::Release);
+                self.shared.clear_audition_pending_up_to(sequence);
                 0
             } else {
-                self.shared.mark_audition_pending()
+                self.shared.mark_audition_pending_at(sequence)
             };
-            let sequence = self
-                .shared
-                .event_sequence
-                .fetch_add(1, Ordering::AcqRel)
-                .wrapping_add(1);
             self.shared.audition_slot.publish(Some(AuditionRequest {
                 kind,
                 sequence,
@@ -1152,14 +1148,7 @@ impl AudioRuntime {
         }
         let vel = (velocity.clamp(0.0, 1.0) * 65_535.0).round() as u64;
         let packed = 1 | ((index as u64) << 3) | ((midi as u64) << 11) | (vel << 18);
-        let aud_gen = self.shared.mark_audition_pending();
-        let accepted = self
-            .shared
-            .push_event_with_audition(packed, id, None, aud_gen);
-        if !accepted {
-            self.shared.clear_audition_pending_for(aud_gen);
-        }
-        accepted
+        self.shared.push_audition_event(packed, id)
     }
     pub fn live_note_on_instrument(
         &self,

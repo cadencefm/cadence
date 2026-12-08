@@ -611,9 +611,118 @@ impl Theme {
         next
     }
 
+    /// Active `ui_scale` (`0.85..=1.50`) attached to this theme's typography ramp.
+    #[inline]
+    pub fn ui_scale(&self) -> f32 {
+        self.font.ui_scale
+    }
+
+    /// Scale a `100%` baseline logical-pixel metric proportionally with `ui_scale`.
+    #[inline]
+    pub fn scale_px(&self, base_px: f32) -> f32 {
+        (base_px * self.font.ui_scale).round()
+    }
+
     /// Estimate character advance width in logical pixels for layout truncation.
     pub fn char_width(&self, font_size: f32) -> f32 {
         font_size * self.font.mono_advance_ratio
+    }
+
+    /// Relative ITU-R BT.709 linear luminance (`0.0..=1.0`) for WCAG contrast checks.
+    #[inline]
+    pub fn relative_luminance(c: Color) -> f32 {
+        let [r, g, b, _] = c.to_linear();
+        REC709_LUMA_WEIGHTS[0] * r + REC709_LUMA_WEIGHTS[1] * g + REC709_LUMA_WEIGHTS[2] * b
+    }
+
+    /// WCAG 2.1 contrast ratio (`1.0..=21.0`) between two opaque sRGB colors.
+    #[inline]
+    pub fn contrast_ratio(a: Color, b: Color) -> f32 {
+        const WCAG_LUMINANCE_OFFSET: f32 = 0.05;
+        let la = Self::relative_luminance(a);
+        let lb = Self::relative_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + WCAG_LUMINANCE_OFFSET) / (lo + WCAG_LUMINANCE_OFFSET)
+    }
+
+    /// Polarity-aware inner RMS core color for [`crate::widgets::studio::StereoMeter`] bands:
+    /// deepened toward `surface.recessed` on dark themes, and darkened (`scale_rgb`) on
+    /// `StudioLight` so RMS cores read crisply instead of washing out toward light grey.
+    #[inline]
+    pub fn meter_rms_core(&self, band_color: Color) -> Color {
+        if self.is_light() {
+            band_color.scale_rgb(0.62)
+        } else {
+            self.surface.recessed.mix(band_color, 0.56)
+        }
+    }
+
+    /// Sub-step accent blend combining modulation accent with a track/node accent.
+    #[inline]
+    pub fn substep_note_accent(&self, accent: Color) -> Color {
+        self.accent.modulation.mix(accent, 0.55)
+    }
+
+    /// Polarity- and WCAG-contrast-verified (`>= 4.5:1`) `(fill_top, fill_bottom, border_active, label_text)`
+    /// quartet for piano-roll and pattern note bars across all track colors, velocities, and hit states.
+    pub fn note_bar_colors(
+        &self,
+        base: Color,
+        velocity: f32,
+        sounding: bool,
+        secondary_voice: bool,
+    ) -> (Color, Color, Color, Color) {
+        let vel = if velocity.is_finite() {
+            velocity.clamp(0.0, 1.0)
+        } else {
+            0.8
+        };
+        let vel_scale = if secondary_voice {
+            0.36 + 0.34 * vel
+        } else {
+            0.48 + 0.52 * vel
+        };
+        let fill = if self.is_light() {
+            // On daylight surfaces, lower velocity softens toward elevated card rather than near-black.
+            self.surface.elevated.mix(base, vel_scale.clamp(0.42, 1.0))
+        } else {
+            base.scale_rgb(vel_scale)
+        };
+        let active_fill = if sounding {
+            if self.is_light() {
+                base.scale_rgb(0.88)
+            } else {
+                base.brighten(0.22)
+            }
+        } else {
+            fill
+        };
+        let fill_top = if self.is_light() {
+            active_fill.brighten(if sounding { 0.08 } else { 0.05 })
+        } else {
+            active_fill.brighten(if sounding { 0.15 } else { 0.11 })
+        };
+        let fill_bot = active_fill.scale_rgb(if self.is_light() { 0.88 } else { 0.85 });
+        let border_active = if sounding {
+            if self.is_light() {
+                base.scale_rgb(0.76)
+            } else {
+                base.brighten(0.20)
+            }
+        } else {
+            base
+        };
+        let mid_fill = fill_top.mix(fill_bot, 0.5);
+        let dark_ink = Color::hex(0x04060C);
+        let light_ink = Color::hex(0xFFFFFF);
+        let label_text = if Self::contrast_ratio(mid_fill, dark_ink)
+            >= Self::contrast_ratio(mid_fill, light_ink)
+        {
+            dark_ink
+        } else {
+            light_ink
+        };
+        (fill_top, fill_bot, border_active, label_text)
     }
 
     /// True when the active theme is a daylight/light polarity palette (`StudioLight`).
@@ -832,17 +941,8 @@ impl Theme {
 mod tests {
     use super::*;
 
-    fn relative_luminance(c: Color) -> f32 {
-        let [r, g, b, _] = c.to_linear();
-        REC709_LUMA_WEIGHTS[0] * r + REC709_LUMA_WEIGHTS[1] * g + REC709_LUMA_WEIGHTS[2] * b
-    }
-
     fn contrast_ratio(a: Color, b: Color) -> f32 {
-        const WCAG_LUMINANCE_OFFSET: f32 = 0.05;
-        let la = relative_luminance(a);
-        let lb = relative_luminance(b);
-        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-        (hi + WCAG_LUMINANCE_OFFSET) / (lo + WCAG_LUMINANCE_OFFSET)
+        Theme::contrast_ratio(a, b)
     }
 
     fn color_distance(a: Color, b: Color) -> f32 {
@@ -976,6 +1076,46 @@ mod tests {
             assert!(contrast_ratio(theme.text.primary, glass_top) >= 4.5);
             assert!(contrast_ratio(theme.text.primary, glass_bot) >= 4.5);
             assert_ne!(glass_top, glass_border);
+
+            // Meter RMS inner core must always be perceptually darker than its peak band
+            // (including in StudioLight where surface.recessed is bright).
+            for band in [
+                theme.meter.low,
+                theme.meter.mid,
+                theme.meter.high,
+                theme.meter.hot,
+                theme.meter.clip,
+            ] {
+                let rms_core = theme.meter_rms_core(band);
+                assert!(
+                    Theme::relative_luminance(rms_core) < Theme::relative_luminance(band),
+                    "{name}: meter_rms_core ({rms_core:?}) must be darker than peak band ({band:?})"
+                );
+            }
+
+            // Note-bar labels must satisfy WCAG >= 4.5:1 across all tracks, velocities, and hit states.
+            let mut note_accents: Vec<Color> = theme.tracks.to_vec();
+            note_accents.extend([
+                theme.accent.override_bar,
+                theme.accent.modulation,
+                theme.accent.routing,
+            ]);
+            for base in note_accents {
+                for vel in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                    for sounding in [false, true] {
+                        for secondary in [false, true] {
+                            let (top, bot, _bdr, lbl) =
+                                theme.note_bar_colors(base, vel, sounding, secondary);
+                            let mid = top.mix(bot, 0.5);
+                            let cr = contrast_ratio(mid, lbl);
+                            assert!(
+                                cr >= 4.5,
+                                "{name}: note label contrast {cr:.2} < 4.5 for base={base:?} vel={vel} sounding={sounding} sec={secondary}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

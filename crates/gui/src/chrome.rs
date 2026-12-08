@@ -978,7 +978,7 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
 
 /// Total horizontal logical pixel inset added by `draw_deck_frame` (`1.5*2 + 6.0*2`).
 pub const DECK_FRAME_INSET_X: f32 = 15.0;
-/// Total vertical logical pixel inset added by `draw_deck_frame` (`1.5*2 + 24.0 + 5.0*2`).
+/// Baseline vertical logical pixel inset added by `draw_deck_frame` at `ui_scale = 1.0`.
 pub const DECK_FRAME_INSET_Y: f32 = 37.0;
 
 /// Configuration for [`draw_deck_frame`].
@@ -991,15 +991,39 @@ pub struct DeckFrameSpec<'a> {
     pub mode: UiModeKind,
 }
 
-/// Height of a deck frame header strip in logical pixels.
-const DECK_FRAME_HEADER_H: f32 = 24.0;
+/// Baseline height of a deck frame header strip at `ui_scale = 1.0`.
+const BASE_DECK_FRAME_HEADER_H: f32 = 24.0;
 /// Inner border inset of a deck frame in logical pixels.
 const DECK_FRAME_BORDER_INSET: f32 = 1.5;
 
-/// Compute the logical header strip rect for a deck outer `area`.
+/// Scaled height of a deck frame header strip for `ui_scale` (`0.85..=1.50`).
+#[inline]
+pub fn deck_frame_header_height(ui_scale: f32) -> f32 {
+    let s = crate::metrics::sanitize_ui_scale(ui_scale);
+    (BASE_DECK_FRAME_HEADER_H * s).round().max(22.0)
+}
+
+/// Scaled total vertical inset added by `draw_deck_frame` for `ui_scale`.
+#[inline]
+pub fn deck_frame_inset_y_scaled(ui_scale: f32) -> f32 {
+    DECK_FRAME_BORDER_INSET * 2.0 + deck_frame_header_height(ui_scale) + 10.0
+}
+
+/// Scaled height of a shared deck mode tab bar (`Rack`, `Devices`) for `theme`.
+#[inline]
+pub fn deck_tab_bar_height(theme: &Theme) -> f32 {
+    theme.scale_px(26.0).max(24.0)
+}
+
+/// Compute the logical header strip rect for a deck outer `area` at `ui_scale = 1.0`.
 pub fn deck_frame_header_rect(area: Rect) -> Rect {
+    deck_frame_header_rect_scaled(area, 1.0)
+}
+
+/// Compute the logical header strip rect for a deck outer `area` at `ui_scale`.
+pub fn deck_frame_header_rect_scaled(area: Rect, ui_scale: f32) -> Rect {
     area.inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
-        .split_top(DECK_FRAME_HEADER_H)
+        .split_top(deck_frame_header_height(ui_scale))
         .0
 }
 
@@ -1069,9 +1093,10 @@ pub fn draw_deck_frame_with_badge_hit(
     );
 
     let inner_radius = (theme.radii.panel - DECK_FRAME_BORDER_INSET).max(1.0);
+    let header_h = deck_frame_header_height(theme.ui_scale());
     let (hdr, body) = area
         .inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
-        .split_top(DECK_FRAME_HEADER_H);
+        .split_top(header_h);
     let (hdr_top, hdr_bot) = if focused {
         let top_emph = if is_jam || is_edit { 0.56 } else { 0.42 };
         let bot_emph = if is_jam || is_edit { 0.28 } else { 0.18 };
@@ -1183,12 +1208,15 @@ pub fn draw_deck_tab_bar(
     dl.with_clip(bar, |dl| {
         let font = theme.font.small;
         let cw = theme.char_width(font);
-        let pill_h = (bar.h - 6.0).clamp(16.0, 20.0);
-        let pill_y = bar.y + 1.0;
+        let min_pill_h = theme.scale_px(18.0).max(16.0);
+        let max_pill_h = theme.scale_px(22.0).max(20.0);
+        let pill_h = (bar.h - 5.0).clamp(min_pill_h.min(bar.h), max_pill_h.max(min_pill_h));
+        let pill_y = bar.y + ((bar.h - pill_h - 1.0) * 0.5).max(0.0);
+        let tab_pad_x = theme.scale_px(18.0).max(14.0);
 
         let mut tx = bar.x;
         for (idx, &(label, active)) in spec.tabs.iter().enumerate() {
-            let tw = label.chars().count() as f32 * cw + 18.0;
+            let tw = label.chars().count() as f32 * cw + tab_pad_x;
             let tr = Rect::new(tx, pill_y, tw, pill_h);
             let (fill, border, fg) = if active {
                 let (bg, bdr, _) = theme.pill_colors(spec.active_accent, true);

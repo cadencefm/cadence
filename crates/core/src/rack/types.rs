@@ -583,7 +583,16 @@ impl RackZone {
         } else {
             fallback_midi.min(127)
         };
-        let target = if let Some(mid) = module_id {
+        let first_sampler_id = self.modules.iter().find_map(|m| match &m.kind {
+            ModuleKind::Sampler(_) => Some(m.id),
+            _ => None,
+        });
+        let target_id = module_id.or(first_sampler_id);
+        let other_sampler_loaded = self.modules.iter().any(|m| match &m.kind {
+            ModuleKind::Sampler(s) => Some(m.id) != target_id && s.path.is_some(),
+            _ => false,
+        });
+        let Some(smp) = target_id.and_then(|mid| {
             self.modules
                 .iter_mut()
                 .find(|m| m.id == mid)
@@ -591,36 +600,32 @@ impl RackZone {
                     ModuleKind::Sampler(s) => Some(s),
                     _ => None,
                 })
-        } else {
-            self.modules.iter_mut().find_map(|m| match &mut m.kind {
-                ModuleKind::Sampler(s) => Some(s),
-                _ => None,
-            })
-        };
-        let Some(smp) = target else {
+        }) else {
             return false;
         };
         smp.apply_metadata(rel_path, meta, frames, root);
-        self.root_midi = root;
-        if let (Some(lo), Some(hi)) = (meta.low_midi, meta.high_midi) {
-            if lo <= hi && hi <= 127 {
-                self.low_midi = lo;
-                self.high_midi = hi;
+        if target_id == first_sampler_id && !other_sampler_loaded {
+            self.root_midi = root;
+            if let (Some(lo), Some(hi)) = (meta.low_midi, meta.high_midi) {
+                if lo <= hi && hi <= 127 {
+                    self.low_midi = lo;
+                    self.high_midi = hi;
+                }
             }
-        }
-        if let (Some(lo_v), Some(hi_v)) = (meta.low_vel, meta.high_vel) {
-            if lo_v <= hi_v && hi_v <= 127 && hi_v > 0 {
-                let low = if lo_v <= 1 {
-                    0.0
-                } else {
-                    (f32::from(lo_v) / 127.0).clamp(0.0, 1.0)
-                };
-                let high = if hi_v >= 127 {
-                    1.0
-                } else {
-                    (f32::from(hi_v) / 127.0).clamp(0.0, 1.0)
-                };
-                self.set_vel_bounds(low, high);
+            if let (Some(lo_v), Some(hi_v)) = (meta.low_vel, meta.high_vel) {
+                if lo_v <= hi_v && hi_v <= 127 && hi_v > 0 {
+                    let low = if lo_v <= 1 {
+                        0.0
+                    } else {
+                        (f32::from(lo_v) / 127.0).clamp(0.0, 1.0)
+                    };
+                    let high = if hi_v >= 127 {
+                        1.0
+                    } else {
+                        (f32::from(hi_v) / 127.0).clamp(0.0, 1.0)
+                    };
+                    self.set_vel_bounds(low, high);
+                }
             }
         }
         true
@@ -753,10 +758,13 @@ impl RackZone {
 
     pub fn set_root_midi(&mut self, midi: u8) {
         let clamped = midi.min(127);
+        let delta = i16::from(clamped) - i16::from(self.root_midi.min(127));
         self.root_midi = clamped;
-        for m in &mut self.modules {
-            if let ModuleKind::Sampler(smp) = &mut m.kind {
-                smp.root_midi = clamped;
+        if delta != 0 {
+            for m in &mut self.modules {
+                if let ModuleKind::Sampler(smp) = &mut m.kind {
+                    smp.root_midi = (i16::from(smp.root_midi) + delta).clamp(0, 127) as u8;
+                }
             }
         }
     }
@@ -1310,9 +1318,6 @@ impl RackPatch {
                     .module_mut(module)
                     .with_context(|| format!("Module m{module} does not exist"))?;
                 m.kind.write_native(param, value)?;
-                if param == ModuleParam::RootMidi {
-                    z.root_midi = value.round().clamp(0.0, 127.0) as u8;
-                }
                 Ok(())
             }
             InstrumentParam::Cable { zone, cable } => {
@@ -1407,13 +1412,7 @@ impl RackPatch {
                 let Some(m) = z.module_mut(module) else {
                     return false;
                 };
-                let ok = m.kind.write_normalized(param, n, total_frames);
-                if ok && param == ModuleParam::RootMidi {
-                    if let ModuleKind::Sampler(smp) = &m.kind {
-                        z.root_midi = smp.root_midi;
-                    }
-                }
-                ok
+                m.kind.write_normalized(param, n, total_frames)
             }
             InstrumentParam::Cable { zone, cable } => {
                 let Some(z) = self.zone_mut(zone) else {
@@ -1554,9 +1553,6 @@ impl RackPatch {
                     .module_mut(module)
                     .with_context(|| format!("Module m{module} does not exist"))?;
                 let next = m.kind.nudge_param(param, dir, coarse, total_frames)?;
-                if param == ModuleParam::RootMidi {
-                    z.root_midi = next.round().clamp(0.0, 127.0) as u8;
-                }
                 Ok(next)
             }
             InstrumentParam::Cable { zone, cable } => {

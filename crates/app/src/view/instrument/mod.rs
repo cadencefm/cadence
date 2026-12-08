@@ -1398,11 +1398,11 @@ impl App {
             peak_right: snapshot.peak_right,
             rms_left: master.map_or(0.0, |m| sanitize_sample(m.output_rms[0]).max(0.0)),
             rms_right: master.map_or(0.0, |m| sanitize_sample(m.output_rms[1]).max(0.0)),
-            stereo_correlation: master.map_or(1.0, |m| {
+            stereo_correlation: master.map_or(0.0, |m| {
                 if m.stereo_correlation.is_finite() {
                     m.stereo_correlation.clamp(-1.0, 1.0)
                 } else {
-                    1.0
+                    0.0
                 }
             }),
             hold_left: master.map(|m| m.output_peak_hold[0]),

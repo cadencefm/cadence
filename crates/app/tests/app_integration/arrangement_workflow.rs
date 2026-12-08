@@ -4046,13 +4046,13 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
         "viewport should scroll to follow bar 145"
     );
 
-    // 1. Action::New resets cursor/scroll/folds cleanly while preserving zoom preference.
+    // 1. Action::New resets cursor, scroll, folded lanes, and deck zoom cleanly.
     app.apply(Action::New { title: None }).unwrap();
     assert_eq!(app.arrange_ui.step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui.folded_instruments.is_empty());
     assert_eq!(app.arrange_ui.event, None);
-    assert!((app.arrange_ui.zoom - 1.5).abs() < 1e-6);
+    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
 
     // Opening `np` immediately defaults to full 16-bar song (Start: 1, Duration: 16).
     app.press_keys(["n", "p"]).unwrap();
@@ -4078,6 +4078,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     .unwrap();
     app.apply(Action::SetBars { bars: 164 }).unwrap();
     app.arrange_ui.step = 144 * 16;
+    app.arrange_ui.zoom = 1.5;
     app.arrange_ui.folded_instruments.insert(99);
     assert!(arrange_page_start(&app) > 0);
 
@@ -4086,6 +4087,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     assert_eq!(app.arrange_ui.step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui.folded_instruments.is_empty());
+    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]

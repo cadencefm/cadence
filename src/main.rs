@@ -931,18 +931,14 @@ fn run() -> Result<()> {
         let take = cadence_core::take::Take::load(take_path)?;
         let grooves = app.filter_grooves().compiled_bank();
         let scores = take.compile_with_grooves(args.take_tail_bars, grooves)?;
-        let bank = host::load_take_samples(&scores, &mut app.assets.library)?;
+        let segment_banks = host::load_take_samples(&scores, &mut app.assets.library)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let tail_steps = u64::from(args.take_tail_bars).saturating_mul(take.steps_per_bar());
-        let steps = take
-            .steps()
-            .checked_add(tail_steps)
-            .context("Take render length overflowed")?;
-        let report = audio::render_schedule_report(
+        let (start_step, steps) = take.render_step_span(args.take_tail_bars)?;
+        let report = audio::render_schedule_segments_report(
             &schedule,
-            take.header.start_step,
+            segment_banks,
+            start_step,
             steps,
-            bank,
             path,
             args.sample_rate,
         )?;

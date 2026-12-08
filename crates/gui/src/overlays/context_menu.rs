@@ -22,11 +22,11 @@ const POINTER_OFFSET_Y: f32 = 6.0;
 const FLIP_MARGIN: f32 = 12.0;
 
 #[inline]
-fn row_height(kind: &ContextMenuItemKindView) -> f32 {
+fn row_height(kind: &ContextMenuItemKindView, theme: &Theme) -> f32 {
     match kind {
-        ContextMenuItemKindView::ParamBar { .. } => PARAM_ROW_H,
+        ContextMenuItemKindView::ParamBar { .. } => theme.scale_px(PARAM_ROW_H).max(30.0),
         ContextMenuItemKindView::Action { .. } | ContextMenuItemKindView::SubMenu { .. } => {
-            ACTION_ROW_H
+            theme.scale_px(ACTION_ROW_H).max(24.0)
         }
     }
 }
@@ -96,8 +96,10 @@ pub(super) fn draw_context_menu(
             }
         )
     });
-    let preferred_w = if has_param_bars { 472.0 } else { 346.0 };
-    let header_h = if view.subtitle.is_some() { 44.0 } else { 30.0 };
+    let preferred_w = theme.scale_px(if has_param_bars { 472.0 } else { 346.0 });
+    let header_h = theme.scale_px(if view.subtitle.is_some() { 44.0 } else { 30.0 });
+    let footer_h = theme.scale_px(FOOTER_H).max(22.0);
+    let min_row_h = theme.scale_px(ACTION_ROW_H).max(24.0);
 
     // Precompute vertical row layout offsets for exact sizing & scroll centering.
     let mut row_offsets: Vec<(f32, f32)> = Vec::with_capacity(view.entries.len());
@@ -106,12 +108,12 @@ pub(super) fn draw_context_menu(
         if idx > 0 {
             content_h += ROW_GAP;
         }
-        let rh = row_height(&entry.kind);
+        let rh = row_height(&entry.kind, theme);
         row_offsets.push((content_h, rh));
         content_h += rh;
     }
 
-    let natural_h = header_h + CARD_PAD_Y * 2.0 + content_h.max(ACTION_ROW_H) + FOOTER_H + 4.0;
+    let natural_h = header_h + CARD_PAD_Y * 2.0 + content_h.max(min_row_h) + footer_h + 4.0;
     let max_card_h = (viewport.h - 100.0).max(120.0);
     let card_h = natural_h.min(max_card_h);
     let card_rect = compute_anchored_rect(viewport, view.anchor, preferred_w, card_h);
@@ -146,7 +148,7 @@ pub(super) fn draw_context_menu(
     );
 
     let (title_line, subtitle_line) = if view.subtitle.is_some() {
-        let (t, s) = hdr.split_top(24.0);
+        let (t, s) = hdr.split_top(theme.scale_px(24.0).max(20.0));
         (t, Some(s))
     } else {
         (hdr, None)
@@ -158,15 +160,17 @@ pub(super) fn draw_context_menu(
         "; / Esc"
     };
     let pill_font = (theme.font.small - 0.5).max(9.0);
-    let pill_w = (hint_pill_text.chars().count() as f32 * theme.char_width(pill_font) + 14.0)
-        .clamp(48.0, 84.0);
+    let pill_w = (hint_pill_text.chars().count() as f32 * theme.char_width(pill_font)
+        + theme.scale_px(14.0))
+    .clamp(theme.scale_px(48.0), theme.scale_px(96.0));
     let title_inner = title_line.inset(10.0, 0.0);
     let (crumb_area, pill_area) = title_inner.split_right(pill_w);
+    let hint_pill_h = theme.scale_px(18.0).clamp(16.0, pill_area.h);
     let pill_rect = Rect::new(
         pill_area.x,
-        pill_area.y + (pill_area.h - 17.0).max(0.0) * 0.5,
+        pill_area.y + (pill_area.h - hint_pill_h).max(0.0) * 0.5,
         pill_area.w,
-        17.0_f32.min(pill_area.h),
+        hint_pill_h,
     );
     let (pbg, pborder, pfg) = theme.pill_colors(accent, false);
     dl.panel(pill_rect, pbg, pborder, theme.radii.badge, 0.8, 0.0);
@@ -211,7 +215,7 @@ pub(super) fn draw_context_menu(
     }
 
     // 4. Body list + compact footer strip.
-    let (body_outer, footer_outer) = rest.split_bottom(FOOTER_H);
+    let (body_outer, footer_outer) = rest.split_bottom(footer_h);
     let list_rect = body_outer.inset(CARD_PAD_X, CARD_PAD_Y);
     let overflows = content_h > list_rect.h + 0.5;
     let row_w = if overflows {

@@ -15,7 +15,9 @@ mod voices;
 pub use render::{
     finalize_recording_wav, render_bounce_wav, render_measure_report,
     render_rack_activity_snapshot, render_schedule_f32, render_schedule_measure,
-    render_schedule_pcm, render_schedule_report, render_stems_with_grooves_and_samples_report,
+    render_schedule_pcm, render_schedule_report, render_schedule_segments_f32,
+    render_schedule_segments_measure, render_schedule_segments_pcm,
+    render_schedule_segments_report, render_stems_with_grooves_and_samples_report,
     render_stems_with_samples_report, render_wav_with_samples, render_wav_with_samples_report,
     write_stereo_wav_16bit, write_stereo_wav_24bit, RecordedWavStats, RenderChannelReport,
     RenderEffectReport, RenderReport, RenderSignalReport, StemExportSummary,

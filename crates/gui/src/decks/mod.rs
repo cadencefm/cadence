@@ -16,7 +16,7 @@ pub mod sample;
 pub mod take;
 pub(crate) mod vis;
 
-use crate::chrome::{deck_frame_header_rect, draw_footer, draw_header, draw_trail};
+use crate::chrome::{deck_frame_header_rect_scaled, draw_footer, draw_header, draw_trail};
 use crate::display::{DisplayList, Rect};
 use crate::hit::{ChromeHit, HitTarget};
 use crate::layout::compute_layout;
@@ -63,7 +63,7 @@ pub fn populate_display_list(
             }),
         );
         dl.push_hit_rect(
-            deck_frame_header_rect(*rect),
+            deck_frame_header_rect_scaled(*rect, frame.chrome.ui_scale),
             HitTarget::Chrome(ChromeHit::DeckFrame(slot.spot)),
         );
         match &slot.view {
@@ -75,11 +75,12 @@ pub fn populate_display_list(
                 mode,
                 theme,
             ),
-            DeckView::Pattern(v) => pattern::draw_pattern_with_zoom(
+            DeckView::Pattern(v) => pattern::draw_pattern_with_zoom_and_scroll(
                 dl,
                 *rect,
                 v,
                 frame.deck_zoom.pattern_v,
+                frame.deck_zoom.pattern_pitch_scroll,
                 mode,
                 theme,
             ),
@@ -117,9 +118,16 @@ pub fn populate_display_list(
             ),
             DeckView::Midi(v) => midi::draw_midi(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Macros(v) => macros::draw_macros(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Instrument(v) => {
-                instrument::draw_instrument(dl, *rect, v, slot.focused, mode, theme)
-            }
+            DeckView::Instrument(v) => instrument::draw_instrument_with_zoom(
+                dl,
+                *rect,
+                v,
+                frame.deck_zoom.patchbay_h,
+                frame.deck_zoom.patchbay_v,
+                slot.focused,
+                mode,
+                theme,
+            ),
             DeckView::Effect(v) => effect::draw_effect(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Object(v) => object::draw_object(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Output(v) => output::draw_output(dl, *rect, v, theme),

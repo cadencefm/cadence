@@ -67,6 +67,7 @@ pub(super) fn draw_song_properties(
             &view.rows,
             4.0,
             body.h,
+            theme.ui_scale(),
             |row| row.group,
             |row| row.selected,
         );
@@ -86,7 +87,7 @@ pub(super) fn draw_song_properties(
                 match item {
                     super::GroupedListItem::Header(group) => {
                         dl.text(
-                            Rect::new(body.x + 2.0, y, row_w, 16.0),
+                            Rect::new(body.x + 2.0, y, row_w, item_h),
                             group,
                             theme.font.small - 1.0,
                             true,
@@ -95,7 +96,7 @@ pub(super) fn draw_song_properties(
                         );
                     }
                     super::GroupedListItem::Row(row_idx, row) => {
-                        let r = Rect::new(body.x, y, row_w, 42.0);
+                        let r = Rect::new(body.x, y, row_w, item_h);
                         dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(row_idx)));
                         let editing_row = row.selected && active_edit;
                         let (row_bg, row_border, row_fg) =

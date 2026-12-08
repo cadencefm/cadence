@@ -1578,8 +1578,10 @@ fn build_glass_cathedral() -> Result<Project> {
                         module: PAD_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(340.0),
-                    ModuleParam::Cutoff.normalize(3200.0),
+                    ModuleParam::Cutoff.normalize_with_frames(340.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(3200.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Send {
@@ -1619,8 +1621,12 @@ fn build_glass_cathedral() -> Result<Project> {
                         module: MARIMBA_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(1150.0),
-                    ModuleParam::Cutoff.normalize(4600.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1150.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4600.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -1629,8 +1635,12 @@ fn build_glass_cathedral() -> Result<Project> {
                         module: CHIME_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(1050.0),
-                    ModuleParam::Cutoff.normalize(4200.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1050.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4200.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Effect {
@@ -1693,8 +1703,10 @@ fn build_glass_cathedral() -> Result<Project> {
                         module: CELLO_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(240.0),
-                    ModuleParam::Cutoff.normalize(1400.0),
+                    ModuleParam::Cutoff.normalize_with_frames(240.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1400.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -1703,8 +1715,8 @@ fn build_glass_cathedral() -> Result<Project> {
                         module: CELLO_SUB_MOD,
                         param: ModuleParam::Level,
                     },
-                    ModuleParam::Level.normalize(0.18),
-                    ModuleParam::Level.normalize(0.66),
+                    ModuleParam::Level.normalize_with_frames(0.18, 0).unwrap(),
+                    ModuleParam::Level.normalize_with_frames(0.66, 0).unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Effect {

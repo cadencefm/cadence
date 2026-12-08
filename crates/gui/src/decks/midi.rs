@@ -5,7 +5,9 @@
 //!   stream summary, and wrapped diagnostic/recovery guidance).
 //! - `MIDI` tab: 8 RGB performance pad tiles + 8 Focused/Project Smart Macros, unified
 //!   `DEVICE & PROFILE` + `MAPPINGS` inspector (with MIDI OUT error alert), and `LIVE MIDI MONITOR`.
-use crate::chrome::{draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec};
+use crate::chrome::{
+    deck_tab_bar_height, draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec,
+};
 use crate::decks::output::{dsp_cpu_color, fmt_db_fixed};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{DevicesHit, HitTarget};
@@ -80,7 +82,7 @@ pub fn draw_midi(
     }
     dl.with_clip(inner, |dl| {
         // Top mode tab bar (`Audio | MIDI`) matching Rack's `Panel | Patchbay | Zones` 1:1.
-        let (tab_bar, rest) = inner.split_top(26.0);
+        let (tab_bar, rest) = inner.split_top(deck_tab_bar_height(theme));
         draw_devices_mode_bar(dl, tab_bar, view, accent, theme);
 
         let content = Rect::new(rest.x, rest.y + 4.0, rest.w, (rest.h - 4.0).max(0.0));

@@ -1574,6 +1574,16 @@ impl App {
         }
     }
 
+    fn focused_automatable_control_param(&self) -> Option<ParamAddress> {
+        let controls = self.control_descriptors();
+        controls
+            .get(self.control_cursor)
+            .and_then(|c| match c.target {
+                crate::ControlTarget::Param(addr) if addr.is_automatable() => Some(addr),
+                _ => None,
+            })
+    }
+
     fn build_rack_module_menu(
         &self,
         instrument_id: Id,
@@ -1657,7 +1667,23 @@ impl App {
             Some(if is_pinned { "PINNED" } else { "PIN" }.into()),
             false,
         ));
-        if let Some(address) = first_automatable {
+        let learn_param = self
+            .focused_automatable_control_param()
+            .filter(|addr| match *addr {
+                ParamAddress::Module {
+                    instrument,
+                    zone,
+                    module,
+                    ..
+                } => instrument == instrument_id && zone == zone_id && module == module_id,
+                ParamAddress::Zone {
+                    instrument, zone, ..
+                } => instrument == instrument_id && zone == zone_id,
+                ParamAddress::Rack { instrument, .. } => instrument == instrument_id,
+                _ => false,
+            })
+            .or(first_automatable);
+        if let Some(address) = learn_param {
             entries.push(ContextMenuEntry::action(
                 'M',
                 "MIDI Learn",
@@ -1844,6 +1870,32 @@ impl App {
                 false,
             ),
         ];
+        let zone_learn_addr = self
+            .focused_automatable_control_param()
+            .filter(|addr| match *addr {
+                ParamAddress::Zone {
+                    instrument, zone, ..
+                }
+                | ParamAddress::Module {
+                    instrument, zone, ..
+                } => instrument == instrument_id && zone == zone_id,
+                ParamAddress::Rack { instrument, .. } => instrument == instrument_id,
+                _ => false,
+            })
+            .unwrap_or(ParamAddress::Zone {
+                instrument: instrument_id,
+                zone: zone_id,
+                param: ZoneParam::Gain,
+            });
+        entries.push(ContextMenuEntry::action(
+            'M',
+            "MIDI Learn",
+            ContextMenuCommand::MidiLearnParam {
+                address: zone_learn_addr,
+            },
+            Some("CC".into()),
+            false,
+        ));
         if can_delete {
             entries.push(ContextMenuEntry::action(
                 'x',
@@ -1920,7 +1972,13 @@ impl App {
                 false,
             ));
         }
-        if let Some(address) = first_param {
+        let learn_param = self
+            .focused_automatable_control_param()
+            .filter(
+                |addr| matches!(*addr, ParamAddress::Effect { device, .. } if device == device_id),
+            )
+            .or(first_param);
+        if let Some(address) = learn_param {
             entries.push(ContextMenuEntry::action(
                 'M',
                 "MIDI Learn",
@@ -2240,10 +2298,8 @@ impl App {
     }
 
     fn build_bank_menu(&self, lane_idx: usize, slot_idx: Option<usize>) -> ContextMenuPage {
-        let lanes = self.play_bank_lanes();
-        let lane = lanes
-            .get(lane_idx.min(lanes.len().saturating_sub(1)))
-            .and_then(|&id| self.lane(id));
+        let project_lanes = &self.doc.project().lanes;
+        let lane = project_lanes.get(lane_idx).or_else(|| project_lanes.last());
         let lane_name = lane.map_or_else(|| "Bank".to_string(), |l| l.name.clone());
         let muted = lane.is_some_and(|l| self.effective_lane_muted(l.id));
         let solo = lane.is_some_and(|l| self.effective_lane_solo(l.id));
@@ -2409,12 +2465,22 @@ impl App {
         if matches!(
             deck,
             DeckKind::Arrange | DeckKind::Pattern | DeckKind::Sample | DeckKind::Graph
-        ) {
+        ) || (deck == DeckKind::Instrument && self.rack_ui.tab == crate::RackTab::Patchbay)
+        {
             entries.push(ContextMenuEntry::action(
                 'z',
                 "Reset Zoom",
                 ContextMenuCommand::ResetDeckZoom { deck },
                 None,
+                false,
+            ));
+        }
+        if let Some(address) = self.focused_automatable_control_param() {
+            entries.push(ContextMenuEntry::action(
+                'M',
+                "MIDI Learn",
+                ContextMenuCommand::MidiLearnParam { address },
+                Some("CC".into()),
                 false,
             ));
         }
@@ -2503,6 +2569,25 @@ impl App {
                     .and_then(ContextMenuState::active_page)
                     .map_or(0, ContextMenuPage::clamped_cursor);
                 self.activate_context_menu_item(cursor)
+            }
+            KeyCode::Char('=') => {
+                if repeat {
+                    return Ok(Outcome::default());
+                }
+                let cursor_param = self
+                    .modal
+                    .context_menu()
+                    .and_then(ContextMenuState::active_page)
+                    .and_then(|page| {
+                        let idx = page.clamped_cursor();
+                        page.entries.get(idx).and_then(|e| {
+                            matches!(e.kind, ContextMenuEntryKind::ParamBar { .. }).then_some(idx)
+                        })
+                    });
+                if let Some(idx) = cursor_param {
+                    return self.activate_context_menu_item(idx);
+                }
+                Ok(Outcome::default())
             }
             KeyCode::Backspace => {
                 if repeat {
@@ -2734,7 +2819,6 @@ impl App {
                 Ok(Outcome::default())
             }
             ContextMenuEntryKind::ParamBar { address, .. } => {
-                self.close_context_menu();
                 self.begin_param_value_input(address, String::new())
             }
             ContextMenuEntryKind::Action { command, .. } => {
@@ -3038,11 +3122,9 @@ impl App {
 
             // ── Bank ──
             ContextMenuCommand::BankOpenPattern { lane_idx, slot_idx } => {
-                let lanes = self.play_bank_lanes();
-                let Some(&lane_id) = lanes.get(lane_idx) else {
+                let Some(lane) = self.doc.project().lanes.get(lane_idx) else {
                     return Ok(Outcome::default());
                 };
-                let lane = self.lane(lane_id).context("Lane missing")?;
                 let node_id = slot_idx
                     .and_then(|s| lane.launch.get(s))
                     .or_else(|| lane.launch.first())
@@ -3054,8 +3136,7 @@ impl App {
                 Ok(Outcome::default())
             }
             ContextMenuCommand::BankToggleLaneMute { lane_idx } => {
-                let lanes = self.play_bank_lanes();
-                let Some(&lane_id) = lanes.get(lane_idx) else {
+                let Some(lane_id) = self.doc.project().lanes.get(lane_idx).map(|l| l.id) else {
                     return Ok(Outcome::default());
                 };
                 self.apply(Action::SetLaneMuted {
@@ -3064,8 +3145,7 @@ impl App {
                 })
             }
             ContextMenuCommand::BankToggleLaneSolo { lane_idx } => {
-                let lanes = self.play_bank_lanes();
-                let Some(&lane_id) = lanes.get(lane_idx) else {
+                let Some(lane_id) = self.doc.project().lanes.get(lane_idx).map(|l| l.id) else {
                     return Ok(Outcome::default());
                 };
                 self.apply(Action::SetLaneSolo {
@@ -3751,15 +3831,13 @@ mod tests {
             "Backspace on ParamBar must reset Fader to unity default"
         );
 
-        // `j` moves to Pan (index 1); `Enter` opens unified exact Mode::ValueInput.
+        // `j` moves to Pan (index 1); `Enter` opens unified exact Mode::ValueInput and `Esc` returns to the open menu.
         app.press_keys(["j", "Enter"]).unwrap();
         assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
-
-        // Re-open menu, drill into Sculpt Strip with `l` on row 0, then pop back with `j`/`h`.
-        app.press_keys([";", "l"]).unwrap();
+        assert_eq!(app.mode_name(), "CONTEXT MENU");
         assert_eq!(app.context_menu().unwrap().stack.len(), 2);
+
         // On a ParamBar, `h` scrubs rather than pops; Backspace resets, so test pop on `Add Insert FX`.
         app.press_keys(["Esc", ";", "f"]).unwrap();
         assert_eq!(app.context_menu().unwrap().stack.len(), 2);

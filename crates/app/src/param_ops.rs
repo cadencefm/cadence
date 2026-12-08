@@ -234,7 +234,10 @@ impl App {
                     param.format_normalized(param.normalize(native))
                 }
                 InstrumentParam::Module { param, .. } => {
-                    param.format_normalized(param.normalize(native), frames)
+                    match param.normalize_with_frames(native, frames) {
+                        Some(norm) => param.format_normalized(norm, frames),
+                        None => param.format_native(native, frames),
+                    }
                 }
                 InstrumentParam::Cable { .. } => format!("{:+.0}%", native * 100.0),
             };
@@ -998,30 +1001,6 @@ impl App {
                 .clone();
             let frames = self.total_frames_for_instrument_param(instrument, ip);
             let next = rack.nudge_param(ip, direction, coarse, frames)?;
-            // `ModuleParam::LoopMode` updates `loop_end` / `one_shot` atomically alongside loop mode
-            // inside `SamplerModule::nudge_param`; commit the full Rack update when toggling LoopMode.
-            if matches!(
-                ip,
-                InstrumentParam::Module {
-                    param: ModuleParam::LoopMode,
-                    ..
-                }
-            ) {
-                let formatted = rack
-                    .format_param(ip, frames)
-                    .unwrap_or_else(|| "Off".into());
-                let target_label = self.param_label(address);
-                let label = format!("{target_label} → {formatted}");
-                return self.commit_coalesced(
-                    vec![Edit::UpdateRackPatch {
-                        id: instrument,
-                        rack,
-                    }],
-                    label,
-                    document::CoalesceKey::Param(address),
-                    coalesce,
-                );
-            }
             let label = self.describe_param(address, next);
             return self.commit_param(address, next, label, coalesce);
         }
@@ -1030,24 +1009,6 @@ impl App {
                 let dev = self.effect(device).context("Effect missing")?.1;
                 let next =
                     dev.nudge_native_with(param, direction, coarse, &self.assets.filter_grooves)?;
-                if param == EffectParam::EnvPattern
-                    && matches!(
-                        dev.kind,
-                        cadence_core::mixer::EffectKind::Filter(p) if p.env_node_id.is_some()
-                    )
-                {
-                    let edit = self.effect_edit(device, |d| {
-                        if let cadence_core::mixer::EffectKind::Filter(fp) = &mut d.kind {
-                            fp.env_node_id = None;
-                            fp.env_pattern =
-                                next.round().clamp(0.0, f32::from(FILTER_BANK_MAX_INDEX)) as u8;
-                        }
-                        Ok(())
-                    })?;
-                    let out = self.apply(Action::Edit { edit })?;
-                    self.status = self.describe_param(address, next);
-                    return Ok(out);
-                }
                 let label = self.describe_param(address, next);
                 self.commit_param(address, next, label, coalesce)
             }
@@ -1096,14 +1057,6 @@ impl App {
                     .effective_base_native(address)
                     .unwrap_or_else(|| slot.bounds().0);
                 let next = slot.nudge_native(cur, direction, coarse);
-                if slot == ConductorSlotParam::Feel && next <= 0.0 {
-                    return self.commit_coalesced(
-                        vec![Edit::SetFeel { amount: None }],
-                        "Song feel is straight".into(),
-                        document::CoalesceKey::Param(address),
-                        coalesce,
-                    );
-                }
                 let label = self.describe_param(address, next);
                 self.commit_param(address, next, label, coalesce)
             }
@@ -1716,5 +1669,112 @@ mod tests {
             .unwrap();
         assert!((app.read_param_native(pan_addr).unwrap() - base_pan_before).abs() < 1e-6);
         assert!((app.live.live_value(pan_addr).expect("live ride installed") - 0.85).abs() < 1e-5);
+    }
+
+    #[test]
+    fn set_param_normalized_enforces_loop_mode_env_pattern_and_feel_invariants() {
+        use cadence_core::material::{InstrumentInstance, Node, NodeBody, Project};
+        use cadence_core::mixer::{Channel, ChannelKind, EffectDevice, EffectKind, EffectParam};
+        use cadence_core::params::{ConductorSlotParam, ModuleParam};
+        use cadence_core::rack::{ModuleKind, RackPatch};
+        use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
+        use std::sync::Arc;
+
+        let mut p = Project::empty();
+        p.feel = Some(0.2);
+        let mut ch = Channel::new(1, ChannelKind::Audio, "Smp");
+        let rhythm_id = 10;
+        p.nodes.push(Node::named(
+            rhythm_id,
+            "ForkedTrig",
+            NodeBody::Rhythm {
+                steps: vec![true, false, true, false],
+            },
+        ));
+        let mut flt = EffectDevice::filter(50);
+        if let EffectKind::Filter(fp) = &mut flt.kind {
+            fp.env_node_id = Some(rhythm_id);
+            fp.env_pattern = 1;
+        }
+        ch.inserts.push(flt);
+        p.mixer.channels.push(ch);
+        let mut rack = RackPatch::default_sampler();
+        {
+            let (_, _, smp) = rack.sampler_modules_mut().next().unwrap();
+            smp.loop_mode = SampleLoopMode::Off;
+            smp.one_shot = true;
+            smp.loop_start = 0;
+            smp.loop_end = 0;
+        }
+        p.instruments.push(InstrumentInstance {
+            id: 1,
+            name: "Smp".into(),
+            rack,
+            channel: 1,
+        });
+        let mut app = App::new_in_memory(p, "atomic-param-invariants.json".into()).unwrap();
+        let key = cadence_core::rack::module_sample_key(1, 1, 1);
+        app.assets.samples.insert(
+            key,
+            Arc::new(SampleData {
+                name: "tone.wav".into(),
+                path_label: "tone.wav".into(),
+                resolved_path: std::path::PathBuf::from("/virtual/tone.wav"),
+                sample_rate: 48_000,
+                channels: 1,
+                frames: 2_400,
+                left: vec![0.2_f32; 2_400].into_boxed_slice(),
+                right: None,
+                peaks: vec![(0.2_f32, -0.2_f32); 16].into_boxed_slice(),
+                meta: SampleMetadata::default(),
+            }),
+        );
+
+        // 1. LoopMode write clears `one_shot = false` and initializes `loop_end = total_frames`.
+        let loop_addr = ParamAddress::Module {
+            instrument: 1,
+            zone: 1,
+            module: 1,
+            param: ModuleParam::LoopMode,
+        };
+        app.set_param_normalized_with_key(loop_addr, 0.5, None)
+            .unwrap();
+        let ModuleKind::Sampler(smp) = &app.instrument(1).unwrap().rack.zones[0].modules[0].kind
+        else {
+            panic!("expected sampler module");
+        };
+        assert_eq!(smp.loop_mode, SampleLoopMode::Forward);
+        assert!(!smp.one_shot);
+        assert_eq!(smp.loop_end, 2_400);
+
+        // 2. EnvPattern scrub unlinks forked `env_node_id = None` and coalesces into 1 Undo step.
+        let pat_addr = ParamAddress::Effect {
+            device: 50,
+            param: EffectParam::EnvPattern,
+        };
+        let drag_key = document::CoalesceKey::PointerDrag(77);
+        let rev_before = app.revision();
+        app.set_param_normalized_with_key(pat_addr, 0.25, Some(drag_key))
+            .unwrap();
+        app.set_param_normalized_with_key(pat_addr, 0.5, Some(drag_key))
+            .unwrap();
+        let EffectKind::Filter(fp) = &app.effect(50).unwrap().1.kind else {
+            panic!("expected filter insert");
+        };
+        assert_eq!(fp.env_node_id, None);
+        app.apply(Action::Undo).unwrap();
+        let EffectKind::Filter(fp_undone) = &app.effect(50).unwrap().1.kind else {
+            panic!("expected filter insert");
+        };
+        assert_eq!(fp_undone.env_node_id, Some(rhythm_id));
+        let _ = rev_before;
+
+        // 3. Song Feel -> 0% clears `project.feel = None`.
+        let feel_addr = ParamAddress::Song {
+            slot: ConductorSlotParam::Feel,
+        };
+        app.set_param_normalized_with_key(feel_addr, 0.0, None)
+            .unwrap();
+        assert_eq!(app.project().feel, None);
     }
 }

@@ -2,7 +2,9 @@
 //! offline WAV rendering, asset readiness, and arrangement projection.
 
 use crate::material::{EventOrigin, Id};
-use crate::mixer::{Channel, ChannelParam, ChannelRef, EffectDevice, Mixer, MixerParamTarget};
+use crate::mixer::{
+    Channel, ChannelParam, ChannelRef, CompiledMixerTarget, EffectDevice, Mixer, MixerParamTarget,
+};
 use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES, MAX_STEPS_PER_BAR};
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
@@ -288,9 +290,9 @@ impl ScoreWindow {
         }
     }
 
-    pub fn read_mixer_param(&self, target: MixerParamTarget) -> Option<f32> {
-        match target {
-            MixerParamTarget::Channel { channel, param } => {
+    pub fn read_mixer_param(&self, target: impl Into<CompiledMixerTarget>) -> Option<f32> {
+        match target.into() {
+            CompiledMixerTarget::Param(MixerParamTarget::Channel { channel, param }) => {
                 let strip = match channel {
                     ChannelRef::Channel(id) => &self.channel(id)?.strip,
                     ChannelRef::Master => &self.mixer.master.strip,
@@ -300,14 +302,14 @@ impl ScoreWindow {
                     ChannelParam::Pan => param.normalize(strip.pan),
                 })
             }
-            MixerParamTarget::ChannelGainScale { channel } => {
+            CompiledMixerTarget::ChannelGainScale { channel } => {
                 let exists = match channel {
                     ChannelRef::Channel(id) => self.channel(id).is_some(),
                     ChannelRef::Master => true,
                 };
                 exists.then_some(1.0)
             }
-            MixerParamTarget::Send { channel, target } => {
+            CompiledMixerTarget::Param(MixerParamTarget::Send { channel, target }) => {
                 let sends = match channel {
                     ChannelRef::Channel(id) => &self.channel(id)?.sends,
                     ChannelRef::Master => return None,
@@ -319,14 +321,19 @@ impl ScoreWindow {
                         .map_or(0.0, |s| s.amount.clamp(0.0, 1.0)),
                 )
             }
-            MixerParamTarget::Device { device_id, param } => {
+            CompiledMixerTarget::Param(MixerParamTarget::Device { device_id, param }) => {
                 self.find_device(device_id)?.1.read_normalized(param)
             }
         }
     }
 
     /// Resolve a mixer parameter at `song_step`, applying mixer automation if present.
-    pub fn resolve_mixer_param(&self, target: MixerParamTarget, song_step: f64) -> f32 {
+    pub fn resolve_mixer_param(
+        &self,
+        target: impl Into<CompiledMixerTarget>,
+        song_step: f64,
+    ) -> f32 {
+        let target = target.into();
         let base = self.read_mixer_param(target).unwrap_or(0.0);
         self.mixer
             .automations
@@ -338,7 +345,8 @@ impl ScoreWindow {
     }
 
     /// Whether a specific mixer parameter has an active automation lane (Value Rule guard).
-    pub fn has_mixer_automation(&self, target: MixerParamTarget) -> bool {
+    pub fn has_mixer_automation(&self, target: impl Into<CompiledMixerTarget>) -> bool {
+        let target = target.into();
         self.mixer
             .automations
             .iter()

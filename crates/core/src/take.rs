@@ -1132,11 +1132,21 @@ impl Take {
             }
             None => anyhow::bail!("Take has no end; it was not stopped cleanly"),
         };
-        Ok(Self {
+        let mut take = Self {
             header,
             events,
             end_step,
-        })
+        };
+        if recover {
+            while let Err(err) = take.states() {
+                if take.events.pop().is_none() {
+                    return Err(err);
+                }
+            }
+        } else {
+            take.states()?;
+        }
+        Ok(take)
     }
 
     pub fn steps(&self) -> u64 {
@@ -1146,6 +1156,25 @@ impl Take {
     /// Steps per bar in this take's header song meter.
     pub fn steps_per_bar(&self) -> u64 {
         self.header.project.time_signature.steps_per_bar() as u64
+    }
+
+    /// Authoritative offline render step span (`(start_step, total_steps)`) including
+    /// `tail_bars` measured in the final folded segment's active time signature.
+    pub fn render_step_span(&self, tail_bars: u32) -> Result<(u64, u64)> {
+        let states = self.states()?;
+        let final_spb = states
+            .last()
+            .map_or(self.header.project.time_signature, |(_, s)| {
+                s.project.time_signature
+            })
+            .steps_per_bar() as u64;
+        let tail_steps = u64::from(tail_bars).saturating_mul(final_spb);
+        let total = self
+            .steps()
+            .checked_add(tail_steps)
+            .context("Take length overflowed")?;
+        ensure!(total > 0, "Take has no steps to compile");
+        Ok((self.header.start_step, total))
     }
 
     /// Whole bars spanned by this take (at least 1) in its header song meter.
@@ -1793,7 +1822,35 @@ mod tests {
         launch_bytes.push(b'\n');
         launch_bytes.extend_from_slice(&serde_json::to_vec(&bad_launch).unwrap());
         launch_bytes.push(b'\n');
-        assert!(Take::from_jsonl_bytes(&launch_bytes, false).is_err());
+        launch_bytes.extend_from_slice(&serde_json::to_vec(&TakeEnd { end: 16 }).unwrap());
+        launch_bytes.push(b'\n');
+        let err = Take::from_jsonl_bytes(&launch_bytes, false)
+            .expect_err("non-Notes TakeChange::Launch must fail on load");
+        assert!(
+            format!("{err:#}").contains("non-Notes"),
+            "expected non-Notes launch error, got: {err:#}"
+        );
+
+        let missing_node_launch = TakeEvent {
+            at: 4,
+            change: TakeChange::Launch {
+                lane: valid_lane,
+                entry: crate::material::Launchable::new(9_999),
+            },
+            label: "missing node launch".into(),
+        };
+        let mut missing_bytes = serde_json::to_vec(&good_header).unwrap();
+        missing_bytes.push(b'\n');
+        missing_bytes.extend_from_slice(&serde_json::to_vec(&missing_node_launch).unwrap());
+        missing_bytes.push(b'\n');
+        missing_bytes.extend_from_slice(&serde_json::to_vec(&TakeEnd { end: 16 }).unwrap());
+        missing_bytes.push(b'\n');
+        let missing_err = Take::from_jsonl_bytes(&missing_bytes, false)
+            .expect_err("missing-node TakeChange::Launch must fail on load");
+        assert!(
+            format!("{missing_err:#}").contains("missing node"),
+            "expected missing node error, got: {missing_err:#}"
+        );
 
         // 3. Invalid segment (zero-length loop) rejected.
         let bad_seg_header = TakeHeader {

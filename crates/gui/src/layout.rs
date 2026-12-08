@@ -6,7 +6,7 @@
 //! - Right tall dock: Bank / Mixer pinned decks
 //! - Bottom wide strip inside main column: Output oscilloscope deck
 //! - Bottom status/command/hints footer bar
-use crate::chrome::{DECK_FRAME_INSET_X, DECK_FRAME_INSET_Y};
+use crate::chrome::{deck_frame_inset_y_scaled, DECK_FRAME_INSET_X};
 use crate::display::Rect;
 use cadence_app::layout::{DeckKind, Layout, Shape, Spot};
 use cadence_app::view::{DeckView, FrameView, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
@@ -95,10 +95,11 @@ pub fn compute_pane_metrics_scaled(
     let (body_outer, _) = rest.split_bottom(footer_h);
     let body = body_outer.inset(GAP, GAP);
 
+    let inset_y = deck_frame_inset_y_scaled(ui_scale);
     if layout.zoomed() {
         return ViewportPaneMetrics {
             mixer_inner_w: (body.w - DECK_FRAME_INSET_X).max(0.0),
-            mixer_inner_h: (body.h - DECK_FRAME_INSET_Y).max(0.0),
+            mixer_inner_h: (body.h - inset_y).max(0.0),
         };
     }
 
@@ -141,7 +142,7 @@ pub fn compute_pane_metrics_scaled(
 
     ViewportPaneMetrics {
         mixer_inner_w: (mixer_outer_w - DECK_FRAME_INSET_X).max(0.0),
-        mixer_inner_h: (mixer_outer_h - DECK_FRAME_INSET_Y).max(0.0),
+        mixer_inner_h: (mixer_outer_h - inset_y).max(0.0),
     }
 }
 

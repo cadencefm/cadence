@@ -1779,9 +1779,24 @@ fn build_iron_circuit() -> Result<Project> {
             period: 32,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, ModuleParam::Cutoff.normalize(3200.0)),
-                (16, ModuleParam::Cutoff.normalize(15_000.0)),
-                (31, ModuleParam::Cutoff.normalize(4200.0)),
+                (
+                    0,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(3200.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    16,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(15_000.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    31,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4200.0, 0)
+                        .unwrap(),
+                ),
             ]),
         },
     );
@@ -2598,9 +2613,24 @@ fn build_iron_circuit() -> Result<Project> {
             period: 64,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, ModuleParam::Cutoff.normalize(6500.0)),
-                (32, ModuleParam::Cutoff.normalize(18_500.0)),
-                (63, ModuleParam::Cutoff.normalize(7200.0)),
+                (
+                    0,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(6500.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    32,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(18_500.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    63,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(7200.0, 0)
+                        .unwrap(),
+                ),
             ]),
         },
     );
@@ -2787,8 +2817,10 @@ fn build_iron_circuit() -> Result<Project> {
                         module: ACID_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(190.0),
-                    ModuleParam::Cutoff.normalize(1900.0),
+                    ModuleParam::Cutoff.normalize_with_frames(190.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1900.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -2797,8 +2829,12 @@ fn build_iron_circuit() -> Result<Project> {
                         module: ACID_FILTER_MOD,
                         param: ModuleParam::Resonance,
                     },
-                    ModuleParam::Resonance.normalize(0.56),
-                    ModuleParam::Resonance.normalize(0.79),
+                    ModuleParam::Resonance
+                        .normalize_with_frames(0.56, 0)
+                        .unwrap(),
+                    ModuleParam::Resonance
+                        .normalize_with_frames(0.79, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Effect {
@@ -2847,8 +2883,10 @@ fn build_iron_circuit() -> Result<Project> {
                         module: FOLD_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(420.0),
-                    ModuleParam::Cutoff.normalize(1450.0),
+                    ModuleParam::Cutoff.normalize_with_frames(420.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1450.0, 0)
+                        .unwrap(),
                 ),
             ],
         },
@@ -2903,8 +2941,12 @@ fn build_iron_circuit() -> Result<Project> {
                         module: KIT_SAMPLER_MOD,
                         param: ModuleParam::CoarseTune,
                     },
-                    ModuleParam::CoarseTune.normalize(-4.0),
-                    ModuleParam::CoarseTune.normalize(4.0),
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(-4.0, 0)
+                        .unwrap(),
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(4.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -2913,8 +2955,12 @@ fn build_iron_circuit() -> Result<Project> {
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(2600.0),
-                    ModuleParam::Cutoff.normalize(16_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(2600.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(16_000.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -2923,8 +2969,12 @@ fn build_iron_circuit() -> Result<Project> {
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(1400.0),
-                    ModuleParam::Cutoff.normalize(14_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1400.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(14_000.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
@@ -2933,8 +2983,8 @@ fn build_iron_circuit() -> Result<Project> {
                         module: KIT_SAMPLER_MOD,
                         param: ModuleParam::Fine,
                     },
-                    ModuleParam::Fine.normalize(-40.0),
-                    ModuleParam::Fine.normalize(40.0),
+                    ModuleParam::Fine.normalize_with_frames(-40.0, 0).unwrap(),
+                    ModuleParam::Fine.normalize_with_frames(40.0, 0).unwrap(),
                 ),
             ],
         },
@@ -2974,8 +3024,12 @@ fn build_iron_circuit() -> Result<Project> {
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(3200.0),
-                    ModuleParam::Cutoff.normalize(20_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(3200.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(20_000.0, 0)
+                        .unwrap(),
                 ),
             ],
         },
