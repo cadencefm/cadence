@@ -1071,12 +1071,12 @@ impl Theme {
         accent: Color,
         active_input: bool,
     ) -> (Color, Color, Color, Color) {
-        let (glass_top, glass_bot, glass_bdr) = self.glass_surface(0.96);
+        let (glass_top, glass_bot, glass_bdr) = self.glass_surface(1.0);
         if active_input {
             let top = self
                 .tint_surface(accent, if self.is_light() { 0.30 } else { 0.36 })
-                .with_alpha(0.97);
-            let bot = glass_bot;
+                .with_alpha(1.0);
+            let bot = glass_bot.with_alpha(1.0);
             let bdr = self.focus_ring(accent);
             (top, bot, bdr, self.text.primary)
         } else {
@@ -1084,7 +1084,12 @@ impl Theme {
                 self.subtle_border(accent),
                 if self.is_light() { 0.55 } else { 0.48 },
             );
-            (glass_top, glass_bot, bdr, self.text.primary)
+            (
+                glass_top.with_alpha(1.0),
+                glass_bot.with_alpha(1.0),
+                bdr,
+                self.text.primary,
+            )
         }
     }
 
@@ -1096,30 +1101,30 @@ impl Theme {
         disabled: bool,
     ) -> (Color, Color, Color, Color) {
         if disabled {
-            let fill = self
-                .surface
-                .recessed
-                .with_alpha(if self.is_light() { 0.92 } else { 0.88 });
+            let fill = self.surface.recessed.with_alpha(1.0);
             return (fill, fill, self.border.hairline, self.text.muted);
         }
-        let (glass_top, glass_bot, _) = self.glass_surface(0.95);
+        let (glass_top, glass_bot, _) = self.glass_surface(1.0);
         if selected {
             let top = self
                 .tint_surface(accent, if self.is_light() { 0.36 } else { 0.44 })
-                .with_alpha(0.97);
+                .with_alpha(1.0);
             let bot = self
                 .tint_surface(accent, if self.is_light() { 0.18 } else { 0.24 })
                 .mix(glass_bot, 0.55)
-                .with_alpha(0.97);
+                .with_alpha(1.0);
             let border = self.focus_ring(accent);
             (top, bot, border, self.text.primary)
         } else {
-            let top = glass_top.mix(
-                self.surface.elevated,
-                if self.is_light() { 0.35 } else { 0.25 },
-            );
+            let top = glass_top
+                .mix(
+                    self.surface.elevated,
+                    if self.is_light() { 0.42 } else { 0.32 },
+                )
+                .with_alpha(1.0);
+            let bot = glass_bot.with_alpha(1.0);
             let border = self.border.subtle;
-            (top, glass_bot, border, self.text.primary)
+            (top, bot, border, self.text.primary)
         }
     }
 

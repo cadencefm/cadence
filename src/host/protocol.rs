@@ -639,7 +639,7 @@ fn effective_bpm(
             &fallback
         }
     };
-    app.frame_view(snap, "").chrome.bpm
+    app.active_bpm(snap)
 }
 
 fn transport_json(
@@ -657,10 +657,7 @@ fn transport_json(
         "pending": snapshot.pending,
         "next_step": snapshot.next_step,
         "active_bpm": effective_bpm(app, Some(snapshot), audio, false),
-        "active_time_signature": app
-            .project()
-            .time_signature_at(app.song_position(snapshot.absolute_step))
-            .label(),
+        "active_time_signature": app.active_time_signature_label(snapshot),
     })
 }
 
@@ -954,13 +951,16 @@ fn finish_state_response(
         ctx.audio.as_deref(),
         opts.prefer_model_bpm,
     ));
-    let active_step = snapshot
-        .as_ref()
-        .map_or(app.transport_step(), |snap| snap.absolute_step);
-    response["active_time_signature"] = serde_json::json!(app
-        .project()
-        .time_signature_at(app.song_position(active_step))
-        .label());
+    let fallback_snap;
+    let meter_snap = match snapshot.as_ref() {
+        Some(snap) => snap,
+        None => {
+            fallback_snap = AudioSnapshot::default();
+            &fallback_snap
+        }
+    };
+    response["active_time_signature"] =
+        serde_json::json!(app.active_time_signature_label(meter_snap));
 
     if let Some(snap) = snapshot.as_ref() {
         if opts.compact {
@@ -1027,6 +1027,11 @@ fn execute_screenshot(
     }
     #[cfg(feature = "gui")]
     {
+        use std::sync::Mutex;
+
+        static HEADLESS_GPU_POOL: Mutex<Vec<cadence_gui::headless::HeadlessGpu>> =
+            Mutex::new(Vec::new());
+
         let width = req.width.unwrap_or(DEFAULT_SCREENSHOT_WIDTH);
         let height = req.height.unwrap_or(DEFAULT_SCREENSHOT_HEIGHT);
         let audio_status = ctx
@@ -1035,8 +1040,25 @@ fn execute_screenshot(
             .map_or("headless", AudioRuntime::description);
         let frame_view = app.frame_view(&snapshot, audio_status);
         let theme = cadence_gui::theme::Theme::from_id(frame_view.chrome.theme);
-        let mut gpu = cadence_gui::headless::HeadlessGpu::new(width, height)?;
-        let rgba = gpu.render_frame_rgba8(&frame_view, &theme)?;
+        let mut gpu = match HEADLESS_GPU_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+        {
+            Some(mut cached) => {
+                cached.resize(width, height);
+                cached
+            }
+            None => cadence_gui::headless::HeadlessGpu::new(width, height)?,
+        };
+        let render_res = gpu.render_frame_rgba8(&frame_view, &theme);
+        {
+            let mut pool = HEADLESS_GPU_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.len() < 2 {
+                pool.push(gpu);
+            }
+        }
+        let rgba = render_res?;
         cadence_gui::headless::save_rgba8_png(&dest, width, height, &rgba)?;
         Ok(CapturedScreenshot {
             path: dest,

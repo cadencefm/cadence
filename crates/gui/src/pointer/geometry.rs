@@ -138,8 +138,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
         }
         HitTarget::Overlay(h) => match h {
             OverlayHit::Backdrop | OverlayHit::Card => PointerCursorKind::Default,
-            OverlayHit::Close
-            | OverlayHit::Tab(_)
+            OverlayHit::Tab(_)
             | OverlayHit::Search
             | OverlayHit::Row(_)
             | OverlayHit::ActionButton(_) => PointerCursorKind::Pointer,

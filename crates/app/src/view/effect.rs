@@ -6,7 +6,7 @@ use super::instrument::map_controls_with_cache;
 use super::live_params::LiveParamCache;
 use super::ControlView;
 use crate::{App, Detail};
-use cadence_core::dsp::chorus::eval_quadrature;
+use cadence_core::dsp::eval_quadrature;
 use cadence_core::dsp::{
     db_to_lin_f64, drive_transfer_sample, eq_band_half_gain_edges, eq_response_db,
     filter_mix_magnitude_db, lin_to_db_f64, log_to_norm, norm_to_log, octaves_to_ratio_f32,
@@ -80,6 +80,7 @@ pub enum EffectVisualView {
     Eq {
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`).
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         /// 128 log-spaced points (`20 Hz..freq_high_hz`) of combined RBJ magnitude in dB clamped to `[-18.0, 18.0]`.
         curve_db: Vec<f32>,
         /// Optional live modulated response curve when any EQ band is automated.
@@ -101,11 +102,14 @@ pub enum EffectVisualView {
         high_db: f32,
         /// Normalized log-frequency x positions of Low (120 Hz), Mid (`mid_hz`), High (6 kHz).
         band_norms: [f32; 3],
+        mid_callout: String,
+        hp_callout: Option<String>,
         summary: String,
     },
     Filter {
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`).
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         mode_label: &'static str,
         cutoff_hz: f32,
         resonance: f32,
@@ -120,6 +124,8 @@ pub enum EffectVisualView {
         /// Live modulated cutoff log-frequency x position `[0..1]`.
         mod_cutoff_norm: Option<f32>,
         mod_cutoff_hz: Option<f32>,
+        base_callout: String,
+        mod_callout: Option<String>,
         /// Active rhythmic envelope pattern & live step state when `env_amount != 0`.
         env: Option<FilterEnvVisual>,
         summary: String,
@@ -165,6 +171,7 @@ pub enum EffectVisualView {
         mode: DriveMode,
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`) for the tone LPF plot.
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         /// 160 `(x in -1..=1, y in -1.25..=1.25)` saturator/wavefolder transfer curve points.
         curve: Vec<(f32, f32)>,
         /// 64 log-spaced points (`20 Hz..freq_high_hz`) of post-saturation warmth tone filter in dB `[-24..3]`.
@@ -176,6 +183,7 @@ pub enum EffectVisualView {
         tone_hz: f32,
         output_db: f32,
         mix: f32,
+        tone_summary: String,
         summary: String,
     },
     Delay {
@@ -203,6 +211,7 @@ pub enum EffectVisualView {
     Reverb {
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`) for the HF damping plot.
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         /// 96 samples in `[0.0, 1.0]` of full-band RT60 decay envelope (including predelay gap).
         decay_curve: Vec<f32>,
         /// 96 samples in `[0.0, 1.0]` of high-frequency damped decay envelope.
@@ -218,6 +227,7 @@ pub enum EffectVisualView {
         predelay_ms: f32,
         width: f32,
         mix: f32,
+        damping_summary: String,
         summary: String,
     },
     Missing,
@@ -291,8 +301,20 @@ pub fn build_eq_visual(patch: &EqPatch, mod_patch: Option<&EqPatch>, sr: f64) ->
         mid_q,
         fmt_signed(patch.high_db),
     );
+    let mid_callout = if patch.mid_db.abs() >= 0.05 {
+        format!(
+            "M {} · {:+.1}dB · Q{:.1}",
+            format_hz(mid_hz),
+            patch.mid_db,
+            mid_q
+        )
+    } else {
+        format!("M {} · Q{:.1}", format_hz(mid_hz), mid_q)
+    };
+    let hp_callout = hpf_active.then(|| format!("HP {}", format_hz(patch.hpf_hz)));
     EffectVisualView::Eq {
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         curve_db,
         live_curve_db,
         hpf_norm: log_to_norm(patch.hpf_hz, FREQ_MIN_HZ, high_hz),
@@ -311,6 +333,8 @@ pub fn build_eq_visual(patch: &EqPatch, mod_patch: Option<&EqPatch>, sr: f64) ->
             mid_hz_norm,
             log_to_norm(EQ_HIGH_SHELF_HZ as f32, FREQ_MIN_HZ, high_hz),
         ],
+        mid_callout,
+        hp_callout,
         summary,
     }
 }
@@ -390,8 +414,22 @@ pub fn build_filter_visual(
             patch.mix * 100.0
         ),
     };
+    let base_callout = format!(
+        "{} · {:.0}%",
+        format_hz(patch.cutoff_hz),
+        effective_base.resonance * 100.0
+    );
+    let mod_callout = swept_cutoff_hz.map(|mhz| {
+        format!(
+            "{} → {} · {:.0}%",
+            format_hz(patch.cutoff_hz),
+            format_hz(mhz),
+            effective_base.resonance * 100.0
+        )
+    });
     EffectVisualView::Filter {
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         mode_label: active_mode.label(),
         cutoff_hz: patch.cutoff_hz,
         resonance: effective_base.resonance,
@@ -402,6 +440,8 @@ pub fn build_filter_visual(
         cutoff_norm,
         mod_cutoff_norm,
         mod_cutoff_hz: swept_cutoff_hz,
+        base_callout,
+        mod_callout,
         env: env_visual,
         summary,
     }
@@ -585,9 +625,16 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
             patch.mix * 100.0
         )
     };
+    let tone_summary = format!(
+        "{} · {:+.1}dB · {:.0}%",
+        format_hz(patch.tone_hz),
+        patch.output_db,
+        patch.mix * 100.0
+    );
     EffectVisualView::Drive {
         mode: patch.mode,
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         curve,
         tone_curve_db,
         tone_norm,
@@ -596,6 +643,7 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
         tone_hz: patch.tone_hz,
         output_db: patch.output_db,
         mix: patch.mix,
+        tone_summary,
         summary,
     }
 }
@@ -747,8 +795,15 @@ pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
         format_hz(damping_hz),
         size * 100.0
     );
+    let damping_summary = format!(
+        "{} · Sz {:.0}% · Mix {:.0}%",
+        format_hz(damping_hz),
+        size * 100.0,
+        mix * 100.0
+    );
     EffectVisualView::Reverb {
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         decay_curve,
         hf_decay_curve,
         damping_curve_db,
@@ -761,6 +816,7 @@ pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
         predelay_ms,
         width,
         mix,
+        damping_summary,
         summary,
     }
 }

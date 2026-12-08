@@ -4,13 +4,13 @@ use crate::font::{
     BAND_LOC_COUNT_SHIFT, BAND_LOC_OFFSET_MASK,
 };
 use crate::hit::{HitEntry, HitLayer, HitMap, HitShape, HitTarget};
-use crate::icon::IconId;
 use crate::theme::Color;
 use bytemuck::{Pod, Zeroable};
 use cadence_app::view::FontFamily;
 
 /// Initial pre-allocated capacities for frame-reused `DisplayList` buffers.
 const INITIAL_POLYLINE_SCRATCH_CAP: usize = 256;
+const INITIAL_GLYPH_SCRATCH_CAP: usize = 64;
 const INITIAL_HIT_MAP_CAP: usize = 256;
 const INITIAL_BASE_QUADS_CAP: usize = 2048;
 const INITIAL_BASE_CURVE_VERTS_CAP: usize = 4096;
@@ -24,7 +24,6 @@ const MIN_TEXT_SIZE_PX: f32 = 0.5;
 const WRAP_WIDTH_SLOP_PX: f32 = 0.5;
 const WRAP_MIN_LINES_HEIGHT_RATIO: f32 = 1.9;
 const AXIS_ALIGNED_ANGLE_EPS: f32 = 1e-6;
-const MIN_ICON_CAP_HEIGHT_EM: f32 = 0.1;
 
 /// Polyline stroke, join, and peak-envelope rendering constants.
 const POLYLINE_DEDUP_DIST_SQ_PX: f32 = 1e-8;
@@ -56,16 +55,9 @@ pub struct QuadStyle {
 }
 
 impl QuadStyle {
+    #[inline]
     pub const fn solid(color: Color) -> Self {
-        Self {
-            color_top: color,
-            color_bottom: color,
-            radius: 0.0,
-            border_color: Color::TRANSPARENT,
-            border_width: 0.0,
-            emissive: 0.0,
-            hatch_period: 0.0,
-        }
+        Self::gradient(color, color)
     }
 
     /// Two-stop vertical glass/surface gradient from `color_top` to `color_bottom`.
@@ -435,6 +427,7 @@ pub struct DisplayList {
     clip_stack: Vec<Rect>,
     active_layer: ActiveLayer,
     polyline_scratch: Vec<(f32, f32)>,
+    glyph_scratch: Vec<CompiledGlyph>,
     first_missing_glyph: Option<(char, String)>,
     pub hits: HitMap,
     pub base: DisplayLayer,
@@ -452,6 +445,7 @@ impl DisplayList {
             clip_stack: vec![viewport],
             active_layer: ActiveLayer::Base,
             polyline_scratch: Vec::with_capacity(INITIAL_POLYLINE_SCRATCH_CAP),
+            glyph_scratch: Vec::with_capacity(INITIAL_GLYPH_SCRATCH_CAP),
             first_missing_glyph: None,
             hits: HitMap::with_capacity(INITIAL_HIT_MAP_CAP),
             base: DisplayLayer {
@@ -485,6 +479,7 @@ impl DisplayList {
         self.clip_stack.clear();
         self.clip_stack.push(self.viewport);
         self.polyline_scratch.clear();
+        self.glyph_scratch.clear();
         self.first_missing_glyph = None;
         self.hits.clear();
         self.base.clear();
@@ -829,7 +824,9 @@ impl DisplayList {
         self.polyline_iter(points.iter().copied(), width, color, emissive, fill_to_y);
     }
 
-    fn polyline_iter(
+    /// Stream an arbitrary iterator of `(x, y)` points directly into the reusable polyline scratch buffer
+    /// without allocating an intermediate `Vec<(f32, f32)>`.
+    pub fn polyline_iter(
         &mut self,
         points: impl IntoIterator<Item = (f32, f32)>,
         width: f32,
@@ -1036,8 +1033,58 @@ impl DisplayList {
     }
 
     /// Draw a filled symmetric peak envelope (used by Sampler & Sample Browser waveforms).
+    #[inline]
     pub fn peak_envelope(&mut self, rect: Rect, peaks: &[(f32, f32)], color: Color, emissive: f32) {
-        if peaks.is_empty() || rect.is_empty() {
+        self.peak_envelope_scaled(rect, peaks, 1.0, color, emissive);
+    }
+
+    /// Draw a filled `(lo, hi)` peak envelope scaled vertically by `gain` without intermediate heap buffers.
+    pub fn peak_envelope_scaled(
+        &mut self,
+        rect: Rect,
+        peaks: &[(f32, f32)],
+        gain: f32,
+        color: Color,
+        emissive: f32,
+    ) {
+        let safe_gain = if gain.is_finite() { gain.max(0.0) } else { 1.0 };
+        self.emit_envelope_bands(rect, peaks.len(), color, emissive, |idx| {
+            let (lo, hi) = peaks[idx];
+            (lo * safe_gain, hi * safe_gain)
+        });
+    }
+
+    /// Draw a filled symmetric `[-a, +a]` amplitude envelope (e.g. RMS core) scaled by `gain`
+    /// without allocating intermediate `(f32, f32)` pairs.
+    pub fn symmetric_envelope_scaled(
+        &mut self,
+        rect: Rect,
+        amplitudes: &[f32],
+        gain: f32,
+        color: Color,
+        emissive: f32,
+    ) {
+        let safe_gain = if gain.is_finite() { gain.max(0.0) } else { 1.0 };
+        self.emit_envelope_bands(rect, amplitudes.len(), color, emissive, |idx| {
+            let r = amplitudes[idx];
+            let a = if r.is_finite() {
+                (r * safe_gain).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (-a, a)
+        });
+    }
+
+    fn emit_envelope_bands(
+        &mut self,
+        rect: Rect,
+        n: usize,
+        color: Color,
+        emissive: f32,
+        sample_pair: impl Fn(usize) -> (f32, f32),
+    ) {
+        if n == 0 || rect.is_empty() {
             return;
         }
         let clip = self.current_clip();
@@ -1108,21 +1155,24 @@ impl DisplayList {
             verts.extend_from_slice(&[v_t0, v_t1, v_b0, v_t1, v_b1, v_b0]);
         };
 
-        let n = peaks.len();
         if n == 1 {
+            let p0 = sample_pair(0);
             emit_band(
                 &mut layer.curve_vertices,
                 rect.x * s,
                 rect.right() * s,
-                peaks[0],
-                peaks[0],
+                p0,
+                p0,
             );
         } else {
             let denom = (n - 1) as f32;
+            let mut prev = sample_pair(0);
             for i in 0..(n - 1) {
+                let next = sample_pair(i + 1);
                 let x0 = (rect.x + rect.w * (i as f32 / denom)) * s;
                 let x1 = (rect.x + rect.w * ((i + 1) as f32 / denom)) * s;
-                emit_band(&mut layer.curve_vertices, x0, x1, peaks[i], peaks[i + 1]);
+                emit_band(&mut layer.curve_vertices, x0, x1, prev, next);
+                prev = next;
             }
         }
         let count = layer.curve_vertices.len() as u32 - start;
@@ -1147,8 +1197,11 @@ impl DisplayList {
         color: Color,
         align: TextAlign,
     ) {
+        if rect.is_empty() || !size.is_finite() || size <= MIN_TEXT_SIZE_PX {
+            return;
+        }
         let text = text.into();
-        if text.is_empty() || rect.is_empty() || !size.is_finite() || size <= MIN_TEXT_SIZE_PX {
+        if text.is_empty() {
             return;
         }
         let atlas = global_slug_atlas();
@@ -1174,12 +1227,13 @@ impl DisplayList {
             return;
         }
 
-        let lines: Vec<&str> = if allow_wrap {
+        let (max_cols, max_lines, line_count) = if allow_wrap {
             let max_lines = (rect.h / line_h).floor().max(1.0) as usize;
             let max_cols = ((rect.w / char_adv.max(1.0)).floor() as usize).max(1);
-            wrap_mono_lines(&text, max_cols, max_lines)
+            let line_count = count_wrapped_mono_lines(&text, max_cols, max_lines).max(1);
+            (max_cols, max_lines, line_count)
         } else {
-            vec![text.as_str()]
+            (0, 1, 1)
         };
 
         let s = self.scale;
@@ -1189,20 +1243,26 @@ impl DisplayList {
         let axis_x = [px_per_em, 0.0];
         let axis_y = [0.0, -px_per_em];
 
-        let first_baseline_y = if lines.len() == 1 {
+        let first_baseline_y = if line_count == 1 {
             rect.y + rect.h * 0.5 + metrics.optical_baseline_offset_px(size)
         } else {
             rect.y + size * metrics.ascent_em
         };
 
         let mut missing_hit: Option<char> = None;
-        let layer = self.layer_mut();
+        let glyph_scratch = &mut self.glyph_scratch;
+        let layer = select_layer_mut(
+            self.active_layer,
+            &mut self.base,
+            &mut self.base_float,
+            &mut self.overlay,
+        );
         let start = layer.glyphs.len() as u32;
 
-        for (line_idx, line) in lines.iter().enumerate() {
+        let mut emit_line = |line_idx: usize, line: &str| {
             let baseline_y_phys = ((first_baseline_y + line_idx as f32 * line_h) * s).round();
-            let (resolved, line_adv_em, line_missing) =
-                resolve_text_glyphs(atlas, family, line, bold, &metrics);
+            let (line_adv_em, line_missing) =
+                resolve_text_glyphs_into(atlas, family, line, bold, &metrics, glyph_scratch);
             if missing_hit.is_none() {
                 missing_hit = line_missing;
             }
@@ -1214,7 +1274,7 @@ impl DisplayList {
             };
             let mut cursor_x_phys = start_x_logical * s;
 
-            for g in resolved {
+            for &g in glyph_scratch.iter() {
                 if g.has_outline() {
                     layer.glyphs.push(GlyphInstance {
                         origin: [cursor_x_phys, baseline_y_phys],
@@ -1228,6 +1288,16 @@ impl DisplayList {
                 }
                 cursor_x_phys += g.advance_em * px_per_em;
             }
+        };
+
+        if allow_wrap {
+            let mut line_idx = 0_usize;
+            for_each_wrapped_mono_line(&text, max_cols, max_lines, |line| {
+                emit_line(line_idx, line);
+                line_idx += 1;
+            });
+        } else {
+            emit_line(0, &text);
         }
 
         let count = layer.glyphs.len() as u32 - start;
@@ -1262,9 +1332,7 @@ impl DisplayList {
         angle_rad: f32,
         emissive: f32,
     ) {
-        let text = text.into();
-        if text.is_empty()
-            || !size.is_finite()
+        if !size.is_finite()
             || size <= MIN_TEXT_SIZE_PX
             || !anchor[0].is_finite()
             || !anchor[1].is_finite()
@@ -1273,6 +1341,10 @@ impl DisplayList {
         }
         let clip = self.current_clip();
         if clip.is_empty() {
+            return;
+        }
+        let text = text.into();
+        if text.is_empty() {
             return;
         }
         let atlas = global_slug_atlas();
@@ -1296,8 +1368,14 @@ impl DisplayList {
         let axis_x = [px_per_em * cos_a, px_per_em * sin_a];
         let axis_y = [px_per_em * sin_a, -px_per_em * cos_a];
 
-        let (resolved, total_adv_em, missing_hit) =
-            resolve_text_glyphs(atlas, family, &text, bold, &metrics);
+        let (total_adv_em, missing_hit) = resolve_text_glyphs_into(
+            atlas,
+            family,
+            &text,
+            bold,
+            &metrics,
+            &mut self.glyph_scratch,
+        );
 
         let align_em = match align {
             TextAlign::Left => 0.0,
@@ -1323,10 +1401,16 @@ impl DisplayList {
         };
         let approx_rect = Rect::new(approx_x, anchor[1] - approx_h * 0.5, approx_w, approx_h);
 
-        let layer = self.layer_mut();
+        let glyph_scratch = &self.glyph_scratch;
+        let layer = select_layer_mut(
+            self.active_layer,
+            &mut self.base,
+            &mut self.base_float,
+            &mut self.overlay,
+        );
         let start = layer.glyphs.len() as u32;
 
-        for g in resolved {
+        for &g in glyph_scratch {
             if g.has_outline() {
                 layer.glyphs.push(GlyphInstance {
                     origin: [base_x, base_y],
@@ -1363,68 +1447,6 @@ impl DisplayList {
             self.record_missing_glyph(Some(ch), &src);
         }
     }
-
-    /// Emit a single resolution-independent [`IconId`] vector micro-icon centered inside `rect`
-    /// with optional rotation `angle_rad` and selective `emissive` bloom weight.
-    pub fn icon(&mut self, rect: Rect, icon: IconId, color: Color, angle_rad: f32, emissive: f32) {
-        if rect.is_empty() {
-            return;
-        }
-        let clip = self.current_clip();
-        if clip.is_empty() {
-            return;
-        }
-        let atlas = global_slug_atlas();
-        let glyph = atlas.icon(icon);
-        if !glyph.has_outline() {
-            return;
-        }
-
-        let metrics = atlas.metrics(false);
-        let cap_h = metrics.cap_height_em.max(MIN_ICON_CAP_HEIGHT_EM);
-        let size = rect.w.min(rect.h);
-        let s = self.scale;
-        let scale_em = (size * s) / cap_h;
-        let safe_angle = if angle_rad.is_finite() {
-            angle_rad
-        } else {
-            0.0
-        };
-        let safe_emissive = if emissive.is_finite() {
-            emissive.max(0.0)
-        } else {
-            0.0
-        };
-        let cos_a = safe_angle.cos();
-        let sin_a = safe_angle.sin();
-        let axis_x = [scale_em * cos_a, scale_em * sin_a];
-        let axis_y = [scale_em * sin_a, -scale_em * cos_a];
-
-        let [cx, cy] = rect.center();
-        let c_em_x = metrics.advance_em * 0.5;
-        let c_em_y = cap_h * 0.5;
-        let origin = [
-            cx * s - axis_x[0] * c_em_x - axis_y[0] * c_em_y,
-            cy * s - axis_x[1] * c_em_x - axis_y[1] * c_em_y,
-        ];
-
-        let phys_clip = clip.scale(s);
-        let layer = self.layer_mut();
-        let start = layer.glyphs.len() as u32;
-        layer.glyphs.push(GlyphInstance {
-            origin,
-            axis_x,
-            axis_y,
-            em_rect: glyph.em_rect,
-            color: color.to_linear(),
-            band_packed: GlyphInstance::pack_band_loc(glyph.band_offset, glyph.band_count),
-            emissive: safe_emissive,
-        });
-        if safe_emissive > 0.0 {
-            layer.emissive_count = layer.emissive_count.saturating_add(1);
-        }
-        layer.push_glyph_cmd(phys_clip, start, 1);
-    }
 }
 
 /// Select the mutable target [`DisplayLayer`] for `active` without borrowing unrelated `DisplayList` fields.
@@ -1442,15 +1464,17 @@ fn select_layer_mut<'a>(
     }
 }
 
-/// Resolve every character in `text` into compiled Slug glyphs, returning `(glyphs, total_advance_em, first_missing_char)`.
-fn resolve_text_glyphs(
+/// Resolve every character in `text` into compiled Slug glyphs inside `resolved`,
+/// returning `(total_advance_em, first_missing_char)` without per-call heap allocations.
+fn resolve_text_glyphs_into(
     atlas: &SlugFontAtlas,
     family: FontFamily,
     text: &str,
     bold: bool,
     metrics: &FontMetrics,
-) -> (Vec<CompiledGlyph>, f32, Option<char>) {
-    let mut resolved = Vec::with_capacity(text.len());
+    resolved: &mut Vec<CompiledGlyph>,
+) -> (f32, Option<char>) {
+    resolved.clear();
     let mut total_adv_em = 0.0_f32;
     let mut missing = None;
     for ch in text.chars() {
@@ -1469,7 +1493,7 @@ fn resolve_text_glyphs(
         total_adv_em += g.advance_em;
         resolved.push(g);
     }
-    (resolved, total_adv_em, missing)
+    (total_adv_em, missing)
 }
 
 /// Zero-allocation deterministic monospace word-wrapper driving both [`wrap_mono_lines`]
@@ -1502,13 +1526,17 @@ fn for_each_wrapped_mono_line<'a>(
             }
             let mut split_byte = rest.len();
             let mut last_space_byte: Option<usize> = None;
+            let mut last_delim_byte: Option<usize> = None;
             for (count, (byte_idx, ch)) in rest.char_indices().enumerate() {
+                if ch == ' ' {
+                    last_space_byte = Some(byte_idx);
+                }
                 if count == max_cols {
                     split_byte = byte_idx;
                     break;
                 }
-                if ch == ' ' {
-                    last_space_byte = Some(byte_idx);
+                if matches!(ch, '|' | '/' | ',' | ':' | '-') {
+                    last_delim_byte = Some(byte_idx + ch.len_utf8());
                 }
             }
             if let Some(sp) = last_space_byte.filter(|&sp| sp > 0) {
@@ -1516,9 +1544,10 @@ fn for_each_wrapped_mono_line<'a>(
                 emitted += 1;
                 rest = rest[sp + 1..].trim_start_matches(' ');
             } else {
-                emit(&rest[..split_byte]);
+                let cut = last_delim_byte.unwrap_or(split_byte);
+                emit(&rest[..cut]);
                 emitted += 1;
-                rest = &rest[split_byte..];
+                rest = &rest[cut..];
             }
         }
     }
@@ -1536,7 +1565,6 @@ pub(crate) fn wrap_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> 
 
 /// Zero-allocation wrapped line counter matching [`wrap_mono_lines`] identically
 /// (returns `0` when `text.is_empty()`).
-#[allow(dead_code)]
 pub(crate) fn count_wrapped_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> usize {
     if text.is_empty() {
         return 0;

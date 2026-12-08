@@ -108,7 +108,7 @@ pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
 pub use layout::DeckKind;
 pub use midi::{MidiConnectRequest, MidiLogEntry};
-pub use palette::{PaletteItemView, PaletteView};
+pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
 pub use perform::{StageChoice, LANE_KEYS, SECTION_KEYS};
 pub use picker::PickerView;
 pub use pointer::{PointerDragSession, PointerOp};

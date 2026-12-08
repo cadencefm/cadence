@@ -8,8 +8,7 @@
 use crate::display::Rect;
 use crate::widgets::primitives::eval_cubic_bezier;
 use cadence_app::layout::{DeckKind, Spot};
-use cadence_app::view::{DevicesTab, MixerSlot, RackTab};
-use cadence_core::mixer::ChannelRef;
+use cadence_app::view::{ChannelRef, DevicesTab, MixerSlot, RackTab};
 
 /// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
 const QUAD_BEZIER_COARSE_SAMPLES: usize = 16;
@@ -218,7 +217,6 @@ pub enum TakeHit {
 pub enum OverlayHit {
     Backdrop,
     Card,
-    Close,
     Tab(usize),
     Search,
     Row(usize),

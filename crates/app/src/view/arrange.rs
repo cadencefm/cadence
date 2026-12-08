@@ -53,6 +53,22 @@ pub struct ArrangeDeckView {
     pub evaluated: Option<ArrangeEvaluatedView>,
 }
 
+/// Semantic category for a section band's conductor override badge pill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionConductorBadgeKind {
+    Conductor,
+    Follows,
+    Tempo,
+    Feel,
+    Values,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionConductorBadge {
+    pub kind: SectionConductorBadgeKind,
+    pub label: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct SectionBand {
     /// The section this band is an instance of.
@@ -63,6 +79,8 @@ pub struct SectionBand {
     /// Conductor overrides and pinned values for this band, such as
     /// `F4 Major · follows Chorus chords · 128 BPM · straight · 2 values`.
     pub context: Option<String>,
+    /// Pre-classified conductor badges corresponding 1:1 with `context`.
+    pub conductor_badges: Vec<SectionConductorBadge>,
     pub start_step: u32,
     pub length_steps: u32,
     pub key_char: Option<char>,
@@ -93,6 +111,7 @@ pub struct ArrangeLaneRow {
     pub staged_mute: Option<bool>,
     pub staged_solo: Option<bool>,
     pub meter_peak: Option<[f32; 2]>,
+    pub meter_norms: Option<super::StereoMeterNorms>,
     pub meter_hot: bool,
     pub meter_clipped: bool,
     pub placements: Vec<ArrangePlacementBlock>,
@@ -126,7 +145,7 @@ pub struct ArrangePlacementBlock {
     /// with the selected one.
     pub linked: bool,
     /// Compact normalized `0..=255` micro-density preview bins across the placement's period.
-    pub density_bins: Vec<u8>,
+    pub density_bins: PlacementDensityBins,
 }
 
 #[derive(Clone, Debug)]
@@ -242,11 +261,13 @@ impl App {
                     .iter()
                     .position(|&id| id == s.id)
                     .and_then(|pos| SECTION_KEYS.get(pos).copied());
+                let (context, conductor_badges) = instance_context_and_badges(project, instance, s);
                 SectionBand {
                     id: s.id,
                     instance: instance.id,
                     name: s.name.clone(),
-                    context: instance_context_label(project, instance, s),
+                    context,
+                    conductor_badges,
                     start_step: start,
                     length_steps: len,
                     key_char,
@@ -363,8 +384,7 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
-                                    density_bins: compute_placement_density_bins(
-                                        project,
+                                    density_bins: self.cached_placement_density_bins(
                                         p.node,
                                         played.until - played.from,
                                     ),
@@ -384,7 +404,7 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
-                                    density_bins: Vec::new(),
+                                    density_bins: PlacementDensityBins::empty(),
                                 },
                             };
                             placements.push(block);
@@ -450,6 +470,7 @@ impl App {
                         placements.sort_by_key(|b| (b.start_step, b.length_steps, b.id));
                     }
                     let meter_peak = meter_observed.then_some(meter_peak_acc);
+                    let meter_norms = meter_peak.map(super::StereoMeterNorms::from_peaks);
                     Some(ArrangeLaneRow {
                         id: group.primary_lane_id,
                         index: group.primary_lane_index,
@@ -478,6 +499,7 @@ impl App {
                             .iter()
                             .find_map(|&id| self.staged_lane_solo(id)),
                         meter_peak,
+                        meter_norms,
                         meter_hot,
                         meter_clipped,
                         placements,
@@ -704,24 +726,112 @@ impl App {
         };
         (Some(m.output_peak), m.hot, m.clipped)
     }
+
+    fn cached_placement_density_bins(
+        &self,
+        node_id: Id,
+        length_steps: u32,
+    ) -> PlacementDensityBins {
+        let rev = self.revision();
+        if let Ok(mut cache) = self.arrange_ui.density_cache.try_borrow_mut() {
+            if cache.revision != Some(rev) {
+                cache.entries.clear();
+                cache.revision = Some(rev);
+            }
+            *cache
+                .entries
+                .entry((node_id, length_steps))
+                .or_insert_with(|| {
+                    compute_placement_density_bins(self.project(), node_id, length_steps)
+                })
+        } else {
+            compute_placement_density_bins(self.project(), node_id, length_steps)
+        }
+    }
 }
 
 /// Compact 16-bin micro-density resolution for Arrange placement blocks.
 pub const PLACEMENT_DENSITY_BINS: usize = 16;
 
-/// Compute a fast, allocation-light 16-bin normalized `0..=255` micro-density preview of
+/// Zero-heap-allocation 16-bin (`0..=255`) micro-density envelope for an Arrange placement block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacementDensityBins {
+    bins: [u8; PLACEMENT_DENSITY_BINS],
+    len: u8,
+}
+
+impl PlacementDensityBins {
+    #[inline]
+    pub const fn empty() -> Self {
+        Self {
+            bins: [0; PLACEMENT_DENSITY_BINS],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn from_array(bins: [u8; PLACEMENT_DENSITY_BINS]) -> Self {
+        Self {
+            bins,
+            len: PLACEMENT_DENSITY_BINS as u8,
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bins[..usize::from(self.len)]
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+impl std::ops::Deref for PlacementDensityBins {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<[u8; PLACEMENT_DENSITY_BINS]> for PlacementDensityBins {
+    #[inline]
+    fn from(bins: [u8; PLACEMENT_DENSITY_BINS]) -> Self {
+        Self::from_array(bins)
+    }
+}
+
+impl FromIterator<u8> for PlacementDensityBins {
+    fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
+        let mut bins = [0u8; PLACEMENT_DENSITY_BINS];
+        let mut len = 0usize;
+        for byte in iter.into_iter().take(PLACEMENT_DENSITY_BINS) {
+            bins[len] = byte;
+            len += 1;
+        }
+        Self {
+            bins,
+            len: len as u8,
+        }
+    }
+}
+
+/// Compute a fast, zero-heap-allocation 16-bin normalized `0..=255` micro-density preview of
 /// notes, rhythm, or value activity across one placement period for Arrange rendering.
 pub fn compute_placement_density_bins(
     project: &Project,
     node_id: Id,
     length_steps: u32,
-) -> Vec<u8> {
-    let mut bins = vec![0u8; PLACEMENT_DENSITY_BINS];
+) -> PlacementDensityBins {
+    let mut bins = [0u8; PLACEMENT_DENSITY_BINS];
     if length_steps == 0 || project.node(node_id).is_none() {
-        return bins;
+        return PlacementDensityBins::from_array(bins);
     }
     let Ok(ntype) = project.node_type(node_id) else {
-        return bins;
+        return PlacementDensityBins::from_array(bins);
     };
     let period = project
         .node_period(node_id)
@@ -809,7 +919,7 @@ pub fn compute_placement_density_bins(
             }
         }
     }
-    bins
+    PlacementDensityBins::from_array(bins)
 }
 
 /// Compact non-default summary of VoiceSlots (`+12st · 80% · swing 18%`).
@@ -831,56 +941,74 @@ pub(crate) fn voice_slots_hint(voice: &VoiceSlots) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn format_conductor_context(
+fn build_conductor_badges(
     project: &Project,
     conductor: &ConductorSlots,
     pinned_values: usize,
-) -> Option<String> {
-    let mut parts = Vec::new();
+) -> Vec<SectionConductorBadge> {
+    let mut badges = Vec::new();
     if let Some(key) = &conductor.key {
-        parts.push(format!(
-            "{} {}",
-            cadence_core::music::note_name(key.root_midi),
-            cadence_core::music::scale_label(&key.scale)
-        ));
-    }
-    if let Some(harmony) = conductor.harmony.and_then(|id| project.node(id)) {
-        parts.push(format!("follows {}", harmony.display_name()));
-    }
-    if let Some(bpm) = conductor.tempo {
-        if (bpm - bpm.round()).abs() < 0.05 {
-            parts.push(format!("{bpm:.0} BPM"));
-        } else {
-            parts.push(format!("{bpm:.1} BPM"));
-        }
-    }
-    if let Some(feel) = conductor.feel {
-        if feel <= 0.001 {
-            parts.push("straight".into());
-        } else {
-            parts.push(format!("swing {:.0}%", feel * 100.0));
-        }
-    }
-    if let Some(ts) = conductor.time_signature {
-        parts.push(ts.label());
-    }
-    if pinned_values > 0 {
-        parts.push(if pinned_values == 1 {
-            "1 value".into()
-        } else {
-            format!("{pinned_values} values")
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Conductor,
+            label: format!(
+                "{} {}",
+                cadence_core::music::note_name(key.root_midi),
+                cadence_core::music::scale_label(&key.scale)
+            ),
         });
     }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    if let Some(harmony) = conductor.harmony.and_then(|id| project.node(id)) {
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Follows,
+            label: format!("follows {}", harmony.display_name()),
+        });
+    }
+    if let Some(bpm) = conductor.tempo {
+        let label = if (bpm - bpm.round()).abs() < 0.05 {
+            format!("{bpm:.0} BPM")
+        } else {
+            format!("{bpm:.1} BPM")
+        };
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Tempo,
+            label,
+        });
+    }
+    if let Some(feel) = conductor.feel {
+        let label = if feel <= 0.001 {
+            "straight".into()
+        } else {
+            format!("swing {:.0}%", feel * 100.0)
+        };
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Feel,
+            label,
+        });
+    }
+    if let Some(ts) = conductor.time_signature {
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Conductor,
+            label: ts.label(),
+        });
+    }
+    if pinned_values > 0 {
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Values,
+            label: if pinned_values == 1 {
+                "1 value".into()
+            } else {
+                format!("{pinned_values} values")
+            },
+        });
+    }
+    badges
 }
 
-/// Effective conductor overrides and pinned values on one placed section instance
-/// (`Instance` overrides win over `Section` defaults).
-pub(crate) fn instance_context_label(
+fn instance_context_and_badges(
     project: &Project,
     instance: &SectionInstance,
     section: &Section,
-) -> Option<String> {
+) -> (Option<String>, Vec<SectionConductorBadge>) {
     let effective = ConductorSlots {
         key: instance
             .conductor
@@ -901,7 +1029,15 @@ pub(crate) fn instance_context_label(
         .chain(instance.values.iter())
         .map(|&(a, _)| a)
         .collect();
-    format_conductor_context(project, &effective, unique.len())
+    let badges = build_conductor_badges(project, &effective, unique.len());
+    let context = (!badges.is_empty()).then(|| {
+        badges
+            .iter()
+            .map(|b| b.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+    (context, badges)
 }
 
 #[cfg(test)]

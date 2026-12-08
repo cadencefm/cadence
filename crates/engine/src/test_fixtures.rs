@@ -71,7 +71,7 @@ fn hit(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
         .with_gate(gate)
 }
 
-fn drum_kit_rack() -> RackPatch {
+fn kit_rack() -> RackPatch {
     let kick_zone = RackZone {
         id: 1,
         name: "Kick".into(),
@@ -680,7 +680,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         InstrumentInstance {
             id: 1,
             name: "KickKit".into(),
-            rack: drum_kit_rack(),
+            rack: kit_rack(),
             channel: 10,
         },
         InstrumentInstance {

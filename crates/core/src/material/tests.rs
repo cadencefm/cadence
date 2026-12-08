@@ -2314,6 +2314,13 @@ fn a_note_is_written_with_a_degree_or_a_midi_note_and_never_both() {
         Pitch::degree(3),
         "the accidental may be left out"
     );
+    assert!(
+        serde_json::to_value(&natural)
+            .unwrap()
+            .get("accidental")
+            .is_none(),
+        "natural degree notes must omit default accidental=0 on serialize"
+    );
 
     let fixed: NoteEvent = serde_json::from_str(
         r#"{"step":2,"midi":36,"velocity":0.9,"gate":0.5,

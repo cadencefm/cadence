@@ -83,6 +83,12 @@ pub fn write_decay_wav(
     writer.finalize().expect("finalize synthetic decay WAV");
 }
 
+/// Write a stereo 16-bit PCM decaying percussive WAV fixture specified in seconds (`amp = 0.75`).
+pub fn write_decay_wav_sec(path: &Path, freq_hz: f32, duration_sec: f32, sample_rate: u32) {
+    let frames = (duration_sec * sample_rate as f32) as usize;
+    write_decay_wav(path, 2, sample_rate, frames, freq_hz, 0.75);
+}
+
 /// Build a minimal self-contained synthetic ReBirth 2.0 (4.2) `.rbs` binary fixture
 /// (2 bars, 303#1 + 808 + Delay + Master Comp) for RBS import and CLI/bridge tests.
 pub fn minimal_rbs_bytes(title: &str, bpm_milli: u32) -> Vec<u8> {

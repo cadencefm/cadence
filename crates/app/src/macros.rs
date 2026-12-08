@@ -156,13 +156,13 @@ impl App {
             macro_control.bindings.push(binding);
         }
         let (_, target_label) = self.format_macro_target(target);
+        let min_display = self.format_param_normalized_value(target, min);
+        let max_display = self.format_param_normalized_value(target, max);
         let arrow = if binding.is_inverted() { "↓" } else { "→" };
         let label = format!(
-            "Bound M{} {} → {target_label} ({:.0}% {arrow} {:.0}%)",
+            "Bound M{} {} → {target_label} ({min_display} {arrow} {max_display})",
             usize::from(index) + 1,
             macro_control.name,
-            min * 100.0,
-            max * 100.0
         );
         self.commit(vec![Edit::PutMacro { macro_control }], label)
     }

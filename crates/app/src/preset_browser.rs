@@ -25,6 +25,7 @@ pub struct PresetBrowserView {
     pub engine_label: &'static str,
     pub categories: Vec<(&'static str, bool)>,
     pub active_category: &'static str,
+    pub all_categories: bool,
     pub query: String,
     pub searching: bool,
     pub live_preview_name: Option<String>,
@@ -717,11 +718,13 @@ impl App {
             .enumerate()
             .map(|(idx, &label)| (label, idx == pb.category_idx))
             .collect();
+        let active_category = pb.active_category();
         Some(PresetBrowserView {
             instrument_name: pb.instrument_name.clone(),
             engine_label: "RACK",
             categories,
-            active_category: pb.active_category(),
+            active_category,
+            all_categories: pb.category_idx == 0 || active_category.is_empty(),
             query: pb.list.query.clone(),
             searching: pb.list.searching,
             live_preview_name: pb.session.previewed_name.clone(),

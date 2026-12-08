@@ -110,9 +110,9 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             }
         }
         let live = app.live_state_json();
-        let chrome = app.frame_view(&AudioSnapshot::default(), "").chrome;
-        let active_bpm = chrome.bpm;
-        let active_time_signature = chrome.time_signature;
+        let default_snapshot = AudioSnapshot::default();
+        let active_bpm = app.active_bpm(&default_snapshot);
+        let active_time_signature = app.active_time_signature_label(&default_snapshot);
         let placements = app
             .project()
             .lanes

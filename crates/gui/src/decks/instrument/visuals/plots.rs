@@ -8,8 +8,7 @@ use crate::decks::vis::{
 use crate::display::{build_curve_pts, sample_curve_y, trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use cadence_core::params::format_pan;
-use cadence_core::sampler::SampleLoopMode;
+use cadence_app::view::{FreqAxisView, SampleLoopMode};
 
 /// Extract visual stage corner coordinates from envelope screen points so both sparse
 /// piecewise fixtures and dense `eval_modular_env_curve` curves render crisp glowing
@@ -116,7 +115,7 @@ pub(super) fn draw_filter_plot(
     area: Rect,
     values: &[f32],
     base_curve: Option<&[f32]>,
-    freq_high_hz: f32,
+    freq_axis: &FreqAxisView,
     cutoff_norm: f32,
     mod_cutoff_norm: Option<f32>,
     callout: Option<&str>,
@@ -138,9 +137,9 @@ pub(super) fn draw_filter_plot(
     }
 
     if let Some(xa) = x_axis {
-        draw_freq_ticks_and_grid(dl, plot, xa, freq_high_hz, theme);
+        draw_freq_ticks_and_grid(dl, plot, xa, freq_axis, theme);
     } else if show_grid {
-        draw_log_freq_grid(dl, plot, freq_high_hz, false, theme);
+        draw_log_freq_grid(dl, plot, freq_axis, false, theme);
     }
 
     dl.with_clip(plot, |dl| {
@@ -333,7 +332,7 @@ pub(super) fn draw_resonator_plot(
     dl: &mut DisplayList,
     plot: Rect,
     modes: &[(f32, f32, f32)],
-    freq_high_hz: f32,
+    freq_axis: &FreqAxisView,
     accent: Color,
     theme: &Theme,
 ) {
@@ -341,7 +340,7 @@ pub(super) fn draw_resonator_plot(
         return;
     }
     dl.with_clip(plot, |dl| {
-        draw_log_freq_grid(dl, plot, freq_high_hz, true, theme);
+        draw_log_freq_grid(dl, plot, freq_axis, true, theme);
         let baseline = plot.bottom() - 4.0;
         let usable_h = (plot.h - 10.0).max(4.0);
         dl.fill(
@@ -398,7 +397,7 @@ pub(super) fn draw_noise_band_plot(
     dl: &mut DisplayList,
     area: Rect,
     band_curve: &[f32],
-    freq_high_hz: f32,
+    freq_axis: &FreqAxisView,
     highpass_norm: f32,
     lowpass_norm: f32,
     color: Color,
@@ -419,9 +418,9 @@ pub(super) fn draw_noise_band_plot(
     }
 
     if let Some(xa) = x_axis {
-        draw_freq_ticks_and_grid(dl, plot, xa, freq_high_hz, theme);
+        draw_freq_ticks_and_grid(dl, plot, xa, freq_axis, theme);
     } else {
-        draw_log_freq_grid(dl, plot, freq_high_hz, true, theme);
+        draw_log_freq_grid(dl, plot, freq_axis, true, theme);
     }
 
     dl.with_clip(plot, |dl| {
@@ -768,6 +767,7 @@ pub(super) struct OutSummarySpec<'a> {
     pub label: &'a str,
     pub gain_db: f32,
     pub pan: f32,
+    pub pan_label: &'a str,
     pub spread: f32,
     pub voice_summary: &'a str,
 }
@@ -782,6 +782,7 @@ pub(super) fn draw_out_summary_card(
         label,
         gain_db,
         pan,
+        pan_label,
         spread,
         voice_summary,
     } = *spec;
@@ -827,7 +828,7 @@ pub(super) fn draw_out_summary_card(
         draw_mini_pan_bar(
             dl,
             Rect::new(bars_area.x, bars_y0 + row_h, bars_area.w, row_h - 2.0),
-            &format_pan(pan),
+            pan_label,
             pan,
             theme,
         );

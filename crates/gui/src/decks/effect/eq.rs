@@ -7,7 +7,6 @@ use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, EqBandKind, HitTarget};
 use crate::theme::Theme;
 use cadence_app::view::EffectVisualView;
-use cadence_core::params::format_hz;
 
 pub(super) fn draw_eq_visual(
     dl: &mut DisplayList,
@@ -17,21 +16,20 @@ pub(super) fn draw_eq_visual(
     theme: &Theme,
 ) {
     let EffectVisualView::Eq {
-        freq_high_hz,
+        freq_axis,
         curve_db,
         live_curve_db,
         hpf_norm,
         hpf_active,
-        hpf_hz,
         low_db,
         mid_db,
-        mid_hz,
-        mid_q,
         mid_hz_norm,
         mid_q_span,
         mod_mid_hz_norm,
         high_db,
         band_norms,
+        mid_callout,
+        hp_callout,
         summary,
         ..
     } = visual
@@ -39,30 +37,22 @@ pub(super) fn draw_eq_visual(
         return;
     };
     let (
-        freq_high_hz,
         live_curve_db,
         hpf_norm,
         hpf_active,
-        hpf_hz,
         low_db,
         mid_db,
-        mid_hz,
-        mid_q,
         mid_hz_norm,
         mid_q_span,
         mod_mid_hz_norm,
         high_db,
         band_norms,
     ) = (
-        *freq_high_hz,
         live_curve_db.as_deref(),
         *hpf_norm,
         *hpf_active,
-        *hpf_hz,
         *low_db,
         *mid_db,
-        *mid_hz,
-        *mid_q,
         *mid_hz_norm,
         *mid_q_span,
         *mod_mid_hz_norm,
@@ -127,7 +117,7 @@ pub(super) fn draw_eq_visual(
         }
     }
 
-    draw_freq_ticks_and_grid(dl, plot, x_axis, freq_high_hz, theme);
+    draw_freq_ticks_and_grid(dl, plot, x_axis, freq_axis, theme);
 
     dl.with_clip(plot, |dl| {
         let zero_y = y_of_db(0.0);
@@ -281,20 +271,22 @@ pub(super) fn draw_eq_visual(
             HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
         );
 
-        let mid_tag = if mid_db.abs() >= 0.05 {
-            format!("M {} · {:+.1}dB · Q{:.1}", format_hz(mid_hz), mid_db, mid_q)
-        } else {
-            format!("M {} · Q{:.1}", format_hz(mid_hz), mid_q)
-        };
-        draw_handle_callout_pill(dl, plot, [mid_x, mid_y], &mid_tag, mid_col, bypassed, theme);
+        draw_handle_callout_pill(
+            dl,
+            plot,
+            [mid_x, mid_y],
+            mid_callout,
+            mid_col,
+            bypassed,
+            theme,
+        );
 
-        if hpf_active && (mid_x - hx).abs() > 86.0 {
-            let hp_tag = format!("HP {}", format_hz(hpf_hz));
+        if let Some(hp_tag) = hp_callout.as_deref().filter(|_| (mid_x - hx).abs() > 86.0) {
             draw_handle_callout_pill(
                 dl,
                 plot,
                 [hx, hy],
-                &hp_tag,
+                hp_tag,
                 theme.accent.warning_key,
                 bypassed,
                 theme,

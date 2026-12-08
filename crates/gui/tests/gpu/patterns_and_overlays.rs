@@ -615,13 +615,13 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
 
         // 2. FileHub (Quick, Browse Dark & Light, Import Preset Library, Search, Export summary)
         let presets_dir = TempTestDir::new("filehub-presets");
-        let mut synth_patch = RackPatch::default_synth();
-        for m in &mut synth_patch.zones[0].modules {
+        let mut lead_rack = RackPatch::default_synth();
+        for m in &mut lead_rack.zones[0].modules {
             if let ModuleKind::Filter(f) = &mut m.kind {
                 f.cutoff_hz = 1850.0;
             }
         }
-        InstrumentPreset::new("Acid Lead", Some("Lead".into()), synth_patch)
+        InstrumentPreset::new("Acid Lead", Some("Lead".into()), lead_rack)
             .save(&presets_dir.path().join("acid-lead.preset.json"))
             .unwrap();
 

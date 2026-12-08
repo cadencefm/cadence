@@ -1503,7 +1503,7 @@ mod tests {
     use cadence_core::music::{NoteEvent, Pitch};
     use cadence_core::rack::{RackPatch, RackZone};
 
-    fn make_drum_kit_rack(kit_name: &str, pads: &[(u8, &str)]) -> RackPatch {
+    fn make_kit_rack(kit_name: &str, pads: &[(u8, &str)]) -> RackPatch {
         let zones = pads
             .iter()
             .enumerate()
@@ -1547,7 +1547,7 @@ mod tests {
             id: kit_id,
             name: "TR-909 Synth".into(),
             channel: ch_id,
-            rack: make_drum_kit_rack(
+            rack: make_kit_rack(
                 "TR-909 Synth",
                 &[
                     (36, "Kick"),
@@ -1603,7 +1603,7 @@ mod tests {
             id: kit_id,
             name: "TR-909 Synth".into(),
             channel: ch_id,
-            rack: make_drum_kit_rack(
+            rack: make_kit_rack(
                 "TR-909 Synth",
                 &[
                     (36, "BD"),
@@ -1619,7 +1619,7 @@ mod tests {
             id: wide_kit_id,
             name: "TR-808".into(),
             channel: ch_id,
-            rack: make_drum_kit_rack("TR-808", &[(36, "BD"), (42, "CH"), (48, "MC"), (51, "MA")]),
+            rack: make_kit_rack("TR-808", &[(36, "BD"), (42, "CH"), (48, "MC"), (51, "MA")]),
         });
         let empty_node_id = 20;
         let nonempty_node_id = 21;

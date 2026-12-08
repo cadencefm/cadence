@@ -6,8 +6,7 @@ use super::{
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::effect::{COMP_TRANSFER_MAX_DB, COMP_TRANSFER_MIN_DB};
-use cadence_app::view::EffectVisualView;
-use cadence_core::mixer::EffectParam;
+use cadence_app::view::{EffectParam, EffectVisualView};
 
 pub(super) fn draw_compressor_visual(
     dl: &mut DisplayList,

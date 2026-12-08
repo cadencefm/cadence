@@ -83,6 +83,9 @@ pub struct BankPatternItem {
     pub named: bool,
     /// Kind and scalar parameters, such as `Swing 18%` (with bypass indicator when bypassed).
     pub kind_label: String,
+    /// Clean kind summary without trailing bypass suffix.
+    pub kind_summary: String,
+    pub bypassed: bool,
     pub period: usize,
     /// Live incoming pointer count across placements, launch slots, nodes, harmony, modulations,
     /// filter envelopes, and launch cycle boundaries.
@@ -249,8 +252,10 @@ impl App {
             .into_iter()
             .map(|n| {
                 let pointer_count = pointers.get(&n.id).copied().unwrap_or(0);
-                let mut kind_label = n.body.summary();
-                if n.body.is_bypassed() {
+                let kind_summary = n.body.summary();
+                let bypassed = n.body.is_bypassed();
+                let mut kind_label = kind_summary.clone();
+                if bypassed {
                     kind_label.push_str(" (bypassed)");
                 }
                 BankPatternItem {
@@ -258,6 +263,8 @@ impl App {
                     name: n.display_name(),
                     named: n.is_named(),
                     kind_label,
+                    kind_summary,
+                    bypassed,
                     period: self.node_period(n.id),
                     pointer_count,
                     pointer_badge: (pointer_count >= 2).then(|| format!("×{pointer_count}")),

@@ -8,9 +8,8 @@ use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
-use cadence_app::view::{JamHudView, LaneLayerView};
+use cadence_app::view::{midi_note_str, JamHudView, LaneLayerView};
 use cadence_app::EventInspectionView;
-use cadence_core::music::note_name;
 
 pub(super) fn draw_event_inspection(
     dl: &mut DisplayList,
@@ -31,9 +30,13 @@ pub(super) fn draw_event_inspection(
             let max_hdr = (inner.w / theme.char_width(theme.font.body))
                 .floor()
                 .max(12.0) as usize;
+            let note_lbl = insp
+                .event_note_name
+                .as_deref()
+                .unwrap_or_else(|| midi_note_str(n.midi));
             let hdr = format!(
                 "{}  ·  vel {:.0}%  ·  gate {:.2}  ·  {}",
-                note_name(n.midi),
+                note_lbl,
                 n.velocity * 100.0,
                 n.gate,
                 if n.local_exception {
@@ -219,6 +222,7 @@ pub(super) fn draw_inspect(
     title: &str,
     lines: &[String],
     scroll: usize,
+    allow_sample_reload: bool,
     theme: &Theme,
 ) {
     let inner = draw_modal_sheet(dl, rect, title, theme.accent.routing, theme);
@@ -263,7 +267,7 @@ pub(super) fn draw_inspect(
                 theme,
             );
         }
-        let footer = if title.starts_with("ASSETS") {
+        let footer = if allow_sample_reload {
             "j/k scroll  ·  r reload samples  ·  Esc back"
         } else {
             "j/k scroll  ·  Esc back"
@@ -837,6 +841,7 @@ mod tests {
             "ASSETS · paths / readiness",
             &lines,
             0,
+            true,
             &theme,
         );
         assert_eq!(dl.current_clip(), dl.viewport);
@@ -873,6 +878,7 @@ mod tests {
             "INSPECT · definitions",
             &lines,
             999,
+            false,
             &theme,
         );
         assert_eq!(dl_scrolled.current_clip(), dl_scrolled.viewport);
@@ -969,6 +975,7 @@ mod tests {
             .collect();
         let insp = EventInspectionView {
             event: None,
+            event_note_name: None,
             summary: vec!["Deep derivation graph".into()],
             sources,
             selected: 18,
@@ -1008,6 +1015,7 @@ mod tests {
 
         let err_insp = EventInspectionView {
             event: None,
+            event_note_name: None,
             summary: Vec::new(),
             sources: Vec::new(),
             selected: 0,

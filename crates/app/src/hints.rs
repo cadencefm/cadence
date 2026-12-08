@@ -707,6 +707,33 @@ impl App {
         }
     }
 
+    pub fn mode_badge_tone(&self) -> crate::view::ChromeModeBadgeTone {
+        use crate::radial::RadialLeader;
+        use crate::state::{ActiveOverlay, WorkspaceMode};
+        use crate::view::{ChromeModeBadgeTone, UiModeKind};
+
+        match self.ui_mode_kind() {
+            UiModeKind::Jam => ChromeModeBadgeTone::Jam,
+            UiModeKind::Edit => ChromeModeBadgeTone::Edit,
+            UiModeKind::Normal | UiModeKind::Overlay => match self.overlays.top() {
+                Some(ActiveOverlay::ValueInput(_)) => ChromeModeBadgeTone::ValueEntry,
+                Some(ActiveOverlay::Radial(r)) if r.leader() == Some(RadialLeader::Stage) => {
+                    ChromeModeBadgeTone::Stage
+                }
+                Some(
+                    ActiveOverlay::Palette(_)
+                    | ActiveOverlay::PresetBrowser(_)
+                    | ActiveOverlay::SongProperties(_)
+                    | ActiveOverlay::Search { .. },
+                ) => ChromeModeBadgeTone::CommandModal,
+                None if self.input.workspace_mode == WorkspaceMode::Insert => {
+                    ChromeModeBadgeTone::StepInsert
+                }
+                _ => ChromeModeBadgeTone::Focus,
+            },
+        }
+    }
+
     pub fn hints(&self) -> Vec<(String, String)> {
         use crate::radial::RadialLeader;
         use crate::state::{ActiveOverlay, WorkspaceMode};

@@ -4,17 +4,17 @@
 //! numbered/labeled RIFF slice flags, edit cursor bar, live hardware input recording
 //! waveform/oscilloscope monitor (`Oscilloscope` + `StereoMeter`), and bottom edit toolbar.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::decks::output::fmt_db_fixed;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, SampleHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, Oscilloscope, StereoMeter};
-use cadence_app::view::{SampleDeckView, SampleRecordMonitorView, SampleSliceView, UiModeKind};
+use cadence_app::view::{
+    AudioInputMode, CapturePhase, InputMonitorMode, SampleDeckView, SampleLoopMode,
+    SampleRecordMonitorView, SampleSliceView, UiModeKind,
+};
 use cadence_app::SampleToolbarField;
-use cadence_core::rack::SampleLoopMode;
-use cadence_core::runtime::CapturePhase;
 
 const TOP_STRIP_H: f32 = 24.0;
 const MINIMAP_H: f32 = 18.0;
@@ -48,17 +48,6 @@ fn pick_ruler_interval_secs(visible_secs: f64, width_px: f32) -> f64 {
     60.0
 }
 
-pub fn draw_sample(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &SampleDeckView,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
-    draw_sample_with_zoom(dl, area, view, 1.0, focused, mode, theme);
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn draw_sample_with_zoom(
     dl: &mut DisplayList,
@@ -82,9 +71,9 @@ pub fn draw_sample_with_zoom(
     let (title, badge, accent) = if let Some(rec) = active_rec {
         let sr_khz = f64::from(rec.sample_rate) / 1000.0;
         let ch_tag = match rec.input_mode {
-            cadence_core::runtime::AudioInputMode::Stereo => "ST",
-            cadence_core::runtime::AudioInputMode::MonoLeft => "CH1",
-            cadence_core::runtime::AudioInputMode::MonoRight => "CH2",
+            AudioInputMode::Stereo => "ST",
+            AudioInputMode::MonoLeft => "CH1",
+            AudioInputMode::MonoRight => "CH2",
         };
         let (title, badge, accent) = match rec.phase {
             CapturePhase::Recording => {
@@ -767,35 +756,21 @@ fn draw_waveform_canvas(
             } else {
                 theme.accent.focus
             };
-            if (v_zoom - 1.0).abs() <= 1e-4 {
-                dl.peak_envelope(wave_plot, &view.peaks, outer_col, theme.glow.scope * 0.45);
-            } else {
-                let scaled_peaks: Vec<(f32, f32)> = view
-                    .peaks
-                    .iter()
-                    .map(|&(lo, hi)| {
-                        (
-                            (lo * v_zoom).clamp(-1.0, 1.0),
-                            (hi * v_zoom).clamp(-1.0, 1.0),
-                        )
-                    })
-                    .collect();
-                dl.peak_envelope(wave_plot, &scaled_peaks, outer_col, theme.glow.scope * 0.45);
-            }
+            dl.peak_envelope_scaled(
+                wave_plot,
+                &view.peaks,
+                v_zoom,
+                outer_col,
+                theme.glow.scope * 0.45,
+            );
             if !view.rms_peaks.is_empty() {
-                let rms_pairs: Vec<(f32, f32)> = view
-                    .rms_peaks
-                    .iter()
-                    .map(|&r| {
-                        let a = if r.is_finite() {
-                            (r * v_zoom).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        (-a, a)
-                    })
-                    .collect();
-                dl.peak_envelope(wave_plot, &rms_pairs, theme.waveform_rms_color(), 0.0);
+                dl.symmetric_envelope_scaled(
+                    wave_plot,
+                    &view.rms_peaks,
+                    v_zoom,
+                    theme.waveform_rms_color(),
+                    0.0,
+                );
             }
         }
 
@@ -1196,9 +1171,9 @@ fn draw_recording_monitor(
     };
 
     let mon_lbl = match rec.monitor_mode {
-        cadence_core::runtime::InputMonitorMode::Off => "MON OFF",
-        cadence_core::runtime::InputMonitorMode::Auto => "MON AUTO",
-        cadence_core::runtime::InputMonitorMode::On => "MON ON",
+        InputMonitorMode::Off => "MON OFF",
+        InputMonitorMode::Auto => "MON AUTO",
+        InputMonitorMode::On => "MON ON",
     };
     draw_right_pill(dl, mon_lbl, rec.monitoring.then_some(theme.accent.playhead));
     if rec.clipped {
@@ -1359,8 +1334,7 @@ fn draw_recording_meter_strip(
     let bar_x = inner.x + ch_lbl_w + 4.0;
     let bar_w = (inner.w - ch_lbl_w - readout_w - 10.0).max(24.0);
     let meter_rect = Rect::new(bar_x, inner.y, bar_w, inner.h);
-    StereoMeter::new([rec.peak_left, rec.peak_right])
-        .hold([rec.hold_left, rec.hold_right])
+    StereoMeter::from_norms(rec.meter)
         .clipped(rec.clipped)
         .orientation(MeterOrientation::Horizontal)
         .channel_gap(2.0)
@@ -1368,11 +1342,7 @@ fn draw_recording_meter_strip(
         .draw(dl, meter_rect, theme);
 
     let row_h = (inner.h - 2.0) * 0.5;
-    let channels = [
-        ("L", rec.peak_left, rec.hold_left),
-        ("R", rec.peak_right, rec.hold_right),
-    ];
-    for (idx, (lbl, peak, hold)) in channels.into_iter().enumerate() {
+    for (idx, lbl) in ["L", "R"].into_iter().enumerate() {
         let ry = inner.y + idx as f32 * (row_h + 2.0);
         dl.text(
             Rect::new(inner.x, ry, ch_lbl_w, row_h),
@@ -1385,7 +1355,7 @@ fn draw_recording_meter_strip(
         let db_str = if idx == 0 && rec.clipped {
             format!("{:>6}", "CLIP!")
         } else {
-            fmt_db_fixed(hold.max(peak))
+            rec.peak_db_labels[idx].clone()
         };
         dl.text(
             Rect::new(inner.right() - readout_w, ry, readout_w, row_h),

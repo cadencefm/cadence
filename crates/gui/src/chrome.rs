@@ -1,14 +1,13 @@
 //! Top transport chrome bar, deck frames, breadcrumb trail, and bottom mode/hints/status strip.
-use crate::decks::output::{dsp_cpu_color, fmt_db_fixed, UNOBSERVED_DB_FIXED};
+use crate::decks::output::dsp_cpu_color;
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{ChromeHit, HitTarget};
 use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::{ShedRule, SheddingRow, VStack};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::layout::DeckKind;
-use cadence_app::view::{ChromeView, UiModeKind};
-use cadence_core::follow::FollowMode;
-use cadence_core::runtime::CapturePhase;
+use cadence_app::view::{CapturePhase, ChromeModeBadgeTone, ChromeView, FollowMode, UiModeKind};
 
 fn trim_to_width(text: &str, width: f32, font_size: f32, theme: &Theme) -> String {
     let cw = theme.char_width(font_size).max(1.0);
@@ -69,7 +68,9 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
 
         let inner = area.inset(12.0, 5.0);
         let row1_h = (inner.h * 0.5).floor().max(16.0);
-        let (row1, row2) = inner.split_top(row1_h);
+        let mut header_rows = VStack::new(inner, 0.0);
+        let row1 = header_rows.take(row1_h);
+        let row2 = header_rows.take_remaining();
 
         // Row 1: Brand + Project title + dirty badge on left; audio status + follow badge on right.
         let info_left = row1.x + row1.w * 0.45;
@@ -247,18 +248,45 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             None
         };
         let status_pill_reserve = status_pill.map_or(0.0, |(_, _, _, w)| w + 6.0);
+        let s = theme.ui_scale().clamp(0.85, 1.50);
         // Exact fixed width for `"FINAL  L -118.2  R -118.2 dBFS"` (30 monospace glyphs) so numbers never jitter.
         let final_readout_w = (30.0 * small_cw + 4.0).ceil();
-        let show_compact_meter = chrome.show_compact_meter && row2.w >= 860.0;
-        let compact_meter_w = if show_compact_meter { 64.0 } else { 0.0 };
+        let compact_meter_w = 64.0_f32;
+        let cpu_pill_w = (8.0 * badge_cw + 22.0).max(72.0);
+        let status_w = status_pill.map_or(0.0, |(_, _, _, w)| w);
+        let mut row2_shed = SheddingRow::new(
+            &[
+                (640.0 * s, true, 8.0),
+                (cpu_pill_w, chrome.show_dsp_cpu, 8.0),
+                (compact_meter_w, chrome.show_compact_meter, 8.0),
+                (final_readout_w, true, 8.0),
+                (status_w, status_pill.is_some(), 6.0),
+            ],
+            play_badge_w,
+        );
+        row2_shed.solve(
+            row2.w,
+            &[
+                ShedRule::Shrink {
+                    slot: 0,
+                    min_w: 420.0 * s,
+                },
+                ShedRule::Hide { slot: 2 },
+                ShedRule::Shrink {
+                    slot: 0,
+                    min_w: 390.0 * s,
+                },
+                ShedRule::Hide { slot: 1 },
+                ShedRule::Shrink {
+                    slot: 0,
+                    min_w: 0.0,
+                },
+            ],
+        );
+        let show_dsp_cpu = row2_shed.is_visible(1);
+        let show_compact_meter = row2_shed.is_visible(2);
         let compact_meter_reserve = if show_compact_meter {
             compact_meter_w + 8.0
-        } else {
-            0.0
-        };
-        let show_dsp_cpu = chrome.show_dsp_cpu && row2.w >= 760.0;
-        let cpu_pill_w = if show_dsp_cpu {
-            (8.0 * badge_cw + 22.0).max(72.0)
         } else {
             0.0
         };
@@ -308,7 +336,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                     0.0,
                 );
                 let mi = mrect.inset(2.0, 1.5);
-                StereoMeter::new(chrome.input_peak)
+                StereoMeter::from_norms(chrome.input_meter)
                     .clipped(chrome.input_clipped)
                     .orientation(MeterOrientation::Horizontal)
                     .channel_gap(1.5)
@@ -534,13 +562,6 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             );
         }
 
-        let level_text = |peak: f32| -> String {
-            if !chrome.output_observed {
-                UNOBSERVED_DB_FIXED.into()
-            } else {
-                fmt_db_fixed(peak)
-            }
-        };
         let mut right_x = row2.right();
         if let Some((label, accent, glow, w)) = status_pill {
             let prect = Rect::new(right_x - w, row2.y + 2.0, w, (row2.h - 4.0).max(12.0));
@@ -560,8 +581,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
 
         let meter_str = format!(
             "FINAL  L {}  R {} dBFS",
-            level_text(chrome.peak_left),
-            level_text(chrome.peak_right),
+            chrome.master_peak_left_db, chrome.master_peak_right_db,
         );
         let meter_col = if chrome.master_clipped {
             theme.meter.clip
@@ -610,7 +630,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 },
             );
             let mi = mrect.inset(2.0, 1.5);
-            StereoMeter::new([chrome.peak_left, chrome.peak_right])
+            StereoMeter::from_norms(chrome.master_meter)
                 .hot(chrome.master_hot)
                 .clipped(chrome.master_clipped)
                 .is_master(true)
@@ -813,18 +833,16 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             mode_w,
             (top_row.h - 4.0).max(14.0),
         );
-        let (mode_accent, mode_border_w, mode_glow) = match chrome.mode_kind {
-            UiModeKind::Jam => (theme.accent.jam, 1.5, theme.glow.jam_border * 0.75),
-            UiModeKind::Edit => (theme.accent.edit, 1.5, theme.glow.edit_border * 0.75),
-            UiModeKind::Normal | UiModeKind::Overlay => match chrome.mode_name {
-                "STEP INSERT" => (theme.accent.playhead, 1.4, 0.26),
-                "VALUE ENTRY" => (theme.accent.edit, 1.4, theme.glow.edit_border * 0.65),
-                "STAGE" => (theme.accent.jam, 1.2, 0.22),
-                "PALETTE" | "PRESETS" | "SONG PROPS" | "SEARCH" => {
-                    (theme.accent.warning_key, 1.2, 0.18)
-                }
-                _ => (theme.accent.focus, 1.0, 0.16),
-            },
+        let (mode_accent, mode_border_w, mode_glow) = match chrome.mode_badge_tone {
+            ChromeModeBadgeTone::Jam => (theme.accent.jam, 1.5, theme.glow.jam_border * 0.75),
+            ChromeModeBadgeTone::Edit => (theme.accent.edit, 1.5, theme.glow.edit_border * 0.75),
+            ChromeModeBadgeTone::StepInsert => (theme.accent.playhead, 1.4, 0.26),
+            ChromeModeBadgeTone::ValueEntry => {
+                (theme.accent.edit, 1.4, theme.glow.edit_border * 0.65)
+            }
+            ChromeModeBadgeTone::Stage => (theme.accent.jam, 1.2, 0.22),
+            ChromeModeBadgeTone::CommandModal => (theme.accent.warning_key, 1.2, 0.18),
+            ChromeModeBadgeTone::Focus => (theme.accent.focus, 1.0, 0.16),
         };
         let (mode_bg, _, mode_fg) = theme.pill_colors(mode_accent, false);
         dl.panel(
@@ -983,8 +1001,6 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
 
 /// Total horizontal logical pixel inset added by `draw_deck_frame` (`1.5*2 + 6.0*2`).
 pub const DECK_FRAME_INSET_X: f32 = 15.0;
-/// Baseline vertical logical pixel inset added by `draw_deck_frame` at `ui_scale = 1.0`.
-pub const DECK_FRAME_INSET_Y: f32 = 37.0;
 
 /// Configuration for [`draw_deck_frame`].
 #[derive(Clone, Copy, Debug)]
@@ -1018,11 +1034,6 @@ pub fn deck_frame_inset_y_scaled(ui_scale: f32) -> f32 {
 #[inline]
 pub fn deck_tab_bar_height(theme: &Theme) -> f32 {
     theme.scale_px(26.0).max(24.0)
-}
-
-/// Compute the logical header strip rect for a deck outer `area` at `ui_scale = 1.0`.
-pub fn deck_frame_header_rect(area: Rect) -> Rect {
-    deck_frame_header_rect_scaled(area, 1.0)
 }
 
 /// Compute the logical header strip rect for a deck outer `area` at `ui_scale`.
@@ -1552,6 +1563,7 @@ mod tests {
             input_active: false,
             input_monitoring: false,
             input_peak: [0.0, 0.0],
+            input_meter: cadence_app::view::StereoMeterNorms::default(),
             input_clipped: false,
             from_here: true,
             jam_active: true,
@@ -1569,10 +1581,14 @@ mod tests {
             show_compact_meter: true,
             peak_left: 0.65,
             peak_right: 0.72,
+            master_meter: cadence_app::view::StereoMeterNorms::from_peaks([0.65, 0.72]),
+            master_peak_left_db: " -3.7".into(),
+            master_peak_right_db: " -2.9".into(),
             master_clipped: false,
             master_hot: true,
             mode_name: "NORMAL",
             mode_kind: UiModeKind::Normal,
+            mode_badge_tone: ChromeModeBadgeTone::Focus,
             pending_key_count: None,
             chain: "Arrange · Placements · Lead Lane · Placement 04 · Pattern Moving Lead · Rack Acid Synth · Master Bus".into(),
             search_line: None,

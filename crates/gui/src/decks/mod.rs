@@ -1,19 +1,19 @@
 //! Deck dispatch and top-level `FrameView` -> `DisplayList` scene builder.
-pub mod arrange;
-pub mod bank;
-pub mod cable_graph;
-pub mod composition;
-pub mod effect;
-pub mod graph;
-pub mod instrument;
-pub mod macros;
-pub mod midi;
-pub mod mixer;
-pub mod object;
-pub mod output;
-pub mod pattern;
-pub mod sample;
-pub mod take;
+pub(crate) mod arrange;
+pub(crate) mod bank;
+pub(crate) mod cable_graph;
+pub(crate) mod composition;
+pub(crate) mod effect;
+pub(crate) mod graph;
+pub(crate) mod instrument;
+pub(crate) mod macros;
+pub(crate) mod midi;
+pub(crate) mod mixer;
+pub(crate) mod object;
+pub(crate) mod output;
+pub(crate) mod pattern;
+pub(crate) mod sample;
+pub(crate) mod take;
 pub(crate) mod vis;
 
 use crate::chrome::{deck_frame_header_rect_scaled, draw_footer, draw_header, draw_trail};
@@ -1244,6 +1244,7 @@ mod tests {
         browser_frame.overlay = Some(OverlayView::Browser(BrowserView {
             title: "Sample Browser".into(),
             destination: "Sampler".into(),
+            sample_meta_line: None,
             query: String::new(),
             searching: false,
             total: 12,

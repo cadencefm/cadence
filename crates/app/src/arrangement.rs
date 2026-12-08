@@ -43,6 +43,7 @@ pub struct EventSourceView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventInspectionView {
     pub event: Option<ArrangementNote>,
+    pub event_note_name: Option<String>,
     pub sources: Vec<EventSourceView>,
     pub selected: usize,
     pub summary: Vec<String>,
@@ -638,6 +639,7 @@ impl App {
             Err(error) => {
                 return Some(EventInspectionView {
                     event: None,
+                    event_note_name: None,
                     sources: Vec::new(),
                     selected: 0,
                     summary: Vec::new(),
@@ -784,8 +786,10 @@ impl App {
             "Scheduled note/gate; audio envelopes and effect tails can last beyond this range"
                 .into(),
         ];
+        let event_note_name = Some(cadence_core::music::note_name(inspection.note.midi));
         Some(EventInspectionView {
             event: Some(inspection.note),
+            event_note_name,
             selected: self
                 .arrange_ui
                 .source_cursor

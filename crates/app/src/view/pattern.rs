@@ -2,7 +2,7 @@
 use crate::{kind_label, App, EditScope};
 use cadence_core::material::{Boundary, Id, NodeBody, NodeType, NodeValue, Project, ValueUnit};
 use cadence_core::mixer::EffectKind;
-use cadence_core::music::{analyze_chord, note_name, scale_label, NoteEvent};
+use cadence_core::music::{analyze_chord, note_name, scale_label, scale_short_label, NoteEvent};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::playback::{self, PlaybackClock, PlaybackMarker, PlaybackUse};
 use cadence_core::runtime::AudioSnapshot;
@@ -40,6 +40,7 @@ pub struct PatternDeckView {
     pub focused: bool,
     pub root_note: String,
     pub scale_name: &'static str,
+    pub scale_short_name: &'static str,
     pub root_pc: u8,
     pub scale_pcs: [bool; 12],
     pub playback_status: String,
@@ -392,6 +393,7 @@ impl App {
                 focused,
                 root_note: note_name(key_root),
                 scale_name: scale_label(key_scale),
+                scale_short_name: scale_short_label(key_scale),
                 root_pc,
                 scale_pcs,
                 playback_status: String::new(),
@@ -1013,6 +1015,7 @@ impl App {
             focused,
             root_note: note_name(key_root),
             scale_name: scale_label(key_scale),
+            scale_short_name: scale_short_label(key_scale),
             root_pc,
             scale_pcs,
             playback_status,

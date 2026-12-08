@@ -6,7 +6,7 @@ use cadence_app::view::{DeckView, InstrumentVisualView, ModuleVisualView, Overla
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App};
 use cadence_core::config::ThemeId;
-use cadence_core::dsp::env::EnvMode;
+use cadence_core::dsp::EnvMode;
 use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::DriveMode;
 use cadence_core::music::parse_root_midi;

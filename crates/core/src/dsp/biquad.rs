@@ -7,8 +7,8 @@
 //! never drift from heard audio.
 
 use crate::dsp::math::{
-    clamp_freq_hz, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms,
-    sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
+    clamp_freq_hz, db_to_lin_f64, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64,
+    one_pole_coeff_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
     sanitize_sample_rate, BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
 };
 use crate::mixer::{EffectParam, EqPatch};
@@ -133,7 +133,7 @@ impl BiquadCoeffs {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = 10.0_f64.powf(gain_db / 40.0);
+        let a = db_to_lin_f64(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
@@ -158,7 +158,7 @@ impl BiquadCoeffs {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = 10.0_f64.powf(gain_db / 40.0);
+        let a = db_to_lin_f64(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let q = sanitize_sample_f64(q).max(0.1);
         let w0 = TAU * f / sr;
@@ -183,7 +183,7 @@ impl BiquadCoeffs {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = 10.0_f64.powf(gain_db / 40.0);
+        let a = db_to_lin_f64(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();

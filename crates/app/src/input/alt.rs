@@ -1,6 +1,6 @@
-//! The Alt live layer: performance controls that work the same in every mode,
-//! including Edit, Insert, forms, and overlays. Jam (`gj` / `Ctrl+Shift+j`) is this layer
-//! locked on, so there the section and lane keys need no Alt.
+//! The Alt live layer: performance controls that work identically across Normal,
+//! Stage, Compose, Insert, forms, and overlays. Jam (`gj` / `Ctrl+Shift+j`) locks
+//! this layer on so section (`1..0`) and lane (`q..p`) triggers need no Alt modifier.
 use super::*;
 
 impl App {

@@ -93,6 +93,7 @@ pub enum OverlayView {
         title: &'static str,
         lines: Vec<String>,
         scroll: usize,
+        allow_sample_reload: bool,
     },
     Tutorial {
         step: usize,
@@ -162,6 +163,7 @@ pub struct SettingsRowView {
     pub group: &'static str,
     pub label: String,
     pub value: String,
+    pub value_is_path: bool,
     pub detail: String,
     pub selected: bool,
     pub adjustable: bool,
@@ -176,10 +178,24 @@ pub struct SettingsView {
     pub editing_prompt: Option<(String, String)>,
 }
 
+/// Semantic accent tone for a `FileHubRowView` badge pill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileHubBadgeTone {
+    #[default]
+    Routing,
+    Playhead,
+    ExternalImport,
+    Focus,
+    Audition,
+    Modulation,
+    Warning,
+}
+
 #[derive(Clone, Debug)]
 pub struct FileHubRowView {
     pub section: &'static str,
     pub badge: &'static str,
+    pub badge_tone: FileHubBadgeTone,
     pub label: String,
     pub value: String,
     pub detail: String,
@@ -401,6 +417,7 @@ impl App {
                     group: row.group(),
                     label: label.into(),
                     value,
+                    value_is_path: false,
                     detail: detail.into(),
                     selected: false,
                     adjustable: true,
@@ -416,6 +433,7 @@ impl App {
             } else {
                 format!("{} custom · [a] Add", self.config.sample_dirs.len())
             },
+            value_is_path: false,
             detail: "a / Enter add folder path · F Finder folder · auto-rescans Sample Browser"
                 .into(),
             selected: false,
@@ -426,6 +444,7 @@ impl App {
                 group: "ASSET DIRECTORIES",
                 label: "↪ Sample Dir".into(),
                 value: dir.clone(),
+                value_is_path: true,
                 detail: "x remove · a add another · Ctrl+s saves config.json".into(),
                 selected: false,
                 adjustable: false,
@@ -439,6 +458,7 @@ impl App {
             } else {
                 format!("{} custom · [a] Add", self.config.preset_dirs.len())
             },
+            value_is_path: false,
             detail: "a / Enter add folder path · F Finder folder · auto-reloads Preset Catalog"
                 .into(),
             selected: false,
@@ -449,6 +469,7 @@ impl App {
                 group: "ASSET DIRECTORIES",
                 label: "↪ Preset Dir".into(),
                 value: dir.clone(),
+                value_is_path: true,
                 detail: "x remove · a add another · Ctrl+s saves config.json".into(),
                 selected: false,
                 adjustable: false,
@@ -489,24 +510,43 @@ impl App {
                 } else {
                     hub.cursor.min(hub.entries.len() - 1)
                 };
-                let rows = hub
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| FileHubRowView {
-                        section: e.section,
-                        badge: e.kind.badge(),
-                        label: e.label.clone(),
-                        value: String::new(),
-                        detail: e.detail.clone(),
-                        selected: i == cursor,
-                        is_action: e.kind == crate::FileEntryKind::NewProject,
-                        is_dir: matches!(
-                            e.kind,
-                            crate::FileEntryKind::Dir | crate::FileEntryKind::ParentDir
-                        ),
-                    })
-                    .collect();
+                let rows =
+                    hub.entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            let badge_tone = match e.kind {
+                                crate::FileEntryKind::NewProject
+                                | crate::FileEntryKind::Example => FileHubBadgeTone::Playhead,
+                                crate::FileEntryKind::ExternalImport(_) => {
+                                    FileHubBadgeTone::ExternalImport
+                                }
+                                crate::FileEntryKind::Bundle => FileHubBadgeTone::Focus,
+                                crate::FileEntryKind::Take => FileHubBadgeTone::Audition,
+                                crate::FileEntryKind::InstrumentPreset
+                                | crate::FileEntryKind::FilterGrooveBank
+                                | crate::FileEntryKind::MidiProfile => FileHubBadgeTone::Modulation,
+                                crate::FileEntryKind::Dir | crate::FileEntryKind::ParentDir => {
+                                    FileHubBadgeTone::Warning
+                                }
+                                crate::FileEntryKind::Project => FileHubBadgeTone::Routing,
+                            };
+                            FileHubRowView {
+                                section: e.section,
+                                badge: e.kind.badge(),
+                                badge_tone,
+                                label: e.label.clone(),
+                                value: String::new(),
+                                detail: e.detail.clone(),
+                                selected: i == cursor,
+                                is_action: e.kind == crate::FileEntryKind::NewProject,
+                                is_dir: matches!(
+                                    e.kind,
+                                    crate::FileEntryKind::Dir | crate::FileEntryKind::ParentDir
+                                ),
+                            }
+                        })
+                        .collect();
                 let preview = hub
                     .entries
                     .get(cursor)
@@ -556,6 +596,7 @@ impl App {
                     FileHubRowView {
                         section: "PROJECT FILE",
                         badge: "SAVE",
+                        badge_tone: FileHubBadgeTone::Focus,
                         label: "Save Current Project".into(),
                         value: save_label,
                         detail: "Atomic write of nodes, lanes, sections, placements & mixer".into(),
@@ -566,6 +607,7 @@ impl App {
                     FileHubRowView {
                         section: "PROJECT FILE",
                         badge: "PATH",
+                        badge_tone: FileHubBadgeTone::Routing,
                         label: "Save Project As".into(),
                         value: hub.save_as_path.clone(),
                         detail: "e edit path · F Finder Save As · Enter write JSON".into(),
@@ -576,6 +618,7 @@ impl App {
                     FileHubRowView {
                         section: "PORTABLE PACKAGE",
                         badge: "BUNDLE",
+                        badge_tone: FileHubBadgeTone::Focus,
                         label: "Export Portable Bundle".into(),
                         value: hub.bundle_dir.clone(),
                         detail: "Copies all Rack Sampler audio into ./samples/ + project.json (F pick folder)".into(),
@@ -586,6 +629,7 @@ impl App {
                     FileHubRowView {
                         section: "REUSABLE ASSETS",
                         badge: "PRESET",
+                        badge_tone: FileHubBadgeTone::Modulation,
                         label: "Save Active Instrument Preset".into(),
                         value: hub.preset_path.clone(),
                         detail: "Export selected Rack instrument as .preset.json"
@@ -597,6 +641,7 @@ impl App {
                     FileHubRowView {
                         section: "REUSABLE ASSETS",
                         badge: "MIDI",
+                        badge_tone: FileHubBadgeTone::Modulation,
                         label: "Save Active MIDI Profile".into(),
                         value: hub.midi_profile_path.clone(),
                         detail: "Export active device profile + user MIDI Learn mappings".into(),
@@ -607,6 +652,7 @@ impl App {
                     FileHubRowView {
                         section: "LIVE TAKE",
                         badge: "TAKE",
+                        badge_tone: FileHubBadgeTone::Audition,
                         label: "Save Active Live Take".into(),
                         value: hub.take_path.clone(),
                         detail: "Export active or most recent take (.take.jsonl) · e edit · F Finder"
@@ -672,6 +718,7 @@ impl App {
                     FileHubRowView {
                         section: "RENDER FORMAT",
                         badge: "MODE",
+                        badge_tone: FileHubBadgeTone::Routing,
                         label: "Export Mode".into(),
                         value: hub.export_mode.label().into(),
                         detail: "e edit (h/l) or Enter toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
@@ -682,6 +729,7 @@ impl App {
                     FileHubRowView {
                         section: "RENDER FORMAT",
                         badge: "SCOPE",
+                        badge_tone: FileHubBadgeTone::Routing,
                         label: "Time Range".into(),
                         value: scope_text,
                         detail: "e edit (h/l) or Enter cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
@@ -692,6 +740,7 @@ impl App {
                     FileHubRowView {
                         section: "RENDER FORMAT",
                         badge: "RATE",
+                        badge_tone: FileHubBadgeTone::Routing,
                         label: "Sample Rate".into(),
                         value: format!("{} Hz", hub.export_sample_rate),
                         detail: "e edit (h/l) or Enter cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
@@ -706,6 +755,11 @@ impl App {
                         } else {
                             "DIR"
                         },
+                        badge_tone: if hub.export_mode == crate::ExportMode::MasterWav {
+                            FileHubBadgeTone::Routing
+                        } else {
+                            FileHubBadgeTone::Warning
+                        },
                         label: "Output Path".into(),
                         value: hub.export_dest.clone(),
                         detail: dest_detail,
@@ -716,6 +770,7 @@ impl App {
                     FileHubRowView {
                         section: "EXECUTE",
                         badge: "RUN",
+                        badge_tone: FileHubBadgeTone::Playhead,
                         label: match hub.export_mode {
                             crate::ExportMode::MasterWav => "▶ Render Stereo WAV Now".into(),
                             crate::ExportMode::MasterAndStems => {
@@ -960,14 +1015,16 @@ impl App {
             ActiveOverlay::Inspect | ActiveOverlay::Assets => {
                 let lines = self.inspect_overlay_lines();
                 let max_scroll = lines.len().saturating_sub(1);
+                let allow_sample_reload = self.show_assets();
                 Some(OverlayView::Inspect {
-                    title: if self.show_assets() {
+                    title: if allow_sample_reload {
                         "ASSETS · paths / readiness"
                     } else {
                         "INSPECT · definitions / references / scope"
                     },
                     lines,
                     scroll: self.help_ui.overlay_scroll.min(max_scroll),
+                    allow_sample_reload,
                 })
             }
             ActiveOverlay::Tutorial => {

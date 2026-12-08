@@ -13,6 +13,40 @@ use cadence_core::runtime::{
     InputMonitorMode,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioInspectorGroup {
+    Interface,
+    InputRecording,
+    EngineRecovery,
+}
+
+impl AudioInspectorGroup {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Interface => "AUDIO INTERFACE",
+            Self::InputRecording => "AUDIO INPUT & RECORDING",
+            Self::EngineRecovery => "ENGINE & RECOVERY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioActionTone {
+    #[default]
+    Routing,
+    Warning,
+    Alert,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MidiDeviceRowKind {
+    Input,
+    Output,
+    Profile,
+    Pads,
+    Pickup,
+}
+
 #[derive(Clone, Debug)]
 pub struct AudioInputView {
     pub status: AudioInputStatus,
@@ -22,6 +56,8 @@ pub struct AudioInputView {
     pub buffer_frames: u32,
     pub peak: [f32; 2],
     pub peak_hold: [f32; 2],
+    pub meter: super::StereoMeterNorms,
+    pub peak_db_labels: [String; 2],
     pub clipped: bool,
     pub digital_silence: bool,
     pub mode_label: &'static str,
@@ -38,12 +74,14 @@ pub struct AudioInputView {
 #[derive(Clone, Debug)]
 pub struct AudioDeckRowView {
     pub group: &'static str,
+    pub group_kind: AudioInspectorGroup,
     pub label: &'static str,
     pub value: String,
     pub detail: String,
     pub active: bool,
     pub selected: bool,
     pub actionable: bool,
+    pub action_tone: AudioActionTone,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +107,7 @@ pub struct AudioDeckView {
 
 #[derive(Clone, Debug)]
 pub struct MidiDeviceRowView {
+    pub kind: MidiDeviceRowKind,
     pub label: &'static str,
     pub value: String,
     pub detail: String,
@@ -114,7 +153,7 @@ pub struct MidiMappingRowView {
 #[derive(Clone, Debug)]
 pub struct MidiDeckView {
     pub active_tab: DevicesTab,
-    pub tabs: [(&'static str, bool); 2],
+    pub tabs: [(DevicesTab, &'static str, bool); 2],
     pub audio: Box<AudioDeckView>,
     pub midi_out_error: Option<String>,
     pub in_port: Option<String>,
@@ -169,6 +208,11 @@ impl AudioDeckView {
                 buffer_frames: 0,
                 peak: [0.0; 2],
                 peak_hold: [0.0; 2],
+                meter: super::StereoMeterNorms::default(),
+                peak_db_labels: [
+                    super::UNOBSERVED_DB_FIXED.into(),
+                    super::UNOBSERVED_DB_FIXED.into(),
+                ],
                 clipped: false,
                 digital_silence: false,
                 mode_label: "",
@@ -215,8 +259,16 @@ impl App {
     pub(super) fn build_midi_view(&self, snapshot: &AudioSnapshot) -> MidiDeckView {
         let active_tab = self.devices.tab;
         let tabs = [
-            (DevicesTab::Audio.label(), active_tab == DevicesTab::Audio),
-            (DevicesTab::Midi.label(), active_tab == DevicesTab::Midi),
+            (
+                DevicesTab::Audio,
+                DevicesTab::Audio.label(),
+                active_tab == DevicesTab::Audio,
+            ),
+            (
+                DevicesTab::Midi,
+                DevicesTab::Midi.label(),
+                active_tab == DevicesTab::Midi,
+            ),
         ];
 
         if active_tab == DevicesTab::Audio {
@@ -361,6 +413,7 @@ impl App {
         };
         let device_rows = vec![
             MidiDeviceRowView {
+                kind: MidiDeviceRowKind::Input,
                 label: "IN",
                 value: in_value,
                 detail: "e edit: h/l cycle · Enter pick port · r rescan".into(),
@@ -369,6 +422,7 @@ impl App {
                 alert: false,
             },
             MidiDeviceRowView {
+                kind: MidiDeviceRowKind::Output,
                 label: "OUT",
                 value: out_value,
                 detail: out_detail,
@@ -377,6 +431,7 @@ impl App {
                 alert: self.devices.midi_out_error.is_some(),
             },
             MidiDeviceRowView {
+                kind: MidiDeviceRowKind::Profile,
                 label: "Profile",
                 value: profile_value,
                 detail: profile_detail,
@@ -385,6 +440,7 @@ impl App {
                 alert: false,
             },
             MidiDeviceRowView {
+                kind: MidiDeviceRowKind::Pads,
                 label: "Pads",
                 value: self.config.midi_pad_mode.label().into(),
                 detail: "e edit: h/l cycle · Enter pick (Notes / Sections / Mutes)".into(),
@@ -393,6 +449,7 @@ impl App {
                 alert: false,
             },
             MidiDeviceRowView {
+                kind: MidiDeviceRowKind::Pickup,
                 label: "Pickup",
                 value: if self.config.midi_pickup {
                     "On (Soft Takeover)".into()
@@ -776,14 +833,33 @@ impl App {
                         false,
                     ),
                 };
+                let group_kind = match row {
+                    AudioDeckRow::Output | AudioDeckRow::SampleRate | AudioDeckRow::BufferSize => {
+                        AudioInspectorGroup::Interface
+                    }
+                    AudioDeckRow::Input
+                    | AudioDeckRow::InputMode
+                    | AudioDeckRow::InputMonitor
+                    | AudioDeckRow::LatencyTrim => AudioInspectorGroup::InputRecording,
+                    AudioDeckRow::AudioPanic
+                    | AudioDeckRow::RestartAudio
+                    | AudioDeckRow::RescanDevices => AudioInspectorGroup::EngineRecovery,
+                };
+                let action_tone = match row {
+                    AudioDeckRow::AudioPanic => AudioActionTone::Alert,
+                    AudioDeckRow::RestartAudio => AudioActionTone::Warning,
+                    _ => AudioActionTone::Routing,
+                };
                 AudioDeckRowView {
                     group: row.group(),
+                    group_kind,
                     label: row.label(),
                     value,
                     detail,
                     active,
                     selected: idx == cursor,
                     actionable: row.is_action(),
+                    action_tone,
                 }
             })
             .collect();
@@ -810,6 +886,11 @@ impl App {
             buffer_frames: in_buf,
             peak: inp.peak,
             peak_hold: inp.peak_hold,
+            meter: super::StereoMeterNorms::from_peaks_and_holds(inp.peak, inp.peak_hold),
+            peak_db_labels: [
+                cadence_core::dsp::format_db_fixed(inp.peak_hold[0].max(inp.peak[0])),
+                cadence_core::dsp::format_db_fixed(inp.peak_hold[1].max(inp.peak[1])),
+            ],
             clipped: inp.clipped,
             digital_silence: inp.digital_silence,
             mode_label: self.config.audio_input_mode.label(),

@@ -132,9 +132,10 @@ impl Boundary {
                     .trim_end_matches("bars")
                     .trim_end_matches("bar")
                     .trim();
-                let count: u32 = digits.parse().with_context(|| {
+                let raw_count: u32 = digits.parse().with_context(|| {
                     format!("Unknown boundary {text}; use now, beat, bar, N bars or cycle NODE")
                 })?;
+                let count = raw_count.clamp(1, MAX_BOUNDARY_BARS);
                 if count == 1 {
                     Self::Bar
                 } else {
@@ -292,6 +293,13 @@ mod tests {
         assert_eq!(
             Boundary::parse("4 bars", &project).unwrap(),
             Boundary::Bars { count: 4 }
+        );
+        assert_eq!(Boundary::parse("0 bars", &project).unwrap(), Boundary::Bar);
+        assert_eq!(
+            Boundary::parse("999 bars", &project).unwrap(),
+            Boundary::Bars {
+                count: MAX_BOUNDARY_BARS
+            }
         );
     }
 

@@ -9,7 +9,7 @@
 use crate::display::{sample_curve_y, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use crate::widgets::{CardShell, Oscilloscope};
-use cadence_core::dsp::log_to_norm;
+use cadence_app::view::FreqAxisView;
 
 /// Split a visualizer row into a primary left card and an optional right-side
 /// telemetry/scope card separated by a crisp 6 px gutter when `area.w >= min_total_w`.
@@ -341,27 +341,22 @@ pub(crate) fn draw_curve_corridor(
     }
 }
 
-/// Draw vertical logarithmic frequency reference lines across `[20 Hz .. freq_high_hz]`
-/// via `cadence_core::dsp::log_to_norm`.
+/// Draw vertical logarithmic frequency reference lines across `[20 Hz .. axis.high_hz]`
+/// from pre-normalized [`FreqAxisView`] coordinates.
 pub(crate) fn draw_log_freq_grid(
     dl: &mut DisplayList,
     plot: Rect,
-    freq_high_hz: f32,
+    axis: &FreqAxisView,
     include_minor: bool,
     theme: &Theme,
 ) {
-    let high_hz = freq_high_hz.clamp(2_000.0, 48_000.0);
-    let freqs: &[f32] = if include_minor {
-        &[50.0, 100.0, 500.0, 1_000.0, 5_000.0, 10_000.0]
-    } else {
-        &[100.0, 1_000.0, 10_000.0]
-    };
-    for &hz in freqs {
-        if hz >= high_hz * 0.96 {
+    for entry in axis.grid_lines.into_iter().flatten() {
+        let (norm_x, is_major) = entry;
+        if !include_minor && !is_major {
             continue;
         }
-        let x = plot.x + plot.w * log_to_norm(hz, 20.0, high_hz);
-        let major = include_minor && (hz == 100.0 || hz == 1_000.0 || hz == 10_000.0);
+        let x = plot.x + plot.w * norm_x;
+        let major = include_minor && is_major;
         let line_col = if major {
             theme.dimmed(theme.grid_line(true), 0.72)
         } else {
@@ -372,37 +367,27 @@ pub(crate) fn draw_log_freq_grid(
 }
 
 /// Draw logarithmic frequency reference gridlines plus formatted x-axis frequency tick labels
-/// across `[20 Hz .. freq_high_hz]`.
+/// across `[20 Hz .. axis.high_hz]`.
 pub(crate) fn draw_freq_ticks_and_grid(
     dl: &mut DisplayList,
     plot: Rect,
     x_axis: Rect,
-    freq_high_hz: f32,
+    axis: &FreqAxisView,
     theme: &Theme,
 ) {
-    let high_hz = freq_high_hz.clamp(2_000.0, 48_000.0);
-    draw_log_freq_grid(dl, plot, high_hz, true, theme);
+    draw_log_freq_grid(dl, plot, axis, true, theme);
     let font_sz = theme.font.small - 2.0;
-    let show_10k = plot.w >= 320.0 && high_hz >= 14_000.0;
-    let right_label = {
-        let khz = high_hz / 1_000.0;
-        if (khz - khz.round()).abs() < 0.05 {
-            format!("{:.0}k", khz.round())
-        } else {
-            format!("{khz:.1}k")
-        }
-    };
-    for (hz, label, align) in [
-        (20.0_f32, "20Hz", TextAlign::Left),
-        (100.0, "100", TextAlign::Center),
-        (1_000.0, "1k", TextAlign::Center),
-        (10_000.0, "10k", TextAlign::Center),
-        (high_hz, right_label.as_str(), TextAlign::Right),
+    let show_10k = plot.w >= 320.0 && axis.high_hz >= 14_000.0;
+    for (nx, is_10k, label, align) in [
+        (0.0_f32, false, "20Hz", TextAlign::Left),
+        (axis.norm_100, false, "100", TextAlign::Center),
+        (axis.norm_1k, false, "1k", TextAlign::Center),
+        (axis.norm_10k, true, "10k", TextAlign::Center),
+        (1.0, false, axis.right_label.as_str(), TextAlign::Right),
     ] {
-        if hz == 10_000.0 && !show_10k {
+        if is_10k && !show_10k {
             continue;
         }
-        let nx = log_to_norm(hz, 20.0, high_hz);
         let rx = match align {
             TextAlign::Left => Rect::new(plot.x, x_axis.y, 38.0, x_axis.h),
             TextAlign::Right => Rect::new(plot.right() - 38.0, x_axis.y, 38.0, x_axis.h),
@@ -507,7 +492,8 @@ mod tests {
                 &theme,
             );
             dl.with_clip(plot, |dl| {
-                draw_log_freq_grid(dl, plot, 9_900.0, true, &theme);
+                let axis = FreqAxisView::for_high_hz(9_900.0);
+                draw_log_freq_grid(dl, plot, &axis, true, &theme);
                 draw_curve_corridor(
                     dl,
                     plot,

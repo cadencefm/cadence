@@ -1495,8 +1495,8 @@ impl App {
         let items = vec![
             (
                 0,
-                format!("New Rack Kit + Slice Pattern ({pad_count} pads)"),
-                "Creates a new Audio channel, chromatic Rack Kit (C2+), sequential Pattern & Arrange Placement".into(),
+                format!("New Rack Kit + Slice Notes Node ({pad_count} pads)"),
+                "Creates a new Audio channel, chromatic Rack Kit (C2+), sequential Notes node & Arrange Placement".into(),
             ),
             (
                 1,

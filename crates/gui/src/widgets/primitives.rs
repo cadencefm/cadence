@@ -1,12 +1,11 @@
-//! Single-source-of-truth GPU widget primitives: monospace cell-width truncation,
-//! vertically centered text runs, pills, mechanical keycaps, normalized modulation
-//! gauges, glass specular sheens, dashed/arc geometry, cubic Bezier evaluation,
-//! and domain-railed card frames.
+//! Single-source-of-truth GPU widget primitives: `UiMetrics`-calibrated monospace
+//! truncation & pills, mechanical keycaps, normalized modulation gauges, glass
+//! specular sheens, arc-length dashed/arc geometry, cubic Bezier evaluation,
+//! and proportional vertical scrollbars.
 
-use crate::display::{trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
 use std::f32::consts::TAU;
 
 const MONO_SLACK_PX: f32 = 2.0;
@@ -14,23 +13,6 @@ const SAFE_TAG_PAD_W_PX: f32 = 10.0;
 const SAFE_TAG_FONT_RATIO: f32 = 0.62;
 const SAFE_TAG_MIN_FONT_PX: f32 = 9.5;
 const SAFE_TAG_BEVEL_MIN_H_PX: f32 = 14.0;
-
-/// Single-cell advance width in logical pixels derived from `skrifa` font metrics at `font_size`.
-#[inline]
-pub fn mono_cell_width(font_size: f32, theme: &Theme) -> f32 {
-    theme.char_width(font_size).max(1.0)
-}
-
-/// Exact horizontal width in logical pixels required to render `text` on one line without wrapping.
-#[inline]
-pub fn mono_text_width(text: &str, font_size: f32, theme: &Theme) -> f32 {
-    let chars = text.chars().count() as f32;
-    if chars == 0.0 {
-        0.0
-    } else {
-        (chars * mono_cell_width(font_size, theme) + MONO_SLACK_PX).ceil()
-    }
-}
 
 /// Exact horizontal width in logical pixels using [`UiMetrics`].
 #[inline]
@@ -42,74 +24,11 @@ pub fn mono_text_width_ui(text: &str, font_size: f32, ui: &UiMetrics) -> f32 {
     }
 }
 
-/// Measure horizontal width of a text capsule with symmetric `pad_x` using [`UiMetrics`].
-#[inline]
-pub fn measure_capsule_width_ui(text: &str, font_size: f32, pad_x: f32, ui: &UiMetrics) -> f32 {
-    (ui.text_width(text, font_size) + pad_x * 2.0 + MONO_SLACK_PX).ceil()
-}
-
 /// Truncate `text` with `…` to fit `avail_width_px` using [`UiMetrics`].
 #[inline]
 pub fn fit_mono_text_ui(text: &str, avail_width_px: f32, font_size: f32, ui: &UiMetrics) -> String {
     let cols = ui.max_chars((avail_width_px - MONO_SLACK_PX).max(0.0), font_size);
     trim_label(text, cols)
-}
-
-/// Tail-truncate a filesystem path to fit `avail_width_px` using [`UiMetrics`].
-#[inline]
-pub fn fit_mono_path_ui(path: &str, avail_width_px: f32, font_size: f32, ui: &UiMetrics) -> String {
-    let cols = ui.max_chars((avail_width_px - MONO_SLACK_PX).max(0.0), font_size);
-    trim_path_tail(path, cols)
-}
-
-/// Maximum number of monospace characters that fit cleanly inside `avail_width_px`.
-#[inline]
-pub fn max_mono_chars(avail_width_px: f32, font_size: f32, theme: &Theme) -> usize {
-    let usable = (avail_width_px - MONO_SLACK_PX).max(0.0);
-    (usable / mono_cell_width(font_size, theme)).floor() as usize
-}
-
-/// Truncate `text` with `…` using exact monospace cell math so it never wraps or clips.
-pub fn truncate_mono_text(
-    text: &str,
-    avail_width_px: f32,
-    font_size: f32,
-    theme: &Theme,
-) -> String {
-    trim_label(text, max_mono_chars(avail_width_px, font_size, theme))
-}
-
-/// Tail-truncate a filesystem path using exact monospace cell math.
-pub fn truncate_mono_path(
-    path: &str,
-    avail_width_px: f32,
-    font_size: f32,
-    theme: &Theme,
-) -> String {
-    trim_path_tail(path, max_mono_chars(avail_width_px, font_size, theme))
-}
-
-/// Emit a single-line monospace run optically centered vertically inside `rect`
-/// and pre-truncated to `rect.w` using exact `skrifa` monospace metrics.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_mono_text(
-    dl: &mut DisplayList,
-    rect: Rect,
-    text: &str,
-    font_size: f32,
-    bold: bool,
-    color: Color,
-    align: TextAlign,
-    theme: &Theme,
-) {
-    if rect.is_empty() || text.is_empty() {
-        return;
-    }
-    let fitted = truncate_mono_text(text, rect.w, font_size, theme);
-    if fitted.is_empty() {
-        return;
-    }
-    dl.text(rect, fitted, font_size, bold, color, align);
 }
 
 /// Emit a single-line monospace run truncated via [`UiMetrics`].
@@ -133,7 +52,7 @@ pub fn draw_mono_text_ui(
     }
 }
 
-/// Shared visual styling for [`draw_pill`].
+/// Shared visual styling for [`draw_pill_ui`].
 #[derive(Clone, Copy, Debug)]
 pub struct PillStyle {
     pub fill: Color,
@@ -176,73 +95,12 @@ impl PillStyle {
             pad_x: 6.0,
         }
     }
-
-    pub fn solid_accent(accent: Color, emissive: f32, theme: &Theme) -> Self {
-        Self {
-            fill: accent,
-            border: accent,
-            text_color: theme.text.inverted,
-            font_size: theme.font.small,
-            bold: true,
-            radius: theme.radii.pill,
-            border_width: 1.0,
-            emissive,
-            pad_x: 8.0,
-        }
-    }
-
-    pub fn active_tab(accent: Color, theme: &Theme) -> Self {
-        let (fill, border, text_color) = theme.pill_colors(accent, true);
-        Self {
-            fill,
-            border,
-            text_color,
-            font_size: theme.font.body,
-            bold: true,
-            radius: theme.radii.pill,
-            border_width: 1.5,
-            emissive: theme.glow.focus_border,
-            pad_x: 10.0,
-        }
-    }
-}
-
-/// Compute exact width of a [`draw_pill`] capsule containing `text`.
-#[inline]
-pub fn measure_pill_width(text: &str, style: PillStyle, theme: &Theme) -> f32 {
-    (mono_text_width(text, style.font_size, theme) + style.pad_x * 2.0).ceil()
 }
 
 /// Compute exact width of a pill capsule containing `text` using [`UiMetrics`].
 #[inline]
 pub fn measure_pill_width_ui(text: &str, style: PillStyle, ui: &UiMetrics) -> f32 {
     (mono_text_width_ui(text, style.font_size, ui) + style.pad_x * 2.0).ceil()
-}
-
-/// Render a rounded SDF pill with centered, non-wrapping monospace typography.
-pub fn draw_pill(dl: &mut DisplayList, rect: Rect, text: &str, style: PillStyle, theme: &Theme) {
-    if rect.is_empty() {
-        return;
-    }
-    dl.panel(
-        rect,
-        style.fill,
-        style.border,
-        style.radius,
-        style.border_width,
-        style.emissive,
-    );
-    let inner = rect.inset((style.pad_x * 0.6).min(rect.w * 0.2), 0.0);
-    draw_mono_text(
-        dl,
-        inner,
-        text,
-        style.font_size,
-        style.bold,
-        style.text_color,
-        TextAlign::Center,
-        theme,
-    );
 }
 
 /// Render a rounded SDF pill measured and fitted directly via [`UiMetrics`].
@@ -294,30 +152,7 @@ pub fn draw_safe_tag_ui(
     let font_size = (height * SAFE_TAG_FONT_RATIO).clamp(SAFE_TAG_MIN_FONT_PX, ui.font.body);
     let w = (mono_text_width_ui(tag, font_size, ui) + SAFE_TAG_PAD_W_PX * ui.ui_scale)
         .max(height + 2.0);
-    draw_safe_tag_body(
-        dl,
-        Rect::new(x, y, w, height),
-        tag,
-        font_size,
-        active,
-        accent,
-        ui,
-        theme,
-    );
-    w
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_safe_tag_body(
-    dl: &mut DisplayList,
-    rect: Rect,
-    tag: &str,
-    font_size: f32,
-    active: bool,
-    accent: Color,
-    ui: &UiMetrics,
-    theme: &Theme,
-) {
+    let rect = Rect::new(x, y, w, height);
     let (fill_top, fill_bot, border, bevel, text_col) = theme.keycap_colors(accent, active);
     let (border_w, emissive) = if active {
         (1.5, theme.glow.edit_border * 0.65)
@@ -353,12 +188,8 @@ fn draw_safe_tag_body(
         TextAlign::Center,
         ui,
     );
+    w
 }
-
-/// Authoritative normalized level-meter zone boundaries for compact unity-scaled bars.
-pub const METER_LOW_MAX_NORM: f32 = 0.28;
-pub const METER_MID_MAX_NORM: f32 = 0.56;
-pub const METER_UNITY_NORM: f32 = CHANNEL_GAIN_UNITY_NORM;
 
 /// Parameters for [`draw_norm_gauge`].
 #[derive(Clone, Copy, Debug)]
@@ -460,78 +291,6 @@ pub fn draw_norm_gauge(dl: &mut DisplayList, rect: Rect, spec: NormGaugeSpec, th
     }
 }
 
-/// Parameters for [`draw_card_frame`].
-#[derive(Clone, Copy, Debug)]
-pub struct CardFrameSpec {
-    pub fill_top: Color,
-    pub fill_bottom: Color,
-    pub border: Color,
-    pub border_width: f32,
-    pub radius: f32,
-    pub emissive: f32,
-    pub left_rail: Option<Color>,
-    pub top_rail: Option<Color>,
-}
-
-impl CardFrameSpec {
-    pub fn elevated(theme: &Theme) -> Self {
-        let (fill_top, fill_bottom, border) =
-            theme.card_surface(theme.border.hairline, false, false);
-        Self {
-            fill_top,
-            fill_bottom,
-            border,
-            border_width: 1.0,
-            radius: theme.radii.panel,
-            emissive: 0.0,
-            left_rail: None,
-            top_rail: None,
-        }
-    }
-}
-
-/// Render a gradient studio card frame with crisp SDF border and optional accent rail.
-pub fn draw_card_frame(dl: &mut DisplayList, rect: Rect, spec: CardFrameSpec, _theme: &Theme) {
-    if rect.is_empty() {
-        return;
-    }
-    dl.quad_full(
-        rect,
-        QuadStyle::gradient(spec.fill_top, spec.fill_bottom)
-            .with_radius(spec.radius)
-            .with_border(spec.border, spec.border_width)
-            .with_emissive(spec.emissive),
-    );
-    if let Some(rail) = spec.left_rail {
-        let inset_y = (spec.radius * 0.6).min(rect.h * 0.25);
-        dl.rounded_glow(
-            Rect::new(
-                rect.x + 2.0,
-                rect.y + inset_y,
-                3.5,
-                (rect.h - inset_y * 2.0).max(2.0),
-            ),
-            rail,
-            1.75,
-            spec.emissive * 0.5,
-        );
-    }
-    if let Some(rail) = spec.top_rail {
-        let inset_x = (spec.radius * 0.6).min(rect.w * 0.25);
-        dl.rounded_glow(
-            Rect::new(
-                rect.x + inset_x,
-                rect.y + 1.5,
-                (rect.w - inset_x * 2.0).max(2.0),
-                3.0,
-            ),
-            rail,
-            1.5,
-            spec.emissive * 0.5,
-        );
-    }
-}
-
 /// Evaluate cubic Bezier `(p0, c1, c2, p3)` at parameter `t` in `[0.0, 1.0]`.
 #[inline]
 pub fn eval_cubic_bezier(
@@ -578,7 +337,7 @@ pub fn draw_dashed_segment(
     draw_dashed_polyline(dl, &[a, b], width, color, dash_px, gap_px, emissive);
 }
 
-/// Draw an arc-length-parameterized dashed polyline with consistent dash/gap cadence across corners.
+/// Draw an arc-length-parameterized dashed polyline (`&[[f32; 2]]`) with smooth mitered joins across curves.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_dashed_polyline(
     dl: &mut DisplayList,
@@ -589,43 +348,105 @@ pub fn draw_dashed_polyline(
     gap_px: f32,
     emissive: f32,
 ) {
-    if pts.len() < 2 {
+    draw_dashed_polyline_iter(
+        dl,
+        pts.iter().map(|&[x, y]| (x, y)),
+        width,
+        color,
+        dash_px,
+        gap_px,
+        emissive,
+    );
+}
+
+/// Draw an arc-length-parameterized dashed polyline (`&[(f32, f32)]`) with smooth mitered joins across curves.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_dashed_polyline_xy(
+    dl: &mut DisplayList,
+    pts: &[(f32, f32)],
+    width: f32,
+    color: Color,
+    dash_px: f32,
+    gap_px: f32,
+    emissive: f32,
+) {
+    draw_dashed_polyline_iter(
+        dl,
+        pts.iter().copied(),
+        width,
+        color,
+        dash_px,
+        gap_px,
+        emissive,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dashed_polyline_iter(
+    dl: &mut DisplayList,
+    mut pts: impl Iterator<Item = (f32, f32)>,
+    width: f32,
+    color: Color,
+    dash_px: f32,
+    gap_px: f32,
+    emissive: f32,
+) {
+    let Some(first) = pts.next() else {
         return;
-    }
+    };
     let dash = dash_px.max(1.0);
     let gap = gap_px.max(0.5);
     let mut in_dash = true;
-    let mut rem_in_phase = dash;
-    for seg in pts.windows(2) {
-        let a = seg[0];
-        let b = seg[1];
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let seg_len = dx.hypot(dy);
-        if !seg_len.is_finite() || seg_len <= 1e-3 {
+    let mut remaining = dash;
+    let mut current_dash: Vec<(f32, f32)> = Vec::with_capacity(8);
+    current_dash.push(first);
+    let mut prev = first;
+
+    for b in pts {
+        let a = prev;
+        prev = b;
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let mut seg_len = dx.hypot(dy);
+        if !seg_len.is_finite() || seg_len <= 1e-4 {
             continue;
         }
         let ux = dx / seg_len;
         let uy = dy / seg_len;
-        let mut cursor = 0.0_f32;
-        while cursor < seg_len {
-            let take = rem_in_phase.min(seg_len - cursor);
-            let next_cursor = cursor + take;
-            if in_dash && take > 1e-3 {
-                let p0 = [a[0] + ux * cursor, a[1] + uy * cursor];
-                let p1 = [a[0] + ux * next_cursor, a[1] + uy * next_cursor];
-                dl.stroke_pts(&[p0, p1], width, color, emissive);
-            }
-            if next_cursor <= cursor {
-                break;
-            }
-            cursor = next_cursor;
-            rem_in_phase -= take;
-            if rem_in_phase <= 1e-4 {
-                in_dash = !in_dash;
-                rem_in_phase = if in_dash { dash } else { gap };
+        let mut cur = a;
+
+        while seg_len > 1e-4 {
+            if seg_len >= remaining {
+                let step = remaining;
+                let next = (cur.0 + ux * step, cur.1 + uy * step);
+                if in_dash {
+                    current_dash.push(next);
+                    if current_dash.len() >= 2 {
+                        dl.polyline(&current_dash, width, color, emissive, None);
+                    }
+                    current_dash.clear();
+                    in_dash = false;
+                    remaining = gap;
+                } else {
+                    in_dash = true;
+                    remaining = dash;
+                    current_dash.clear();
+                    current_dash.push(next);
+                }
+                cur = next;
+                seg_len -= step;
+            } else {
+                if in_dash {
+                    current_dash.push(b);
+                }
+                remaining -= seg_len;
+                seg_len = 0.0;
             }
         }
+    }
+
+    if in_dash && current_dash.len() >= 2 {
+        dl.polyline(&current_dash, width, color, emissive, None);
     }
 }
 
@@ -758,29 +579,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncate_mono_text_never_exceeds_available_width() {
-        let theme = Theme::cadence_dark();
-        let full = "Cross-Port Modal Pluck Resonator";
-        let narrow = truncate_mono_text(full, 96.0, theme.font.body, &theme);
-        assert!(narrow.ends_with('…'));
-        assert!(mono_text_width(&narrow, theme.font.body, &theme) <= 98.0);
-        assert_eq!(
-            truncate_mono_text("VCO", 96.0, theme.font.body, &theme),
-            "VCO"
+    fn fit_mono_text_ui_never_exceeds_available_width() {
+        let ui = UiMetrics::for_family(
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+            1.0,
+            crate::metrics::FontFamily::default(),
         );
-        assert_eq!(truncate_mono_text(full, 3.0, theme.font.body, &theme), "");
+        let full = "Cross-Port Modal Pluck Resonator";
+        let narrow = fit_mono_text_ui(full, 96.0, ui.font.body, &ui);
+        assert!(narrow.ends_with('…'));
+        assert!(mono_text_width_ui(&narrow, ui.font.body, &ui) <= 98.0);
+        assert_eq!(fit_mono_text_ui("VCO", 96.0, ui.font.body, &ui), "VCO");
+        assert_eq!(fit_mono_text_ui(full, 3.0, ui.font.body, &ui), "");
     }
 
     #[test]
     fn primitives_emit_balanced_quads_curves_and_glyphs() {
         let theme = Theme::cadence_dark();
         let mut dl = DisplayList::new(400.0, 200.0, 1.0);
-        draw_card_frame(
-            &mut dl,
-            Rect::new(10.0, 10.0, 180.0, 80.0),
-            CardFrameSpec::elevated(&theme),
-            &theme,
-        );
         let ui = UiMetrics::for_family(dl.viewport, 1.0, crate::metrics::FontFamily::default());
         let w = draw_safe_tag_ui(
             &mut dl,
@@ -794,12 +610,12 @@ mod tests {
             &theme,
         );
         assert!(w >= 22.0);
-        draw_pill(
+        draw_pill_ui(
             &mut dl,
             Rect::new(50.0, 18.0, 90.0, 20.0),
             "Cutoff",
             PillStyle::badge(theme.accent.focus, &theme),
-            &theme,
+            &ui,
         );
         draw_norm_gauge(
             &mut dl,

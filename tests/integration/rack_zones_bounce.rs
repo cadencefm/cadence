@@ -17,11 +17,6 @@ use cadence_core::sampler::SampleLoopMode;
 use cadence_engine::audio::{render_measure_report, render_schedule_pcm};
 use std::path::Path;
 
-fn write_test_wav(path: &Path, freq_hz: f32, duration_sec: f32, sample_rate: u32) {
-    let frames = (duration_sec * sample_rate as f32) as usize;
-    common::write_decay_wav(path, 2, sample_rate, frames, freq_hz, 0.75);
-}
-
 fn find_control_index(app: &App, target_field: ZoneControl) -> usize {
     app.control_descriptors()
         .iter()
@@ -210,7 +205,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
 fn rack_zone_sample_loading_params_and_audio_effect() {
     let dir = tempfile::tempdir().unwrap();
     let wav_abs = dir.path().join("samples/punch.wav");
-    write_test_wav(&wav_abs, 220.0, 0.25, 48_000);
+    common::write_decay_wav_sec(&wav_abs, 220.0, 0.25, 48_000);
 
     // Build an isolated 1-bar drum note node triggering MIDI 36 (BD) on beats 1 and 3.
     let presets_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("presets");
@@ -619,7 +614,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     let dir = tempfile::tempdir().unwrap();
     let samples_dir = dir.path().join("samples");
     std::fs::create_dir_all(&samples_dir).unwrap();
-    write_test_wav(&samples_dir.join("kick-fixture.wav"), 220.0, 0.05, 48_000);
+    common::write_decay_wav_sec(&samples_dir.join("kick-fixture.wav"), 220.0, 0.05, 48_000);
 
     let save_path = dir.path().join("kit.json");
     let lib = SampleLibrary::from_roots(&[samples_dir], Some(&save_path));
@@ -864,7 +859,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     let extra_root = tmp.path().join("extra-samples");
     std::fs::create_dir_all(&proj_dir).unwrap();
     std::fs::create_dir_all(&extra_root).unwrap();
-    write_test_wav(&extra_root.join("initial_hat.wav"), 220.0, 0.025, 48_000);
+    common::write_decay_wav_sec(&extra_root.join("initial_hat.wav"), 220.0, 0.025, 48_000);
 
     let proj_path = proj_dir.join("song.json");
     let lib = SampleLibrary::from_roots_only(std::slice::from_ref(&extra_root), Some(&proj_path));
@@ -891,7 +886,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
 
     // Drop an unregistered wav into `extra_root` after discovery to ensure `complete_bounce`
     // registers incrementally rather than rescanning unrelated roots.
-    write_test_wav(
+    common::write_decay_wav_sec(
         &extra_root.join("sneaky_unscanned.wav"),
         220.0,
         0.025,
@@ -1044,7 +1039,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     let presets_dir = dir.path().join("presets");
     std::fs::create_dir_all(&samples_dir).unwrap();
     std::fs::create_dir_all(&presets_dir).unwrap();
-    write_test_wav(&samples_dir.join("hit.wav"), 180.0, 0.05, 48_000);
+    common::write_decay_wav_sec(&samples_dir.join("hit.wav"), 180.0, 0.05, 48_000);
 
     let save_path = dir.path().join("studio.json");
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[samples_dir], Some(&save_path));

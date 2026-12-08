@@ -4,7 +4,7 @@
 //! GR meters, glowing fader thumbs, pan bars, M/S pills, and a scrollable vertical selected-channel
 //! detail stack aligned 1:1 with `j`/`k`.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::decks::output::{db_norm, db_to_meter_norm, fmt_db_fixed, METER_ZERO_DB_NORM};
+use crate::decks::output::METER_ZERO_DB_NORM;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, MixerHit};
 use crate::theme::{Color, Theme};
@@ -13,9 +13,8 @@ use crate::widgets::studio::{GrMeter, MeterOrientation, StereoMeter};
 use cadence_app::view::{
     mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
     mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole, MixerSlot,
-    UiModeKind,
+    UiModeKind, METER_SCALE_MARKS,
 };
-use cadence_core::dsp::math::lin_to_db;
 
 /// Minimum logical width of a single vertical mixer channel strip.
 pub const MIXER_MIN_STRIP_W: f32 = 88.0;
@@ -182,7 +181,8 @@ pub fn compute_strip_layout(
 
 /// Number of scrollable bank strips visible in a Mixer pane of width `inner_w`,
 /// delegated to the single source of truth in `cadence_app::view`.
-pub fn mixer_bank_capacity(inner_w: f32, total_channels: usize, has_master: bool) -> usize {
+#[cfg(test)]
+pub(crate) fn mixer_bank_capacity(inner_w: f32, total_channels: usize, has_master: bool) -> usize {
     mixer_bank_capacity_for_width(inner_w, total_channels, has_master)
 }
 
@@ -581,33 +581,10 @@ fn draw_console_telemetry_bar(
         format!("{arrow}{start}-{end}/{}", rows.len())
     });
 
-    let meter_str = ch.meter.map_or_else(
-        || "awaiting engine".into(),
-        |m| {
-            let in_hold = m.input_peak_hold[0].max(m.input_peak_hold[1]);
-            let out_hold = m.output_peak_hold[0].max(m.output_peak_hold[1]);
-            let flag = if m.clipped {
-                " · !CLIP"
-            } else if m.hot {
-                " · HOT (32f)"
-            } else {
-                ""
-            };
-            let gr_str = match ch.gr_tag {
-                Some(tag) if ch.gr_db > 0.05 || ch.gr_hold_db > 0.05 => {
-                    format!(" · {tag} -{:4.1} (pk -{:4.1}) dB", ch.gr_db, ch.gr_hold_db)
-                }
-                _ => String::new(),
-            };
-            format!(
-                "pre {} · L {} / R {} · hold {} dBFS{flag}{gr_str}",
-                fmt_db_fixed(in_hold),
-                fmt_db_fixed(m.output_peak[0]),
-                fmt_db_fixed(m.output_peak[1]),
-                fmt_db_fixed(out_hold),
-            )
-        },
-    );
+    let meter_str = ch
+        .meter_detail_summary
+        .as_deref()
+        .unwrap_or("awaiting engine");
     let live_gain_str = match (&ch.effective_gain_db, ch.automated_gain_scale) {
         (Some(eff_db), Some(scale)) => {
             format!(" · live {eff_db} dB ({:.0}%)", scale * 100.0)
@@ -1050,14 +1027,8 @@ fn draw_strip(
                 theme.glow.clip * 0.45,
             )
         } else {
-            let hot_peak = ch.meter.map_or(0.0, |m| {
-                m.input_peak_hold[0]
-                    .max(m.input_peak_hold[1])
-                    .max(m.output_peak_hold[0])
-                    .max(m.output_peak_hold[1])
-            });
-            let label = if status_w >= 58.0 && hot_peak > 1.005 {
-                format!("HOT +{:.1}", lin_to_db(hot_peak).clamp(0.1, 99.9))
+            let label = if status_w >= 58.0 {
+                ch.hot_badge_wide.clone()
             } else {
                 "HOT".into()
             };
@@ -1181,23 +1152,16 @@ fn draw_strip(
         if show_scale {
             let sfont = theme.font.small - 2.5;
             let mut last_y = f32::NEG_INFINITY;
-            for (db, label) in [
-                (6.0_f32, "+6"),
-                (0.0, "0"),
-                (-12.0, "-12"),
-                (-24.0, "-24"),
-                (-48.0, "-48"),
-            ] {
-                if db > 0.0 && headroom_h < 13.0 {
+            for (norm, is_headroom, is_zero, label) in METER_SCALE_MARKS {
+                if is_headroom && headroom_h < 13.0 {
                     continue;
                 }
-                let y = cal_bottom - cal_h * db_to_meter_norm(db);
+                let y = cal_bottom - cal_h * norm;
                 let ty = (y - 5.5).clamp(cal_top - 1.0, cal_bottom - 10.5);
                 if ty - last_y < 11.5 {
                     continue;
                 }
                 last_y = ty;
-                let is_zero = db == 0.0;
                 dl.text(
                     Rect::new(start_x, ty, scale_w, 11.0),
                     label,
@@ -1214,23 +1178,16 @@ fn draw_strip(
         }
 
         // Studio StereoMeter: L/R peak + darker inner RMS + peak-hold + pre-fader ticks + bus correlation.
-        let mut sm = StereoMeter::new(ch.meter.map_or([0.0; 2], |m| m.output_peak))
+        let mut sm = StereoMeter::from_norms(ch.meter_norms.unwrap_or_default())
             .hot(hot)
             .clipped(clipped)
             .is_master(is_master)
-            .observed(ch.meter.is_some())
+            .observed(ch.meter_norms.is_some())
             .orientation(MeterOrientation::Vertical)
             .channel_gap(2.0)
             .show_graticules(true);
-        if let Some(m) = ch.meter {
-            sm = sm
-                .rms(m.output_rms)
-                .hold(m.output_peak_hold)
-                .input_peak(m.input_peak)
-                .input_hold(m.input_peak_hold);
-        }
-        if show_corr {
-            sm = sm.correlation(ch.meter.map_or(0.0, |m| m.stereo_correlation));
+        if !show_corr {
+            sm.correlation = None;
         }
         sm.draw(dl, Rect::new(meter_x, mf.y, stereo_meter_w, mf.h), theme);
 
@@ -1254,7 +1211,7 @@ fn draw_strip(
                 headroom_tint,
             );
         }
-        let gnorm = db_norm(ch.gain);
+        let gnorm = ch.gain_meter_norm;
         let fill_h = (track.h * gnorm).clamp(0.0, track.h);
         let fill_top = track.bottom() - fill_h;
         let trim_center_y = fill_top.clamp(cal_top + 4.0, cal_bottom - 4.0);
@@ -1286,8 +1243,7 @@ fn draw_strip(
             }
         }
 
-        let eff_fader_geom = ch.effective_gain.map(|eff_gain| {
-            let eff_norm = db_norm(eff_gain);
+        let eff_fader_geom = ch.effective_gain_meter_norm.map(|eff_norm| {
             let eff_fill_h = (track.h * eff_norm).clamp(0.0, track.h);
             let eff_y = (track.bottom() - eff_fill_h).clamp(cal_top + 2.0, cal_bottom - 2.0);
             (eff_fill_h, eff_y)
@@ -1533,62 +1489,52 @@ fn draw_strip(
 
     // M / S pills.
     let half_w = ((bottom.w - 4.0) * 0.5).max(16.0);
-    let m_rect = Rect::new(bottom.x, bottom.y + 32.0, half_w, 20.0);
-    let s_rect = Rect::new(bottom.x + half_w + 4.0, bottom.y + 32.0, half_w, 20.0);
-    let (m_bg, m_border, m_fg) = if ch.muted {
-        let (bg, _, fg) = theme.pill_colors(theme.accent.alert, false);
-        (bg, theme.focus_ring(theme.accent.alert), fg)
-    } else {
+    for (rect, label, active, accent, glow, hit) in [
         (
-            theme.surface.elevated,
-            theme.border.subtle,
-            theme.text.muted,
-        )
-    };
-    dl.panel(
-        m_rect,
-        m_bg,
-        m_border,
-        theme.radii.badge,
-        1.0,
-        if ch.muted { 0.35 } else { 0.0 },
-    );
-    dl.text(
-        m_rect,
-        "M",
-        theme.font.small - 1.0,
-        ch.muted,
-        m_fg,
-        TextAlign::Center,
-    );
-    dl.push_hit_rect(m_rect, HitTarget::Mixer(MixerHit::Mute(ch.channel)));
-    let (s_bg, s_border, s_fg) = if ch.solo {
-        let (bg, _, fg) = theme.pill_colors(theme.accent.warning_key, false);
-        (bg, theme.focus_ring(theme.accent.warning_key), fg)
-    } else {
+            Rect::new(bottom.x, bottom.y + 32.0, half_w, 20.0),
+            "M",
+            ch.muted,
+            theme.accent.alert,
+            0.35,
+            MixerHit::Mute(ch.channel),
+        ),
         (
-            theme.surface.elevated,
-            theme.border.subtle,
-            theme.text.muted,
-        )
-    };
-    dl.panel(
-        s_rect,
-        s_bg,
-        s_border,
-        theme.radii.badge,
-        1.0,
-        if ch.solo { 0.30 } else { 0.0 },
-    );
-    dl.text(
-        s_rect,
-        "S",
-        theme.font.small - 1.0,
-        ch.solo,
-        s_fg,
-        TextAlign::Center,
-    );
-    dl.push_hit_rect(s_rect, HitTarget::Mixer(MixerHit::Solo(ch.channel)));
+            Rect::new(bottom.x + half_w + 4.0, bottom.y + 32.0, half_w, 20.0),
+            "S",
+            ch.solo,
+            theme.accent.warning_key,
+            0.30,
+            MixerHit::Solo(ch.channel),
+        ),
+    ] {
+        let (bg, border, fg) = if active {
+            let (bg, _, fg) = theme.pill_colors(accent, false);
+            (bg, theme.focus_ring(accent), fg)
+        } else {
+            (
+                theme.surface.elevated,
+                theme.border.subtle,
+                theme.text.muted,
+            )
+        };
+        dl.panel(
+            rect,
+            bg,
+            border,
+            theme.radii.badge,
+            1.0,
+            if active { glow } else { 0.0 },
+        );
+        dl.text(
+            rect,
+            label,
+            theme.font.small - 1.0,
+            active,
+            fg,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(rect, HitTarget::Mixer(hit));
+    }
 }
 
 #[cfg(test)]
@@ -1634,6 +1580,11 @@ mod tests {
             effective_pan: None,
             effective_pan_label: None,
             meter: None,
+            meter_norms: None,
+            gain_meter_norm: METER_ZERO_DB_NORM,
+            effective_gain_meter_norm: None,
+            hot_badge_wide: "HOT".into(),
+            meter_detail_summary: None,
             gr_db: 0.0,
             gr_hold_db: 0.0,
             gr_tag: None,
@@ -1929,6 +1880,7 @@ mod tests {
         hot_audio.selected = true;
         hot_audio.gain = 1.0;
         hot_audio.effective_gain = Some(0.5);
+        hot_audio.effective_gain_meter_norm = Some(cadence_core::dsp::lin_to_meter_norm(0.5));
         hot_audio.effective_gain_db = Some("-6.0".into());
         hot_audio.automated_gain_scale = Some(0.5);
         hot_audio.pan = -0.25;
@@ -1945,6 +1897,10 @@ mod tests {
             clipped: false,
             ..ChannelMeter::default()
         });
+        hot_audio.meter_norms = hot_audio
+            .meter
+            .as_ref()
+            .map(cadence_app::view::StereoMeterNorms::from_channel_meter);
 
         let mut clipped_master = sample_channel(MixerRole::Master, 0, 0, 0);
         clipped_master.channel = ChannelRef::Master;
@@ -1961,6 +1917,10 @@ mod tests {
             clipped: true,
             ..ChannelMeter::default()
         });
+        clipped_master.meter_norms = clipped_master
+            .meter
+            .as_ref()
+            .map(cadence_app::view::StereoMeterNorms::from_channel_meter);
 
         let view = MixerDeckView {
             channels: vec![hot_audio, clipped_master],

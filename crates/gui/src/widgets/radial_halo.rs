@@ -9,6 +9,7 @@ use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{eval_quad_bezier, HitTarget, RadialHit};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::{Dock, VStack};
 use crate::widgets::primitives::{
     draw_circle_outline, draw_dashed_polyline, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui,
     draw_safe_tag_ui, measure_pill_width_ui, mono_text_width_ui, NormGaugeSpec, PillStyle,
@@ -678,14 +679,14 @@ fn draw_petal_capsule(
     let pad_x = (8.0 * s).ceil();
     match &petal.kind {
         RadialPetalKindView::Action { badge, destructive } => {
-            let mut inner = rect.inset(pad_x, 0.0);
+            let mut dock = Dock::new(rect.inset(pad_x, 0.0));
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
                 let tag_h = (17.0 * s).max(ui.font.small + 3.0).min(rect.h - 4.0);
                 let tw = draw_safe_tag_ui(
                     dl,
-                    inner.x,
+                    dock.center().x,
                     rect.y + (rect.h - tag_h) * 0.5,
                     tag_h,
                     tag_s,
@@ -694,8 +695,7 @@ fn draw_petal_capsule(
                     ui,
                     theme,
                 );
-                let adv = tw + 6.0 * s;
-                inner = Rect::new(inner.x + adv, inner.y, (inner.w - adv).max(0.0), inner.h);
+                let _ = dock.left(tw + 6.0 * s);
             }
             if let Some(badge_txt) = badge {
                 let b_accent = if *destructive {
@@ -704,16 +704,16 @@ fn draw_petal_capsule(
                     accent
                 };
                 let style = PillStyle::badge(b_accent, theme);
-                let bw = measure_pill_width_ui(badge_txt, style, ui).min(inner.w * 0.42);
+                let bw = measure_pill_width_ui(badge_txt, style, ui).min(dock.center().w * 0.42);
                 let bh = (ui.font.small + 4.0 * s).min(rect.h - 6.0);
-                let (l, r) = inner.split_right(bw);
+                let r = dock.right(bw);
+                let _ = dock.right(4.0 * s);
                 let pill_rect = Rect::new(r.x, rect.y + (rect.h - bh) * 0.5, bw, bh);
                 draw_pill_ui(dl, pill_rect, badge_txt, style, ui);
-                inner = Rect::new(l.x, l.y, (l.w - 4.0 * s).max(0.0), l.h);
             }
             draw_mono_text_ui(
                 dl,
-                inner,
+                dock.center(),
                 &petal.label,
                 ui.font.body,
                 petal.is_selected,
@@ -724,14 +724,14 @@ fn draw_petal_capsule(
         }
 
         RadialPetalKindView::SubRing { count } => {
-            let mut inner = rect.inset(pad_x, 0.0);
+            let mut dock = Dock::new(rect.inset(pad_x, 0.0));
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
                 let tag_h = (17.0 * s).max(ui.font.small + 3.0).min(rect.h - 4.0);
                 let tw = draw_safe_tag_ui(
                     dl,
-                    inner.x,
+                    dock.center().x,
                     rect.y + (rect.h - tag_h) * 0.5,
                     tag_h,
                     tag_s,
@@ -740,12 +740,11 @@ fn draw_petal_capsule(
                     ui,
                     theme,
                 );
-                let adv = tw + 6.0 * s;
-                inner = Rect::new(inner.x + adv, inner.y, (inner.w - adv).max(0.0), inner.h);
+                let _ = dock.left(tw + 6.0 * s);
             }
             // Vector polyline `▸` sub-ring chevron + child count on the right.
-            let chev_slot_w = (28.0 * s).ceil();
-            let (label_rect, right_rect) = inner.split_right(chev_slot_w);
+            let right_rect = dock.right((28.0 * s).ceil());
+            let label_rect = dock.center();
             let cnt_str = count.to_string();
             let cnt_rect = Rect::new(
                 right_rect.x,
@@ -805,22 +804,24 @@ fn draw_petal_capsule(
             let inner = rect.inset(pad_x, pad_y);
             let gauge_h = (6.5 * s).clamp(5.0, 9.0);
             let top_h = (inner.h - gauge_h - 3.0 * s).max(ui.font.body);
-            let mut top_row = Rect::new(inner.x, inner.y, inner.w, top_h);
+            let mut rows = VStack::new(inner, 0.0);
+            let top_strip = rows.take(top_h);
             let gauge_rect = Rect::new(
                 inner.x,
-                (inner.bottom() - gauge_h).max(inner.y + top_h),
+                (inner.bottom() - gauge_h).max(top_strip.bottom()),
                 inner.w,
                 gauge_h,
             );
+            let mut top_dock = Dock::new(top_strip);
 
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
-                let tag_h = (16.0 * s).max(ui.font.small + 2.0).min(top_row.h);
+                let tag_h = (16.0 * s).max(ui.font.small + 2.0).min(top_strip.h);
                 let tw = draw_safe_tag_ui(
                     dl,
-                    top_row.x,
-                    top_row.y + (top_row.h - tag_h) * 0.5,
+                    top_dock.center().x,
+                    top_strip.y + (top_strip.h - tag_h) * 0.5,
                     tag_h,
                     tag_s,
                     petal.is_selected && !*disabled,
@@ -828,14 +829,10 @@ fn draw_petal_capsule(
                     ui,
                     theme,
                 );
-                let adv = tw + 5.0 * s;
-                top_row = Rect::new(
-                    top_row.x + adv,
-                    top_row.y,
-                    (top_row.w - adv).max(0.0),
-                    top_row.h,
-                );
+                let _ = top_dock.left(tw + 5.0 * s);
             }
+
+            let top_row = top_dock.center();
 
             let val_w = (mono_text_width_ui(value_label, ui.font.small, ui) + 4.0 * s)
                 .min(top_row.w * 0.48);

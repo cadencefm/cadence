@@ -1,10 +1,10 @@
 //! Reusable, zero-hardcoded-RGBA immediate-mode layout and studio GPU widget library.
 
-pub mod layout_stack;
-pub mod param_pill_strip;
-pub mod primitives;
-pub mod radial_halo;
-pub mod studio;
+pub(crate) mod layout_stack;
+pub(crate) mod param_pill_strip;
+pub(crate) mod primitives;
+pub(crate) mod radial_halo;
+pub(crate) mod studio;
 
 pub use layout_stack::{
     compute_grouped_scroll_y, draw_vertical_scrollbar, layout_grouped_rows,

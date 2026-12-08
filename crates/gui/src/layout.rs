@@ -8,43 +8,13 @@
 //! - Bottom status/command/hints footer bar
 use crate::chrome::{deck_frame_inset_y_scaled, DECK_FRAME_INSET_X};
 use crate::display::Rect;
+use crate::metrics::{scaled_chrome_heights, LAYOUT_GAP, UI_SCALE_DEFAULT};
+use crate::widgets::layout_stack::Dock;
 use cadence_app::layout::{DeckKind, Layout, Shape, Spot};
-use cadence_app::view::{DeckView, FrameView, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
+use cadence_app::view::{DeckView, FrameView};
 
-const GAP: f32 = 6.0;
-const HEADER_H: f32 = 54.0;
-const FOOTER_H: f32 = 56.0;
-const TRAIL_H: f32 = 22.0;
-const OUTPUT_H: f32 = 104.0;
+const GAP: f32 = LAYOUT_GAP;
 const DOCK_MIN_W: f32 = 760.0;
-
-#[inline]
-fn sanitize_ui_scale(ui_scale: f32) -> f32 {
-    if ui_scale.is_finite() {
-        ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
-    } else {
-        UI_SCALE_DEFAULT
-    }
-}
-
-/// Scale top/bottom chrome, breadcrumb trail, and pinned Output deck heights cleanly
-/// with `ui_scale` while keeping `ui_scale == 1.0` geometry pixel-exact.
-fn scaled_chrome_heights(ui_scale: f32, viewport_h: f32) -> (f32, f32, f32, f32) {
-    let s = sanitize_ui_scale(ui_scale);
-    if (s - 1.0).abs() < 1e-4 {
-        return (HEADER_H, FOOTER_H, TRAIL_H, OUTPUT_H);
-    }
-    let vh = if viewport_h.is_finite() {
-        viewport_h.max(0.0)
-    } else {
-        0.0
-    };
-    let header_h = (HEADER_H * s).round().min((vh * 0.18).max(HEADER_H));
-    let footer_h = (FOOTER_H * s).round().min((vh * 0.18).max(FOOTER_H));
-    let trail_h = (TRAIL_H * s).round().min((vh * 0.08).max(TRAIL_H));
-    let output_h = (OUTPUT_H * s).round().min((vh * 0.26).max(OUTPUT_H));
-    (header_h, footer_h, trail_h, output_h)
-}
 
 pub struct FrameLayoutRects {
     pub header: Rect,
@@ -91,9 +61,10 @@ pub fn compute_pane_metrics_scaled(
     ui_scale: f32,
 ) -> ViewportPaneMetrics {
     let (header_h, footer_h, trail_h, output_h) = scaled_chrome_heights(ui_scale, viewport.h);
-    let (_, rest) = viewport.split_top(header_h);
-    let (body_outer, _) = rest.split_bottom(footer_h);
-    let body = body_outer.inset(GAP, GAP);
+    let mut root = Dock::new(viewport);
+    let _header = root.top(header_h);
+    let _footer = root.bottom(footer_h);
+    let body = root.center().inset(GAP, GAP);
 
     let inset_y = deck_frame_inset_y_scaled(ui_scale);
     if layout.zoomed() {
@@ -149,9 +120,10 @@ pub fn compute_pane_metrics_scaled(
 pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
     let (header_h, footer_h, trail_h, output_h) =
         scaled_chrome_heights(frame.chrome.ui_scale, viewport.h);
-    let (header, rest) = viewport.split_top(header_h);
-    let (body_outer, footer) = rest.split_bottom(footer_h);
-    let body = body_outer.inset(GAP, GAP);
+    let mut root = Dock::new(viewport);
+    let header = root.top(header_h);
+    let footer = root.bottom(footer_h);
+    let body = root.center().inset(GAP, GAP);
 
     if frame.zoomed {
         let decks = frame
@@ -180,12 +152,15 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
     let dock_w = dock_width_for_kinds(body.w, tall.iter().map(|&i| frame.decks[i].kind));
     let docking = dock_w > 0.0;
 
-    let (mut main, dock_rect) = if dock_w > 0.0 {
-        let (l, r) = body.split_right(dock_w);
-        (Rect::new(l.x, l.y, (l.w - GAP).max(0.0), l.h), Some(r))
+    let mut workspace = Dock::new(body);
+    let dock_rect = if dock_w > 0.0 {
+        let r = workspace.right(dock_w);
+        let _gap = workspace.right(GAP);
+        Some(r)
     } else {
-        (body, None)
+        None
     };
+    let mut main_dock = Dock::new(workspace.center());
 
     let mut decks = Vec::new();
 
@@ -196,12 +171,14 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
         .enumerate()
         .find(|(_, d)| d.pinned && d.kind == DeckKind::Output)
     {
-        if main.w >= 460.0 && main.h >= 260.0 {
-            let (top, out_rect) = main.split_bottom(output_h);
-            main = Rect::new(top.x, top.y, top.w, (top.h - GAP).max(0.0));
+        let c = main_dock.center();
+        if c.w >= 460.0 && c.h >= 260.0 {
+            let out_rect = main_dock.bottom(output_h);
+            let _gap = main_dock.bottom(GAP);
             decks.push((idx, out_rect));
         }
     }
+    let main = main_dock.center();
 
     // Docked right tall decks.
     if let Some(dock) = dock_rect {
@@ -356,6 +333,7 @@ mod tests {
 
     #[test]
     fn chrome_heights_scale_monotonically_with_ui_scale_and_preserve_default_geometry() {
+        use crate::metrics::{UI_SCALE_MAX, UI_SCALE_MIN};
         let (h_def, f_def, t_def, o_def) = scaled_chrome_heights(1.0, 900.0);
         assert_eq!((h_def, f_def, t_def, o_def), (54.0, 56.0, 22.0, 104.0));
 
@@ -369,7 +347,7 @@ mod tests {
         // Non-finite scale falls back cleanly to default geometry.
         assert_eq!(
             scaled_chrome_heights(f32::NAN, 900.0),
-            (HEADER_H, FOOTER_H, TRAIL_H, OUTPUT_H)
+            (h_def, f_def, t_def, o_def)
         );
     }
 }

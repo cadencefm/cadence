@@ -46,8 +46,8 @@ Pure zero-I/O headless session controller. `Cargo.toml` depends only on `anyhow`
 - Implements the 4-tier direct keyboard router (`input/`), 3-tab Eurorack Rack controller (`rack.rs`), unified `Audio | MIDI` Devices deck (`devices.rs`, `midi/`), 24-bit WAV recording (`recording.rs`), Fuzzy Action Palette (`palette.rs`), Preset & Filter Groove browsers, Song Properties, Mini-Notation Editor, File Hub, and immutable `FrameView` projection (`view/`).
 
 ### `crates/gui` (`cadence-gui`)
-Pure native GPU renderer (`winit` + `wgpu` + `glyphon` + WGSL SDF/scope/bloom shaders in `gpu/`) consuming `FrameView` and `&Theme`.
-- Embeds the cross-platform app icon (`icon.rs`) and hermetic 2-face `JetBrains Mono` Regular (400) + Bold (700) typography with coding ligatures disabled.
+Pure native GPU renderer (`winit` + `wgpu` + `skrifa` + WGSL Slug/SDF/scope/bloom shaders in `gpu/`) consuming `FrameView` and `&Theme`.
+- Embeds the cross-platform app icon (`icon.rs`) and hermetic 2-family `Intel One Mono` + `JetBrains Mono` Regular (400) & Bold (700) textureless Slug vector typography.
 - Shares `decks/cable_graph.rs` across the Signal Graph and Rack Patchbay, renders into one painter-ordered `DisplayList` with balanced clip stacks and zero hardcoded RGBA outside `theme.rs`, and provides `HeadlessGpu` (`headless.rs`) for automated Metal/Vulkan GPU regression tests.
 
 ### `src/` (`cadence`)

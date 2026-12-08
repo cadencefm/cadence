@@ -9,12 +9,9 @@ use crate::widgets::primitives::{
     draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen, eval_cubic_bezier,
 };
 use cadence_app::view::{
-    ComposeContinuationView, GhostNoteView, PatternContentView, PatternDeckView, PatternPlayhead,
-    SourcePreviewKind, UiModeKind,
+    midi_note_str, ComposeContinuationView, GhostNoteView, PatternContentView, PatternDeckView,
+    PatternPlayhead, PlaybackUse, SourcePreviewKind, UiModeKind, ValueUnit,
 };
-use cadence_core::material::ValueUnit;
-use cadence_core::music::note_name;
-use cadence_core::playback::PlaybackUse;
 use std::f32::consts::TAU;
 
 /// Shared Piano Roll pitch-row layout calculator composed by both `decks/pattern.rs` rendering
@@ -121,7 +118,8 @@ impl PianoRollPitchLayout {
     }
 }
 
-pub fn draw_pattern(
+#[cfg(test)]
+pub(crate) fn draw_pattern(
     dl: &mut DisplayList,
     area: Rect,
     view: &PatternDeckView,
@@ -129,17 +127,6 @@ pub fn draw_pattern(
     theme: &Theme,
 ) {
     draw_pattern_with_zoom_and_scroll(dl, area, view, 1.0, 0, mode, theme);
-}
-
-pub fn draw_pattern_with_zoom(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &PatternDeckView,
-    v_zoom: f32,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
-    draw_pattern_with_zoom_and_scroll(dl, area, view, v_zoom, 0, mode, theme);
 }
 
 pub fn draw_pattern_with_zoom_and_scroll(
@@ -594,7 +581,12 @@ fn draw_pattern_sub_header(
     );
 }
 
-fn compact_scale_header(root_note: &str, scale_name: &str, max_chars: usize) -> String {
+fn compact_scale_header(
+    root_note: &str,
+    scale_name: &str,
+    scale_short_name: &str,
+    max_chars: usize,
+) -> String {
     if max_chars == 0 {
         return String::new();
     }
@@ -602,24 +594,7 @@ fn compact_scale_header(root_note: &str, scale_name: &str, max_chars: usize) -> 
     if full.chars().count() <= max_chars {
         return full;
     }
-    let short = match scale_name {
-        "Major" => "Maj",
-        "Minor" => "Min",
-        "Dorian" => "Dor",
-        "Phrygian" => "Phr",
-        "Lydian" => "Lyd",
-        "Mixolydian" => "Mix",
-        "Harmonic Minor" => "HMn",
-        "Melodic Minor" => "MMn",
-        "Pentatonic Major" => "PMj",
-        "Pentatonic Minor" => "PMn",
-        "Blues" => "Blu",
-        "Whole Tone" => "WT",
-        "Chromatic" => "Chr",
-        "Custom" => "Cst",
-        other => other,
-    };
-    trim_label(&format!("{root_note} {short}"), max_chars)
+    trim_label(&format!("{root_note} {scale_short_name}"), max_chars)
 }
 
 fn draw_notes_roll(
@@ -856,7 +831,12 @@ fn draw_notes_roll(
             let max_c = (hdr_rect.w / theme.char_width(hdr_font)).floor().max(2.0) as usize;
             dl.text(
                 hdr_rect,
-                compact_scale_header(&view.root_note, view.scale_name, max_c),
+                compact_scale_header(
+                    &view.root_note,
+                    view.scale_name,
+                    view.scale_short_name,
+                    max_c,
+                ),
                 hdr_font,
                 true,
                 theme.text.muted,
@@ -1095,7 +1075,7 @@ fn draw_notes_roll(
                         let max_c = ((lbl_rect.w - 4.0) / theme.char_width(font_sz))
                             .floor()
                             .max(3.0) as usize;
-                        let raw = format!("{} {zone_name}", note_name(midi));
+                        let raw = format!("{} {zone_name}", midi_note_str(midi));
                         let highlighted =
                             active_zone_midi == Some(midi) || root_zone_midi == Some(midi);
                         dl.text(
@@ -1119,7 +1099,7 @@ fn draw_notes_roll(
                             (gutter_w - 6.0).max(8.0),
                             row_h.max(13.0),
                         ),
-                        note_name(midi),
+                        midi_note_str(midi),
                         (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
                         false,
                         theme.text.muted,
@@ -1129,7 +1109,7 @@ fn draw_notes_roll(
             } else if row_h >= 12.0 || pc == view.root_pc || pc == 0 {
                 dl.text(
                     Rect::new(roll_body.x + 2.0, y, gutter_w - 6.0, row_h.max(13.0)),
-                    note_name(midi),
+                    midi_note_str(midi),
                     (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
                     pc == view.root_pc,
                     if pc == view.root_pc {
@@ -1742,18 +1722,20 @@ fn draw_phrase_compose_halo(
         }
 
         // Center duration badge pill (`1/16`, `1/12T`, `3/16.`).
-        let dot_suffix = if comp.dotted && !comp.dur_label.ends_with('.') {
-            "."
-        } else {
-            ""
-        };
-        let dur_txt = format!("{}{}", comp.dur_label, dot_suffix);
+        let dur_txt = &comp.dur_label;
         let dur_font = (theme.font.small - 2.0).max(8.5);
         let dur_w = (dur_txt.chars().count() as f32 * theme.char_width(dur_font) + 12.0).max(34.0);
         let dur_rect = Rect::new(rcx - dur_w * 0.5, rcy - 8.5, dur_w, 17.0);
         let (dbg, dborder, dfg) = theme.pill_colors(theme.accent.edit, true);
         dl.panel(dur_rect, dbg, dborder, 8.5, 1.0, 0.12);
-        dl.text(dur_rect, &dur_txt, dur_font, true, dfg, TextAlign::Center);
+        dl.text(
+            dur_rect,
+            dur_txt.as_str(),
+            dur_font,
+            true,
+            dfg,
+            TextAlign::Center,
+        );
 
         let safe_roll = pitch_grid.inset(4.0, 4.0);
         let ph = 28.0_f32.min((pitch_grid.h * 0.26).max(22.0));
@@ -2616,6 +2598,7 @@ mod tests {
             focused: true,
             root_note: "C4".into(),
             scale_name: "Minor",
+            scale_short_name: "min",
             root_pc: 0,
             scale_pcs: [true; 12],
             playback_status: "∥ PAUSED".into(),
@@ -3033,6 +3016,8 @@ mod tests {
                 base_pattern_view("Notes", "DEFINITION", true, false, empty_notes_content());
             view.root_note = root.into();
             view.scale_name = scale;
+            let intervals = cadence_core::music::named_scale(scale).expect("named scale");
+            view.scale_short_name = cadence_core::music::scale_short_label(&intervals);
             let mut dl = DisplayList::new(960.0, 360.0, 1.0);
             draw_pattern(&mut dl, area, &view, UiModeKind::Normal, &theme);
             assert_eq!(dl.current_clip(), dl.viewport);
@@ -3090,7 +3075,7 @@ mod tests {
                 step_index: step_rel,
                 offset,
                 midi,
-                note_name: note_name(midi),
+                note_name: cadence_core::music::note_name(midi),
                 velocity: 0.85,
                 gate,
                 primary: true,

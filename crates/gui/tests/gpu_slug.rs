@@ -1,5 +1,5 @@
 //! Headless Metal/`wgpu` verification suite for textureless `Slug` GPU vector text,
-//! dual embedded fonts (`Intel One Mono` + `JetBrains Mono`), `IconId` vector micro-icons,
+//! dual embedded fonts (`Intel One Mono` + `JetBrains Mono`), synthesized & precompiled symbols,
 //! single-pass painter's-order occlusion, rotated/zoomed antialiasing, zero-allocation
 //! continuous zoom, overlay emissive bloom, and Dark/Light stem compensation.
 
@@ -7,7 +7,6 @@ use cadence_app::view::FontFamily;
 use cadence_gui::display::{DisplayList, DrawCmd, QuadStyle, Rect, TextAlign};
 use cadence_gui::font::{global_slug_atlas, PRECOMPILED_SYMBOLS};
 use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
-use cadence_gui::icon::IconId;
 use cadence_gui::metrics::UiMetrics;
 use cadence_gui::theme::{Color, Theme};
 use cadence_gui::widgets::{CardShell, GrMeter, MeterOrientation, Oscilloscope, StereoMeter};
@@ -103,17 +102,23 @@ fn headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom() {
         0.0,
         0.35,
     );
-    dl.icon(
-        Rect::new(44.0, 316.0, 56.0, 56.0),
-        IconId::Coda,
+    dl.text_transformed(
+        [72.0, 356.0],
+        "⚠",
+        40.0,
+        true,
         theme.accent.focus,
+        TextAlign::Center,
         0.0,
         0.0,
     );
-    dl.icon(
-        Rect::new(116.0, 316.0, 56.0, 56.0),
-        IconId::Segno,
+    dl.text_transformed(
+        [144.0, 356.0],
+        "◈",
+        40.0,
+        true,
         theme.accent.modulation,
+        TextAlign::Center,
         0.0,
         0.0,
     );
@@ -233,15 +238,13 @@ fn headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom() {
             theme.text.secondary,
             TextAlign::Center,
         );
-        dl.icon(
-            Rect::new(
-                296.0,
-                326.0,
-                32.0 * zoom.clamp(0.6, 1.4),
-                32.0 * zoom.clamp(0.6, 1.4),
-            ),
-            IconId::Vamp,
+        dl.text_transformed(
+            [312.0, 350.0],
+            "⚠",
+            28.0 * zoom.clamp(0.6, 1.4),
+            true,
             theme.accent.playhead,
+            TextAlign::Center,
             angle,
             0.3,
         );
@@ -449,18 +452,33 @@ fn build_slug_showcase_display_list(
         Rect::new(inner.x, inner.y, 260.0, inner.h),
         &theme,
     );
-    StereoMeter::new([0.82, 1.06])
-        .rms([0.45, 0.58])
-        .hold([0.92, 1.12])
-        .input_peak([0.74, 0.88])
-        .hot(true)
-        .correlation(0.68)
-        .orientation(MeterOrientation::Horizontal)
-        .draw(
-            &mut dl,
-            Rect::new(inner.x + 272.0, inner.y + 8.0, inner.w - 272.0, 44.0),
-            &theme,
-        );
+    StereoMeter::from_norms(cadence_app::view::StereoMeterNorms {
+        peak_norm: [
+            cadence_core::dsp::lin_to_meter_norm(0.82),
+            cadence_core::dsp::lin_to_meter_norm(1.06),
+        ],
+        rms_norm: Some([
+            cadence_core::dsp::lin_to_meter_norm(0.45),
+            cadence_core::dsp::lin_to_meter_norm(0.58),
+        ]),
+        hold_norm: Some([
+            cadence_core::dsp::lin_to_meter_norm(0.92),
+            cadence_core::dsp::lin_to_meter_norm(1.12),
+        ]),
+        input_norm: Some([
+            cadence_core::dsp::lin_to_meter_norm(0.74),
+            cadence_core::dsp::lin_to_meter_norm(0.88),
+        ]),
+        input_hold_norm: None,
+        correlation: Some(0.68),
+    })
+    .hot(true)
+    .orientation(MeterOrientation::Horizontal)
+    .draw(
+        &mut dl,
+        Rect::new(inner.x + 272.0, inner.y + 8.0, inner.w - 272.0, 44.0),
+        &theme,
+    );
     GrMeter::new(5.4, 8.2)
         .orientation(MeterOrientation::Horizontal)
         .show_readout(true)
@@ -470,7 +488,7 @@ fn build_slug_showcase_display_list(
             &theme,
         );
 
-    // Right column: All 20 IconId vector micro-icons + rotated & emissive text
+    // Right column: 20 precompiled UI & musical Slug symbols + rotated & emissive text
     let right_top = Rect::new(596.0, 74.0, logical_w - 616.0, 320.0);
     dl.panel(
         right_top,
@@ -487,17 +505,39 @@ fn build_slug_showcase_display_list(
             right_top.w - 28.0,
             24.0,
         ),
-        "20 VECTOR MICRO-ICONS (IconId · Slug Quadratic Bézier)",
+        "20 PRECOMPILED SYMBOLS (Slug Quadratic Bézier)",
         ui.font.small,
         true,
         theme.text.secondary,
         TextAlign::Left,
     );
 
+    const SHOWCASE_SYMBOLS: [(&str, &str); 20] = [
+        ("▶", "Play"),
+        ("■", "Stop"),
+        ("◉", "Record"),
+        ("✶", "Pin"),
+        ("⊘", "Silence"),
+        ("⚠", "Warning"),
+        ("◈", "Macro"),
+        ("◇", "Staged"),
+        ("§", "Section"),
+        ("‡", "Link"),
+        ("◀", "Left"),
+        ("▶", "Right"),
+        ("▲", "Up"),
+        ("▼", "Down"),
+        ("→", "Route"),
+        ("↔", "BiDir"),
+        ("×", "Count"),
+        ("⌫", "Back"),
+        ("⌥", "Alt"),
+        ("…", "Ellipsis"),
+    ];
     let cols = 5usize;
     let cell_w = (right_top.w - 28.0) / cols as f32;
     let cell_h = 68.0;
-    for (idx, icon) in IconId::ALL.into_iter().enumerate() {
+    for (idx, (sym, name)) in SHOWCASE_SYMBOLS.into_iter().enumerate() {
         let c = idx % cols;
         let r = idx / cols;
         let cell = Rect::new(
@@ -515,23 +555,25 @@ fn build_slug_showcase_display_list(
             0.0,
         );
         let accent = theme.track_color(idx);
-        dl.icon(
-            Rect::new(cell.x + 10.0, cell.y + 8.0, 28.0, 28.0),
-            icon,
+        dl.text(
+            Rect::new(cell.x + 8.0, cell.y + 6.0, 32.0, 32.0),
+            sym,
+            24.0,
+            true,
             accent,
-            0.0,
-            0.0,
+            TextAlign::Center,
         );
-        dl.icon(
-            Rect::new(cell.right() - 22.0, cell.y + 14.0, 12.0, 12.0),
-            icon,
+        dl.text(
+            Rect::new(cell.right() - 24.0, cell.y + 12.0, 16.0, 16.0),
+            sym,
+            12.0,
+            false,
             theme.text.secondary,
-            0.0,
-            0.0,
+            TextAlign::Center,
         );
         dl.text(
             Rect::new(cell.x + 2.0, cell.bottom() - 19.0, cell.w - 4.0, 16.0),
-            format!("{icon:?}"),
+            name,
             ui.font.nano,
             false,
             theme.text.muted,

@@ -25,12 +25,11 @@ use cadence_app::view::{
     ModuleVisualView, OverlayView, PatternContentView, PatternDeckView, RadialPetalKindView,
     SampleDeckView,
 };
+use cadence_app::view::{
+    AudioSnapshot, ChannelParam, ChannelRef, EffectParam, ModuleKindTag, ModuleParam, ParamAddress,
+    ValueUnit, CHANNEL_GAIN_UNITY_NORM,
+};
 use cadence_app::{App, Outcome, RadialPetalKind, RadialTarget};
-use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
-use cadence_core::material::ValueUnit;
-use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam};
-use cadence_core::params::ParamAddress;
-use cadence_core::rack::{ModuleKindTag, ModuleParam};
 use std::time::{Duration, Instant};
 use winit::event::MouseButton;
 use winit::keyboard::ModifiersState;
@@ -1249,10 +1248,7 @@ pub fn dispatch_pointer_gesture_on_frame(
     if let SyntheticPointerGesture::DoubleClick { x, y, button, mods } = gesture {
         let click = SyntheticPointerGesture::Click { x, y, button, mods };
         let mut res = controller.apply_synthetic_gesture(click, app, frame, dl.hits());
-        let refreshed = app.frame_view(
-            &cadence_core::runtime::AudioSnapshot::default(),
-            &frame.chrome.audio_status,
-        );
+        let refreshed = app.frame_view(&AudioSnapshot::default(), &frame.chrome.audio_status);
         let theme2 = Theme::from_id(refreshed.chrome.theme);
         let dl2 = build_display_list(
             &refreshed,

@@ -101,6 +101,63 @@ pub fn lin_to_db_f64(lin: f64) -> f64 {
     (20.0 * lin.log10()).max(DB_FLOOR_F64)
 }
 
+/// Calibrated studio level-meter floor (`-60 dBFS`).
+pub const METER_MIN_DB: f32 = -60.0;
+/// Calibrated studio level-meter ceiling (`+6 dBFS` float headroom).
+pub const METER_MAX_DB: f32 = 6.0;
+/// Normalized `0 dBFS` unity position on the `-60..+6 dBFS` studio meter scale.
+pub const METER_ZERO_DB_NORM: f32 = (0.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB);
+/// Standard studio dB graticule tick marks (`-48`, `-24`, `-12`, `-6` dBFS).
+pub const METER_GRATICULE_DB: [f32; 4] = [-48.0, -24.0, -12.0, -6.0];
+/// Pre-normalized `[0.0, 1.0]` graticule positions matching [`METER_GRATICULE_DB`].
+pub const METER_GRATICULE_NORMS: [f32; 4] = [
+    (-48.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+    (-24.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+    (-12.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+    (-6.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+];
+/// Pre-normalized `(norm, is_headroom_or_zero, label)` console strip dB scale marks.
+pub const METER_SCALE_MARKS: [(f32, bool, bool, &str); 5] = [
+    (1.0, true, false, "+6"),
+    (METER_ZERO_DB_NORM, false, true, "0"),
+    (
+        (-12.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+        false,
+        false,
+        "-12",
+    ),
+    (
+        (-24.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+        false,
+        false,
+        "-24",
+    ),
+    (
+        (-48.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+        false,
+        false,
+        "-48",
+    ),
+];
+
+/// Map decibels onto `[0.0, 1.0]` across the calibrated `-60..+6 dBFS` studio meter scale.
+#[inline]
+pub fn db_to_meter_norm(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    ((db - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
+}
+
+/// Map a linear peak/RMS sample amplitude onto `[0.0, 1.0]` on the `-60..+6 dBFS` scale.
+#[inline]
+pub fn lin_to_meter_norm(amplitude: f32) -> f32 {
+    if !amplitude.is_finite() || amplitude <= LIN_FLOOR_F32 {
+        return 0.0;
+    }
+    db_to_meter_norm(lin_to_db(amplitude))
+}
+
 /// Map a value in `[lo, hi]` logarithmically onto normalized `[0.0, 1.0]`.
 #[inline]
 pub fn log_to_norm(val: f32, lo: f32, hi: f32) -> f32 {

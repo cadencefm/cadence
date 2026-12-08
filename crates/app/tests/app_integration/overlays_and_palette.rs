@@ -1090,7 +1090,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         "Reload Project Samples",
         "Reload External Presets",
         "Inspect Node Dependencies",
-        "Import… (.rbs / Preset / MIDI / Take)",
+        "Import… (Song / Preset / MIDI / Take)",
         "Toggle Jam Mode",
         "Stage Live Changes",
         "Keep Focused Live Override",

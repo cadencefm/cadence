@@ -12,7 +12,7 @@
 
 use cadence::host::{render_kit, KitRenderOptions};
 use cadence_core::assets::load_project_samples;
-use cadence_core::dsp::env::EnvMode;
+use cadence_core::dsp::EnvMode;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
     parse_document_json, write_document_json, InstrumentInstance, Lane, LiveFlags, Modulation,

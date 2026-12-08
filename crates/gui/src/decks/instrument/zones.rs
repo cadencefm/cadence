@@ -10,8 +10,9 @@ use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, pill_scroll_window};
-use cadence_app::view::{InstrumentDeckView, RackDeckView, RackZoneView, UiModeKind};
-use cadence_core::music::note_name;
+use cadence_app::view::{
+    midi_note_str, InstrumentDeckView, RackDeckView, RackZoneSourceKind, RackZoneView, UiModeKind,
+};
 
 pub(super) fn draw_zones_tab(
     dl: &mut DisplayList,
@@ -68,14 +69,11 @@ pub(super) fn draw_zones_tab(
 }
 
 fn zone_source_accent(z: &RackZoneView, theme: &Theme) -> Color {
-    if z.has_sampler {
-        theme.accent.routing
-    } else if z.source_tag == "SYNTH" {
-        theme.accent.focus
-    } else if z.source_tag == "NOISE" {
-        theme.accent.warning_key
-    } else {
-        theme.accent.modulation
+    match z.source_kind {
+        RackZoneSourceKind::Sampler => theme.accent.routing,
+        RackZoneSourceKind::Synth => theme.accent.focus,
+        RackZoneSourceKind::Noise => theme.accent.warning_key,
+        RackZoneSourceKind::Modular => theme.accent.modulation,
     }
 }
 
@@ -289,23 +287,18 @@ fn draw_active_zone_overview_card(
     let title = if let Some(sample) = &active.sample_label {
         format!(
             "z{} · {}  ·  Root {}  ·  {sample}",
-            active.id,
-            active.name,
-            note_name(active.root_midi),
+            active.id, active.name, active.root_note,
         )
     } else {
         format!(
             "z{} · {}  ·  Root {}  ·  {}",
-            active.id,
-            active.name,
-            note_name(active.root_midi),
-            active.voice_summary,
+            active.id, active.name, active.root_note, active.voice_summary,
         )
     };
     let range_tag = if view_lo == 0 && view_hi == 127 {
         "FULL".to_string()
     } else {
-        format!("{}–{}", note_name(view_lo), note_name(view_hi))
+        format!("{}–{}", midi_note_str(view_lo), midi_note_str(view_hi))
     };
     let right_summary = format!(
         "{}/{} · {}m/{}c · {range_tag}",
@@ -747,7 +740,7 @@ fn draw_zone_key_velocity_map(
                     let in_active = midi >= active.low_midi && midi <= active.high_midi;
                     dl.text(
                         Rect::new(x0 + 2.0, piano_rect.y + 2.0, lbl_w, label_h),
-                        note_name(midi),
+                        midi_note_str(midi),
                         key_font,
                         in_active,
                         if in_active {

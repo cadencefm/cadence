@@ -10,36 +10,18 @@
 
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
-use cadence_core::dsp::math::{lin_to_db, LIN_FLOOR_F32};
-
-/// Calibrated studio meter floor (`-60 dBFS`).
-pub const METER_MIN_DB: f32 = -60.0;
-/// Calibrated studio meter ceiling (`+6 dBFS` float headroom).
-pub const METER_MAX_DB: f32 = 6.0;
-/// Normalized `0 dBFS` unity position on the `-60..+6 dBFS` scale.
-pub const METER_ZERO_DB_NORM: f32 = (0.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB);
-/// Standard studio dB graticule tick marks.
-pub const METER_GRATICULE_DB: [f32; 4] = [-48.0, -24.0, -12.0, -6.0];
+pub use cadence_app::view::{StereoMeterNorms, METER_GRATICULE_NORMS, METER_ZERO_DB_NORM};
 
 /// Default silence threshold below which [`Oscilloscope`] renders a calm center baseline.
 pub const DEFAULT_SCOPE_SILENCE_FLOOR: f32 = 1e-4;
 
-/// Map decibels onto `[0.0, 1.0]` across the calibrated `-60..+6 dBFS` meter scale.
 #[inline]
-pub fn db_to_meter_norm(db: f32) -> f32 {
-    if !db.is_finite() {
-        return 0.0;
+fn sanitize_norm(n: f32) -> f32 {
+    if n.is_finite() {
+        n.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
-    ((db - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
-}
-
-/// Map a linear peak/RMS sample amplitude onto `[0.0, 1.0]` on the `-60..+6 dBFS` scale.
-#[inline]
-pub fn lin_to_meter_norm(amplitude: f32) -> f32 {
-    if !amplitude.is_finite() || amplitude <= LIN_FLOOR_F32 {
-        return 0.0;
-    }
-    db_to_meter_norm(lin_to_db(amplitude))
 }
 
 /// Orientation selector shared by [`StereoMeter`] and [`GrMeter`].
@@ -142,11 +124,7 @@ pub fn draw_phase_correlation_bar(
 /// - Optional live stereo phase correlation bar (`-1..+1`)
 #[derive(Clone, Copy, Debug)]
 pub struct StereoMeter {
-    pub peak: [f32; 2],
-    pub rms: Option<[f32; 2]>,
-    pub hold: Option<[f32; 2]>,
-    pub input_peak: Option<[f32; 2]>,
-    pub input_hold: Option<[f32; 2]>,
+    pub norms: StereoMeterNorms,
     pub hot: bool,
     pub clipped: bool,
     pub is_master: bool,
@@ -158,42 +136,18 @@ pub struct StereoMeter {
 }
 
 impl StereoMeter {
-    pub const fn new(peak: [f32; 2]) -> Self {
+    pub const fn from_norms(norms: StereoMeterNorms) -> Self {
         Self {
-            peak,
-            rms: None,
-            hold: None,
-            input_peak: None,
-            input_hold: None,
+            norms,
             hot: false,
             clipped: false,
             is_master: false,
-            correlation: None,
+            correlation: norms.correlation,
             orientation: MeterOrientation::Auto,
             channel_gap: 2.5,
             show_graticules: true,
             observed: true,
         }
-    }
-
-    pub const fn rms(mut self, rms: [f32; 2]) -> Self {
-        self.rms = Some(rms);
-        self
-    }
-
-    pub const fn hold(mut self, hold: [f32; 2]) -> Self {
-        self.hold = Some(hold);
-        self
-    }
-
-    pub const fn input_peak(mut self, input_peak: [f32; 2]) -> Self {
-        self.input_peak = Some(input_peak);
-        self
-    }
-
-    pub const fn input_hold(mut self, input_hold: [f32; 2]) -> Self {
-        self.input_hold = Some(input_hold);
-        self
     }
 
     pub const fn hot(mut self, hot: bool) -> Self {
@@ -336,8 +290,7 @@ impl StereoMeter {
 
         // Subtle studio dB graticules (-48, -24, -12, -6 dB).
         if self.show_graticules {
-            for db in METER_GRATICULE_DB {
-                let norm = db_to_meter_norm(db);
+            for norm in METER_GRATICULE_NORMS {
                 let g = if horizontal {
                     Rect::new(inner.x + inner.w * norm, inner.y, 1.0, inner.h)
                 } else {
@@ -348,9 +301,8 @@ impl StereoMeter {
         }
 
         if self.observed {
-            let peak = self.peak[side];
-            let peak_norm = lin_to_meter_norm(peak);
-            let over_unity = peak > 1.0 || self.hot || self.clipped;
+            let peak_norm = sanitize_norm(self.norms.peak_norm[side]);
+            let over_unity = peak_norm > METER_ZERO_DB_NORM || self.hot || self.clipped;
             let clip_color = if self.is_master || self.clipped {
                 theme.meter.clip
             } else {
@@ -363,11 +315,10 @@ impl StereoMeter {
             };
 
             // Pre-fader input indicator tick/edge line.
-            if let Some(in_peaks) = self.input_peak {
-                let inp = in_peaks[side];
-                let in_norm = lin_to_meter_norm(inp);
+            if let Some(in_norms) = self.norms.input_norm {
+                let in_norm = sanitize_norm(in_norms[side]);
                 if in_norm > 0.01 {
-                    let in_col = if inp > 1.0 {
+                    let in_col = if in_norm > METER_ZERO_DB_NORM {
                         theme.meter.hot
                     } else {
                         theme.meter.pre_fader
@@ -386,11 +337,10 @@ impl StereoMeter {
                     dl.fill(in_rect, theme.dimmed(in_col, 0.80));
                 }
             }
-            if let Some(in_holds) = self.input_hold {
-                let ih = in_holds[side];
-                let ihn = lin_to_meter_norm(ih);
+            if let Some(in_holds) = self.norms.input_hold_norm {
+                let ihn = sanitize_norm(in_holds[side]);
                 if ihn > 0.02 {
-                    let in_col = if ih > 1.0 {
+                    let in_col = if ihn > METER_ZERO_DB_NORM {
                         theme.meter.hot
                     } else {
                         theme.meter.pre_fader
@@ -409,8 +359,8 @@ impl StereoMeter {
             }
 
             // Segmented studio color ramp on -60..+6 dBFS for post-fader peak.
-            let b_low = db_to_meter_norm(-24.0);
-            let b_mid = db_to_meter_norm(-6.0);
+            let b_low = METER_GRATICULE_NORMS[1];
+            let b_mid = METER_GRATICULE_NORMS[3];
             let b_zero = METER_ZERO_DB_NORM;
             let bands: [(f32, f32, Color, f32); 4] = [
                 (0.0, b_low, theme.meter.low, 0.0),
@@ -440,9 +390,8 @@ impl StereoMeter {
 
             // Darker inner L/R RMS core fill segmented across the same dB color bands
             // so average loudness reads cleanly inside peak excursions.
-            if let Some(rms_vals) = self.rms {
-                let rms = rms_vals[side];
-                let rms_norm = lin_to_meter_norm(rms).min(peak_norm);
+            if let Some(rms_vals) = self.norms.rms_norm {
+                let rms_norm = sanitize_norm(rms_vals[side]).min(peak_norm);
                 if rms_norm > 0.01 {
                     let inset_x = (inner.w * 0.22).min(2.0);
                     let inset_y = (inner.h * 0.22).min(2.0);
@@ -475,11 +424,10 @@ impl StereoMeter {
             }
 
             // Peak-hold tick.
-            if let Some(holds) = self.hold {
-                let h = holds[side];
-                let hnorm = lin_to_meter_norm(h);
+            if let Some(holds) = self.norms.hold_norm {
+                let hnorm = sanitize_norm(holds[side]);
                 if hnorm > 0.015 {
-                    let tick_col = if h > 1.0 {
+                    let tick_col = if hnorm > METER_ZERO_DB_NORM {
                         clip_color
                     } else {
                         theme.meter.hold_tick
@@ -841,11 +789,9 @@ impl<'a> Oscilloscope<'a> {
             return;
         }
         let denom = (count - 1) as f32;
-        let pts: Vec<(f32, f32)> = window
-            .iter()
-            .step_by(step)
-            .enumerate()
-            .map(|(i, &s)| {
+        let peak_glow = theme.glow.scope * (0.65 + 0.35 * peak_abs.clamp(0.0, 1.0));
+        dl.polyline_iter(
+            window.iter().step_by(step).enumerate().map(|(i, &s)| {
                 let xn = i as f32 / denom;
                 let clamped = if s.is_finite() {
                     s.clamp(-1.0, 1.0)
@@ -853,12 +799,7 @@ impl<'a> Oscilloscope<'a> {
                     0.0
                 };
                 (inner.x + inner.w * xn, mid_y - clamped * half_h)
-            })
-            .collect();
-
-        let peak_glow = theme.glow.scope * (0.65 + 0.35 * peak_abs.clamp(0.0, 1.0));
-        dl.polyline(
-            &pts,
+            }),
             self.stroke_width,
             self.color,
             peak_glow,
@@ -876,25 +817,30 @@ mod tests {
         for theme in [Theme::cadence_dark(), Theme::studio_light()] {
             let mut dl = DisplayList::new(400.0, 220.0, 1.0);
             // Horizontal Master stereo meter with RMS, hold, pre-fader, clip, and negative correlation.
-            StereoMeter::new([0.85, 1.08])
-                .rms([0.42, 0.61])
-                .hold([0.95, 1.15])
-                .input_peak([0.70, 0.90])
-                .input_hold([0.80, 1.05])
-                .hot(true)
-                .clipped(true)
-                .is_master(true)
-                .correlation(-0.45)
-                .orientation(MeterOrientation::Horizontal)
-                .draw(&mut dl, Rect::new(10.0, 10.0, 140.0, 26.0), &theme);
+            StereoMeter::from_norms(StereoMeterNorms {
+                peak_norm: [0.88, 1.0],
+                rms_norm: Some([0.79, 0.85]),
+                hold_norm: Some([0.90, 1.0]),
+                input_norm: Some([0.86, 0.89]),
+                input_hold_norm: Some([0.88, 0.93]),
+                correlation: Some(-0.45),
+            })
+            .hot(true)
+            .clipped(true)
+            .is_master(true)
+            .orientation(MeterOrientation::Horizontal)
+            .draw(&mut dl, Rect::new(10.0, 10.0, 140.0, 26.0), &theme);
 
             // Vertical stereo meter with positive correlation and NaN sanitization.
-            StereoMeter::new([f32::NAN, 0.5])
-                .rms([f32::NEG_INFINITY, 0.25])
-                .hold([f32::INFINITY, 0.75])
-                .correlation(0.85)
-                .orientation(MeterOrientation::Vertical)
-                .draw(&mut dl, Rect::new(160.0, 10.0, 28.0, 120.0), &theme);
+            StereoMeter::from_norms(StereoMeterNorms {
+                peak_norm: [f32::NAN, 0.82],
+                rms_norm: Some([f32::NEG_INFINITY, 0.72]),
+                hold_norm: Some([f32::INFINITY, 0.87]),
+                ..StereoMeterNorms::default()
+            })
+            .correlation(0.85)
+            .orientation(MeterOrientation::Vertical)
+            .draw(&mut dl, Rect::new(160.0, 10.0, 28.0, 120.0), &theme);
 
             // Vertical & horizontal GR meters with dB readout enabled.
             GrMeter::new(6.5, 9.2)

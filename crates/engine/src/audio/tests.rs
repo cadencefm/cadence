@@ -642,7 +642,7 @@ fn acid_303_accent_and_percussion_rack_with_hat_choke_render_cleanly() {
     let report = render_measure_report(&score, Vec::new(), 1, 24_000).unwrap();
     assert!(
         report.output.peak[0] > 0.15,
-        "Drumkit Rack must render audible punch (peak={})",
+        "Multi-zone kit Rack must render audible punch (peak={})",
         report.output.peak[0]
     );
     assert!(report.output.peak[0].is_finite());

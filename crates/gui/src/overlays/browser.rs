@@ -8,7 +8,6 @@ use crate::display::{
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use cadence_app::{BrowserView, PickerView};
-use cadence_core::music::note_name;
 
 pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView, theme: &Theme) {
     let inner = draw_modal_sheet(dl, rect, &picker.title, theme.accent.focus, theme);
@@ -291,20 +290,16 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
                     theme.accent.focus,
                     TextAlign::Left,
                 );
-                dl.text(
-                    Rect::new(meta_r.x, meta_r.y + 22.0, meta_r.w, 18.0),
-                    format!(
-                        "{:.2}s  ·  {} Hz  ·  {}ch  ·  root {}",
-                        sample.duration_seconds(),
-                        sample.sample_rate,
-                        sample.channels,
-                        note_name(sample.meta.root_midi)
-                    ),
-                    theme.font.small,
-                    false,
-                    theme.text.secondary,
-                    TextAlign::Left,
-                );
+                if let Some(meta_line) = browser.sample_meta_line.as_deref() {
+                    dl.text(
+                        Rect::new(meta_r.x, meta_r.y + 22.0, meta_r.w, 18.0),
+                        meta_line,
+                        theme.font.small,
+                        false,
+                        theme.text.secondary,
+                        TextAlign::Left,
+                    );
+                }
                 let wave_box = wave_r.inset(0.0, 8.0);
                 dl.fill(
                     Rect::new(wave_box.x, wave_box.y + wave_box.h * 0.5, wave_box.w, 1.0),
@@ -396,6 +391,7 @@ mod tests {
             loading: false,
             error: None,
             sample: None,
+            sample_meta_line: None,
             status: "1 sample ready".into(),
         };
         let mut dl = DisplayList::new(680.0, 460.0, 1.0);

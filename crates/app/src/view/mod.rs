@@ -25,41 +25,60 @@ pub use crate::{DevicesTab, MixerSlot, RackTab};
 pub use arrange::{
     compute_placement_density_bins, ArrangeBarView, ArrangeDeckView, ArrangeEvalNote,
     ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock,
-    SectionBand, PLACEMENT_DENSITY_BINS,
+    PlacementDensityBins, SectionBand, SectionConductorBadge, SectionConductorBadgeKind,
+    PLACEMENT_DENSITY_BINS,
 };
 pub use bank::{
     BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
     BankSectionItem,
 };
-pub use cadence_core::config::{FontFamily, ThemeId, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN};
-pub use cadence_core::rack::ModuleKindTag;
+pub use cadence_core::config::{
+    FontFamily, ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN,
+};
+pub use cadence_core::dsp::{
+    CHANNEL_GAIN_UNITY_NORM, METER_GRATICULE_DB, METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB,
+    METER_SCALE_MARKS, METER_ZERO_DB_NORM,
+};
+pub use cadence_core::follow::FollowMode;
+pub use cadence_core::material::{PhaseMode, ValueUnit};
+pub use cadence_core::mixer::{ChannelParam, ChannelRef, DelayMode, DriveMode, EffectParam};
+pub use cadence_core::music::{midi_note_str, NeoRiemannianOp, MIDI_NOTE_NAMES};
+pub use cadence_core::params::ParamAddress;
+pub use cadence_core::playback::PlaybackUse;
+pub use cadence_core::rack::{ModuleKindTag, ModuleParam, SampleLoopMode};
+pub use cadence_core::runtime::{
+    AudioInputMode, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
+    InputMonitorMode, MidiMessage,
+};
 pub use composition::{
     CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
-    CompositionTarget,
+    CompositionTarget, InlineChainPill,
 };
 pub use effect::{DelayTapView, EffectDeckView, EffectVisualView, FilterEnvVisual};
 pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub use instrument::{
-    ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView, ObjectDeckView,
-    ObjectPreviewNote, ObjectPreviewView, OutputDeckView, PatchbayCableKind, PatchbayCableView,
-    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
-    RackZoneView,
+    ControlDriverPillKind, ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView,
+    ObjectDeckView, ObjectPreviewNote, ObjectPreviewView, OutputDeckView, PatchbayCableKind,
+    PatchbayCableView, PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView,
+    RackModulePillView, RackZoneSourceKind, RackZoneView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
 pub use midi::{
-    AudioDeckRowView, AudioDeckView, AudioInputView, MidiDeckView, MidiDeviceRowView,
-    MidiMacroTileView, MidiMappingRowView, MidiPadTileView,
+    AudioActionTone, AudioDeckRowView, AudioDeckView, AudioInputView, AudioInspectorGroup,
+    MidiDeckView, MidiDeviceRowKind, MidiDeviceRowView, MidiMacroTileView, MidiMappingRowView,
+    MidiPadTileView,
 };
 pub use mixer::{
     mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
     mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole,
 };
 pub use overlays::{
-    FileHubRowView, FileHubView, HelpEntry, HelpTab, HelpView, OverlayView, RadialAnchor,
-    RadialHaloView, RadialPetalKindView, RadialPetalView, SettingsRowView, SettingsView,
-    HELP_ENTRIES,
+    FileHubBadgeTone, FileHubRowView, FileHubView, HelpEntry, HelpTab, HelpView, OverlayView,
+    RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView, SettingsRowView,
+    SettingsView, HELP_ENTRIES,
 };
 pub use pattern::{
     ComposeContinuationView, ComposePetalView, GhostNoteView, PatternConsumerChip,
@@ -78,13 +97,132 @@ pub enum UiModeKind {
     Overlay,
 }
 
+/// Semantic accent tone for the footer mode pill so `cadence-gui` never matches mode strings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChromeModeBadgeTone {
+    #[default]
+    Focus,
+    Edit,
+    Jam,
+    Stage,
+    StepInsert,
+    ValueEntry,
+    CommandModal,
+}
+
+/// Fixed 6-character placeholder aligned with `format_db_fixed` before levels are observed.
+pub const UNOBSERVED_DB_FIXED: &str = "    --";
+
+/// Pre-normalized `[0.0, 1.0]` calibrated `-60..+6 dBFS` stereo meter state for `FrameView`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StereoMeterNorms {
+    pub peak_norm: [f32; 2],
+    pub rms_norm: Option<[f32; 2]>,
+    pub hold_norm: Option<[f32; 2]>,
+    pub input_norm: Option<[f32; 2]>,
+    pub input_hold_norm: Option<[f32; 2]>,
+    pub correlation: Option<f32>,
+}
+
+impl StereoMeterNorms {
+    #[inline]
+    pub fn from_peaks(peaks: [f32; 2]) -> Self {
+        use cadence_core::dsp::lin_to_meter_norm;
+        Self {
+            peak_norm: [lin_to_meter_norm(peaks[0]), lin_to_meter_norm(peaks[1])],
+            ..Self::default()
+        }
+    }
+
+    #[inline]
+    pub fn from_peaks_and_holds(peaks: [f32; 2], holds: [f32; 2]) -> Self {
+        use cadence_core::dsp::lin_to_meter_norm;
+        Self {
+            peak_norm: [lin_to_meter_norm(peaks[0]), lin_to_meter_norm(peaks[1])],
+            hold_norm: Some([lin_to_meter_norm(holds[0]), lin_to_meter_norm(holds[1])]),
+            ..Self::default()
+        }
+    }
+
+    #[inline]
+    pub fn from_channel_meter(m: &cadence_core::runtime::ChannelMeter) -> Self {
+        use cadence_core::dsp::lin_to_meter_norm;
+        let corr = if m.stereo_correlation.is_finite() {
+            m.stereo_correlation.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        Self {
+            peak_norm: [
+                lin_to_meter_norm(m.output_peak[0]),
+                lin_to_meter_norm(m.output_peak[1]),
+            ],
+            rms_norm: Some([
+                lin_to_meter_norm(m.output_rms[0]),
+                lin_to_meter_norm(m.output_rms[1]),
+            ]),
+            hold_norm: Some([
+                lin_to_meter_norm(m.output_peak_hold[0]),
+                lin_to_meter_norm(m.output_peak_hold[1]),
+            ]),
+            input_norm: Some([
+                lin_to_meter_norm(m.input_peak[0]),
+                lin_to_meter_norm(m.input_peak[1]),
+            ]),
+            input_hold_norm: Some([
+                lin_to_meter_norm(m.input_peak_hold[0]),
+                lin_to_meter_norm(m.input_peak_hold[1]),
+            ]),
+            correlation: Some(corr),
+        }
+    }
+}
+
+/// Pre-normalized logarithmic `[20 Hz .. high_hz]` axis ticks and upper label for frequency response plots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FreqAxisView {
+    pub high_hz: f32,
+    /// `(norm_x, is_major)` for `[50, 100, 500, 1_000, 5_000, 10_000]` Hz (`None` when `>= high_hz * 0.96`).
+    pub grid_lines: [Option<(f32, bool)>; 6],
+    pub norm_100: f32,
+    pub norm_1k: f32,
+    pub norm_10k: f32,
+    pub right_label: String,
+}
+
+impl FreqAxisView {
+    pub fn for_high_hz(freq_high_hz: f32) -> Self {
+        use cadence_core::dsp::log_to_norm;
+        let high_hz = freq_high_hz.clamp(2_000.0, 48_000.0);
+        let grid_freqs = [50.0_f32, 100.0, 500.0, 1_000.0, 5_000.0, 10_000.0];
+        let mut grid_lines = [None; 6];
+        for (slot, hz) in grid_lines.iter_mut().zip(grid_freqs) {
+            if hz < high_hz * 0.96 {
+                let major = hz == 100.0 || hz == 1_000.0 || hz == 10_000.0;
+                *slot = Some((log_to_norm(hz, 20.0, high_hz), major));
+            }
+        }
+        let khz = high_hz / 1_000.0;
+        let right_label = if (khz - khz.round()).abs() < 0.05 {
+            format!("{:.0}k", khz.round())
+        } else {
+            format!("{khz:.1}k")
+        };
+        Self {
+            high_hz,
+            grid_lines,
+            norm_100: log_to_norm(100.0, 20.0, high_hz),
+            norm_1k: log_to_norm(1_000.0, 20.0, high_hz),
+            norm_10k: log_to_norm(10_000.0, 20.0, high_hz),
+            right_label,
+        }
+    }
+}
+
 use crate::layout::{Deck, DeckKind, Shape, Spot, Target};
 use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
-use cadence_core::follow::FollowMode;
 use cadence_core::live::Change;
-use cadence_core::mixer::ChannelRef;
 use cadence_core::music::{note_name, scale_label, EndRule};
-use cadence_core::runtime::AudioSnapshot;
 
 /// Vertical, pitch-scroll, and graph zoom factors for scalable decks (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,6 +314,7 @@ pub struct ChromeView {
     pub input_active: bool,
     pub input_monitoring: bool,
     pub input_peak: [f32; 2],
+    pub input_meter: StereoMeterNorms,
     pub input_clipped: bool,
     pub from_here: bool,
     pub jam_active: bool,
@@ -194,10 +333,14 @@ pub struct ChromeView {
     pub show_compact_meter: bool,
     pub peak_left: f32,
     pub peak_right: f32,
+    pub master_meter: StereoMeterNorms,
+    pub master_peak_left_db: String,
+    pub master_peak_right_db: String,
     pub master_clipped: bool,
     pub master_hot: bool,
     pub mode_name: &'static str,
     pub mode_kind: UiModeKind,
+    pub mode_badge_tone: ChromeModeBadgeTone,
     pub pending_key_count: Option<usize>,
     pub chain: String,
     pub search_line: Option<String>,
@@ -455,6 +598,30 @@ impl App {
         })
     }
 
+    /// Observed song step at `snapshot` (`snapshot.absolute_step` during solo audition,
+    /// otherwise `self.song_position(self.observed_transport_step(snapshot))`).
+    pub fn observed_song_step(&self, snapshot: &AudioSnapshot) -> u64 {
+        if self.is_solo_auditioning() {
+            snapshot.absolute_step
+        } else {
+            self.song_position(self.observed_transport_step(snapshot))
+        }
+    }
+
+    /// Active heard tempo (BPM) at `snapshot`, honoring section overrides and live values
+    /// without building a full `FrameView`.
+    pub fn active_bpm(&self, snapshot: &AudioSnapshot) -> f64 {
+        let song_step = self.observed_song_step(snapshot);
+        self.project().tempo_at(song_step, self.live.live_values())
+    }
+
+    /// Active heard time signature label at `snapshot`, honoring section overrides
+    /// without building a full `FrameView`.
+    pub fn active_time_signature_label(&self, snapshot: &AudioSnapshot) -> String {
+        let song_step = self.observed_song_step(snapshot);
+        self.project().time_signature_at(song_step).label()
+    }
+
     fn build_chrome_view(&self, snapshot: &AudioSnapshot, audio_status: &str) -> ChromeView {
         let source_label = match self.audition() {
             Some(aud) if aud.solo => "PATTERN AUDITION",
@@ -463,11 +630,7 @@ impl App {
             None if self.playing_loop().is_some() => "LOOP",
             None => "SONG",
         };
-        let song_step = if self.is_solo_auditioning() {
-            snapshot.absolute_step
-        } else {
-            self.song_position(self.observed_transport_step(snapshot))
-        };
+        let song_step = self.observed_song_step(snapshot);
         let song_step_smooth = self.song_position_smooth(snapshot);
         let bar_map = self.project().bar_map();
         let loop_text = if let Some(aud) = self.audition().filter(|a| a.solo) {
@@ -553,8 +716,8 @@ impl App {
             follow_mode: self.follow_mode(),
             source_label,
             playing: snapshot.playing,
-            bpm: self.project().tempo_at(song_step, self.live.live_values()),
-            time_signature: self.project().time_signature_at(song_step).label(),
+            bpm: self.active_bpm(snapshot),
+            time_signature: self.active_time_signature_label(snapshot),
             song_step,
             song_step_smooth,
             bar: bar as u64,
@@ -580,6 +743,7 @@ impl App {
             input_active: inp.status == cadence_core::runtime::AudioInputStatus::Running,
             input_monitoring: inp.monitoring,
             input_peak: inp.peak,
+            input_meter: StereoMeterNorms::from_peaks(inp.peak),
             input_clipped: inp.clipped,
             from_here: self.from_here,
             jam_active: self.is_jam(),
@@ -609,10 +773,22 @@ impl App {
             },
             peak_left: snapshot.peak_left,
             peak_right: snapshot.peak_right,
+            master_meter: StereoMeterNorms::from_peaks([snapshot.peak_left, snapshot.peak_right]),
+            master_peak_left_db: if output_observed(snapshot) {
+                cadence_core::dsp::format_db_fixed(snapshot.peak_left)
+            } else {
+                UNOBSERVED_DB_FIXED.into()
+            },
+            master_peak_right_db: if output_observed(snapshot) {
+                cadence_core::dsp::format_db_fixed(snapshot.peak_right)
+            } else {
+                UNOBSERVED_DB_FIXED.into()
+            },
             master_clipped,
             master_hot,
             mode_name: self.mode_name(),
             mode_kind: self.ui_mode_kind(),
+            mode_badge_tone: self.mode_badge_tone(),
             pending_key_count: self.pending_count(),
             chain: self.chain(),
             search_line: self.search_line().map(str::to_owned),

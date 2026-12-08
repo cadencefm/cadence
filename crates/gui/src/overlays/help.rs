@@ -70,74 +70,13 @@ impl HelpColumns {
     }
 }
 
-/// Word-wrap `text` into lines of at most `max_chars` Unicode scalar values.
-///
-/// Splits cleanly on whitespace boundaries; overlong single tokens (such as
-/// `eq|filter|comp|...` or `:param/:mod/:link/:macro`) break at natural delimiters
-/// (`|`, `/`, `,`, `:`, `-`) before falling back to safe char-boundary splits.
+/// Word-wrap `text` into lines of at most `max_chars` Unicode scalar values,
+/// delegating directly to the single authoritative [`crate::display::wrap_mono_lines`] SPOT.
 pub(super) fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
-    let limit = max_chars.max(1);
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    let mut cur_len = 0usize;
-
-    for word in text.split_whitespace() {
-        let wlen = word.chars().count();
-        if cur_len > 0 && cur_len + 1 + wlen <= limit {
-            cur.push(' ');
-            cur.push_str(word);
-            cur_len += 1 + wlen;
-            continue;
-        }
-        if cur_len > 0 {
-            lines.push(std::mem::take(&mut cur));
-            cur_len = 0;
-        }
-        push_word_chunked(&mut lines, &mut cur, &mut cur_len, word, limit);
-    }
-
-    if !cur.is_empty() || lines.is_empty() {
-        lines.push(cur);
-    }
-    lines
-}
-
-fn push_word_chunked(
-    lines: &mut Vec<String>,
-    cur: &mut String,
-    cur_len: &mut usize,
-    mut rest: &str,
-    limit: usize,
-) {
-    loop {
-        let rest_len = rest.chars().count();
-        if rest_len <= limit {
-            cur.push_str(rest);
-            *cur_len = rest_len;
-            return;
-        }
-        // Prefer breaking immediately after a natural delimiter within `1..=limit`.
-        let mut delim_split: Option<usize> = None;
-        let mut hard_split = rest.len();
-        for (ci, (bi, ch)) in rest.char_indices().enumerate() {
-            let next_bi = bi + ch.len_utf8();
-            if ci < limit && matches!(ch, '|' | '/' | ',' | ':' | '-') {
-                delim_split = Some(next_bi);
-            }
-            if ci + 1 == limit {
-                hard_split = next_bi;
-                break;
-            }
-        }
-        let split_byte = delim_split.unwrap_or(hard_split);
-        let (head, tail) = rest.split_at(split_byte);
-        lines.push(head.to_owned());
-        rest = tail;
-        if rest.is_empty() {
-            *cur_len = 0;
-            return;
-        }
-    }
+    crate::display::wrap_mono_lines(text.trim(), max_chars.max(1), usize::MAX)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn layout_entries(entries: &[HelpEntry], cols: &HelpColumns) -> Vec<HelpRowLayout> {

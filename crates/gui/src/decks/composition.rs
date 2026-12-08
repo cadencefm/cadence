@@ -41,18 +41,8 @@ fn node_accent(node: &CompositionNode, theme: &Theme) -> Color {
     }
 }
 
-/// Flatten `CompositionNode::inline_chain` into individual compact pill labels (preserving order).
-fn collect_inline_pills(inline_chain: &[String]) -> Vec<String> {
-    let mut pills = Vec::new();
-    for entry in inline_chain {
-        for step in entry.split(" |> ").map(str::trim).filter(|s| !s.is_empty()) {
-            pills.push(step.to_owned());
-        }
-    }
-    pills
-}
-
-pub fn draw_composition(
+#[cfg(test)]
+pub(crate) fn draw_composition(
     dl: &mut DisplayList,
     area: Rect,
     view: &CompositionDeckView,
@@ -126,30 +116,16 @@ pub fn draw_composition_with_zoom(
             theme,
         );
 
-        let card_pills: Vec<Vec<Vec<String>>> = view
-            .columns
-            .iter()
-            .map(|column| {
-                column
-                    .nodes
-                    .iter()
-                    .map(|node| collect_inline_pills(&node.inline_chain))
-                    .collect()
-            })
-            .collect();
-
         let columns: Vec<CableColumn<'_>> = view
             .columns
             .iter()
-            .zip(&card_pills)
             .enumerate()
-            .map(|(col_idx, (column, col_pills))| {
+            .map(|(col_idx, column)| {
                 let nodes = column
                     .nodes
                     .iter()
-                    .zip(col_pills)
                     .enumerate()
-                    .map(|(row_idx, (node, pills))| {
+                    .map(|(row_idx, node)| {
                         let mut card = CableNode::new(
                             &node.name,
                             &node.badge,
@@ -163,7 +139,7 @@ pub fn draw_composition_with_zoom(
                         };
                         card.bypassed = node.bypassed;
                         card.dimmed = node.unused;
-                        card.inline_pills = pills.as_slice();
+                        card.inline_pills = node.inline_pills.as_slice();
                         card.selected = node.selected;
                         card.in_path = node.in_path;
                         card.hit = Some(HitTarget::Graph(GraphHit::CompNode {
@@ -222,6 +198,7 @@ mod tests {
                             badge: "VALUES".into(),
                             detail: "128 steps · Chorus harmony".into(),
                             inline_chain: Vec::new(),
+                            inline_pills: Vec::new(),
                             color_index: 1,
                             sounding: true,
                             unused: false,
@@ -235,6 +212,7 @@ mod tests {
                             badge: "NOTES".into(),
                             detail: "16 steps".into(),
                             inline_chain: Vec::new(),
+                            inline_pills: Vec::new(),
                             color_index: 0,
                             sounding: true,
                             unused: false,
@@ -252,6 +230,7 @@ mod tests {
                         badge: "TRANSPOSE · BYP".into(),
                         detail: "-12 st · bypassed".into(),
                         inline_chain: Vec::new(),
+                        inline_pills: Vec::new(),
                         color_index: 0,
                         sounding: false,
                         unused: false,
@@ -268,6 +247,16 @@ mod tests {
                         badge: "LANE".into(),
                         detail: "1 placed · 1 launch".into(),
                         inline_chain: vec!["Transpose +5 st |> Control cutoff".into()],
+                        inline_pills: vec![
+                            cadence_app::view::InlineChainPill {
+                                label: "Transpose +5 st".into(),
+                                bypassed: false,
+                            },
+                            cadence_app::view::InlineChainPill {
+                                label: "Control cutoff".into(),
+                                bypassed: false,
+                            },
+                        ],
                         color_index: 0,
                         sounding: true,
                         unused: false,
@@ -284,6 +273,7 @@ mod tests {
                         badge: "RACK".into(),
                         detail: "1 lane".into(),
                         inline_chain: Vec::new(),
+                        inline_pills: Vec::new(),
                         color_index: 0,
                         sounding: true,
                         unused: false,

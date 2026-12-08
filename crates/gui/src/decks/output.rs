@@ -6,14 +6,10 @@ use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::layout_stack::CardShell;
-use crate::widgets::studio::{
-    lin_to_meter_norm, GrMeter, MeterOrientation, Oscilloscope, StereoMeter,
-};
-use cadence_app::view::{OutputDeckView, UiModeKind};
+use crate::widgets::studio::{GrMeter, MeterOrientation, Oscilloscope, StereoMeter};
+use cadence_app::view::{OutputDeckView, UiModeKind, METER_SCALE_MARKS};
 
-pub use crate::widgets::studio::{
-    db_to_meter_norm, METER_GRATICULE_DB, METER_MAX_DB, METER_MIN_DB, METER_ZERO_DB_NORM,
-};
+pub(crate) use crate::widgets::studio::METER_ZERO_DB_NORM;
 
 pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, theme: &Theme) {
     let frame_accent = if view.clipped {
@@ -97,8 +93,7 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         } else {
             0.0
         };
-        let mut stereo = StereoMeter::new([view.peak_left, view.peak_right])
-            .rms([view.rms_left, view.rms_right])
+        let mut stereo = StereoMeter::from_norms(view.meter)
             .hot(view.hot)
             .clipped(view.clipped)
             .is_master(true)
@@ -106,16 +101,9 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
             .orientation(MeterOrientation::Horizontal)
             .channel_gap(2.0)
             .show_graticules(true);
-        if let (Some(hl), Some(hr)) = (view.hold_left, view.hold_right) {
-            stereo = stereo.hold([hl, hr]);
-        }
-        if let (Some(il), Some(ir)) = (view.input_left, view.input_right) {
-            stereo = stereo.input_peak([il, ir]);
-        }
-        if let (Some(ihl), Some(ihr)) = (view.input_hold_left, view.input_hold_right) {
-            stereo = stereo.input_hold([ihl, ihr]);
-        }
-        if show_corr {
+        if !show_corr {
+            stereo.correlation = None;
+        } else {
             stereo = stereo.correlation(corr);
         }
         stereo.draw(dl, meter_rect, theme);
@@ -131,9 +119,12 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         };
         let ch_h = ((bars_h - 2.0) * 0.5).max(8.0);
         let readout_x = meter_area.right() - readout_w;
-        for (idx, (ch_lbl, peak)) in [("L", view.peak_left), ("R", view.peak_right)]
-            .into_iter()
-            .enumerate()
+        for (idx, (ch_lbl, peak, db_text)) in [
+            ("L", view.peak_left, view.peak_left_db.as_str()),
+            ("R", view.peak_right, view.peak_right_db.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let ry = meter_rect.y + idx as f32 * (ch_h + 2.0);
             dl.text(
@@ -144,11 +135,6 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
                 theme.accent.routing,
                 TextAlign::Left,
             );
-            let db_text = if view.observed {
-                format!("{} dB", fmt_db_fixed(peak))
-            } else {
-                format!("{UNOBSERVED_DB_FIXED} dB")
-            };
             let is_over = view.observed && peak > 1.0;
             dl.text(
                 Rect::new(readout_x, ry, readout_w, ch_h),
@@ -202,26 +188,24 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         if show_ruler {
             let ruler_y = meter_rect.bottom() + 1.0;
             let font_sz = theme.font.nano.max(theme.font.small - 2.5);
-            for (db, label) in [
-                (-48.0_f32, "-48"),
-                (-24.0, "-24"),
-                (-12.0, "-12"),
-                (-6.0, "-6"),
-                (0.0, "0"),
-                (6.0, "+6"),
-            ] {
-                let x = inner_track.x + inner_track.w * db_to_meter_norm(db);
-                let is_zero = db == 0.0;
-                let (rx, align) = if db <= -48.0 {
-                    (Rect::new(x - 10.0, ruler_y, 24.0, 11.0), TextAlign::Center)
-                } else if db >= 6.0 {
+            let cw = theme.char_width(font_sz);
+            let mut last_right = f32::NEG_INFINITY;
+            for &(norm, is_headroom, is_zero, label) in METER_SCALE_MARKS.iter().rev() {
+                let x = inner_track.x + inner_track.w * norm;
+                let w = (label.len() as f32 * cw + 2.0).ceil();
+                let (rx, align) = if is_headroom {
                     (
-                        Rect::new(inner_track.right() - 22.0, ruler_y, 22.0, 11.0),
+                        Rect::new(inner_track.right() - w, ruler_y, w, 11.0),
                         TextAlign::Right,
                     )
                 } else {
-                    (Rect::new(x - 13.0, ruler_y, 26.0, 11.0), TextAlign::Center)
+                    let left = (x - w * 0.5).max(inner_track.x);
+                    (Rect::new(left, ruler_y, w, 11.0), TextAlign::Center)
                 };
+                if rx.x < last_right + 2.0 {
+                    continue;
+                }
+                last_right = rx.right();
                 dl.text(
                     rx,
                     label,
@@ -315,20 +299,14 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
             }
 
             let left_w = (right_edge - row.x).max(0.0);
-            let hold_str = match (view.hold_left, view.hold_right) {
-                (Some(l), Some(r)) => {
-                    let pre = match (view.input_hold_left, view.input_hold_right) {
-                        (Some(il), Some(ir)) => format!(" · Pre {}", fmt_db_fixed(il.max(ir))),
-                        _ => String::new(),
-                    };
-                    format!("Hold L {} R {}{pre}", fmt_db_fixed(l), fmt_db_fixed(r))
-                }
-                _ => "Unity 32-bit float · 0 dBFS DAC/WAV".into(),
-            };
+            let hold_str = view
+                .hold_summary
+                .as_deref()
+                .unwrap_or("Unity 32-bit float · 0 dBFS DAC/WAV");
             let max_chars = (left_w / theme.char_width(theme.font.small - 0.5)).max(8.0) as usize;
             dl.text(
                 Rect::new(row.x, row.y, left_w, row.h),
-                trim_label(&hold_str, max_chars),
+                trim_label(hold_str, max_chars),
                 theme.font.small - 0.5,
                 view.clipped,
                 if view.clipped {
@@ -344,18 +322,6 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
     });
 }
 
-#[inline]
-pub fn db_norm(peak: f32) -> f32 {
-    lin_to_meter_norm(peak)
-}
-
-/// Fixed 6-character placeholder aligned with [`fmt_db_fixed`] before the engine publishes levels.
-pub const UNOBSERVED_DB_FIXED: &str = "    --";
-
-pub fn fmt_db_fixed(peak: f32) -> String {
-    cadence_core::dsp::format_db_fixed(peak)
-}
-
 /// Shared DSP CPU load color ramp reused by the top chrome DSP pill and Devices Audio CPU card.
 pub fn dsp_cpu_color(cpu_load: f32, overloaded: bool, theme: &Theme) -> crate::theme::Color {
     if cpu_load >= 0.85 || overloaded {
@@ -366,5 +332,68 @@ pub fn dsp_cpu_color(cpu_load: f32, overloaded: bool, theme: &Theme) -> crate::t
         theme.meter.mid
     } else {
         theme.meter.low
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::StereoMeterNorms;
+
+    #[test]
+    fn master_output_ruler_orders_db_marks_left_to_right_without_overlap() {
+        let theme = Theme::cadence_dark();
+        let view = OutputDeckView {
+            title: "MASTER OUTPUT · 32-bit float",
+            waveform: vec![0.0; 64],
+            meter: StereoMeterNorms::from_peaks([0.75, 0.72]),
+            peak_left_db: "-2.4 dB".into(),
+            peak_right_db: "-2.9 dB".into(),
+            hold_summary: Some("Hold L   -1.5 R   -1.9".into()),
+            input_left: Some(0.8),
+            input_right: Some(0.8),
+            input_hold_left: Some(0.85),
+            input_hold_right: Some(0.85),
+            peak_left: 0.75,
+            peak_right: 0.72,
+            rms_left: 0.45,
+            rms_right: 0.42,
+            stereo_correlation: 0.72,
+            hold_left: Some(0.84),
+            hold_right: Some(0.80),
+            hot: false,
+            clipped: false,
+            master_gr_db: 0.0,
+            master_gr_hold_db: 0.0,
+            master_gr_tag: None,
+            observed: true,
+        };
+        let mut dl = DisplayList::new(1040.0, 116.0, 1.0);
+        draw_output(&mut dl, Rect::new(0.0, 0.0, 1040.0, 116.0), &view, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+
+        let marks: Vec<_> = ["-48", "-24", "-12", "0", "+6"]
+            .into_iter()
+            .map(|lbl| {
+                dl.base
+                    .texts
+                    .iter()
+                    .find(|t| t.text == lbl)
+                    .unwrap_or_else(|| panic!("expected ruler mark {lbl:?}"))
+            })
+            .collect();
+        for pair in marks.windows(2) {
+            assert!(
+                pair[0].rect.right() <= pair[1].rect.x,
+                "ruler marks {:?} ({:?}) and {:?} ({:?}) must increase left-to-right without overlap",
+                pair[0].text,
+                pair[0].rect,
+                pair[1].text,
+                pair[1].rect,
+            );
+        }
+        let zero_mark = marks[3];
+        assert!(zero_mark.bold, "0 dB mark must render bold");
+        assert_eq!(zero_mark.color, theme.text.secondary);
     }
 }

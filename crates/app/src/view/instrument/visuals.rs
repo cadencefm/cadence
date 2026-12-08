@@ -11,7 +11,7 @@ use cadence_core::dsp::{
     SVF_BYPASS_RESONANCE_EPS,
 };
 use cadence_core::material::Id;
-use cadence_core::params::{format_hz, InstrumentParam, RackParam};
+use cadence_core::params::{format_hz, format_pan, InstrumentParam, RackParam};
 use cadence_core::rack::{
     module_sample_key, DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule,
     LfoShape, LoFiModule, ModuleKind, ModuleKindTag, NoiseColor, NoiseModule, OutModule,
@@ -38,6 +38,7 @@ pub(super) fn empty_pinned_overview(live_waveform: Vec<f32>) -> ModuleVisualView
     ModuleVisualView::PinnedOverview {
         pin_count: 0,
         freq_high_hz: 20_000.0,
+        freq_axis: super::super::FreqAxisView::for_high_hz(20_000.0),
         osc_label: None,
         osc_curve: Vec::new(),
         filter_label: None,
@@ -197,6 +198,7 @@ impl App {
                 name: "Out".into(),
                 gain_db: 0.0,
                 pan: 0.0,
+                pan_label: format_pan(0.0),
                 spread: 0.0,
                 voice_summary: String::new(),
                 live_waveform,
@@ -428,6 +430,7 @@ impl App {
         ModuleVisualView::PinnedOverview {
             pin_count: ctx.rack.panel_pins.len(),
             freq_high_hz: ctx.high_hz,
+            freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
             osc_label,
             osc_curve,
             filter_label,
@@ -716,8 +719,14 @@ fn build_noise_visual(
         name: base_mod.name.clone(),
         color_label: n.color.label(),
         freq_high_hz: ctx.high_hz,
+        freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
         highpass_hz: n.highpass_hz,
         lowpass_hz: n.lowpass_hz,
+        band_summary: format!(
+            "HP {} · LP {}",
+            format_hz(n.highpass_hz),
+            format_hz(n.lowpass_hz)
+        ),
         band_curve,
         highpass_norm: log_to_norm(n.highpass_hz, 20.0, ctx.high_hz),
         lowpass_norm: log_to_norm(n.lowpass_hz, 20.0, ctx.high_hz),
@@ -851,6 +860,7 @@ fn build_filter_visual(
         label,
         mode_label: eff_f.mode.label(),
         freq_high_hz: ctx.high_hz,
+        freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
         base_curve,
         curve,
         cutoff_norm,
@@ -883,6 +893,7 @@ fn build_drive_visual(
             d.drive * 100.0,
             d.mix * 100.0
         ),
+        mode: d.mode,
         mode_label: d.mode.label(),
         transfer_curve,
         live_waveform,
@@ -905,6 +916,7 @@ fn build_lofi_visual(
         name: base_mod.name.clone(),
         bits: l.bits,
         rate_hz: l.rate_hz,
+        rate_label: format_hz(l.rate_hz),
         mix: l.mix,
         transfer_curve,
         live_waveform,
@@ -962,7 +974,9 @@ fn build_resonator_visual(
         name: base_mod.name.clone(),
         mode_label: r.mode.label(),
         freq_high_hz: ctx.high_hz,
+        freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
         base_hz: base_hz as f32,
+        base_freq_label: format_hz(base_hz as f32),
         decay_ms: r.decay_ms,
         brightness: r.brightness,
         position: r.position,
@@ -991,6 +1005,7 @@ fn build_out_visual(
         name: base_mod.name.clone(),
         gain_db: o.gain_db,
         pan: o.pan,
+        pan_label: format_pan(o.pan),
         spread: o.spread,
         voice_summary,
         live_waveform,

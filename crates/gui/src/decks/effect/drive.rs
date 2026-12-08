@@ -6,9 +6,7 @@ use super::{
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::Theme;
-use cadence_app::view::EffectVisualView;
-use cadence_core::mixer::DriveMode;
-use cadence_core::params::format_hz;
+use cadence_app::view::{DriveMode, EffectVisualView};
 
 pub(super) fn draw_drive_visual(
     dl: &mut DisplayList,
@@ -19,29 +17,19 @@ pub(super) fn draw_drive_visual(
 ) {
     let EffectVisualView::Drive {
         mode,
-        freq_high_hz,
+        freq_axis,
         curve,
         tone_curve_db,
         tone_norm,
         drive,
-        asymmetry: _,
-        tone_hz,
-        output_db,
-        mix,
+        tone_summary,
         summary,
+        ..
     } = visual
     else {
         return;
     };
-    let (mode, freq_high_hz, tone_norm, drive, tone_hz, output_db, mix) = (
-        *mode,
-        *freq_high_hz,
-        *tone_norm,
-        *drive,
-        *tone_hz,
-        *output_db,
-        *mix,
-    );
+    let (mode, tone_norm, drive) = (*mode, *tone_norm, *drive);
     let tone_w = (area.w * 0.42).clamp(180.0, 360.0);
     let (left_card, right_card) = split_side_card(area, tone_w);
 
@@ -171,19 +159,13 @@ pub(super) fn draw_drive_visual(
         } else {
             theme.accent.warning_key
         };
-        let tone_summary = format!(
-            "{} · {:+.1}dB · {:.0}%",
-            format_hz(tone_hz),
-            output_db,
-            mix * 100.0
-        );
         draw_lp_response_card(
             dl,
             rcard,
             &LpResponseSpec {
                 title: "TONE FILTER",
-                summary: &tone_summary,
-                freq_high_hz,
+                summary: tone_summary,
+                freq_axis,
                 curve_db: tone_curve_db,
                 cutoff_norm: tone_norm,
                 curve_col: tone_col,

@@ -95,10 +95,13 @@ impl Project {
                     let len = (period * 2).min(MAX_FILTER_ENV_STEPS);
                     for (t, hits) in per_step.into_iter().enumerate() {
                         for (offset, vel) in hits {
-                            let sub = usize::from(offset >= 0.125);
-                            let idx = (t * 2 + sub).min(len - 1);
-                            let v = (vel.clamp(0.0, 1.0) * 127.0).round().clamp(1.0, 127.0) as u8;
-                            steps[idx] = steps[idx].max(v);
+                            if vel > 0.0 {
+                                let sub = usize::from(offset >= 0.125);
+                                let idx = (t * 2 + sub).min(len - 1);
+                                let v =
+                                    (vel.clamp(0.0, 1.0) * 127.0).round().clamp(1.0, 127.0) as u8;
+                                steps[idx] = steps[idx].max(v);
+                            }
                         }
                     }
                     Some(CompiledFilterPattern {

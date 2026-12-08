@@ -7,7 +7,7 @@
 //! restore on `Esc`.
 use super::*;
 use crate::preview_browser::{FilterListKeyOutcome, FilterListState, PreviewSession};
-use cadence_core::dsp::env::RhythmicEnv;
+use cadence_core::dsp::RhythmicEnv;
 use cadence_core::filter_patterns::{
     format_groove_name_with_id, next_available_id, strip_groove_id_prefix, upsert_groove,
     CompiledFilterPattern, FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT,

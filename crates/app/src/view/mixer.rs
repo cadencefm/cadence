@@ -256,6 +256,13 @@ pub struct MixerChannelView {
     /// Formatted pan string for `effective_pan` when modulated.
     pub effective_pan_label: Option<String>,
     pub meter: Option<ChannelMeter>,
+    pub meter_norms: Option<super::StereoMeterNorms>,
+    pub gain_meter_norm: f32,
+    pub effective_gain_meter_norm: Option<f32>,
+    /// Pre-formatted wide hot badge label (e.g. `"HOT +1.8"` or `"HOT"`).
+    pub hot_badge_wide: String,
+    /// Pre-formatted bottom-stack meter readout line (eliminating `lin_to_db` / `format_db_fixed` in GUI).
+    pub meter_detail_summary: Option<String>,
     /// Live dynamics gain reduction in dB (`>= 0.0`) from the primary active Compressor/Limiter.
     pub gr_db: f32,
     /// Peak-held dynamics gain reduction in dB (`>= 0.0`).
@@ -404,6 +411,51 @@ impl App {
                 } else {
                     strip_dynamics_gr(raw_inserts, snapshot)
                 };
+                let meter_norms = meter
+                    .as_ref()
+                    .map(super::StereoMeterNorms::from_channel_meter);
+                let gain_meter_norm = cadence_core::dsp::lin_to_meter_norm(strip.gain);
+                let effective_gain_meter_norm =
+                    effective_gain.map(cadence_core::dsp::lin_to_meter_norm);
+                let hot_peak = meter.map_or(0.0, |m| {
+                    m.input_peak_hold[0]
+                        .max(m.input_peak_hold[1])
+                        .max(m.output_peak_hold[0])
+                        .max(m.output_peak_hold[1])
+                });
+                let hot_badge_wide = if hot_peak > 1.005 {
+                    format!(
+                        "HOT +{:.1}",
+                        cadence_core::dsp::lin_to_db(hot_peak).clamp(0.1, 99.9)
+                    )
+                } else {
+                    "HOT".into()
+                };
+                let meter_detail_summary = meter.map(|m| {
+                    use cadence_core::dsp::format_db_fixed;
+                    let in_hold = m.input_peak_hold[0].max(m.input_peak_hold[1]);
+                    let out_hold = m.output_peak_hold[0].max(m.output_peak_hold[1]);
+                    let flag = if m.clipped {
+                        " · !CLIP"
+                    } else if m.hot {
+                        " · HOT (32f)"
+                    } else {
+                        ""
+                    };
+                    let gr_str = match gr_tag {
+                        Some(tag) if gr_db > 0.05 || gr_hold_db > 0.05 => {
+                            format!(" · {tag} -{gr_db:4.1} (pk -{gr_hold_db:4.1}) dB")
+                        }
+                        _ => String::new(),
+                    };
+                    format!(
+                        "pre {} · L {} / R {} · hold {} dBFS{flag}{gr_str}",
+                        format_db_fixed(in_hold),
+                        format_db_fixed(m.output_peak[0]),
+                        format_db_fixed(m.output_peak[1]),
+                        format_db_fixed(out_hold),
+                    )
+                });
 
                 MixerChannelView {
                     channel: ch,
@@ -432,6 +484,11 @@ impl App {
                     effective_pan,
                     effective_pan_label,
                     meter,
+                    meter_norms,
+                    gain_meter_norm,
+                    effective_gain_meter_norm,
+                    hot_badge_wide,
+                    meter_detail_summary,
                     gr_db,
                     gr_hold_db,
                     gr_tag,

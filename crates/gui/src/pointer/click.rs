@@ -945,9 +945,9 @@ pub(super) fn dispatch_left_click(
             }
             PatternHit::HarmonyOp(idx) => {
                 let op = match idx {
-                    0 => cadence_core::music::NeoRiemannianOp::Parallel,
-                    1 => cadence_core::music::NeoRiemannianOp::Leittonwechsel,
-                    _ => cadence_core::music::NeoRiemannianOp::Relative,
+                    0 => cadence_app::view::NeoRiemannianOp::Parallel,
+                    1 => cadence_app::view::NeoRiemannianOp::Leittonwechsel,
+                    _ => cadence_app::view::NeoRiemannianOp::Relative,
                 };
                 apply_op(app, PointerOp::ApplyPatternTonnetz { op }, outcome, redraw);
             }
@@ -1028,7 +1028,7 @@ pub(super) fn dispatch_left_click(
             apply_op(app, PointerOp::SelectDevicesTab(tab), outcome, redraw);
         }
         HitTarget::Overlay(h) => match h {
-            OverlayHit::Backdrop | OverlayHit::Close => {
+            OverlayHit::Backdrop => {
                 apply_op(app, PointerOp::DismissOverlay, outcome, redraw);
             }
             OverlayHit::Tab(tab) => {

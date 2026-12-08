@@ -3,9 +3,34 @@ use super::*;
 use cadence_core::config::ThemeId;
 use cadence_core::music::{note_name, scale_label};
 
+/// Semantic accent tone for an Action Palette category pill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaletteCategoryTone {
+    #[default]
+    Focus,
+    Routing,
+    Modulation,
+    Playhead,
+    Edit,
+}
+
+impl PaletteCategoryTone {
+    #[inline]
+    pub fn for_category(category: &str) -> Self {
+        match category {
+            "SONG" | "AUTHOR" | "PATTERN" => Self::Routing,
+            "SOUND" | "FX" | "INSTRUMENT" => Self::Modulation,
+            "TRANSPORT" | "SECTION" => Self::Playhead,
+            "MIXER" | "EDIT" => Self::Edit,
+            _ => Self::Focus,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PaletteItemView {
     pub category: &'static str,
+    pub category_tone: PaletteCategoryTone,
     pub label: String,
     pub detail: String,
     pub shortcut: &'static str,
@@ -1324,6 +1349,7 @@ impl App {
             .enumerate()
             .map(|(i, e)| PaletteItemView {
                 category: e.category,
+                category_tone: PaletteCategoryTone::for_category(e.category),
                 label: e.label,
                 detail: e.detail,
                 shortcut: e.shortcut,

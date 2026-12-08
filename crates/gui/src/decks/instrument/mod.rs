@@ -33,7 +33,8 @@ use cadence_app::view::{
     InstrumentDeckView, InstrumentVisualView, ModuleKindTag, RackDeckView, RackTab, UiModeKind,
 };
 
-pub fn draw_instrument(
+#[cfg(test)]
+pub(crate) fn draw_instrument(
     dl: &mut DisplayList,
     area: Rect,
     view: &InstrumentDeckView,
@@ -174,23 +175,21 @@ fn draw_rack_mode_bar(dl: &mut DisplayList, bar: Rect, rack: &RackDeckView, them
         RackTab::Patchbay => "H/L tab · hjkl node · w/b cable · e edit · ; menu · c/C/x cable",
         RackTab::Zones => "H/L tab · h/l zone · j/k param · e edit · ; menu · a/d/x zone",
     };
+    let tab_labels: Vec<(&'static str, bool)> = rack
+        .tabs
+        .iter()
+        .map(|&(_, label, active)| (label, active))
+        .collect();
     let tab_hits: Vec<HitTarget> = rack
         .tabs
         .iter()
-        .map(|&(label, _)| {
-            let tab = match label {
-                "Panel" => RackTab::Panel,
-                "Patchbay" => RackTab::Patchbay,
-                _ => RackTab::Zones,
-            };
-            HitTarget::Rack(RackHit::Tab(tab))
-        })
+        .map(|&(tab, _, _)| HitTarget::Rack(RackHit::Tab(tab)))
         .collect();
     draw_deck_tab_bar(
         dl,
         bar,
         &DeckTabBarSpec {
-            tabs: &rack.tabs,
+            tabs: &tab_labels,
             tab_hits: &tab_hits,
             active_accent: theme.accent.focus,
             badge: zone_badge.as_deref().map(|b| (b, theme.accent.modulation)),

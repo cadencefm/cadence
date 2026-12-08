@@ -1044,7 +1044,10 @@ impl App {
             .pattern_compose
             .effective_dur_ticks()
             .clamp(MIN_PHRASE_DUR_TICKS, total_ticks.max(MIN_PHRASE_DUR_TICKS));
-        let dur_label = format_tick_duration(dur_ticks);
+        let mut dur_label = format_tick_duration(dur_ticks);
+        if self.view_state.pattern_compose.dotted && !dur_label.ends_with('.') {
+            dur_label.push('.');
+        }
 
         let petals = COMPOSE_PETAL_SPECS
             .into_iter()

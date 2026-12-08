@@ -8,7 +8,7 @@
 use crate::chrome::{
     deck_tab_bar_height, draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec,
 };
-use crate::decks::output::{dsp_cpu_color, fmt_db_fixed};
+use crate::decks::output::dsp_cpu_color;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{DevicesHit, HitTarget};
 use crate::theme::{Color, Theme};
@@ -16,10 +16,10 @@ use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::view::{
-    AudioDeckRowView, AudioDeckView, AudioInputView, DevicesTab, MidiDeckView, MidiDeviceRowView,
-    MidiMappingRowView, UiModeKind,
+    AudioActionTone, AudioDeckRowView, AudioDeckView, AudioInputStatus, AudioInputView,
+    AudioInspectorGroup, AudioStreamStatus, CapturePhase, DevicesTab, MidiDeckView,
+    MidiDeviceRowKind, MidiDeviceRowView, MidiMappingRowView, UiModeKind,
 };
-use cadence_core::runtime::{AudioInputStatus, AudioStreamStatus, CapturePhase};
 
 fn glass_panel_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
@@ -108,23 +108,17 @@ fn draw_devices_mode_bar(
             "H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · r rescan"
         }
     };
+    let tab_labels: [(&'static str, bool); 2] = view.tabs.map(|(_, label, active)| (label, active));
     let tab_hits: Vec<HitTarget> = view
         .tabs
         .iter()
-        .map(|&(label, _)| {
-            let tab = if label == "Audio" {
-                DevicesTab::Audio
-            } else {
-                DevicesTab::Midi
-            };
-            HitTarget::Devices(DevicesHit::Tab(tab))
-        })
+        .map(|&(tab, _, _)| HitTarget::Devices(DevicesHit::Tab(tab)))
         .collect();
     draw_deck_tab_bar(
         dl,
         bar,
         &DeckTabBarSpec {
-            tabs: &view.tabs,
+            tabs: &tab_labels,
             tab_hits: &tab_hits,
             active_accent,
             badge: None,
@@ -173,7 +167,7 @@ fn draw_audio_inspector_panel(
         30.0,
         3.0,
         8.0,
-        |row| row.group,
+        |row| row.group_kind,
         |row| row.selected,
     );
     let max_scroll = (layout.content_h - body.h).max(0.0);
@@ -189,17 +183,15 @@ fn draw_audio_inspector_panel(
             }
             let r = Rect::new(body.x, y, content_w, ih);
             match item {
-                GroupedListItem::Header(title) => {
-                    let accent = if title == "AUDIO INTERFACE" {
-                        theme.accent.focus
-                    } else if title == "AUDIO INPUT & RECORDING" {
-                        theme.accent.playhead
-                    } else {
-                        theme.accent.warning_key
+                GroupedListItem::Header(group_kind) => {
+                    let accent = match group_kind {
+                        AudioInspectorGroup::Interface => theme.accent.focus,
+                        AudioInspectorGroup::InputRecording => theme.accent.playhead,
+                        AudioInspectorGroup::EngineRecovery => theme.accent.warning_key,
                     };
                     dl.text(
                         Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
-                        title,
+                        group_kind.title(),
                         theme.font.small - 1.0,
                         true,
                         accent,
@@ -292,16 +284,16 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
 
     let val_pill = Rect::new(r.x + lbl_w + 8.0, r.y + 4.0, val_w, (r.h - 8.0).max(16.0));
     let (pill_bg, pill_border, pill_text, pill_glow) = if row.actionable {
-        let action_accent = if row.label == "Audio Panic" {
-            theme.accent.alert
-        } else if row.label == "Restart Audio" {
-            if row.active {
-                theme.accent.alert
-            } else {
-                theme.accent.warning_key
+        let action_accent = match row.action_tone {
+            AudioActionTone::Alert => theme.accent.alert,
+            AudioActionTone::Warning => {
+                if row.active {
+                    theme.accent.alert
+                } else {
+                    theme.accent.warning_key
+                }
             }
-        } else {
-            theme.accent.routing
+            AudioActionTone::Routing => theme.accent.routing,
         };
         if row.selected || row.active {
             let (bg, _, fg) = theme.pill_colors(action_accent, false);
@@ -880,8 +872,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
             let bar_x = body.x + ch_lbl_w + 2.0;
             let bar_w = (body.w - ch_lbl_w - readout_w - 8.0).max(40.0);
             let meter_rect = Rect::new(bar_x, cy, bar_w, meter_h);
-            StereoMeter::new(input.peak)
-                .hold(input.peak_hold)
+            StereoMeter::from_norms(input.meter)
                 .clipped(input.clipped)
                 .orientation(MeterOrientation::Horizontal)
                 .channel_gap(2.0)
@@ -902,7 +893,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
                 let db_str = if ch == 0 && input.clipped {
                     format!("{:>6}", "CLIP!")
                 } else {
-                    fmt_db_fixed(input.peak_hold[ch].max(input.peak[ch]))
+                    input.peak_db_labels[ch].clone()
                 };
                 dl.text(
                     Rect::new(body.right() - readout_w, ry, readout_w, row_h),
@@ -1441,7 +1432,7 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
 
     for (dev_idx, row) in view.device_rows.iter().enumerate() {
         if row.selected {
-            sel_top = if row.label == "IN" {
+            sel_top = if row.kind == MidiDeviceRowKind::Input {
                 dev_group_top
             } else {
                 y_acc

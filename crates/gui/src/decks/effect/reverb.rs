@@ -5,7 +5,6 @@ use super::{
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::EffectVisualView;
-use cadence_core::params::format_hz;
 
 pub(super) fn draw_reverb_visual(
     dl: &mut DisplayList,
@@ -15,33 +14,23 @@ pub(super) fn draw_reverb_visual(
     theme: &Theme,
 ) {
     let EffectVisualView::Reverb {
-        freq_high_hz,
+        freq_axis,
         decay_curve,
         hf_decay_curve,
         damping_curve_db,
         predelay_norm,
         damping_norm,
         window_sec,
-        size,
-        damping_hz,
         width,
-        mix,
+        damping_summary,
         summary,
         ..
     } = visual
     else {
         return;
     };
-    let (freq_high_hz, predelay_norm, damping_norm, window_sec, size, damping_hz, width, mix) = (
-        *freq_high_hz,
-        *predelay_norm,
-        *damping_norm,
-        *window_sec,
-        *size,
-        *damping_hz,
-        *width,
-        *mix,
-    );
+    let (predelay_norm, damping_norm, window_sec, width) =
+        (*predelay_norm, *damping_norm, *window_sec, *width);
     let damp_w = (area.w * 0.38).clamp(170.0, 340.0);
     let (left_card, right_card) = split_side_card(area, damp_w);
 
@@ -196,19 +185,13 @@ pub(super) fn draw_reverb_visual(
 
     // Right: High-Frequency Damping Curve (20 Hz..freq_high_hz).
     if let Some(rcard) = right_card {
-        let damp_summary = format!(
-            "{} · Sz {:.0}% · Mix {:.0}%",
-            format_hz(damping_hz),
-            size * 100.0,
-            mix * 100.0
-        );
         draw_lp_response_card(
             dl,
             rcard,
             &LpResponseSpec {
                 title: "HF DAMPING",
-                summary: &damp_summary,
-                freq_high_hz,
+                summary: damping_summary,
+                freq_axis,
                 curve_db: damping_curve_db,
                 cutoff_norm: damping_norm,
                 curve_col: hf_col,

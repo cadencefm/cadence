@@ -16,7 +16,7 @@ use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_dashed_rect_outline, draw_glass_top_sheen, eval_cubic_bezier,
+    draw_dashed_polyline_xy, draw_dashed_rect_outline, draw_glass_top_sheen, eval_cubic_bezier,
 };
 
 /// Right-side gutter reserved for same-column right-shoulder bus/feedback arcs.
@@ -28,12 +28,6 @@ const LABEL_CANDIDATE_FRACS: [f32; 11] = [
     0.50, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.20, 0.80, 0.14, 0.86,
 ];
 
-/// Map an unclamped linear audio peak through `-60..+6 dBFS` (`decks::output::db_norm`)
-/// for 32-bit float activity shimmer bars matching the Mixer and Output decks.
-pub fn audio_activity_norm(peak: f32) -> f32 {
-    crate::decks::output::db_norm(peak)
-}
-
 /// Single node card rendered inside a [`CableColumn`].
 #[derive(Clone, Copy, Debug)]
 pub struct CableNode<'a> {
@@ -44,7 +38,6 @@ pub struct CableNode<'a> {
     /// Automatically muted to `theme.text.muted` when [`Self::bypassed`] is `true`.
     pub accent: Color,
     /// Normalized `0.0..=1.0` live activity shimmer bar fill along the bottom edge.
-    /// For linear audio float peaks, map through [`audio_activity_norm`].
     pub activity: f32,
     /// Informational 32-bit float headroom flag (`> 0 dBFS`) — tints shimmer bar `theme.meter.hot`.
     pub hot: bool,
@@ -56,7 +49,7 @@ pub struct CableNode<'a> {
     /// Unused / unreachable card state — softly mutes [`Self::accent`] without bypass dashes.
     pub dimmed: bool,
     /// Compact inline unnamed single-consumer transform pills rendered along the card footer.
-    pub inline_pills: &'a [String],
+    pub inline_pills: &'a [cadence_app::view::InlineChainPill],
     /// Primary focused node (bright warning-key border & glow).
     pub selected: bool,
     /// Upstream/downstream illuminated signal-path member.
@@ -1208,79 +1201,7 @@ fn stroke_curve(
     if !dashed {
         dl.polyline(pts, width, color, glow, None);
     } else {
-        draw_dashed_polyline(dl, pts, width, color, glow, DASH_LEN_PX, DASH_GAP_PX);
-    }
-}
-
-/// Draw an arc-length-parameterized dashed polyline along `pts` so cubic-Bezier curves
-/// maintain even dash spacing regardless of curvature.
-fn draw_dashed_polyline(
-    dl: &mut DisplayList,
-    pts: &[(f32, f32)],
-    width: f32,
-    color: Color,
-    glow: f32,
-    dash_len: f32,
-    gap_len: f32,
-) {
-    if pts.len() < 2 {
-        return;
-    }
-    if dash_len <= 0.0 || gap_len <= 0.0 {
-        dl.polyline(pts, width, color, glow, None);
-        return;
-    }
-
-    let mut in_dash = true;
-    let mut remaining = dash_len;
-    let mut current_dash: Vec<(f32, f32)> = Vec::with_capacity(8);
-    current_dash.push(pts[0]);
-
-    for seg in pts.windows(2) {
-        let a = seg[0];
-        let b = seg[1];
-        let dx = b.0 - a.0;
-        let dy = b.1 - a.1;
-        let mut seg_len = dx.hypot(dy);
-        if seg_len < 1e-4 {
-            continue;
-        }
-        let ux = dx / seg_len;
-        let uy = dy / seg_len;
-        let mut cur = a;
-
-        while seg_len > 1e-4 {
-            if seg_len >= remaining {
-                let step = remaining;
-                let next = (cur.0 + ux * step, cur.1 + uy * step);
-                if in_dash {
-                    current_dash.push(next);
-                    if current_dash.len() >= 2 {
-                        dl.polyline(&current_dash, width, color, glow, None);
-                    }
-                    current_dash.clear();
-                    in_dash = false;
-                    remaining = gap_len;
-                } else {
-                    in_dash = true;
-                    remaining = dash_len;
-                    current_dash.clear();
-                    current_dash.push(next);
-                }
-                cur = next;
-                seg_len -= step;
-            } else {
-                if in_dash {
-                    current_dash.push(b);
-                }
-                remaining -= seg_len;
-                seg_len = 0.0;
-            }
-        }
-    }
-
-    if in_dash && current_dash.len() >= 2 {
-        dl.polyline(&current_dash, width, color, glow, None);
+        draw_dashed_polyline_xy(dl, pts, width, color, DASH_LEN_PX, DASH_GAP_PX, glow);
     }
 }
 
@@ -1462,13 +1383,17 @@ fn draw_node_cards(
                 } else {
                     format!("{} · {}", node.badge, node.detail)
                 };
-                if !node.inline_pills.is_empty() {
-                    let chain = node.inline_pills.join(" → ");
-                    if sub.is_empty() {
-                        sub = format!("▸ {chain}");
+                for (idx, pill) in node.inline_pills.iter().enumerate() {
+                    if idx == 0 {
+                        if sub.is_empty() {
+                            sub.push_str("▸ ");
+                        } else {
+                            sub.push_str(" · ▸ ");
+                        }
                     } else {
-                        sub.push_str(&format!(" · ▸ {chain}"));
+                        sub.push_str(" → ");
                     }
+                    sub.push_str(&pill.label);
                 }
                 let max_sub = (bot_r.w / sub_cw) as usize;
                 dl.text(
@@ -1535,7 +1460,12 @@ fn draw_node_cards(
     }
 }
 
-fn draw_inline_chain_pills(dl: &mut DisplayList, row: Rect, pills: &[String], theme: &Theme) {
+fn draw_inline_chain_pills(
+    dl: &mut DisplayList,
+    row: Rect,
+    pills: &[cadence_app::view::InlineChainPill],
+    theme: &Theme,
+) {
     if pills.is_empty() || row.w < 24.0 || row.h < 11.0 {
         return;
     }
@@ -1562,14 +1492,13 @@ fn draw_inline_chain_pills(dl: &mut DisplayList, row: Rect, pills: &[String], th
             }
             break;
         }
-        let is_byp = step.contains("(byp)");
-        let col = if is_byp {
+        let col = if step.bypassed {
             theme.badges.bypass
         } else {
             theme.badges.inline_chain
         };
         let prefix = if idx == 0 { "▸ " } else { "" };
-        let raw = format!("{prefix}{step}");
+        let raw = format!("{prefix}{}", step.label);
         let max_c = ((avail - 8.0) / cw).floor().max(3.0) as usize;
         let lbl = trim_label(&raw, max_c);
         let pw = (lbl.chars().count() as f32 * cw + 8.0).min(avail);
@@ -1924,10 +1853,10 @@ mod tests {
         let mut vco1 = CableNode::new("VCO 1", "SAW", "0 st · 440 Hz", theme.accent.focus);
         vco1.selected = true;
         vco1.in_path = true;
-        vco1.activity = audio_activity_norm(0.72);
+        vco1.activity = cadence_core::dsp::lin_to_meter_norm(0.72);
 
         let mut noise = CableNode::new("Noise", "WHITE", "HP 1.2 kHz", theme.accent.focus);
-        noise.activity = audio_activity_norm(0.25);
+        noise.activity = cadence_core::dsp::lin_to_meter_norm(0.25);
 
         let mut env_amp = CableNode::new(
             "Amp Env",
@@ -1952,20 +1881,20 @@ mod tests {
 
         let mut flt = CableNode::new("Filter", "LP12", "1.85 kHz · Q 0.42", theme.accent.routing);
         flt.in_path = true;
-        flt.activity = audio_activity_norm(1.25);
+        flt.activity = cadence_core::dsp::lin_to_meter_norm(1.25);
         flt.hot = true;
 
         let mut drive = CableNode::new("Drive", "TAPE", "+6.0 dB · Asym", theme.accent.warning_key);
         drive.in_path = true;
-        drive.activity = audio_activity_norm(0.88);
+        drive.activity = cadence_core::dsp::lin_to_meter_norm(0.88);
 
         let mut vca = CableNode::new("VCA", "AMP", "Gain 0.0 dB", theme.accent.playhead);
         vca.in_path = true;
-        vca.activity = audio_activity_norm(0.76);
+        vca.activity = cadence_core::dsp::lin_to_meter_norm(0.76);
 
         let mut out = CableNode::new("Out", "STEREO", "+0.0 dB", theme.accent.playhead);
         out.in_path = true;
-        out.activity = audio_activity_norm(0.70);
+        out.activity = cadence_core::dsp::lin_to_meter_norm(0.70);
 
         let columns = vec![
             CableColumn::new("SOURCES", vec![vco1, noise]),

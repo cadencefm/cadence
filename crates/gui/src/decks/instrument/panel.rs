@@ -6,7 +6,9 @@ use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, pill_scroll_window};
+use crate::widgets::{
+    draw_param_pill_strip, param_pill_strip_height, pill_scroll_window, HStack, VStack,
+};
 use cadence_app::view::{InstrumentDeckView, RackDeckView, RackModulePillView, UiModeKind};
 
 pub(super) fn draw_panel_tab(
@@ -18,21 +20,16 @@ pub(super) fn draw_panel_tab(
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    let mut stack = VStack::new(body, 0.0);
     let mod_row_h = theme.scale_px(26.0).clamp(22.0, 32.0);
-    let (pill_row, after_mod) = if !rack.modules.is_empty() && body.h >= 84.0 {
-        let (p, r) = body.split_top(mod_row_h);
-        (Some(p), r)
-    } else {
-        (None, body)
-    };
-
-    if let Some(pr) = pill_row {
+    if !rack.modules.is_empty() && stack.fits(84.0) {
+        let pr = stack.take(mod_row_h);
         draw_module_pill_strip(dl, pr, &rack.modules, theme);
     }
 
     let param_h = param_pill_strip_height(theme);
-    let vis_area = if !view.controls.is_empty() && after_mod.h >= param_h + 56.0 {
-        let (param_row, stage) = after_mod.split_top(param_h);
+    if !view.controls.is_empty() && stack.remaining() >= param_h + 56.0 {
+        let param_row = stack.take(param_h);
         draw_param_pill_strip(
             dl,
             param_row,
@@ -43,12 +40,10 @@ pub(super) fn draw_panel_tab(
             mode,
             theme,
         );
-        Rect::new(stage.x, stage.y + 4.0, stage.w, (stage.h - 4.0).max(0.0))
-    } else {
-        after_mod
-    };
+        stack.spacer(4.0);
+    }
 
-    draw_module_visual(dl, vis_area, &rack.visual, theme);
+    draw_module_visual(dl, stack.take_remaining(), &rack.visual, theme);
 }
 
 fn draw_module_pill_strip(
@@ -80,27 +75,29 @@ fn draw_module_pill_strip(
         let active_idx = pills.iter().position(|p| p.active).unwrap_or(0);
         let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
 
-        let mut x = row.x;
-        if start > 0 {
-            let r = Rect::new(x, pill_y, 14.0, pill_h);
-            dl.text(r, "◀", tag_font, true, theme.text.muted, TextAlign::Center);
-            x += 16.0;
-        }
-
         let right_limit = if end < pills.len() {
             row.right() - 18.0
         } else {
             row.right()
         };
+        let mut strip = HStack::new(
+            Rect::new(row.x, pill_y, (right_limit - row.x).max(0.0), pill_h),
+            gap,
+        );
+        if start > 0 {
+            let r = strip.take_full(14.0);
+            dl.text(r, "◀", tag_font, true, theme.text.muted, TextAlign::Center);
+            strip.spacer((2.0 - gap).max(0.0));
+        }
 
         for idx in start..end {
             let p = &pills[idx];
             let accent = pill_accent(p, theme);
-            let pw = widths[idx].min((right_limit - x).max(0.0));
+            let pw = widths[idx].min(strip.remaining());
             if pw < 32.0 {
                 break;
             }
-            let pr = Rect::new(x, pill_y, pw, pill_h);
+            let pr = strip.take_full(pw);
             if p.active {
                 let (bg, border, _) = theme.pill_colors(accent, true);
                 dl.panel(pr, bg, border, theme.radii.badge, 1.3, 0.18);
@@ -164,7 +161,6 @@ fn draw_module_pill_strip(
             }
 
             dl.push_hit_rect(pr, HitTarget::Rack(RackHit::ModulePill(idx)));
-            x += pw + gap;
         }
 
         if end < pills.len() {

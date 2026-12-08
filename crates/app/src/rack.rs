@@ -1228,7 +1228,7 @@ impl App {
     }
 
     /// Re-patch an existing cable's destination `(to_module, to_port)` in place, preserving its
-    /// `cable_id` and every Quick Panel pin, Modulation, Part link, and Macro binding targeting it.
+    /// `cable_id` and every Quick Panel pin, Modulation, Control link, and Macro binding targeting it.
     pub(crate) fn apply_rack_repatch_cable(
         &mut self,
         instrument: Id,

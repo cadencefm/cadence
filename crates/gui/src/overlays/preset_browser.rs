@@ -15,14 +15,14 @@ pub(super) fn draw_preset_browser(
         "INSTRUMENT PRESETS  ·  {}  [{}]",
         view.instrument_name, view.engine_label
     );
-    let scope_lbl = if view.active_category == "All" || view.active_category.is_empty() {
+    let scope_lbl = if view.all_categories {
         view.engine_label
     } else {
         view.active_category
     };
     let count_text = format!("{}/{} {scope_lbl}", view.items.len(), view.total_count);
     let empty_message = if view.query.is_empty() {
-        if view.active_category == "All" || view.active_category.is_empty() {
+        if view.all_categories {
             format!(
                 "No {} presets found in configured preset dirs",
                 view.engine_label

@@ -9,6 +9,7 @@
 use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::HStack;
 use crate::widgets::primitives::{draw_norm_gauge, NormGaugeSpec};
 use cadence_app::view::{ControlView, UiModeKind};
 
@@ -98,9 +99,17 @@ pub fn draw_param_pill_strip(
         let active_idx = cursor.min(controls.len() - 1);
         let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
 
-        let mut x = row.x;
+        let right_limit = if end < controls.len() {
+            row.right() - 16.0
+        } else {
+            row.right()
+        };
+        let mut strip = HStack::new(
+            Rect::new(row.x, pill_y, (right_limit - row.x).max(0.0), pill_h),
+            gap,
+        );
         if start > 0 {
-            let r = Rect::new(x, pill_y, 14.0, pill_h);
+            let r = strip.take_full(14.0);
             dl.text(
                 r,
                 "◀",
@@ -109,21 +118,16 @@ pub fn draw_param_pill_strip(
                 theme.text.muted,
                 TextAlign::Center,
             );
-            x += 16.0;
+            strip.spacer((2.0 - gap).max(0.0));
         }
-        let right_limit = if end < controls.len() {
-            row.right() - 16.0
-        } else {
-            row.right()
-        };
 
         for idx in start..end {
             let ctrl = &controls[idx];
-            let pw = widths[idx].min((right_limit - x).max(0.0));
+            let pw = widths[idx].min(strip.remaining());
             if pw < 68.0 {
                 break;
             }
-            let pr = Rect::new(x, pill_y, pw, pill_h);
+            let pr = strip.take_full(pw);
             draw_single_param_pill(
                 dl,
                 pr,
@@ -139,7 +143,6 @@ pub fn draw_param_pill_strip(
                 theme,
             );
             dl.push_hit_rect(pr, domain.hit_target(idx));
-            x += pw + gap;
         }
 
         if end < controls.len() {
@@ -185,7 +188,7 @@ fn draw_single_param_pill(
     bcw: f32,
     theme: &Theme,
 ) {
-    let is_bypassed = ctrl.driver_pills.iter().any(|p| p == "BYP");
+    let is_bypassed = ctrl.driver_bypassed;
     let accent = if ctrl.midi_learning {
         theme.accent.warning_key
     } else if ctrl.disabled || is_bypassed {

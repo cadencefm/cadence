@@ -5,8 +5,7 @@ use super::{
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
-use cadence_app::view::EffectVisualView;
-use cadence_core::mixer::{DelayMode, EffectParam};
+use cadence_app::view::{DelayMode, EffectParam, EffectVisualView};
 
 pub(super) fn draw_delay_visual(
     dl: &mut DisplayList,

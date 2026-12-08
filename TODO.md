@@ -132,14 +132,14 @@
 
 ## Scope 6 — 60 Hz Performance, Crate Boundaries, Dead-Code Elimination & Hygiene
 
-- [ ] **60 Hz Per-Frame Allocation & Cache Fixes** (`crates/app/src/view/arrange.rs`, `crates/gui/src/{display.rs, widgets/studio.rs, decks/sample.rs}`, `src/host/{protocol.rs, script.rs}`):
+- [x] **60 Hz Per-Frame Allocation & Cache Fixes** (`crates/app/src/view/arrange.rs`, `crates/gui/src/{display.rs, widgets/studio.rs, decks/sample.rs}`, `src/host/{protocol.rs, script.rs}`):
   - Cache `compute_placement_density_bins` (`view/arrange.rs:364-368, 710-809`) per `(revision, node_id, length_steps)` instead of re-evaluating 64 steps and heap-allocating `Vec<u8>` per visible placement every frame.
   - Reuse scratch buffers inside `DisplayList::text` (`glyph_scratch`), `Oscilloscope::draw`, and `sample.rs::draw_waveform_canvas` to eliminate ~1,500 per-frame heap allocations.
   - Query active BPM/meter directly in `src/host/protocol.rs:625` and `src/host/script.rs:113` instead of building a full `FrameView`, and reuse `HeadlessGpu` across headless screenshot captures (`protocol.rs:1017`).
-- [ ] **Pure `FrameView` GUI Boundary (`P2-1` / `P2-10`, xref #15)** (`crates/gui`, `crates/app/src/view`):
+- [x] **Pure `FrameView` GUI Boundary (`P2-1` / `P2-10`, xref #15)** (`crates/gui`, `crates/app/src/view`):
   - Push pre-formatted display labels and normalized coordinates into `FrameView` to eliminate the remaining 54 production `cadence_core::` lines (`lin_to_db`, `log_to_norm`, `format_*`, `note_name`) across 13 GUI files, and replace all 17 stringly-typed GUI prose checks with typed `FrameView` enums/booleans.
-- [ ] **Zero Dead / Duplicate Backport Surface (`AGENTS.md` §1)** (`crates/gui/src/{widgets/layout_stack.rs, widgets/primitives.rs, metrics.rs, display.rs, icon.rs, hit.rs, decks/cable_graph.rs}`):
+- [x] **Zero Dead / Duplicate Backport Surface (`AGENTS.md` §1)** (`crates/gui/src/{widgets/layout_stack.rs, widgets/primitives.rs, metrics.rs, display.rs, icon.rs, hit.rs, decks/cable_graph.rs}`):
   - Wire `HStack`/`VStack`/`Dock`/`SheddingRow` (`layout_stack.rs`) and unified `UiMetrics` (`metrics.rs` + `layout.rs` reconciled onto one SPOT) directly into the redesigned compact Decks, Pill Strips, and Radials, and delete any remaining zero-caller functions/types (`DisplayList::icon` & 19 unused precompiled `IconId`s, `OverlayHit::Close`, unused `primitives.rs` helpers).
   - Deduplicate `cable_graph.rs:1223` `draw_dashed_polyline` onto `widgets/primitives.rs:583`, `help.rs:78` `wrap_text` onto `display.rs:1523`, `overlays/mod.rs:494` `contrast_ratio` onto `theme.rs:835`, `decks/mixer.rs:1396/1444`, `kit_render.rs` DSP helpers, `rack_zones_bounce.rs:20` `write_test_wav` onto `tests/common/mod.rs`, and `QuadStyle::solid` `Color::TRANSPARENT`.
-- [ ] **Minor `P3` Domain & Zero-Lore Hygiene:**
+- [x] **Minor `P3` Domain & Zero-Lore Hygiene:**
   - Clean remaining retired terminology/lore in `crates/gui/tests/gpu.rs:3-5`, `crates/app/src/{rack.rs:1231, picker.rs:1499, palette.rs:463, drafts/workflow.rs:2134, input/alt.rs:1-2}`, and retired `synth_patch`/`drum_kit` local test identifiers; skip serializing `"accidental": 0` (`music.rs:458`); clamp `Boundary::parse` to `1..=MAX_BOUNDARY_BARS` (`material/set.rs:135`); preserve zero-vel substeps (`material/compile.rs:99`); use `db_to_lin_f64` in `biquad.rs`; replace dual snapshot bools in `gui/src/lib.rs:542-544` with one enum; delete unreachable modal `Ctrl+c` branches & redundant `sync_loaded_samples()`; add `clamp_note_voice()` in `clipboard.rs:280` & native-unit macro ranges in `macros.rs:161`; defer export `"Rendered ..."` status until host write succeeds; and tighten over-broad `pub mod` exports in `crates/core/src/lib.rs` and `crates/gui/src/{lib,decks/mod,widgets/mod}.rs`.

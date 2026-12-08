@@ -3,8 +3,7 @@ use super::{draw_vertical_time_grid, normalize_arrange_v_zoom, TimelineGeom};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::primitives::draw_glass_top_sheen;
-use cadence_app::view::{ArrangeDeckView, ArrangeEvaluatedView};
-use cadence_core::music::note_name;
+use cadence_app::view::{midi_note_str, ArrangeDeckView, ArrangeEvaluatedView};
 
 pub(super) fn draw_roll(
     dl: &mut DisplayList,
@@ -50,7 +49,7 @@ pub(super) fn draw_roll(
         if row_h >= 12.0 || pc == eval.root_pc || pc == 0 {
             dl.text(
                 Rect::new(body.x + 4.0, y, geom.gutter_w - 8.0, row_h.max(13.0)),
-                note_name(midi),
+                midi_note_str(midi),
                 (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
                 pc == eval.root_pc,
                 if pc == eval.root_pc {

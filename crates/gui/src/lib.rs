@@ -3,25 +3,28 @@
 //! Zero desktop widget toolkits: Cadence owns the entire GPU frame with semantic `&Theme`
 //! tokens, custom WGSL SDF/scope/bloom/Slug pipelines, co-emitted pointer hit-testing, and
 //! textureless HiDPI vector typography (`Intel One Mono` & `JetBrains Mono`).
-pub mod chrome;
+pub(crate) mod chrome;
 pub mod decks;
 pub mod display;
 pub mod font;
-pub mod gpu;
+pub(crate) mod gpu;
 pub mod headless;
 pub mod hit;
-pub mod icon;
-pub mod keys;
+pub(crate) mod icon;
+pub(crate) mod keys;
 pub mod layout;
 pub mod metrics;
-pub mod overlays;
+pub(crate) mod overlays;
 pub mod pointer;
 pub mod theme;
 pub mod widgets;
 
 use anyhow::{Context, Result};
+use cadence_app::view::{
+    AudioInputStatus, AudioSnapshot, MidiMessage, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
 use cadence_app::{App, Outcome};
-use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use decks::{populate_display_list, populate_display_list_animated};
 use display::{DisplayList, Rect};
 use gpu::GpuRenderer;
@@ -248,8 +251,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         next_surface_probe: None,
         next_frame_at: None,
         cached_snapshot: None,
-        snapshot_for_redraw: false,
-        snapshot_from_redraw: false,
+        snapshot_phase: SnapshotCachePhase::Idle,
         was_active_audio: false,
         error: None,
     };
@@ -620,6 +622,17 @@ impl FrameCapture for LiveFrameCapture<'_> {
 
 const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
+/// Ownership phase of [`GuiApp::cached_snapshot`] across `RedrawRequested` and `about_to_wait`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SnapshotCachePhase {
+    #[default]
+    Idle,
+    /// `about_to_wait` just captured `cached_snapshot` right before `request_redraw`.
+    ReadyForRedraw,
+    /// `RedrawRequested` just captured `cached_snapshot` right before `about_to_wait`.
+    FreshFromRedraw,
+}
+
 struct GuiApp<'a> {
     app: &'a mut App,
     host: &'a mut dyn HostBridge,
@@ -642,10 +655,7 @@ struct GuiApp<'a> {
     /// Latest cached [`AudioSnapshot`] shared across `RedrawRequested` and `about_to_wait`
     /// so each frame queries `host.snapshot()` at most once.
     cached_snapshot: Option<AudioSnapshot>,
-    /// True when `about_to_wait` just captured `cached_snapshot` right before `request_redraw`.
-    snapshot_for_redraw: bool,
-    /// True when `RedrawRequested` just captured `cached_snapshot` right before `about_to_wait`.
-    snapshot_from_redraw: bool,
+    snapshot_phase: SnapshotCachePhase,
     /// Tracks previous `about_to_wait` active-audio state so every `true -> false` falling edge
     /// triggers one guaranteed settled redraw (clearing scopes, peak holds, and badges cleanly).
     was_active_audio: bool,
@@ -656,8 +666,7 @@ impl GuiApp<'_> {
     fn evaluate_audio_activity(&mut self, snap: &AudioSnapshot) -> (bool, bool) {
         let active_audio = snap.has_visual_activity()
             || self.app.has_pending_or_active_audition()
-            || (snap.input.status == cadence_core::runtime::AudioInputStatus::Running
-                && self.app.devices_focused())
+            || (snap.input.status == AudioInputStatus::Running && self.app.devices_focused())
             || self.app.recording().is_active()
             || self.app.browser_busy();
         let falling_edge = self.was_active_audio && !active_audio;
@@ -735,9 +744,15 @@ impl GuiApp<'_> {
         }
     }
 
+    fn invalidate_pending_redraw_snapshot(&mut self) {
+        if self.snapshot_phase == SnapshotCachePhase::ReadyForRedraw {
+            self.snapshot_phase = SnapshotCachePhase::Idle;
+        }
+    }
+
     fn take_or_fetch_redraw_snapshot(&mut self) -> AudioSnapshot {
-        if self.snapshot_for_redraw {
-            self.snapshot_for_redraw = false;
+        if self.snapshot_phase == SnapshotCachePhase::ReadyForRedraw {
+            self.snapshot_phase = SnapshotCachePhase::Idle;
             if let Some(snap) = self.cached_snapshot.take() {
                 return snap;
             }
@@ -746,8 +761,8 @@ impl GuiApp<'_> {
     }
 
     fn take_or_fetch_wait_snapshot(&mut self) -> (AudioSnapshot, bool) {
-        if self.snapshot_from_redraw {
-            self.snapshot_from_redraw = false;
+        if self.snapshot_phase == SnapshotCachePhase::FreshFromRedraw {
+            self.snapshot_phase = SnapshotCachePhase::Idle;
             if let Some(snap) = self.cached_snapshot.take() {
                 return (snap, false);
             }
@@ -774,18 +789,10 @@ impl GuiApp<'_> {
         {
             return;
         }
-        if lw >= f32::from(cadence_core::config::MIN_WINDOW_WIDTH as u16)
-            && lh >= f32::from(cadence_core::config::MIN_WINDOW_HEIGHT as u16)
-        {
+        if lw >= f32::from(MIN_WINDOW_WIDTH as u16) && lh >= f32::from(MIN_WINDOW_HEIGHT as u16) {
             self.last_normal_size = (
-                (lw.round() as u32).clamp(
-                    cadence_core::config::MIN_WINDOW_WIDTH,
-                    cadence_core::config::MAX_WINDOW_WIDTH,
-                ),
-                (lh.round() as u32).clamp(
-                    cadence_core::config::MIN_WINDOW_HEIGHT,
-                    cadence_core::config::MAX_WINDOW_HEIGHT,
-                ),
+                (lw.round() as u32).clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH),
+                (lh.round() as u32).clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT),
             );
         }
     }
@@ -913,7 +920,7 @@ impl GuiApp<'_> {
                 }
             }
             self.redraw_needed = true;
-            self.snapshot_for_redraw = false;
+            self.invalidate_pending_redraw_snapshot();
             if !self.is_hidden() {
                 if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
@@ -962,7 +969,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         self.update_viewport_metrics(lw, lh);
                     }
                     self.redraw_needed = true;
-                    self.snapshot_for_redraw = false;
+                    self.invalidate_pending_redraw_snapshot();
                     if !self.is_hidden() {
                         if let Some(gpu) = &self.gpu {
                             gpu.window.request_redraw();
@@ -1015,8 +1022,8 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 .with_title(self.options.title.clone())
                 .with_inner_size(LogicalSize::new(f64::from(init_w), f64::from(init_h)))
                 .with_min_inner_size(LogicalSize::new(
-                    f64::from(cadence_core::config::MIN_WINDOW_WIDTH),
-                    f64::from(cadence_core::config::MIN_WINDOW_HEIGHT),
+                    f64::from(MIN_WINDOW_WIDTH),
+                    f64::from(MIN_WINDOW_HEIGHT),
                 )),
         );
         if self.app.config().window_fullscreen {
@@ -1297,7 +1304,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     self.update_viewport_metrics(lw, lh);
                 }
                 self.redraw_needed = true;
-                self.snapshot_for_redraw = false;
+                self.invalidate_pending_redraw_snapshot();
                 if !self.is_hidden() {
                     if let Some(gpu) = &self.gpu {
                         gpu.window.request_redraw();
@@ -1314,7 +1321,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 self.observe_transport_and_midi(&snapshot);
                 if self.is_hidden() {
                     self.cached_snapshot = Some(snapshot);
-                    self.snapshot_from_redraw = true;
+                    self.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
                     self.redraw_needed = false;
                     return;
                 }
@@ -1343,7 +1350,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
                 self.last_frame = Some(frame_view);
                 self.cached_snapshot = Some(snapshot);
-                self.snapshot_from_redraw = true;
+                self.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
                 self.next_frame_at = Some(Instant::now() + ACTIVE_FRAME_INTERVAL);
                 self.redraw_needed = false;
             }
@@ -1369,7 +1376,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 gpu.hits_valid = false;
             }
             self.redraw_needed = true;
-            self.snapshot_for_redraw = false;
+            self.invalidate_pending_redraw_snapshot();
         }
         let (snap, fetched_now) = self.take_or_fetch_wait_snapshot();
         let health_changed = fetched_now && self.app.audio_health_alert_changed(&snap.health);
@@ -1409,7 +1416,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 let next = now + delay;
                 self.next_surface_probe = Some(next);
                 self.cached_snapshot = Some(snap);
-                self.snapshot_for_redraw = true;
+                self.snapshot_phase = SnapshotCachePhase::ReadyForRedraw;
                 if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
                 }
@@ -1431,7 +1438,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             let next = now + ACTIVE_FRAME_INTERVAL;
             self.next_frame_at = Some(next);
             self.cached_snapshot = Some(snap);
-            self.snapshot_for_redraw = true;
+            self.snapshot_phase = SnapshotCachePhase::ReadyForRedraw;
             if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
             }
@@ -1443,7 +1450,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 let next = now + ACTIVE_FRAME_INTERVAL;
                 self.next_frame_at = Some(next);
                 self.cached_snapshot = Some(snap);
-                self.snapshot_for_redraw = true;
+                self.snapshot_phase = SnapshotCachePhase::ReadyForRedraw;
                 if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
                 }
@@ -1524,31 +1531,29 @@ mod tests {
             next_surface_probe: None,
             next_frame_at: None,
             cached_snapshot: None,
-            snapshot_for_redraw: false,
-            snapshot_from_redraw: false,
+            snapshot_phase: SnapshotCachePhase::Idle,
             was_active_audio: false,
             error: None,
         };
 
-        // 1. RedrawRequested fetches once, caches, and marks `snapshot_from_redraw`.
+        // 1. RedrawRequested fetches once, caches, and marks `FreshFromRedraw`.
         let s1 = runner.take_or_fetch_redraw_snapshot();
         runner.cached_snapshot = Some(s1);
-        runner.snapshot_from_redraw = true;
+        runner.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
         assert_eq!(runner.host.snapshot().sample_rate, 48_000); // baseline check: now 2
                                                                 // Reset counter via fresh cycle: wait reuses redraw snapshot without querying host.
-        let before = runner.snapshot_from_redraw;
-        assert!(before);
+        assert_eq!(runner.snapshot_phase, SnapshotCachePhase::FreshFromRedraw);
         let (wait_snap, fetched_now) = runner.take_or_fetch_wait_snapshot();
         assert!(!fetched_now);
         assert!(wait_snap.playing);
 
-        // 2. When wait requests a redraw, it caches with `snapshot_for_redraw = true`,
+        // 2. When wait requests a redraw, it caches with `ReadyForRedraw`,
         //    so RedrawRequested consumes the cached snapshot without re-querying host.
         runner.cached_snapshot = Some(wait_snap);
-        runner.snapshot_for_redraw = true;
+        runner.snapshot_phase = SnapshotCachePhase::ReadyForRedraw;
         let redraw_snap = runner.take_or_fetch_redraw_snapshot();
         assert!(redraw_snap.playing);
-        assert!(!runner.snapshot_for_redraw);
+        assert_eq!(runner.snapshot_phase, SnapshotCachePhase::Idle);
         drop(runner);
         assert_eq!(bridge.snapshots.get(), 2);
     }
@@ -1580,8 +1585,7 @@ mod tests {
             next_surface_probe: None,
             next_frame_at: None,
             cached_snapshot: None,
-            snapshot_for_redraw: false,
-            snapshot_from_redraw: false,
+            snapshot_phase: SnapshotCachePhase::Idle,
             was_active_audio: false,
             error: None,
         };

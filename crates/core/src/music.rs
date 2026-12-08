@@ -482,7 +482,7 @@ impl From<Pitch> for PitchFields {
         match pitch {
             Pitch::Degree { degree, accidental } => Self {
                 degree: Some(degree),
-                accidental: Some(accidental),
+                accidental: (accidental != 0).then_some(accidental),
                 midi: None,
             },
             Pitch::Midi(midi) => Self {
@@ -904,7 +904,28 @@ pub const fn pitch_class_name(pc: u8) -> &'static str {
     NAMES[(pc % 12) as usize]
 }
 
+/// Authoritative static display names for all 128 MIDI note numbers (`0..=127`, `C-1..=G9`).
+pub const MIDI_NOTE_NAMES: [&str; 128] = [
+    "C-1", "C♯-1", "D-1", "E♭-1", "E-1", "F-1", "F♯-1", "G-1", "A♭-1", "A-1", "B♭-1", "B-1", "C0",
+    "C♯0", "D0", "E♭0", "E0", "F0", "F♯0", "G0", "A♭0", "A0", "B♭0", "B0", "C1", "C♯1", "D1",
+    "E♭1", "E1", "F1", "F♯1", "G1", "A♭1", "A1", "B♭1", "B1", "C2", "C♯2", "D2", "E♭2", "E2", "F2",
+    "F♯2", "G2", "A♭2", "A2", "B♭2", "B2", "C3", "C♯3", "D3", "E♭3", "E3", "F3", "F♯3", "G3",
+    "A♭3", "A3", "B♭3", "B3", "C4", "C♯4", "D4", "E♭4", "E4", "F4", "F♯4", "G4", "A♭4", "A4",
+    "B♭4", "B4", "C5", "C♯5", "D5", "E♭5", "E5", "F5", "F♯5", "G5", "A♭5", "A5", "B♭5", "B5", "C6",
+    "C♯6", "D6", "E♭6", "E6", "F6", "F♯6", "G6", "A♭6", "A6", "B♭6", "B6", "C7", "C♯7", "D7",
+    "E♭7", "E7", "F7", "F♯7", "G7", "A♭7", "A7", "B♭7", "B7", "C8", "C♯8", "D8", "E♭8", "E8", "F8",
+    "F♯8", "G8", "A♭8", "A8", "B♭8", "B8", "C9", "C♯9", "D9", "E♭9", "E9", "F9", "F♯9", "G9",
+];
+
+#[inline]
+pub const fn midi_note_str(midi: u8) -> &'static str {
+    MIDI_NOTE_NAMES[(midi & 0x7F) as usize]
+}
+
 pub fn note_name(midi: u8) -> String {
+    if let Some(&name) = MIDI_NOTE_NAMES.get(midi as usize) {
+        return name.to_owned();
+    }
     format!(
         "{}{}",
         pitch_class_name(midi % 12),
@@ -1519,6 +1540,7 @@ pub fn analyze_chord(notes: &[u8]) -> Option<ChordAnalysis> {
 pub struct ScaleSpec {
     pub id: &'static str,
     pub label: &'static str,
+    pub short_label: &'static str,
     pub aliases: &'static [&'static str],
     pub intervals: &'static [i8],
 }
@@ -1527,78 +1549,91 @@ pub const NAMED_SCALES: &[ScaleSpec] = &[
     ScaleSpec {
         id: "major",
         label: "Major",
+        short_label: "Maj",
         aliases: &["major", "maj", "ionian"],
         intervals: &[0, 2, 4, 5, 7, 9, 11],
     },
     ScaleSpec {
         id: "minor",
         label: "Minor",
+        short_label: "Min",
         aliases: &["minor", "min", "aeolian", "natural_minor"],
         intervals: &[0, 2, 3, 5, 7, 8, 10],
     },
     ScaleSpec {
         id: "dorian",
         label: "Dorian",
+        short_label: "Dor",
         aliases: &["dorian", "dor"],
         intervals: &[0, 2, 3, 5, 7, 9, 10],
     },
     ScaleSpec {
         id: "phrygian",
         label: "Phrygian",
+        short_label: "Phr",
         aliases: &["phrygian", "phr"],
         intervals: &[0, 1, 3, 5, 7, 8, 10],
     },
     ScaleSpec {
         id: "lydian",
         label: "Lydian",
+        short_label: "Lyd",
         aliases: &["lydian", "lyd"],
         intervals: &[0, 2, 4, 6, 7, 9, 11],
     },
     ScaleSpec {
         id: "mixolydian",
         label: "Mixolydian",
+        short_label: "Mix",
         aliases: &["mixolydian", "mix"],
         intervals: &[0, 2, 4, 5, 7, 9, 10],
     },
     ScaleSpec {
         id: "harmonic_minor",
         label: "Harmonic Minor",
+        short_label: "HMn",
         aliases: &["harmonic_minor", "harm", "harmonic"],
         intervals: &[0, 2, 3, 5, 7, 8, 11],
     },
     ScaleSpec {
         id: "melodic_minor",
         label: "Melodic Minor",
+        short_label: "MMn",
         aliases: &["melodic_minor", "melodic", "mel"],
         intervals: &[0, 2, 3, 5, 7, 9, 11],
     },
     ScaleSpec {
         id: "major_pentatonic",
         label: "Pentatonic Major",
+        short_label: "PMj",
         aliases: &["major_pentatonic", "pentatonic_major", "majpent"],
         intervals: &[0, 2, 4, 7, 9],
     },
     ScaleSpec {
         id: "pentatonic",
         label: "Pentatonic Minor",
+        short_label: "PMn",
         aliases: &["pentatonic", "minor_pentatonic", "pentatonic_minor", "pent"],
         intervals: &[0, 3, 5, 7, 10],
     },
     ScaleSpec {
         id: "blues",
         label: "Blues",
+        short_label: "Blu",
         aliases: &["blues"],
         intervals: &[0, 3, 5, 6, 7, 10],
     },
     ScaleSpec {
         id: "whole_tone",
         label: "Whole Tone",
+        short_label: "WT",
         aliases: &["whole_tone", "wholetone", "whole"],
         intervals: &[0, 2, 4, 6, 8, 10],
     },
     ScaleSpec {
         id: "chromatic",
         label: "Chromatic",
+        short_label: "Chr",
         aliases: &["chromatic", "chrom"],
         intervals: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     },
@@ -1614,6 +1649,10 @@ pub fn scale_name(scale: &[i8]) -> &'static str {
 
 pub fn scale_label(scale: &[i8]) -> &'static str {
     scale_spec(scale).map_or("Custom", |s| s.label)
+}
+
+pub fn scale_short_label(scale: &[i8]) -> &'static str {
+    scale_spec(scale).map_or("Cst", |s| s.short_label)
 }
 
 pub fn named_scale(name: &str) -> Option<Vec<i8>> {

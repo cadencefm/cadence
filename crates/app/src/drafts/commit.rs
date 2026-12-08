@@ -620,6 +620,7 @@ impl App {
             summary: "Choose a type; the pending form is cancellable and commits once.".into(),
             preview: Vec::new(),
             error: None,
+            can_commit: false,
             hints: vec![
                 ("type", "choose shortcut"),
                 ("j/k", "select"),
@@ -633,9 +634,7 @@ impl App {
         if key.kind == KeyEventKind::Repeat {
             return Ok(Outcome::default());
         }
-        if key.code == KeyCode::Esc
-            || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
-        {
+        if key.code == KeyCode::Esc {
             self.cancel_workflow_origin();
             return Ok(Outcome::default());
         }

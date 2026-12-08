@@ -1,7 +1,7 @@
 //! Rack zone table, module pill strip, and selected-zone summary projection.
-use super::{RackModulePillView, RackZoneView};
+use super::{RackModulePillView, RackZoneSourceKind, RackZoneView};
 use crate::rack::rack_panel_pills;
-use cadence_core::music::note_name;
+use cadence_core::music::{midi_note_str, note_name};
 use cadence_core::params::format_pan;
 use cadence_core::rack::{ModuleKind, RackPatch, RackZone};
 
@@ -24,22 +24,22 @@ pub(super) fn build_rack_zone_views(rack: &RackPatch, selected_zone: usize) -> V
                 .modules
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Sampler(_)));
-            let source_tag = if has_sampler {
-                "SAMPLER"
+            let (source_kind, source_tag) = if has_sampler {
+                (RackZoneSourceKind::Sampler, "SAMPLER")
             } else if z
                 .modules
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Vco(_)))
             {
-                "SYNTH"
+                (RackZoneSourceKind::Synth, "SYNTH")
             } else if z
                 .modules
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Noise(_)))
             {
-                "NOISE"
+                (RackZoneSourceKind::Noise, "NOISE")
             } else {
-                "RACK"
+                (RackZoneSourceKind::Modular, "RACK")
             };
             let sample_label = z.modules.iter().find_map(|m| match &m.kind {
                 ModuleKind::Sampler(s) => s.path.as_deref().and_then(|raw| {
@@ -75,6 +75,7 @@ pub(super) fn build_rack_zone_views(rack: &RackPatch, selected_zone: usize) -> V
                 low_midi: z.low_midi,
                 high_midi: z.high_midi,
                 root_midi: z.root_midi,
+                root_note: midi_note_str(z.root_midi),
                 low_vel: z.low_vel,
                 high_vel: z.high_vel,
                 note_range,
@@ -84,6 +85,7 @@ pub(super) fn build_rack_zone_views(rack: &RackPatch, selected_zone: usize) -> V
                 module_count: z.modules.len(),
                 cable_count: z.cables.len(),
                 has_sampler,
+                source_kind,
                 source_tag,
                 choke_group: z.choke_group,
                 selected: i == selected_zone,

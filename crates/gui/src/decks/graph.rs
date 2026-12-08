@@ -7,8 +7,8 @@
 //! cable rendering are delegated to the shared [`crate::decks::cable_graph`] SPOT module.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::cable_graph::{
-    audio_activity_norm, draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph,
-    CableNode, CableRouting,
+    draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
+    CableRouting,
 };
 use crate::display::{DisplayList, Rect};
 use crate::hit::{GraphHit, HitTarget};
@@ -40,7 +40,8 @@ fn node_accent(node: &GraphNode, theme: &Theme) -> Color {
     }
 }
 
-pub fn draw_graph(
+#[cfg(test)]
+pub(crate) fn draw_graph(
     dl: &mut DisplayList,
     area: Rect,
     view: &GraphDeckView,
@@ -125,9 +126,7 @@ pub fn draw_graph_with_zoom(
                     .enumerate()
                     .map(|(row_idx, node)| {
                         let activity = match node.target {
-                            GraphTarget::Instrument(_) | GraphTarget::Channel(_) => {
-                                audio_activity_norm(node.activity)
-                            }
+                            GraphTarget::Instrument(_) | GraphTarget::Channel(_) => node.meter_norm,
                             GraphTarget::Node(_)
                             | GraphTarget::Lane(_)
                             | GraphTarget::Macro(_)
@@ -211,6 +210,7 @@ mod tests {
             detail: "16 steps".into(),
             color_index: row,
             activity: 0.0,
+            meter_norm: 0.0,
             hot: false,
             clipped: false,
             selected,
@@ -392,6 +392,7 @@ mod tests {
                 detail: "+0.0 dB".into(),
                 color_index: row,
                 activity: peak,
+                meter_norm: cadence_core::dsp::lin_to_meter_norm(peak),
                 hot,
                 clipped,
                 selected: false,

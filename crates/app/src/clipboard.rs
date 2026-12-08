@@ -277,7 +277,9 @@ impl App {
                 } else {
                     format!("Pasted {pasted} note steps at step {}", start + 1)
                 };
-                self.commit(edits, label)
+                let out = self.commit(edits, label)?;
+                self.clamp_note_voice();
+                Ok(out)
             }
             Clip::Rhythm(hits) => {
                 ensure!(self.on_steps(), "Paste rhythm in Pattern");
@@ -323,7 +325,9 @@ impl App {
                 } else {
                     format!("Pasted {pasted} rhythm steps at step {}", start + 1)
                 };
-                self.commit(edits, label)
+                let out = self.commit(edits, label)?;
+                self.clamp_note_voice();
+                Ok(out)
             }
             Clip::Values { unit, span, points } => {
                 ensure!(self.on_steps(), "Paste values in Pattern");
@@ -396,7 +400,9 @@ impl App {
                 } else {
                     format!("Pasted {written} value points at step {}", dest_start + 1)
                 };
-                self.commit(edits, label)
+                let out = self.commit(edits, label)?;
+                self.clamp_note_voice();
+                Ok(out)
             }
         }
     }

@@ -23,6 +23,31 @@ mod zones;
 
 pub(in crate::view) const RACK_ENV_POINTS: usize = 40;
 
+/// Semantic category for a `ControlView` driver/status pill so `cadence-gui` never parses strings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlDriverPillKind {
+    #[default]
+    Driver,
+    Bypassed,
+    PointerCount,
+    Warning,
+}
+
+impl ControlDriverPillKind {
+    #[inline]
+    pub fn classify(pill: &str) -> Self {
+        if pill == "BYP" {
+            Self::Bypassed
+        } else if pill.starts_with('×') {
+            Self::PointerCount
+        } else if pill.starts_with('⚠') {
+            Self::Warning
+        } else {
+            Self::Driver
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ControlView {
     pub module: &'static str,
@@ -37,6 +62,8 @@ pub struct ControlView {
     pub address: Option<ParamAddress>,
     pub controlled: bool,
     pub driver_pills: Vec<String>,
+    pub driver_pill_kinds: Vec<ControlDriverPillKind>,
+    pub driver_bypassed: bool,
     pub pinned: bool,
     pub selected: bool,
     pub midi_badge: Option<String>,
@@ -64,7 +91,7 @@ pub enum InstrumentVisualView {
 pub struct RackDeckView {
     pub kit_name: String,
     pub active_tab: RackTab,
-    pub tabs: Vec<(&'static str, bool)>,
+    pub tabs: Vec<(RackTab, &'static str, bool)>,
     pub active_zone_id: u16,
     pub active_zone_name: String,
     pub zone_count: usize,
@@ -93,6 +120,7 @@ pub enum ModuleVisualView {
     PinnedOverview {
         pin_count: usize,
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         osc_label: Option<String>,
         osc_curve: Vec<f32>,
         filter_label: Option<String>,
@@ -135,8 +163,10 @@ pub enum ModuleVisualView {
         name: String,
         color_label: &'static str,
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         highpass_hz: f32,
         lowpass_hz: f32,
+        band_summary: String,
         /// Log-frequency band-shaping curve in dB clamped to `[-48.0, 12.0]`.
         band_curve: Vec<f32>,
         highpass_norm: f32,
@@ -172,6 +202,7 @@ pub enum ModuleVisualView {
         label: String,
         mode_label: &'static str,
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         /// Unmodulated static filter response in dB clamped to `[-48.0, 18.0]` via `filter_mix_magnitude_db`.
         base_curve: Vec<f32>,
         /// Effective (live-modulated) log-frequency filter response in dB clamped to `[-48.0, 18.0]`.
@@ -197,6 +228,7 @@ pub enum ModuleVisualView {
         module_id: u16,
         name: String,
         label: String,
+        mode: cadence_core::mixer::DriveMode,
         mode_label: &'static str,
         /// Waveshaper transfer curve for `x in [-1.0, 1.0]` via `drive_transfer_sample`.
         transfer_curve: Vec<f32>,
@@ -207,6 +239,7 @@ pub enum ModuleVisualView {
         name: String,
         bits: f32,
         rate_hz: f32,
+        rate_label: String,
         mix: f32,
         /// Quantizer transfer staircase for `x in [-1.0, 1.0]` via `lofi_transfer_sample`.
         transfer_curve: Vec<f32>,
@@ -217,7 +250,9 @@ pub enum ModuleVisualView {
         name: String,
         mode_label: &'static str,
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         base_hz: f32,
+        base_freq_label: String,
         decay_ms: f32,
         brightness: f32,
         position: f32,
@@ -231,6 +266,7 @@ pub enum ModuleVisualView {
         name: String,
         gain_db: f32,
         pan: f32,
+        pan_label: String,
         spread: f32,
         voice_summary: String,
         live_waveform: Vec<f32>,
@@ -271,6 +307,8 @@ pub struct PatchbayNodeView {
     /// Live peak output level from `AudioSnapshot::rack_activity` (linear audio peak for
     /// audio modules; `0.0..=1.0` magnitude for CV/Env/LFO modules).
     pub activity: f32,
+    /// Pre-normalized `[0.0, 1.0]` activity bar fill (`lin_to_meter_norm` for audio, clamped for CV).
+    pub activity_norm: f32,
     /// True when an audio module exceeds 0 dBFS (`> 1.0`) internal float headroom.
     pub hot: bool,
     pub selected: bool,
@@ -301,6 +339,8 @@ pub struct PatchbayCableView {
     /// Live peak signal magnitude carried on this cable (`AudioSnapshot::rack_activity`).
     /// Linear audio peak for `PatchbayCableKind::Audio`; `0.0..=1.0` for modulation cables.
     pub activity: f32,
+    /// Pre-normalized `[0.0, 1.0]` activity bar fill (`lin_to_meter_norm` for audio, clamped for CV).
+    pub activity_norm: f32,
     /// Formatted attenuverter label; feedback edges use strictly ASCII `"z-1"` badge.
     pub label: String,
     pub feedback: bool,
@@ -324,6 +364,16 @@ pub struct PatchbayDeckView {
     pub live_waveform: Vec<f32>,
 }
 
+/// Primary sound-generator family of a `RackZoneView` for badge accenting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RackZoneSourceKind {
+    Sampler,
+    #[default]
+    Synth,
+    Noise,
+    Modular,
+}
+
 #[derive(Clone, Debug)]
 pub struct RackZoneView {
     pub id: u16,
@@ -331,6 +381,7 @@ pub struct RackZoneView {
     pub low_midi: u8,
     pub high_midi: u8,
     pub root_midi: u8,
+    pub root_note: &'static str,
     pub low_vel: f32,
     pub high_vel: f32,
     pub note_range: String,
@@ -340,6 +391,7 @@ pub struct RackZoneView {
     pub module_count: usize,
     pub cable_count: usize,
     pub has_sampler: bool,
+    pub source_kind: RackZoneSourceKind,
     pub source_tag: &'static str,
     pub choke_group: Option<u8>,
     pub selected: bool,
@@ -364,6 +416,9 @@ pub struct ObjectPreviewView {
     pub steps_per_beat: u8,
     pub min_midi: u8,
     pub max_midi: u8,
+    pub min_note: &'static str,
+    pub mid_note: &'static str,
+    pub max_note: &'static str,
     pub notes: Vec<ObjectPreviewNote>,
     pub playhead_step: Option<f32>,
     pub is_silence: bool,
@@ -385,6 +440,10 @@ pub struct ObjectDeckView {
 pub struct OutputDeckView {
     pub title: &'static str,
     pub waveform: Vec<f32>,
+    pub meter: super::StereoMeterNorms,
+    pub peak_left_db: String,
+    pub peak_right_db: String,
+    pub hold_summary: Option<String>,
     pub input_left: Option<f32>,
     pub input_right: Option<f32>,
     pub input_hold_left: Option<f32>,
@@ -554,6 +613,11 @@ pub(in crate::view) fn map_controls_with_cache(
             let bipolar = address.is_some_and(ParamAddress::is_bipolar);
             let discrete = address.is_some_and(ParamAddress::is_discrete);
             let disabled = address.is_some_and(|addr| app.param_is_disabled_in_ui(addr));
+            let driver_pill_kinds: Vec<ControlDriverPillKind> = driver_pills
+                .iter()
+                .map(|p| ControlDriverPillKind::classify(p))
+                .collect();
+            let driver_bypassed = driver_pill_kinds.contains(&ControlDriverPillKind::Bypassed);
             ControlView {
                 module: c.group,
                 label: c.label.clone(),
@@ -567,6 +631,8 @@ pub(in crate::view) fn map_controls_with_cache(
                 address,
                 controlled: c.controlled || live_active,
                 driver_pills,
+                driver_pill_kinds,
+                driver_bypassed,
                 pinned: false,
                 selected: i == selected,
                 midi_badge,
@@ -836,9 +902,9 @@ impl App {
         let rack = &inst.rack;
         let active_tab = self.rack_ui.tab;
         let selected_zone = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        let tabs: Vec<(&'static str, bool)> = RackTab::ALL
+        let tabs: Vec<(RackTab, &'static str, bool)> = RackTab::ALL
             .iter()
-            .map(|&t| (t.label(), t == active_tab))
+            .map(|&t| (t, t.label(), t == active_tab))
             .collect();
         let zone_views = if active_tab == RackTab::Zones {
             zones::build_rack_zone_views(rack, selected_zone)
@@ -1082,6 +1148,7 @@ impl App {
                     });
                     if matched && !cv.driver_pills.iter().any(|p| p == "⚠ CTRL") {
                         cv.driver_pills.push("⚠ CTRL".into());
+                        cv.driver_pill_kinds.push(ControlDriverPillKind::Warning);
                     }
                 }
             }
@@ -1114,6 +1181,9 @@ impl App {
                 steps_per_beat: block_meter.steps_per_beat() as u8,
                 min_midi: 48,
                 max_midi: 72,
+                min_note: cadence_core::music::midi_note_str(48),
+                mid_note: cadence_core::music::midi_note_str(60),
+                max_note: cadence_core::music::midi_note_str(72),
                 notes: Vec::new(),
                 playhead_step: None,
                 is_silence: true,
@@ -1132,6 +1202,8 @@ impl App {
             let total_steps = placement.length_steps.clamp(1, OBJECT_PREVIEW_MAX_STEPS);
             let fallback_root = project.key_at(u64::from(self.arrange_ui.step)).0;
             let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
+            let hi = max_midi.max(min_midi.saturating_add(1));
+            let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
             return ObjectPreviewView {
                 header: format!("LIVE PREVIEW · {total_steps} steps · 0 notes"),
                 total_steps,
@@ -1139,6 +1211,9 @@ impl App {
                 steps_per_beat: block_meter.steps_per_beat() as u8,
                 min_midi,
                 max_midi,
+                min_note: cadence_core::music::midi_note_str(min_midi),
+                mid_note: cadence_core::music::midi_note_str(mid),
+                max_note: cadence_core::music::midi_note_str(hi),
                 notes: Vec::new(),
                 playhead_step: None,
                 is_silence: false,
@@ -1275,6 +1350,8 @@ impl App {
         };
 
         let window_meter = project.time_signature_at(u64::from(window_start));
+        let hi = max_midi.max(min_midi.saturating_add(1));
+        let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
         ObjectPreviewView {
             header,
             total_steps: window_steps,
@@ -1282,6 +1359,9 @@ impl App {
             steps_per_beat: window_meter.steps_per_beat() as u8,
             min_midi,
             max_midi,
+            min_note: cadence_core::music::midi_note_str(min_midi),
+            mid_note: cadence_core::music::midi_note_str(mid),
+            max_note: cadence_core::music::midi_note_str(hi),
             notes,
             playhead_step,
             is_silence: false,
@@ -1295,6 +1375,8 @@ impl App {
             let fallback_root = project.key_at(u64::from(self.arrange_ui.step)).0;
             let meter = project.time_signature_at(u64::from(self.arrange_ui.step));
             let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
+            let hi = max_midi.max(min_midi.saturating_add(1));
+            let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
             return ObjectPreviewView {
                 header: "LIVE PREVIEW · no material yet".into(),
                 total_steps: OBJECT_PREVIEW_MIN_STEPS,
@@ -1302,6 +1384,9 @@ impl App {
                 steps_per_beat: meter.steps_per_beat() as u8,
                 min_midi,
                 max_midi,
+                min_note: cadence_core::music::midi_note_str(min_midi),
+                mid_note: cadence_core::music::midi_note_str(mid),
+                max_note: cadence_core::music::midi_note_str(hi),
                 notes: Vec::new(),
                 playhead_step: None,
                 is_silence: false,
@@ -1399,6 +1484,8 @@ impl App {
         };
 
         let origin_meter = project.time_signature_at(song_origin);
+        let hi = max_midi.max(min_midi.saturating_add(1));
+        let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
         ObjectPreviewView {
             header,
             total_steps,
@@ -1406,6 +1493,9 @@ impl App {
             steps_per_beat: origin_meter.steps_per_beat() as u8,
             min_midi,
             max_midi,
+            min_note: cadence_core::music::midi_note_str(min_midi),
+            mid_note: cadence_core::music::midi_note_str(mid),
+            max_note: cadence_core::music::midi_note_str(hi),
             notes,
             playhead_step,
             is_silence: false,
@@ -1414,12 +1504,77 @@ impl App {
     }
 
     pub(in crate::view) fn build_output_view(&self, snapshot: &AudioSnapshot) -> OutputDeckView {
+        use cadence_core::dsp::{format_db_fixed, lin_to_meter_norm};
         let master = snapshot.channel_meter(ChannelRef::Master);
         let (master_gr_db, master_gr_hold_db, master_gr_tag) = if self.is_solo_auditioning() {
             (0.0, 0.0, None)
         } else {
             super::mixer::strip_dynamics_gr(&self.project().mixer.master.inserts, snapshot)
         };
+        let observed = output_observed(snapshot);
+        let rms_left = master.map_or(0.0, |m| sanitize_sample(m.output_rms[0]).max(0.0));
+        let rms_right = master.map_or(0.0, |m| sanitize_sample(m.output_rms[1]).max(0.0));
+        let stereo_correlation = master.map_or(0.0, |m| {
+            if m.stereo_correlation.is_finite() {
+                m.stereo_correlation.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        });
+        let meter = super::StereoMeterNorms {
+            peak_norm: [
+                lin_to_meter_norm(snapshot.peak_left),
+                lin_to_meter_norm(snapshot.peak_right),
+            ],
+            rms_norm: Some([lin_to_meter_norm(rms_left), lin_to_meter_norm(rms_right)]),
+            hold_norm: master.map(|m| {
+                [
+                    lin_to_meter_norm(m.output_peak_hold[0]),
+                    lin_to_meter_norm(m.output_peak_hold[1]),
+                ]
+            }),
+            input_norm: master.map(|m| {
+                [
+                    lin_to_meter_norm(m.input_peak[0]),
+                    lin_to_meter_norm(m.input_peak[1]),
+                ]
+            }),
+            input_hold_norm: master.map(|m| {
+                [
+                    lin_to_meter_norm(m.input_peak_hold[0]),
+                    lin_to_meter_norm(m.input_peak_hold[1]),
+                ]
+            }),
+            correlation: Some(stereo_correlation),
+        };
+        let peak_left_db = if observed {
+            format!("{} dB", format_db_fixed(snapshot.peak_left))
+        } else {
+            format!("{} dB", super::UNOBSERVED_DB_FIXED)
+        };
+        let peak_right_db = if observed {
+            format!("{} dB", format_db_fixed(snapshot.peak_right))
+        } else {
+            format!("{} dB", super::UNOBSERVED_DB_FIXED)
+        };
+        let hold_summary = observed.then(|| match master {
+            Some(m) => {
+                let pre = format!(
+                    " · Pre {}",
+                    format_db_fixed(m.input_peak_hold[0].max(m.input_peak_hold[1]))
+                );
+                format!(
+                    "Hold L {} R {}{pre}",
+                    format_db_fixed(m.output_peak_hold[0]),
+                    format_db_fixed(m.output_peak_hold[1]),
+                )
+            }
+            None => format!(
+                "Hold L {} R {}",
+                super::UNOBSERVED_DB_FIXED,
+                super::UNOBSERVED_DB_FIXED
+            ),
+        });
         OutputDeckView {
             title: if self.is_solo_auditioning() {
                 "AUDITION OUTPUT · 32-bit float"
@@ -1427,21 +1582,19 @@ impl App {
                 "MASTER OUTPUT · 32-bit float"
             },
             waveform: sanitize_wave(&snapshot.waveform),
+            meter,
+            peak_left_db,
+            peak_right_db,
+            hold_summary,
             input_left: master.map(|m| m.input_peak[0]),
             input_right: master.map(|m| m.input_peak[1]),
             input_hold_left: master.map(|m| m.input_peak_hold[0]),
             input_hold_right: master.map(|m| m.input_peak_hold[1]),
             peak_left: snapshot.peak_left,
             peak_right: snapshot.peak_right,
-            rms_left: master.map_or(0.0, |m| sanitize_sample(m.output_rms[0]).max(0.0)),
-            rms_right: master.map_or(0.0, |m| sanitize_sample(m.output_rms[1]).max(0.0)),
-            stereo_correlation: master.map_or(0.0, |m| {
-                if m.stereo_correlation.is_finite() {
-                    m.stereo_correlation.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                }
-            }),
+            rms_left,
+            rms_right,
+            stereo_correlation,
             hold_left: master.map(|m| m.output_peak_hold[0]),
             hold_right: master.map(|m| m.output_peak_hold[1]),
             hot: master.is_some_and(|m| m.hot),
@@ -1449,7 +1602,7 @@ impl App {
             master_gr_db,
             master_gr_hold_db,
             master_gr_tag,
-            observed: output_observed(snapshot),
+            observed,
         }
     }
 }

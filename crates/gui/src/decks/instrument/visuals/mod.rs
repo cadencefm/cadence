@@ -13,10 +13,7 @@ use super::{
 };
 use crate::display::{DisplayList, Rect};
 use crate::theme::{Color, Theme};
-use cadence_app::view::ModuleVisualView;
-use cadence_core::params::{format_hz, format_pan};
-use cadence_core::rack::ModuleKindTag;
-use cadence_core::sampler::SampleLoopMode;
+use cadence_app::view::{DriveMode, ModuleKindTag, ModuleVisualView, SampleLoopMode};
 
 pub(super) fn draw_module_visual(
     dl: &mut DisplayList,
@@ -76,7 +73,7 @@ fn draw_pinned_overview(
 ) {
     let ModuleVisualView::PinnedOverview {
         pin_count,
-        freq_high_hz,
+        freq_axis,
         osc_label,
         osc_curve,
         filter_label,
@@ -87,6 +84,7 @@ fn draw_pinned_overview(
         env_label,
         env_curve,
         live_waveform,
+        ..
     } = visual
     else {
         return;
@@ -156,7 +154,7 @@ fn draw_pinned_overview(
                     plot,
                     filter_curve,
                     (!filter_base_curve.is_empty()).then_some(filter_base_curve.as_slice()),
-                    *freq_high_hz,
+                    freq_axis,
                     *filter_cutoff_norm,
                     *filter_mod_cutoff_norm,
                     None,
@@ -298,9 +296,8 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
     let ModuleVisualView::Noise {
         name,
         color_label,
-        freq_high_hz,
-        highpass_hz,
-        lowpass_hz,
+        freq_axis,
+        band_summary,
         band_curve,
         highpass_norm,
         lowpass_norm,
@@ -314,17 +311,20 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
     draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
         let accent = module_tag_accent(ModuleKindTag::Noise, theme);
         let badges = [("NOISE", accent), (*color_label, theme.accent.routing)];
-        let right = format!(
-            "HP {} · LP {}",
-            format_hz(*highpass_hz),
-            format_hz(*lowpass_hz)
+        draw_badge_header(
+            dl,
+            hdr,
+            &badges,
+            name,
+            Some(band_summary.as_str()),
+            accent,
+            theme,
         );
-        draw_badge_header(dl, hdr, &badges, name, Some(&right), accent, theme);
         draw_noise_band_plot(
             dl,
             plot,
             band_curve,
-            *freq_high_hz,
+            freq_axis,
             *highpass_norm,
             *lowpass_norm,
             accent,
@@ -406,7 +406,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
     let ModuleVisualView::Filter {
         label,
         mode_label,
-        freq_high_hz,
+        freq_axis,
         base_curve,
         curve,
         cutoff_norm,
@@ -434,7 +434,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
             plot,
             curve,
             (!base_curve.is_empty()).then_some(base_curve.as_slice()),
-            *freq_high_hz,
+            freq_axis,
             *cutoff_norm,
             *mod_cutoff_norm,
             (!handle_callout.is_empty()).then_some(handle_callout.as_str()),
@@ -484,6 +484,7 @@ fn draw_vca_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
 fn draw_drive_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, theme: &Theme) {
     let ModuleVisualView::Drive {
         label,
+        mode,
         mode_label,
         transfer_curve,
         live_waveform,
@@ -494,10 +495,10 @@ fn draw_drive_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
     };
 
     draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
-        let accent = match *mode_label {
-            "Fold" => theme.accent.modulation,
-            "HardClip" | "Hard Clip" => theme.accent.alert,
-            _ => theme.blend(theme.accent.warning_key, theme.accent.alert, 0.45),
+        let accent = match mode {
+            DriveMode::Fold => theme.accent.modulation,
+            DriveMode::HardClip => theme.accent.alert,
+            DriveMode::Tape => theme.blend(theme.accent.warning_key, theme.accent.alert, 0.45),
         };
         draw_badge_header(
             dl,
@@ -516,7 +517,7 @@ fn draw_lofi_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView,
     let ModuleVisualView::LoFi {
         name,
         bits,
-        rate_hz,
+        rate_label,
         mix,
         transfer_curve,
         live_waveform,
@@ -529,12 +530,11 @@ fn draw_lofi_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView,
     draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
         let accent = module_tag_accent(ModuleKindTag::LoFi, theme);
         let bits_txt = format!("{bits:.1}b");
-        let rate_txt = format_hz(*rate_hz);
         let mix_txt = format!("MIX {:.0}%", mix * 100.0);
         let badges = [
             ("LOFI", accent),
             (bits_txt.as_str(), theme.accent.warning_key),
-            (rate_txt.as_str(), theme.accent.routing),
+            (rate_label.as_str(), theme.accent.routing),
             (mix_txt.as_str(), theme.accent.focus),
         ];
         draw_badge_header(dl, hdr, &badges, name, None, accent, theme);
@@ -551,8 +551,8 @@ fn draw_resonator_visual(
     let ModuleVisualView::Resonator {
         name,
         mode_label,
-        freq_high_hz,
-        base_hz,
+        freq_axis,
+        base_freq_label,
         decay_ms,
         brightness,
         mix,
@@ -566,7 +566,6 @@ fn draw_resonator_visual(
 
     draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
         let accent = module_tag_accent(ModuleKindTag::Resonator, theme);
-        let freq_txt = format_hz(*base_hz);
         let dec_txt = if *decay_ms >= 1000.0 {
             format!("{:.2}s", decay_ms * 0.001)
         } else {
@@ -577,13 +576,13 @@ fn draw_resonator_visual(
         let badges = [
             ("RES", accent),
             (*mode_label, theme.accent.focus),
-            (freq_txt.as_str(), theme.accent.routing),
+            (base_freq_label.as_str(), theme.accent.routing),
             (dec_txt.as_str(), theme.accent.playhead),
             (bri_txt.as_str(), theme.accent.warning_key),
             (mix_txt.as_str(), theme.text.secondary),
         ];
         draw_badge_header(dl, hdr, &badges, name, None, accent, theme);
-        draw_resonator_plot(dl, plot, modes, *freq_high_hz, accent, theme);
+        draw_resonator_plot(dl, plot, modes, freq_axis, accent, theme);
     });
 }
 
@@ -592,6 +591,7 @@ fn draw_out_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         name,
         gain_db,
         pan,
+        pan_label,
         spread,
         voice_summary,
         live_waveform,
@@ -619,6 +619,7 @@ fn draw_out_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
                 label: name,
                 gain_db: *gain_db,
                 pan: *pan,
+                pan_label,
                 spread: *spread,
                 voice_summary,
             },
@@ -627,8 +628,7 @@ fn draw_out_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
     }
     let right_badge = summary_card.is_none().then(|| {
         format!(
-            "{name} · {gain_db:+.1} dB · {} · spread {:.0}%",
-            format_pan(*pan),
+            "{name} · {gain_db:+.1} dB · {pan_label} · spread {:.0}%",
             spread * 100.0
         )
     });

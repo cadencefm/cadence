@@ -5,23 +5,23 @@
 //! (`cadence-app::view`), making DSP-vs-UI drift and intra-engine duplication
 //! structurally impossible.
 
-pub mod biquad;
-pub mod chorus;
-pub mod delay;
-pub mod dynamics;
-pub mod env;
-pub mod filter;
-pub mod gain;
-pub mod lofi;
-pub mod math;
-pub mod noise;
-pub mod osc;
-pub mod resample;
-pub mod resonator;
-pub mod reverb;
-pub mod sampler_voice;
-pub mod saturate;
-pub mod slice;
+pub(crate) mod biquad;
+pub(crate) mod chorus;
+pub(crate) mod delay;
+pub(crate) mod dynamics;
+pub(crate) mod env;
+pub(crate) mod filter;
+pub(crate) mod gain;
+pub(crate) mod lofi;
+pub(crate) mod math;
+pub(crate) mod noise;
+pub(crate) mod osc;
+pub(crate) mod resample;
+pub(crate) mod resonator;
+pub(crate) mod reverb;
+pub(crate) mod sampler_voice;
+pub(crate) mod saturate;
+pub(crate) mod slice;
 
 #[cfg(test)]
 mod contract_tests;
@@ -31,7 +31,7 @@ pub use biquad::{
     TptOnePoleHpf, TptOnePoleLpf, EQ_HIGH_SHELF_HZ, EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ,
     RBJ_MAX_GAIN_DB,
 };
-pub use chorus::{Chorus, QuadratureLfo};
+pub use chorus::{eval_quadrature, Chorus, QuadratureLfo};
 pub use delay::{Delay, DelayLine, MonoDelayLine};
 pub use dynamics::{
     limiter_lookahead_frames, soft_knee_gr_db, soft_knee_gr_db_f64, Compressor, Limiter,
@@ -63,16 +63,18 @@ pub use lofi::{
 };
 pub use math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
-    decay_coeff_60db_ms, flush_denormal_f32, flush_denormal_f64, glide_coeff_ms, hann_fade_in,
-    hann_fade_out, hermite4_f32, hermite4_f64, lin_to_db, lin_to_db_f64, log_to_norm, midi_to_hz,
-    mix_stereo_f32, mix_stereo_f64, norm_to_log, octaves_to_ratio_f32, octaves_to_ratio_f64,
-    one_pole_coeff_ms, one_pole_decay_ms, quantize_pcm_i16, sanitize_clamp_f32, sanitize_clamp_f64,
-    sanitize_frame, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate,
-    semitones_to_ratio_f32, semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64,
-    smoothstep_f32, step_seconds_at_bpm, BypassFader, BypassStep, LogSmoother, PeakHold, Smoother,
-    AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS, CHOKE_MS, DB_CEILING_F32,
-    DB_CEILING_F64, DECAY_LN_60DB, FAST_RELEASE_MS, LN_100, NYQUIST_SAFE_RATIO,
-    SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
+    db_to_meter_norm, decay_coeff_60db_ms, flush_denormal_f32, flush_denormal_f64, glide_coeff_ms,
+    hann_fade_in, hann_fade_out, hermite4_f32, hermite4_f64, lin_to_db, lin_to_db_f64,
+    lin_to_meter_norm, log_to_norm, midi_to_hz, mix_stereo_f32, mix_stereo_f64, norm_to_log,
+    octaves_to_ratio_f32, octaves_to_ratio_f64, one_pole_coeff_ms, one_pole_decay_ms,
+    quantize_pcm_i16, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
+    sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f32, semitones_to_ratio_f64,
+    smooth_step_f32, smooth_step_f64, smoothstep_f32, step_seconds_at_bpm, BypassFader, BypassStep,
+    LogSmoother, PeakHold, Smoother, AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS,
+    CHOKE_MS, DB_CEILING_F32, DB_CEILING_F64, DECAY_LN_60DB, FAST_RELEASE_MS, LN_100,
+    METER_GRATICULE_DB, METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB, METER_SCALE_MARKS,
+    METER_ZERO_DB_NORM, NYQUIST_SAFE_RATIO, SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64,
+    TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
 pub use noise::{
     mix_seed, pink_tilt_db, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_HPF_BYPASS_HZ,
@@ -103,9 +105,10 @@ pub use saturate::{
 };
 pub use slice::{
     compute_waveform_peaks_window, default_zero_snap_radius, detect_grid_slices,
-    detect_transient_slices, fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers,
-    slice_regions, snap_to_zero_crossing, trim_sample_buffers, LivePeakRecorder,
-    DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
+    detect_transient_slices, extract_trimmed_voice_buffers, fade_sample_buffers,
+    normalize_sample_buffers, reverse_sample_buffers, slice_regions, snap_to_zero_crossing,
+    trim_sample_buffers, LivePeakRecorder, TrimmedVoiceBuffers, DEFAULT_NORMALIZE_TARGET_DBFS,
+    MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
 };
 
 /// Uniform zero-allocation stereo insert effect contract implemented by all

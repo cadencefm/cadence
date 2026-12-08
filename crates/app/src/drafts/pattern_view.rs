@@ -220,6 +220,7 @@ impl Draft {
             summary,
             preview,
             error: self.input.error.clone(),
+            can_commit: true,
             hints,
         }
     }

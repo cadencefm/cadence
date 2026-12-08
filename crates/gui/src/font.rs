@@ -2,10 +2,10 @@
 //!
 //! Parses embedded `Intel One Mono` (default) and `JetBrains Mono` (Regular 400 + Bold 700)
 //! directly via `skrifa`, extracts exact per-family font design metrics (zero hardcoded
-//! advance ratios), and compiles quadratic Bézier outlines + [`IconId`] vector micro-icons
+//! advance ratios), and compiles quadratic Bézier outlines
 //! into shared dual-axis 8×8 band-accelerated GPU storage buffers (`SlugCurve` + `u32` band words).
 
-use crate::icon::{icon_unit_quads, IconId, UnitQuad};
+use crate::icon::{warning_unit_quads, UnitQuad};
 use bytemuck::{Pod, Zeroable};
 use cadence_app::view::FontFamily;
 use skrifa::instance::{LocationRef, Size};
@@ -816,23 +816,22 @@ struct DynamicAtlas {
     missing_cache: [[char; MISSING_GLYPH_CACHE_SLOTS]; FONT_FAMILY_COUNT * 2],
 }
 
-/// Hermetic dual-font Slug & vector micro-icon atlas (`Intel One Mono` + `JetBrains Mono`).
+/// Hermetic dual-font Slug outline atlas (`Intel One Mono` + `JetBrains Mono`).
 ///
-/// Pre-compiles printable ASCII (`0x20..=0x7E`), Cadence's symbol set, and all [`IconId`]
-/// vector contours once at initialization into shared GPU curve/band storage buffers for
-/// lock-free `O(1)` lookup, while compiling unseen Unicode characters on demand from embedded
-/// font bytes and updating atomic buffer-length watermarks for zero-churn incremental GPU upload.
+/// Pre-compiles printable ASCII (`0x20..=0x7E`) and Cadence's symbol set once at initialization
+/// into shared GPU curve/band storage buffers for lock-free `O(1)` lookup, while compiling
+/// unseen Unicode characters on demand from embedded font bytes and updating atomic
+/// buffer-length watermarks for zero-churn incremental GPU upload.
 pub struct SlugFontAtlas {
     faces: [FontFaceAtlas; FONT_FAMILY_COUNT],
-    icons: [CompiledGlyph; IconId::COUNT],
     dynamic: RwLock<DynamicAtlas>,
     curves_len: AtomicUsize,
     bands_len: AtomicUsize,
 }
 
 impl SlugFontAtlas {
-    /// Compile embedded `JetBrains Mono` and `Intel One Mono` (Regular 400 & Bold 700),
-    /// Cadence symbols, and all [`IconId`] vector micro-icons into a ready-to-upload Slug atlas.
+    /// Compile embedded `JetBrains Mono` and `Intel One Mono` (Regular 400 & Bold 700)
+    /// and Cadence symbols into a ready-to-upload Slug atlas.
     pub fn new_embedded() -> Self {
         Self::from_dual_font_bytes(
             (JETBRAINS_REGULAR, JETBRAINS_BOLD),
@@ -887,27 +886,22 @@ impl SlugFontAtlas {
             }
         }
 
-        let default_icon_metrics = match FontFamily::default() {
-            FontFamily::JetBrainsMono => &jetbrains.metrics_regular,
-            FontFamily::IntelOneMono => &intel_one.metrics_regular,
-        };
-        let icons: [CompiledGlyph; IconId::COUNT] = std::array::from_fn(|idx| {
-            let icon = IconId::ALL[idx];
-            let quads = icon_unit_quads(icon);
-            builder.compile_unit_quads(&quads, default_icon_metrics)
-        });
-
-        // Synthesize vector warning sign ('⚠') from IconId::Warning if neither embedded TTF provides it,
+        // Synthesize vector warning sign ('⚠') if neither embedded TTF provides it,
         // scaled and centered to each face's exact cap height and advance.
-        let warn_icon = icons[IconId::Warning.index()];
-        let icon_src_metrics = *default_icon_metrics;
+        let default_icon_metrics = match FontFamily::default() {
+            FontFamily::JetBrainsMono => jetbrains.metrics_regular,
+            FontFamily::IntelOneMono => intel_one.metrics_regular,
+        };
+        let warn_icon = builder.compile_unit_quads(&warning_unit_quads(), &default_icon_metrics);
         for face in [&mut jetbrains, &mut intel_one] {
             if !face.symbols_regular.contains_key(&'⚠') {
-                let g = builder.retarget_glyph(warn_icon, &icon_src_metrics, &face.metrics_regular);
+                let g =
+                    builder.retarget_glyph(warn_icon, &default_icon_metrics, &face.metrics_regular);
                 face.symbols_regular.insert('⚠', g);
             }
             if !face.symbols_bold.contains_key(&'⚠') {
-                let g = builder.retarget_glyph(warn_icon, &icon_src_metrics, &face.metrics_bold);
+                let g =
+                    builder.retarget_glyph(warn_icon, &default_icon_metrics, &face.metrics_bold);
                 face.symbols_bold.insert('⚠', g);
             }
         }
@@ -917,7 +911,6 @@ impl SlugFontAtlas {
 
         Self {
             faces: [jetbrains, intel_one],
-            icons,
             dynamic: RwLock::new(DynamicAtlas {
                 builder,
                 extra_regular: std::array::from_fn(|_| HashMap::new()),
@@ -939,12 +932,6 @@ impl SlugFontAtlas {
     #[inline]
     pub fn metrics(&self, bold: bool) -> &FontMetrics {
         self.metrics_for(FontFamily::default(), bold)
-    }
-
-    /// Lock-free `O(1)` lookup for a pre-compiled vector micro-icon.
-    #[inline]
-    pub fn icon(&self, icon: IconId) -> CompiledGlyph {
-        self.icons[icon.index()]
     }
 
     /// Look up `ch` for `(family, bold)`: lock-free `O(1)` for ASCII & precompiled symbols,
@@ -1397,14 +1384,9 @@ mod tests {
             }
         }
 
-        for icon in IconId::ALL {
-            let g = atlas.icon(icon);
-            assert!(
-                g.has_outline(),
-                "IconId::{icon:?} must have non-empty Slug outline"
-            );
-            assert_eq!(g.band_count, BAND_COUNT as u32);
-        }
+        let warn = atlas.ensure_char('⚠', false);
+        assert!(warn.has_outline());
+        assert_eq!(warn.band_count, BAND_COUNT as u32);
     }
 
     #[test]
@@ -1558,30 +1540,25 @@ mod tests {
                 assert_eq!(ext, 0.0, "exterior of {ch:?} must be 0.0");
             }
 
-            let coda = atlas.icon(IconId::Coda);
+            let warn = atlas.ensure_char('⚠', false);
             let m = atlas.metrics(false);
             let s = m.cap_height_em;
             let xoff = (m.advance_em - s) * 0.5;
             let to_em = |u: f32, v: f32| [xoff + u * s, v * s];
-            let center = eval_slug_coverage_cpu(curves, bands, coda, to_em(0.50, 0.50), ppm);
-            let ring_wall = eval_slug_coverage_cpu(curves, bands, coda, to_em(0.73, 0.50), ppm);
-            let inner_hole = eval_slug_coverage_cpu(curves, bands, coda, to_em(0.61, 0.61), ppm);
-            let outside = eval_slug_coverage_cpu(curves, bands, coda, to_em(0.05, 0.05), ppm);
+            let wall = eval_slug_coverage_cpu(curves, bands, warn, to_em(0.28, 0.25), ppm);
+            let hole = eval_slug_coverage_cpu(curves, bands, warn, to_em(0.50, 0.52), ppm);
+            let outside = eval_slug_coverage_cpu(curves, bands, warn, to_em(0.05, 0.85), ppm);
             assert!(
-                center >= 0.98,
-                "Coda crosshair center must be solid, got {center}"
+                wall >= 0.98,
+                "warning triangle wall must be solid, got {wall}"
             );
             assert!(
-                ring_wall >= 0.98,
-                "Coda ring wall must be solid, got {ring_wall}"
-            );
-            assert!(
-                inner_hole <= 0.01,
-                "Coda inner quadrant hole must be 0.0, got {inner_hole}"
+                hole <= 0.01,
+                "warning exclamation stem hole must be 0.0, got {hole}"
             );
             assert!(
                 outside <= 0.01,
-                "Coda corner exterior must be 0.0, got {outside}"
+                "warning corner exterior must be 0.0, got {outside}"
             );
         });
     }
@@ -1656,7 +1633,7 @@ mod tests {
         let mut builder = SlugBuilder::with_capacity(8, 32);
         let src_m = *atlas.metrics_for(FontFamily::JetBrainsMono, false);
         let dst_m = *atlas.metrics_for(FontFamily::IntelOneMono, false);
-        let src_icon = builder.compile_unit_quads(&icon_unit_quads(IconId::Warning), &src_m);
+        let src_icon = builder.compile_unit_quads(&warning_unit_quads(), &src_m);
         let dst_icon = builder.retarget_glyph(src_icon, &src_m, &dst_m);
         let src_h = src_icon.em_rect[3] - src_icon.em_rect[1];
         let dst_h = dst_icon.em_rect[3] - dst_icon.em_rect[1];

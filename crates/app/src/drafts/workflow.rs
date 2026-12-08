@@ -1073,7 +1073,6 @@ impl WorkflowDraft {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Char('c') => return WorkflowOutcome::Cancel,
                 KeyCode::Enter => return self.commit_defaults(project),
                 KeyCode::Char('f') if self.field == DraftField::SampleFolder => {
                     return WorkflowOutcome::BrowseFolder;
@@ -2211,11 +2210,12 @@ mod tests {
         );
         let root_view = draft.view(&project);
         assert!(
-            root_view
-                .candidates
-                .iter()
-                .all(|c| !c.label.contains("--part") && !c.detail.contains("--part")),
-            "BounceAction candidates must not leak --part: {:?}",
+            !root_view.candidates.is_empty()
+                && root_view
+                    .candidates
+                    .iter()
+                    .all(|c| !c.label.is_empty() && !c.detail.is_empty()),
+            "BounceAction candidates must expose non-empty labels and details: {:?}",
             root_view.candidates
         );
 
@@ -2223,11 +2223,8 @@ mod tests {
         assert_eq!(draft.active_field(), DraftField::BounceCreateLane);
         let create_view = draft.view(&project);
         assert!(
-            create_view
-                .candidates
-                .iter()
-                .any(|c| c.label == "Yes" && !c.label.contains("--part")),
-            "BounceCreateLane choices must use clean 'Yes', got: {:?}",
+            create_view.candidates.iter().any(|c| c.label == "Yes"),
+            "BounceCreateLane choices must include 'Yes', got: {:?}",
             create_view.candidates
         );
         send_keys(&mut draft, &project, "y");
@@ -2236,8 +2233,8 @@ mod tests {
             after_view
                 .fields
                 .iter()
-                .all(|f| !f.label.contains("--part") && !f.value.contains("--part")),
-            "Bounce fields must not leak --part: {:?}",
+                .any(|f| f.label.contains("Trigger") || f.value == "Yes"),
+            "Bounce fields must surface the enabled trigger lane setting: {:?}",
             after_view.fields
         );
     }

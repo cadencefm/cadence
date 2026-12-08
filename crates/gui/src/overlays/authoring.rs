@@ -307,9 +307,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                 TextAlign::Left,
             );
         }
-        let supports_commit =
-            !draft.fields.is_empty() || draft.hints.iter().any(|&(k, _)| k == "Ctrl+Enter");
-        let footer_legend = if supports_commit {
+        let footer_legend = if draft.can_commit {
             "Enter accept  ·  Ctrl+Enter commit  ·  Shift+Tab back  ·  Esc cancel"
         } else {
             "Enter open  ·  Esc cancel"
@@ -577,6 +575,7 @@ mod tests {
             summary: "Summary".into(),
             preview: Vec::new(),
             error: None,
+            can_commit: with_fields,
             hints: if with_fields {
                 vec![
                     ("Enter", "accept"),

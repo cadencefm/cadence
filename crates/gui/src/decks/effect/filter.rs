@@ -7,9 +7,7 @@ use super::{
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
-use cadence_app::view::{EffectVisualView, FilterEnvVisual};
-use cadence_core::mixer::EffectParam;
-use cadence_core::params::format_hz;
+use cadence_app::view::{EffectParam, EffectVisualView, FilterEnvVisual};
 
 pub(super) fn draw_filter_visual(
     dl: &mut DisplayList,
@@ -19,9 +17,8 @@ pub(super) fn draw_filter_visual(
     theme: &Theme,
 ) {
     let EffectVisualView::Filter {
-        freq_high_hz,
+        freq_axis,
         mode_label,
-        cutoff_hz,
         resonance,
         drive,
         mix,
@@ -29,7 +26,8 @@ pub(super) fn draw_filter_visual(
         mod_curve_db,
         cutoff_norm,
         mod_cutoff_norm,
-        mod_cutoff_hz,
+        base_callout,
+        mod_callout,
         env,
         summary,
         ..
@@ -37,27 +35,13 @@ pub(super) fn draw_filter_visual(
     else {
         return;
     };
-    let (
-        freq_high_hz,
-        cutoff_hz,
-        resonance,
-        drive,
-        mix,
-        mod_curve_db,
-        cutoff_norm,
-        mod_cutoff_norm,
-        mod_cutoff_hz,
-        env,
-    ) = (
-        *freq_high_hz,
-        *cutoff_hz,
+    let (resonance, drive, mix, mod_curve_db, cutoff_norm, mod_cutoff_norm, env) = (
         *resonance,
         *drive,
         *mix,
         mod_curve_db.as_deref(),
         *cutoff_norm,
         *mod_cutoff_norm,
-        *mod_cutoff_hz,
         env.as_ref(),
     );
     let side_w = if env.is_some() {
@@ -109,7 +93,7 @@ pub(super) fn draw_filter_visual(
                     TextAlign::Right,
                 );
             }
-            draw_freq_ticks_and_grid(dl, plot, x_axis, freq_high_hz, theme);
+            draw_freq_ticks_and_grid(dl, plot, x_axis, freq_axis, theme);
 
             dl.with_clip(plot, |dl| {
                 let base_x = plot.x + plot.w * cutoff_norm.clamp(0.0, 1.0);
@@ -196,32 +180,23 @@ pub(super) fn draw_filter_visual(
                             0.58,
                             theme,
                         );
-                        let tag = match mod_cutoff_hz {
-                            Some(mhz) => format!(
-                                "{} → {} · {:.0}%",
-                                format_hz(cutoff_hz),
-                                format_hz(mhz),
-                                resonance * 100.0
-                            ),
-                            None => format!("{} · {:.0}%", format_hz(cutoff_hz), resonance * 100.0),
-                        };
+                        let tag = mod_callout.as_deref().unwrap_or(base_callout.as_str());
                         draw_handle_callout_pill(
                             dl,
                             plot,
                             [mod_x, mod_y],
-                            &tag,
+                            tag,
                             theme.accent.modulation,
                             false,
                             theme,
                         );
                     } else {
                         draw_control_handle(dl, base_x, base_y, curve_col, true, true, 0.0, theme);
-                        let tag = format!("{} · {:.0}%", format_hz(cutoff_hz), resonance * 100.0);
                         draw_handle_callout_pill(
                             dl,
                             plot,
                             [base_x, base_y],
-                            &tag,
+                            base_callout,
                             curve_col,
                             true,
                             theme,
@@ -229,12 +204,11 @@ pub(super) fn draw_filter_visual(
                     }
                 } else {
                     draw_control_handle(dl, base_x, base_y, curve_col, true, bypassed, 0.45, theme);
-                    let tag = format!("{} · {:.0}%", format_hz(cutoff_hz), resonance * 100.0);
                     draw_handle_callout_pill(
                         dl,
                         plot,
                         [base_x, base_y],
-                        &tag,
+                        base_callout,
                         curve_col,
                         bypassed,
                         theme,

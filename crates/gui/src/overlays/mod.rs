@@ -257,6 +257,7 @@ pub fn draw_overlay(
             title,
             lines,
             scroll,
+            allow_sample_reload,
         } => {
             draw_scrim(dl, viewport, theme);
             hud::draw_inspect(
@@ -265,6 +266,7 @@ pub fn draw_overlay(
                 title,
                 lines,
                 *scroll,
+                *allow_sample_reload,
                 theme,
             );
         }
@@ -391,6 +393,7 @@ mod tests {
             preview: vec!["Preview".into()],
             summary: "Summary".into(),
             error: None,
+            can_commit: true,
             hints: vec![("Enter", "accept")],
         };
         let mut dl = DisplayList::new(viewport.w, viewport.h, 1.0);

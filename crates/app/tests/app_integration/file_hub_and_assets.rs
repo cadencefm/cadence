@@ -60,8 +60,8 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     io.insert_file("/virtual/studio/MyBundle/samples/kick.wav", b"RIFFfake");
 
     // Seed a standalone InstrumentPreset `.json` (not named `.preset.json`) to verify Open tab routing.
-    let mut synth_patch = RackPatch::default_synth();
-    synth_patch
+    let mut lead_rack = RackPatch::default_synth();
+    lead_rack
         .write_param_native(
             InstrumentParam::Module {
                 zone: 1,
@@ -71,7 +71,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
             1234.0,
         )
         .unwrap();
-    let custom_preset = InstrumentPreset::new("Neon Acid", Some("Lead".into()), synth_patch);
+    let custom_preset = InstrumentPreset::new("Neon Acid", Some("Lead".into()), lead_rack);
     io.insert_file(
         "/virtual/studio/neon-acid.json",
         custom_preset.to_json_bytes().unwrap(),

@@ -5,15 +5,13 @@
 use anyhow::{bail, ensure, Context, Result};
 use cadence_app::load_document;
 use cadence_core::assets::load_project_samples;
-use cadence_core::dsp::{db_to_lin, hann_fade_out, lin_to_db, pan_mono_equal_power};
+use cadence_core::dsp::extract_trimmed_voice_buffers;
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::material::{InstrumentInstance, Project};
 use cadence_core::mixer::{Channel, ChannelKind, LiveFlags};
 use cadence_core::params::InstrumentParam;
 use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
-use cadence_core::rack::{
-    drum_midi, ModuleKind, ModuleParam, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS,
-};
+use cadence_core::rack::{drum_midi, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use cadence_engine::audio;
 use std::collections::HashSet;
@@ -149,41 +147,6 @@ fn voice_reference_velocity(score: &cadence_core::score::ScoreWindow, instrument
     } else {
         1.0
     }
-}
-
-/// Fold source-project channel/master/velocity gain and pan into a live synth zone so
-/// playback matches the baked `[Sampler -> Out(pan = 0)]` WAV kit 1:1.
-///
-/// Reference bake velocity is folded into `Out.gain_db` so playback at velocity `1.0`
-/// drives `OutNode`'s soft safety guard identically to the baked WAV render; the remaining
-/// post-`Out` gain (including center-pan parity from `cadence_core::dsp::pan_mono_equal_power(0.0)`)
-/// is returned in dB for the caller to lift onto `RackPatch.gain_db` + relative `zone.gain_db`.
-fn fold_channel_into_zone(
-    zone: &mut RackZone,
-    inst_rack: &RackPatch,
-    ch: &Channel,
-    master_gain: f32,
-    ref_velocity: f32,
-) -> f32 {
-    let ref_vel_db = lin_to_db(ref_velocity.max(1e-6));
-    let (out_lo, out_hi) = ModuleParam::GainDb.range();
-    let mut rem_ref_db = ref_vel_db;
-    for module in &mut zone.modules {
-        if let ModuleKind::Out(out) = &mut module.kind {
-            let target = out.gain_db + ref_vel_db;
-            let clamped = target.clamp(out_lo, out_hi);
-            out.gain_db = clamped;
-            rem_ref_db = target - clamped;
-        }
-    }
-    let center_pan_gain = pan_mono_equal_power(0.0)[0];
-    let post_db = zone.gain_db
-        + inst_rack.gain_db
-        + rem_ref_db
-        + lin_to_db((ch.strip.gain * master_gain * center_pan_gain).max(1e-6));
-    zone.gain_db = 0.0;
-    zone.pan = (zone.pan + inst_rack.pan + ch.strip.pan).clamp(-1.0, 1.0);
-    post_db
 }
 
 fn resolve_channel_voice<'a>(project: &'a Project, ch: &Channel) -> Result<&'a InstrumentInstance> {
@@ -429,9 +392,6 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         }
 
         let steps = project.arrangement_steps().max(1) as u64;
-        let fade_frames =
-            ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize).max(16);
-        let tail_threshold = db_to_lin(TAIL_THRESHOLD_DB);
 
         let mut zones = Vec::with_capacity(audio_channels.len());
         voices.reserve(audio_channels.len());
@@ -455,69 +415,15 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 ch.name
             );
 
-            let onset = frames
-                .iter()
-                .position(|f| f[0].abs().max(f[1].abs()) > ONSET_THRESHOLD)
-                .with_context(|| {
-                    format!(
-                        "Voice '{}' produced silence — check its node/placement in {}",
-                        ch.name,
-                        opts.source_project.display()
-                    )
-                })?;
-            let last_audible = frames
-                .iter()
-                .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
-                .unwrap_or(onset);
-            let end = (last_audible + 1 + fade_frames).min(frames.len());
-            ensure!(
-                end > onset,
-                "Voice '{}' produced an empty trimmed slice",
-                ch.name
-            );
-
-            let slice = &frames[onset..end];
-            let mut left: Vec<f32> = Vec::with_capacity(slice.len());
-            let mut right: Vec<f32> = Vec::with_capacity(slice.len());
-            let mut peak = 0.0_f32;
-            let mut max_lr_diff = 0.0_f32;
-            let mut sum_l = 0.0_f64;
-            let mut sum_r = 0.0_f64;
-            for &frame in slice {
-                ensure!(
-                    frame[0].is_finite() && frame[1].is_finite(),
-                    "Voice '{}' produced non-finite samples",
-                    ch.name
-                );
-                left.push(frame[0]);
-                right.push(frame[1]);
-                peak = peak.max(frame[0].abs()).max(frame[1].abs());
-                max_lr_diff = max_lr_diff.max((frame[0] - frame[1]).abs());
-                sum_l += f64::from(frame[0]);
-                sum_r += f64::from(frame[1]);
-            }
-            ensure!(
-                peak <= 1.0,
-                "Voice '{}' peak {:.4} exceeds 0 dBFS",
-                ch.name,
-                peak
-            );
-
-            // Apply 2 ms smooth half-cosine fade-out so the tail lands cleanly on 0.0 with zero click.
-            let actual_fade = fade_frames.min(left.len());
-            let fade_start = left.len() - actual_fade;
-            for i in 0..actual_fade {
-                let t = if actual_fade <= 1 {
-                    1.0_f32
-                } else {
-                    i as f32 / (actual_fade - 1) as f32
-                };
-                let gain = hann_fade_out(t);
-                left[fade_start + i] *= gain;
-                right[fade_start + i] *= gain;
-            }
-
-            let dc_abs = (sum_l.abs().max(sum_r.abs()) / left.len().max(1) as f64) as f32;
+            let trimmed = extract_trimmed_voice_buffers(
+                &frames,
+                opts.sample_rate,
+                ONSET_THRESHOLD,
+                TAIL_THRESHOLD_DB,
+                TAIL_FADE_MS,
+                MONO_EPSILON,
+            )
+            .with_context(|| format!("Voice '{}' in {}", ch.name, opts.source_project.display()))?;
             let filename = format!("{:02}-{}.wav", idx + 1, slugify_voice(&ch.name));
             let wav_path = out_samples.join(&filename);
             let locator = portable_kit_locator(&wav_path, preset_dir)?;
@@ -530,11 +436,11 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 high_vel: Some(127),
                 ..SampleMetadata::default()
             };
-            let is_mono = max_lr_diff < MONO_EPSILON;
+            let is_mono = trimmed.right.is_none();
             write_wav_with_metadata(
                 &wav_path,
-                &left,
-                if is_mono { None } else { Some(&right) },
+                &trimmed.left,
+                trimmed.right.as_deref(),
                 opts.sample_rate,
                 &meta,
             )?;
@@ -553,9 +459,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 midi,
                 choke_group,
                 channels: if is_mono { 1 } else { 2 },
-                frames: left.len(),
-                peak,
-                dc_abs,
+                frames: trimmed.left.len(),
+                peak: trimmed.peak,
+                dc_abs: trimmed.dc_abs,
                 wav_path,
                 locator,
                 bytes,
@@ -630,10 +536,10 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 zone.set_root_midi(*midi);
                 zone.choke_group = zone.choke_group.or(*choke_group);
                 let ref_vel = voice_reference_velocity(&reference_score, inst.id);
-                let post_db = fold_channel_into_zone(
-                    &mut zone,
+                let post_db = zone.fold_channel_mix(
                     &inst.rack,
-                    ch,
+                    ch.strip.gain,
+                    ch.strip.pan,
                     project.mixer.master.strip.gain,
                     ref_vel,
                 );
@@ -731,10 +637,10 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 zone.set_root_midi(*midi);
                 zone.choke_group = None;
                 let ref_vel = voice_reference_velocity(&reference_score, inst.id);
-                let post_db = fold_channel_into_zone(
-                    zone,
+                let post_db = zone.fold_channel_mix(
                     &inst.rack,
-                    ch,
+                    ch.strip.gain,
+                    ch.strip.pan,
                     project.mixer.master.strip.gain,
                     ref_vel,
                 );

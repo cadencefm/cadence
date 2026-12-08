@@ -93,6 +93,8 @@ pub struct GraphNode {
     /// Linear unclamped 32-bit float peak for audio nodes (`Instrument`/`Channel`/`Master`),
     /// or normalized `0.0..=1.0` activity ratio for non-audio nodes (`Lane`/`Macro`/`Effect`).
     pub activity: f32,
+    /// Pre-normalized `[0.0, 1.0]` calibrated `-60..+6 dBFS` meter position for audio nodes.
+    pub meter_norm: f32,
     /// Informational 32-bit float headroom flag (`> 0 dBFS` on an internal bus or pre-limiter Master).
     pub hot: bool,
     /// True digital clipping flag (Master post-fader `> 1.0` or non-finite sample anywhere).
@@ -872,6 +874,7 @@ impl App {
                     detail,
                     color_index,
                     activity,
+                    meter_norm: cadence_core::dsp::lin_to_meter_norm(activity),
                     hot,
                     clipped,
                     selected,

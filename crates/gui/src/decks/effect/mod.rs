@@ -19,7 +19,9 @@ pub(super) use crate::display::{build_curve_pts, sample_curve_y};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
-use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, GrMeter, MeterOrientation};
+use crate::widgets::{
+    draw_param_pill_strip, param_pill_strip_height, GrMeter, MeterOrientation, VStack,
+};
 use cadence_app::view::{EffectDeckView, EffectVisualView, UiModeKind};
 
 pub fn draw_effect(
@@ -92,9 +94,10 @@ pub fn draw_effect(
             return;
         }
 
+        let mut stack = VStack::new(body, 0.0);
         let param_h = param_pill_strip_height(theme);
-        let vis_area = if !view.controls.is_empty() && body.h >= param_h + 64.0 {
-            let (pill_row, stage) = body.split_top(param_h);
+        if !view.controls.is_empty() && stack.remaining() >= param_h + 64.0 {
+            let pill_row = stack.take(param_h);
             draw_param_pill_strip(
                 dl,
                 pill_row,
@@ -105,10 +108,9 @@ pub fn draw_effect(
                 mode,
                 theme,
             );
-            Rect::new(stage.x, stage.y + 5.0, stage.w, (stage.h - 5.0).max(0.0))
-        } else {
-            body
-        };
+            stack.spacer(5.0);
+        }
+        let vis_area = stack.take_remaining();
 
         match &view.visual {
             EffectVisualView::Eq { .. } => {
@@ -196,7 +198,7 @@ pub(super) fn draw_mode_badge_header(
 pub(super) struct LpResponseSpec<'a> {
     pub title: &'a str,
     pub summary: &'a str,
-    pub freq_high_hz: f32,
+    pub freq_axis: &'a cadence_app::view::FreqAxisView,
     pub curve_db: &'a [f32],
     pub cutoff_norm: f32,
     pub curve_col: Color,
@@ -215,7 +217,7 @@ pub(super) fn draw_lp_response_card(
     let LpResponseSpec {
         title,
         summary,
-        freq_high_hz,
+        freq_axis,
         curve_db,
         cutoff_norm,
         curve_col,
@@ -252,7 +254,7 @@ pub(super) fn draw_lp_response_card(
                     TextAlign::Right,
                 );
             }
-            draw_freq_ticks_and_grid(dl, plot, x_axis, freq_high_hz, theme);
+            draw_freq_ticks_and_grid(dl, plot, x_axis, freq_axis, theme);
             dl.with_clip(plot, |dl| {
                 let pts = build_curve_pts(curve_db, bounds, plot);
                 dl.polyline(

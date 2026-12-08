@@ -365,7 +365,7 @@ pub(super) fn draw_folded_badge(
 pub(super) fn draw_lane_meter_pill(
     dl: &mut DisplayList,
     rect: Rect,
-    peak: Option<[f32; 2]>,
+    meter_norms: Option<cadence_app::view::StereoMeterNorms>,
     hot: bool,
     clipped: bool,
     muted: bool,
@@ -374,11 +374,11 @@ pub(super) fn draw_lane_meter_pill(
     if rect.w < 6.0 || rect.h < 10.0 {
         return;
     }
-    StereoMeter::new(peak.unwrap_or([0.0, 0.0]))
+    StereoMeter::from_norms(meter_norms.unwrap_or_default())
         .orientation(MeterOrientation::Vertical)
         .channel_gap(1.0)
         .show_graticules(false)
-        .observed(peak.is_some())
+        .observed(meter_norms.is_some())
         .hot(hot)
         .clipped(clipped)
         .draw(dl, rect, theme);
@@ -387,7 +387,8 @@ pub(super) fn draw_lane_meter_pill(
     }
 }
 
-pub fn draw_arrange(
+#[cfg(test)]
+pub(crate) fn draw_arrange(
     dl: &mut DisplayList,
     area: Rect,
     view: &ArrangeDeckView,
@@ -775,7 +776,7 @@ fn draw_section_strip(
                 };
                 let title_font = theme.font.small - 0.5;
                 let title_cw = theme.char_width(title_font);
-                if let Some(context) = sec.context.as_deref().filter(|c| !c.is_empty()) {
+                if !sec.conductor_badges.is_empty() {
                     let name_needed = name_lbl.chars().count() as f32 * title_cw + 6.0;
                     let max_name_w = if lbl_rect.w >= name_needed + 44.0 {
                         name_needed
@@ -797,12 +798,8 @@ fn draw_section_strip(
                         let pill_cw = theme.char_width(pill_font);
                         let pill_h = (lbl_rect.h - 3.0).clamp(11.0, 15.0);
                         let pill_y = lbl_rect.y + (lbl_rect.h - pill_h) * 0.5;
-                        let parts: Vec<&str> = context
-                            .split(" · ")
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        for (idx, seg) in parts.iter().enumerate() {
+                        let parts = &sec.conductor_badges;
+                        for (idx, badge) in parts.iter().enumerate() {
                             let rem_after = parts.len().saturating_sub(idx + 1);
                             let reserve = if rem_after > 0 { 22.0 } else { 0.0 };
                             let avail = lbl_rect.right() - px - reserve;
@@ -820,10 +817,10 @@ fn draw_section_strip(
                                 }
                                 break;
                             }
-                            let pcol = conductor_badge_color(seg, theme);
+                            let pcol = conductor_badge_color(badge.kind, theme);
                             let (pbg, pborder, pfg) = theme.pill_colors(pcol, false);
                             let max_c = ((avail - 8.0) / pill_cw).floor().max(3.0) as usize;
-                            let trimmed = trim_label(seg, max_c);
+                            let trimmed = trim_label(&badge.label, max_c);
                             let pw = (trimmed.chars().count() as f32 * pill_cw + 8.0).min(avail);
                             let pr = Rect::new(px, pill_y, pw, pill_h);
                             dl.panel(pr, pbg, pborder, theme.radii.badge, 0.8, 0.0);
@@ -854,17 +851,17 @@ fn draw_section_strip(
     });
 }
 
-fn conductor_badge_color(segment: &str, theme: &Theme) -> Color {
-    if segment.starts_with("follows ") {
-        theme.accent.audition
-    } else if segment.ends_with(" BPM") {
-        theme.badges.target_song
-    } else if segment == "straight" || segment.starts_with("swing ") {
-        theme.accent.routing
-    } else if segment.ends_with(" value") || segment.ends_with(" values") {
-        theme.accent.modulation
-    } else {
-        theme.badges.conductor
+fn conductor_badge_color(
+    kind: cadence_app::view::SectionConductorBadgeKind,
+    theme: &Theme,
+) -> Color {
+    use cadence_app::view::SectionConductorBadgeKind;
+    match kind {
+        SectionConductorBadgeKind::Follows => theme.accent.audition,
+        SectionConductorBadgeKind::Tempo => theme.badges.target_song,
+        SectionConductorBadgeKind::Feel => theme.accent.routing,
+        SectionConductorBadgeKind::Values => theme.accent.modulation,
+        SectionConductorBadgeKind::Conductor => theme.badges.conductor,
     }
 }
 

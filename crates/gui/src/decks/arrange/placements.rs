@@ -197,7 +197,7 @@ pub(super) fn draw_placements_with_zoom(
                 draw_lane_meter_pill(
                     dl,
                     meter_rect,
-                    lane.meter_peak,
+                    lane.meter_norms,
                     lane.meter_hot,
                     lane.meter_clipped,
                     lane.muted,
@@ -817,6 +817,7 @@ mod tests {
                 staged_mute: None,
                 staged_solo: None,
                 meter_peak: None,
+                meter_norms: None,
                 meter_hot: false,
                 meter_clipped: false,
                 placements: vec![
@@ -833,7 +834,7 @@ mod tests {
                         is_silence: false,
                         selected: false,
                         linked: false,
-                        density_bins: Vec::new(),
+                        density_bins: cadence_app::view::PlacementDensityBins::empty(),
                     },
                     ArrangePlacementBlock {
                         id: 11,
@@ -848,7 +849,7 @@ mod tests {
                         is_silence: false,
                         selected: false,
                         linked: false,
-                        density_bins: Vec::new(),
+                        density_bins: cadence_app::view::PlacementDensityBins::empty(),
                     },
                 ],
                 override_info,
@@ -970,7 +971,7 @@ mod tests {
                 is_silence: false,
                 selected: false,
                 linked: false,
-                density_bins: Vec::new(),
+                density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
             ArrangePlacementBlock {
                 id: 21,
@@ -985,7 +986,7 @@ mod tests {
                 is_silence: false,
                 selected: true,
                 linked: false,
-                density_bins: Vec::new(),
+                density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
         ];
 
@@ -1075,7 +1076,7 @@ mod tests {
                 is_silence: true,
                 selected: true,
                 linked: false,
-                density_bins: Vec::new(),
+                density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
             ArrangePlacementBlock {
                 id: 31,
@@ -1090,7 +1091,7 @@ mod tests {
                 is_silence: true,
                 selected: false,
                 linked: false,
-                density_bins: Vec::new(),
+                density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
         ];
 
@@ -1149,6 +1150,7 @@ mod tests {
                     staged_mute: None,
                     staged_solo: None,
                     meter_peak: None,
+                    meter_norms: None,
                     meter_hot: false,
                     meter_clipped: false,
                     placements: Vec::new(),
@@ -1248,7 +1250,9 @@ mod tests {
     #[test]
     fn arrange_renders_section_conductor_badges_and_lane_voice_hint() {
         use super::super::draw_arrange;
-        use cadence_app::view::{SectionBand, UiModeKind};
+        use cadence_app::view::{
+            SectionBand, SectionConductorBadge, SectionConductorBadgeKind, UiModeKind,
+        };
 
         let theme = Theme::cadence_dark();
         let mut view = sample_view(None);
@@ -1260,6 +1264,28 @@ mod tests {
             context: Some(
                 "F4 Major · follows Chorus chords · 128 BPM · straight · 2 values".into(),
             ),
+            conductor_badges: vec![
+                SectionConductorBadge {
+                    label: "F4 Major".into(),
+                    kind: SectionConductorBadgeKind::Conductor,
+                },
+                SectionConductorBadge {
+                    label: "follows Chorus chords".into(),
+                    kind: SectionConductorBadgeKind::Follows,
+                },
+                SectionConductorBadge {
+                    label: "128 BPM".into(),
+                    kind: SectionConductorBadgeKind::Tempo,
+                },
+                SectionConductorBadge {
+                    label: "straight".into(),
+                    kind: SectionConductorBadgeKind::Feel,
+                },
+                SectionConductorBadge {
+                    label: "2 values".into(),
+                    kind: SectionConductorBadgeKind::Values,
+                },
+            ],
             start_step: 0,
             length_steps: 128,
             key_char: Some('1'),
@@ -1301,7 +1327,11 @@ mod tests {
         let mut view = sample_view(None);
         view.show_lane_meters = true;
         view.lanes[0].meter_peak = Some([0.62, 0.54]);
-        let bins: Vec<u8> = (0..16).map(|i| if i % 2 == 0 { 220 } else { 0 }).collect();
+        view.lanes[0].meter_norms = Some(cadence_app::view::StereoMeterNorms::from_peaks([
+            0.62, 0.54,
+        ]));
+        let bins: cadence_app::view::PlacementDensityBins =
+            (0..16).map(|i| if i % 2 == 0 { 220 } else { 0 }).collect();
         view.lanes[0].placements = vec![ArrangePlacementBlock {
             id: 40,
             node_id: 100,
@@ -1315,7 +1345,7 @@ mod tests {
             is_silence: false,
             selected: true,
             linked: false,
-            density_bins: bins.clone(),
+            density_bins: bins,
         }];
 
         let mut dl_with_bins = DisplayList::new(960.0, 120.0, 1.0);

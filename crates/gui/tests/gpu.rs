@@ -1,9 +1,9 @@
 //! Consolidated headless Metal/Vulkan GPU integration test harness for `cadence-gui`.
 //!
-//! All GPU visual regression suites share a single compiled test binary and a lock-free-on-render
+//! All headless GPU rendering suites share a single compiled test binary and a lock-free-on-render
 //! checkout pool of `HeadlessGpu` instances (resized in place), verifying balanced `DisplayList`
-//! clip stacks, zero missing embedded `JetBrains Mono` glyphs, and non-blank rasterized pixels on
-//! every frame.
+//! clip stacks, zero missing embedded `Intel One Mono` / `JetBrains Mono` Slug glyphs, and
+//! non-blank rasterized pixels on every frame.
 //!
 //! Set `CADENCE_DUMP_GPU_DIR=/path/to/dir` to export PNG screenshots for visual inspection.
 

@@ -156,7 +156,7 @@ pub(super) fn draw_overview_with_zoom(
             draw_lane_meter_pill(
                 dl,
                 meter_rect,
-                lane.meter_peak,
+                lane.meter_norms,
                 lane.meter_hot,
                 lane.meter_clipped,
                 lane.muted,
@@ -320,6 +320,7 @@ mod tests {
                     staged_mute: None,
                     staged_solo: None,
                     meter_peak: None,
+                    meter_norms: None,
                     meter_hot: false,
                     meter_clipped: false,
                     placements: Vec::new(),

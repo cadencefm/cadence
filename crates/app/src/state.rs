@@ -973,6 +973,13 @@ impl Default for RackUiState {
     }
 }
 
+/// Revision-keyed memoization cache for 16-bin Arrange placement micro-density envelopes.
+#[derive(Default)]
+pub(crate) struct PlacementDensityCache {
+    pub revision: Option<u64>,
+    pub entries: HashMap<(Id, u32), crate::view::PlacementDensityBins>,
+}
+
 /// Arrange deck mode, paging/zoom, playhead/event selection, pitch-bank anchor, and inspection cache.
 pub struct ArrangeUiState {
     pub view: ArrangeView,
@@ -993,6 +1000,7 @@ pub struct ArrangeUiState {
     /// Shared instruments whose multiple Arrange lanes are currently folded into one row.
     pub folded_instruments: BTreeSet<Id>,
     pub(crate) inspection_cache: RefCell<Option<arrangement::CachedArrangementInspection>>,
+    pub(crate) density_cache: RefCell<PlacementDensityCache>,
 }
 
 impl ArrangeUiState {
@@ -1010,6 +1018,7 @@ impl ArrangeUiState {
             source_cursor: 0,
             folded_instruments: BTreeSet::new(),
             inspection_cache: RefCell::new(None),
+            density_cache: RefCell::new(PlacementDensityCache::default()),
         }
     }
 }

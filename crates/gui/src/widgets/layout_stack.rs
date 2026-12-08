@@ -5,7 +5,7 @@
 
 use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::primitives::{draw_glass_top_sheen, draw_vertical_scrollbar_f32};
 
 /// Left-to-right horizontal layout cursor consuming a [`Rect`].
 #[derive(Clone, Copy, Debug)]
@@ -61,17 +61,6 @@ impl HStack {
     #[inline]
     pub fn take_full(&mut self, width: f32) -> Rect {
         self.take(width, self.bounds.h)
-    }
-
-    /// Consume `width` pixels with an explicit custom trailing gap instead of `self.gap`.
-    #[inline]
-    pub fn take_with_gap(&mut self, width: f32, height: f32, trailing_gap: f32) -> Rect {
-        let w = width.max(0.0);
-        let h = height.clamp(0.0, self.bounds.h);
-        let y = self.bounds.y + (self.bounds.h - h) * 0.5;
-        let r = Rect::new(self.cursor_x, y, w, h);
-        self.cursor_x += w + trailing_gap;
-        r
     }
 
     /// Advance the horizontal cursor by `px` without allocating a child rect.
@@ -245,17 +234,6 @@ impl SheddingRow {
         total
     }
 
-    /// Sum widths + leading gaps for an explicit subset of slot indices plus `base_pad`.
-    pub fn group_width(&self, indices: &[usize], base_pad: f32) -> f32 {
-        let mut total = base_pad;
-        for &idx in indices {
-            if self.visible.get(idx).copied().unwrap_or(false) {
-                total += self.widths[idx] + self.gaps[idx];
-            }
-        }
-        total
-    }
-
     /// Apply `rules` in strict priority order until `total_width() <= budget`.
     pub fn solve(&mut self, budget: f32, rules: &[ShedRule]) {
         for &rule in rules {
@@ -328,22 +306,6 @@ impl CardShell {
         }
     }
 
-    /// Floating pill-ended glass island (chrome islands, floating badges).
-    #[inline]
-    pub fn capsule(rect_h: f32, opacity: f32) -> Self {
-        Self {
-            radius: rect_h * 0.5,
-            opacity,
-            pad_x: 7.0,
-            pad_y: 0.0,
-            shadow_offset_y: 2.0,
-            shadow_expand: 0.5,
-            shadow_alpha: 0.22,
-            border_override: None,
-            sheen_inset_x: (rect_h * 0.45).max(8.0),
-        }
-    }
-
     #[inline]
     pub const fn with_border(mut self, border: Color) -> Self {
         self.border_override = Some(border);
@@ -380,14 +342,14 @@ impl CardShell {
 }
 
 /// Entry laid out by [`layout_grouped_rows`] or [`layout_grouped_rows_custom`] for grouped vertical lists.
-pub enum GroupedListItem<'a, T> {
-    Header(&'static str),
+pub enum GroupedListItem<'a, T, G = &'static str> {
+    Header(G),
     Row(usize, &'a T),
 }
 
 /// Laid-out grouped vertical list with clamped scroll offset and total content height.
-pub struct GroupedListLayout<'a, T> {
-    pub items: Vec<(f32, f32, GroupedListItem<'a, T>)>,
+pub struct GroupedListLayout<'a, T, G = &'static str> {
+    pub items: Vec<(f32, f32, GroupedListItem<'a, T, G>)>,
     pub scroll_y: f32,
     pub content_h: f32,
 }
@@ -432,21 +394,21 @@ pub fn draw_vertical_scrollbar(
         return;
     }
     let track = Rect::new(body.right() - scrollbar_w, body.y, scrollbar_w, body.h);
-    dl.rounded(track, theme.meter.track_bg, scrollbar_w * 0.5);
-    let frac = (body.h / content_h).clamp(0.12, 1.0);
-    let thumb_h = (body.h * frac).max(18.0);
-    let thumb_y = body.y + (scroll_y / max_scroll) * (body.h - thumb_h);
-    dl.rounded(
-        Rect::new(track.x, thumb_y, track.w, thumb_h),
+    let _ = draw_vertical_scrollbar_f32(
+        dl,
+        track,
+        scroll_y,
+        body.h,
+        content_h,
         theme.dimmed(theme.accent.focus, 0.70),
-        scrollbar_w * 0.5,
+        theme,
     );
 }
 
 /// Lay out a grouped vertical list with explicit `(header_h, header_after_gap, row_h, row_gap, group_gap)`
 /// metrics and compute a clamped scroll offset keeping the selected row and its group header in view.
 #[allow(clippy::too_many_arguments)]
-pub fn layout_grouped_rows_custom<'a, T>(
+pub fn layout_grouped_rows_custom<'a, T, G: Copy + PartialEq>(
     rows: &'a [T],
     top_pad: f32,
     viewport_h: f32,
@@ -455,27 +417,27 @@ pub fn layout_grouped_rows_custom<'a, T>(
     row_h: f32,
     row_gap: f32,
     group_gap: f32,
-    group_of: impl Fn(&T) -> &'static str,
+    group_of: impl Fn(&T) -> G,
     selected_of: impl Fn(&T) -> bool,
-) -> GroupedListLayout<'a, T> {
+) -> GroupedListLayout<'a, T, G> {
     let row_stride = row_h + row_gap;
     let mut items = Vec::with_capacity(rows.len() + 6);
     let mut cursor_y = top_pad;
     let mut selected_top = 0.0_f32;
     let mut selected_bottom = row_stride;
-    let mut last_group = "";
+    let mut last_group: Option<G> = None;
     for (row_idx, row) in rows.iter().enumerate() {
         let mut group_top = cursor_y;
         let group = group_of(row);
-        let is_group_start = group != last_group;
+        let is_group_start = last_group != Some(group);
         if is_group_start {
-            if !last_group.is_empty() {
+            if last_group.is_some() {
                 cursor_y += group_gap;
             }
             group_top = cursor_y;
             items.push((cursor_y, header_h, GroupedListItem::Header(group)));
             cursor_y += header_h + header_after_gap;
-            last_group = group;
+            last_group = Some(group);
         }
         if selected_of(row) {
             selected_top = if is_group_start { group_top } else { cursor_y };

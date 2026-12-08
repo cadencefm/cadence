@@ -43,6 +43,7 @@ pub struct BrowserView {
     pub loading: bool,
     pub error: Option<String>,
     pub sample: Option<Arc<SampleData>>,
+    pub sample_meta_line: Option<String>,
     pub status: String,
 }
 #[derive(Clone, Debug)]
@@ -177,6 +178,15 @@ impl App {
             ),
             BrowserTarget::NewSampler => "Choose to create a Sampler Rack".into(),
         };
+        let sample_meta_line = state.sample.as_ref().map(|sample| {
+            format!(
+                "{:.2}s  ·  {} Hz  ·  {}ch  ·  root {}",
+                sample.duration_seconds(),
+                sample.sample_rate,
+                sample.channels,
+                cadence_core::music::note_name(sample.meta.root_midi)
+            )
+        });
         Some(BrowserView {
             title: "SAMPLE BROWSER".into(),
             destination,
@@ -190,6 +200,7 @@ impl App {
             loading: state.loading,
             error: state.error.clone(),
             sample: state.sample.clone(),
+            sample_meta_line,
             status: if state.accept_when_ready {
                 "Preparing the chosen sample before acceptance…".into()
             } else if state.audition_when_ready {
@@ -690,8 +701,6 @@ impl App {
             })();
             match result {
                 Ok(mut out) => {
-                    self.sync_loaded_samples();
-                    out.samples_changed = true;
                     let taken = self
                         .overlays
                         .take_browser()
@@ -760,9 +769,6 @@ impl App {
             if !self.assets.library.query.is_empty() {
                 return self.browser_query(String::new());
             }
-            return Ok(self.close_browser());
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Ok(self.close_browser());
         }
         if key.modifiers.contains(KeyModifiers::ALT) {

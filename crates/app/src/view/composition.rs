@@ -33,6 +33,13 @@ pub enum CompositionEdgeKind {
     Sound,
 }
 
+/// One compact inline stage pill collapsed inside a `CompositionNode`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineChainPill {
+    pub label: String,
+    pub bypassed: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct CompositionNode {
     pub target: CompositionTarget,
@@ -41,6 +48,8 @@ pub struct CompositionNode {
     pub detail: String,
     /// Compact inline unnamed single-consumer steps collapsed into this consumer (source -> consumer).
     pub inline_chain: Vec<String>,
+    /// Pre-flattened typed stage pills corresponding to `inline_chain`.
+    pub inline_pills: Vec<InlineChainPill>,
     pub color_index: usize,
     /// True while the node is part of what is sounding at the playhead.
     pub sounding: bool,
@@ -76,6 +85,21 @@ pub struct CompositionDeckView {
     pub selected_col: usize,
     pub selected_row: usize,
     pub selected_summary: String,
+}
+
+/// Pre-flatten `inline_chain` entries (`"A |> B (byp)"`) into typed stage pills so `cadence-gui`
+/// never splits `" |> "` or parses `"(byp)"` suffixes.
+pub fn build_inline_chain_pills(inline_chain: &[String]) -> Vec<InlineChainPill> {
+    let mut pills = Vec::new();
+    for entry in inline_chain {
+        for step in entry.split(" |> ").map(str::trim).filter(|s| !s.is_empty()) {
+            pills.push(InlineChainPill {
+                label: step.to_owned(),
+                bypassed: step.contains("(byp)"),
+            });
+        }
+    }
+    pills
 }
 
 /// First-class visibility rule: named nodes or shared nodes with `>= 2` pointers.
@@ -863,6 +887,7 @@ impl App {
                     .enumerate()
                     .map(|(row, &target)| {
                         let inline = inline_chains.get(&target).cloned().unwrap_or_default();
+                        let inline_pills = build_inline_chain_pills(&inline);
                         let (name, badge, detail, unused, bypassed) =
                             self.describe_composition_node(target, &pointers, &sheets);
                         CompositionNode {
@@ -871,6 +896,7 @@ impl App {
                             badge,
                             detail,
                             inline_chain: inline,
+                            inline_pills,
                             color_index: color(target),
                             sounding: sounding.contains(&target),
                             unused,

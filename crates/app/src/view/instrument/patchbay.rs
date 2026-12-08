@@ -6,6 +6,7 @@ use super::{
 };
 use crate::rack::patchbay_columns;
 use crate::App;
+use cadence_core::dsp::sanitize_sample;
 use cadence_core::material::Id;
 use cadence_core::params::InstrumentParam;
 use cadence_core::rack::{
@@ -113,6 +114,11 @@ impl App {
                 let tag = module.kind.tag();
                 let activity = snapshot.rack_module_peak(inst_id, zone.id, mid);
                 let is_audio_module = !matches!(tag, ModuleKindTag::Env | ModuleKindTag::Lfo);
+                let activity_norm = if is_audio_module {
+                    cadence_core::dsp::lin_to_meter_norm(activity)
+                } else {
+                    sanitize_sample(activity).clamp(0.0, 1.0)
+                };
                 let node = PatchbayNodeView {
                     module_id: mid,
                     col: c,
@@ -122,6 +128,7 @@ impl App {
                     detail: module_card_detail(module),
                     kind: tag,
                     activity,
+                    activity_norm,
                     hot: is_audio_module && activity > 1.0,
                     selected: selected_cable.is_none() && selected_module == Some(mid),
                     in_path: path_modules.contains(&mid),
@@ -176,6 +183,11 @@ impl App {
                     && selected_module
                         .is_some_and(|mid| cable.from_module == mid || cable.to_module == mid));
             let cable_activity = snapshot.rack_cable_peak(inst_id, zone.id, cable.id);
+            let cable_kind = PatchbayCableKind::from_port(cable.to_port);
+            let cable_activity_norm = match cable_kind {
+                PatchbayCableKind::Audio => cadence_core::dsp::lin_to_meter_norm(cable_activity),
+                _ => sanitize_sample(cable_activity).clamp(0.0, 1.0),
+            };
             cables.push(PatchbayCableView {
                 cable_id: cable.id,
                 from_module: cable.from_module,
@@ -186,9 +198,10 @@ impl App {
                 to_col: tc,
                 to_row: tr,
                 to_port_y: port_y_for(dst_tag, cable.to_port),
-                kind: PatchbayCableKind::from_port(cable.to_port),
+                kind: cable_kind,
                 amount: live_amount,
                 activity: cable_activity,
+                activity_norm: cable_activity_norm,
                 label,
                 feedback,
                 selected,

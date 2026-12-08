@@ -131,6 +131,91 @@ pub fn trim_sample_buffers(
     Ok((new_left, new_right))
 }
 
+/// Trimmed, mono-compacted, fade-smoothed voice buffer summary returned by [`extract_trimmed_voice_buffers`].
+#[derive(Clone, Debug)]
+pub struct TrimmedVoiceBuffers {
+    pub left: Vec<f32>,
+    /// `None` when stereo L/R difference is below `mono_epsilon`.
+    pub right: Option<Vec<f32>>,
+    pub peak: f32,
+    pub dc_abs: f32,
+}
+
+/// Trim leading silence (`onset_threshold`), trailing silence (`tail_threshold_db`),
+/// verify sample finiteness and `<= 0 dBFS` peak ceiling, apply a smooth `tail_fade_ms`
+/// half-cosine (Hann) tail fade-out, and collapse near-identical stereo channels (`< mono_epsilon`)
+/// into mono.
+pub fn extract_trimmed_voice_buffers(
+    frames: &[[f32; 2]],
+    sample_rate: u32,
+    onset_threshold: f32,
+    tail_threshold_db: f32,
+    tail_fade_ms: f64,
+    mono_epsilon: f32,
+) -> Result<TrimmedVoiceBuffers> {
+    let fade_frames =
+        ((sample_rate.max(1) as f64 * tail_fade_ms / 1000.0).round() as usize).max(16);
+    let tail_threshold = db_to_lin(tail_threshold_db);
+    let Some(onset) = frames
+        .iter()
+        .position(|f| f[0].abs().max(f[1].abs()) > onset_threshold)
+    else {
+        anyhow::bail!("Rendered voice produced silence");
+    };
+    let last_audible = frames
+        .iter()
+        .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
+        .unwrap_or(onset);
+    let end = (last_audible + 1 + fade_frames).min(frames.len());
+    ensure!(
+        end > onset,
+        "Rendered voice produced an empty trimmed slice"
+    );
+
+    let slice = &frames[onset..end];
+    let mut left: Vec<f32> = Vec::with_capacity(slice.len());
+    let mut right: Vec<f32> = Vec::with_capacity(slice.len());
+    let mut peak = 0.0_f32;
+    let mut max_lr_diff = 0.0_f32;
+    let mut sum_l = 0.0_f64;
+    let mut sum_r = 0.0_f64;
+    for &frame in slice {
+        ensure!(
+            frame[0].is_finite() && frame[1].is_finite(),
+            "Rendered voice produced non-finite samples"
+        );
+        left.push(frame[0]);
+        right.push(frame[1]);
+        peak = peak.max(frame[0].abs()).max(frame[1].abs());
+        max_lr_diff = max_lr_diff.max((frame[0] - frame[1]).abs());
+        sum_l += f64::from(frame[0]);
+        sum_r += f64::from(frame[1]);
+    }
+    ensure!(peak <= 1.0, "Rendered voice peak {peak:.4} exceeds 0 dBFS");
+
+    let actual_fade = fade_frames.min(left.len());
+    let fade_start = left.len() - actual_fade;
+    for i in 0..actual_fade {
+        let t = if actual_fade <= 1 {
+            1.0_f32
+        } else {
+            i as f32 / (actual_fade - 1) as f32
+        };
+        let gain = hann_fade_out(t);
+        left[fade_start + i] *= gain;
+        right[fade_start + i] *= gain;
+    }
+
+    let dc_abs = (sum_l.abs().max(sum_r.abs()) / left.len().max(1) as f64) as f32;
+    let is_mono = max_lr_diff < mono_epsilon;
+    Ok(TrimmedVoiceBuffers {
+        left,
+        right: if is_mono { None } else { Some(right) },
+        peak,
+        dc_abs,
+    })
+}
+
 /// Linked stereo/mono peak normalization to `target_dbfs` (`-24.0..=0.0 dBFS`).
 /// Returns `(left, right, applied_gain_db)` and rejects digital silence.
 pub fn normalize_sample_buffers(

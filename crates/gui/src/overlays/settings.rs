@@ -118,7 +118,7 @@ pub(super) fn draw_settings(
                         );
                         let max_val = ((val_pill.w - 12.0) / theme.char_width(theme.font.small))
                             .max(8.0) as usize;
-                        let val_text = if row.label.starts_with("↪ ") {
+                        let val_text = if row.value_is_path {
                             trim_path_tail(&row.value, max_val)
                         } else {
                             trim_label(&row.value, max_val)
@@ -244,6 +244,7 @@ mod tests {
                 group: "ASSET DIRECTORIES",
                 label: "↪ Sample Dir".into(),
                 value: "/Users/studio/Music/Production/DrumMachines/Roland-TR-909/Kicks".into(),
+                value_is_path: true,
                 detail: "x remove · a add another · Ctrl+s saves config.json".into(),
                 selected: true,
                 adjustable: false,

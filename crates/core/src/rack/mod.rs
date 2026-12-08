@@ -2,11 +2,11 @@
 //! DSP-backed modules, parameter metadata, topological DAG compiler, and bare
 //! neutral engine templates.
 
-pub mod compile;
-pub mod modules;
-pub mod params;
-pub mod templates;
-pub mod types;
+pub(crate) mod compile;
+pub(crate) mod modules;
+pub(crate) mod params;
+pub(crate) mod templates;
+pub(crate) mod types;
 
 #[cfg(test)]
 mod tests;

@@ -317,14 +317,20 @@ pub(super) fn draw_file_hub(
                     DisplayItem::Row(row_idx, row) => {
                         let r = Rect::new(list_inner.x, y + 1.0, row_w, row_h - 3.0);
                         dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(*row_idx)));
-                        let badge_col = match row.badge {
-                            "NEW" | "DEMO" | "RUN" => theme.accent.playhead,
-                            "RBS" => theme.accent.override_bar,
-                            "BUNDLE" | "SAVE" => theme.accent.focus,
-                            "TAKE" => theme.accent.audition,
-                            "PRESET" | "GROOVE" | "MIDI" => theme.accent.modulation,
-                            "DIR" => theme.accent.warning_key,
-                            _ => theme.accent.routing,
+                        let badge_col = match row.badge_tone {
+                            cadence_app::view::FileHubBadgeTone::Playhead => theme.accent.playhead,
+                            cadence_app::view::FileHubBadgeTone::ExternalImport => {
+                                theme.accent.override_bar
+                            }
+                            cadence_app::view::FileHubBadgeTone::Focus => theme.accent.focus,
+                            cadence_app::view::FileHubBadgeTone::Audition => theme.accent.audition,
+                            cadence_app::view::FileHubBadgeTone::Modulation => {
+                                theme.accent.modulation
+                            }
+                            cadence_app::view::FileHubBadgeTone::Warning => {
+                                theme.accent.warning_key
+                            }
+                            cadence_app::view::FileHubBadgeTone::Routing => theme.accent.routing,
                         };
                         if row.selected {
                             let (bg, border) = if row.is_action {
@@ -630,7 +636,7 @@ fn trim_path_or_label(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_app::view::{FileHubRowView, FileHubView};
+    use cadence_app::view::{FileHubBadgeTone, FileHubRowView, FileHubView};
     use cadence_app::FileHubTab;
 
     #[test]
@@ -669,6 +675,7 @@ mod tests {
                 FileHubRowView {
                     section: "PROJECT",
                     badge: "NEW",
+                    badge_tone: FileHubBadgeTone::Focus,
                     label: "New Blank Project".into(),
                     value: String::new(),
                     detail: "Start a blank project with Settings defaults".into(),
@@ -679,6 +686,7 @@ mod tests {
                 FileHubRowView {
                     section: "RECENT",
                     badge: "PROJ",
+                    badge_tone: FileHubBadgeTone::Routing,
                     label: "project.json".into(),
                     value: String::new(),
                     detail: "/Users/studio/projects/cadence/workspace/examples/midnight-pulse"
@@ -726,6 +734,7 @@ mod tests {
             rows: vec![FileHubRowView {
                 section: "DESTINATION",
                 badge: "WAV",
+                badge_tone: FileHubBadgeTone::Playhead,
                 label: "Output Path".into(),
                 value: "/Users/studio/projects/cadence/workspace/examples/midnight-pulse/midnight-pulse.wav".into(),
                 detail: "16-bit PCM stereo WAV · e edit path · F Finder Save".into(),

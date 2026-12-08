@@ -6,15 +6,15 @@ use super::{
 use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::{Color, Theme};
-use cadence_app::PaletteView;
+use cadence_app::{PaletteCategoryTone, PaletteView};
 
-fn category_color(category: &str, theme: &Theme) -> Color {
-    match category {
-        "SONG" | "AUTHOR" | "PATTERN" => theme.accent.routing,
-        "SOUND" | "FX" | "INSTRUMENT" => theme.accent.modulation,
-        "TRANSPORT" | "SECTION" => theme.accent.playhead,
-        "MIXER" | "EDIT" => theme.accent.edit,
-        _ => theme.accent.focus,
+fn category_color(tone: PaletteCategoryTone, theme: &Theme) -> Color {
+    match tone {
+        PaletteCategoryTone::Routing => theme.accent.routing,
+        PaletteCategoryTone::Modulation => theme.accent.modulation,
+        PaletteCategoryTone::Playhead => theme.accent.playhead,
+        PaletteCategoryTone::Edit => theme.accent.edit,
+        PaletteCategoryTone::Focus => theme.accent.focus,
     }
 }
 
@@ -82,7 +82,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                     let y = list_box.y + (idx - first) as f32 * row_h;
                     let row = Rect::new(list_box.x, y, row_w, row_h - 2.0);
                     dl.push_hit_rect(row, HitTarget::Overlay(OverlayHit::Row(idx)));
-                    let cat_col = category_color(item.category, theme);
+                    let cat_col = category_color(item.category_tone, theme);
                     let (row_bg, row_border, row_fg) = theme.row_colors(item.selected, false);
 
                     if item.selected {

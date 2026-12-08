@@ -6,8 +6,9 @@ use crate::hit::{EffectHit, HitTarget, ObjectHit, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::draw_dashed_rect_outline;
 use crate::widgets::CardShell;
-use cadence_app::view::{ControlView, ObjectDeckView, ObjectPreviewView, UiModeKind};
-use cadence_core::music::note_name;
+use cadence_app::view::{
+    ControlDriverPillKind, ControlView, ObjectDeckView, ObjectPreviewView, UiModeKind,
+};
 
 const OBJECT_PREVIEW_MIN_WIDTH: f32 = 640.0;
 const OBJECT_PREVIEW_GUTTER: f32 = 10.0;
@@ -175,15 +176,12 @@ fn draw_warnings_banner(
     }
 }
 
-fn control_pill_style(pill: &str, theme: &Theme) -> (Color, f32) {
-    if pill == "BYP" {
-        (theme.badges.bypass, 0.0)
-    } else if pill.starts_with('×') {
-        (theme.badges.pointer, 0.06)
-    } else if pill.starts_with('⚠') {
-        (theme.badges.warning, 0.22)
-    } else {
-        (theme.accent.modulation, 0.08)
+fn control_pill_style(kind: ControlDriverPillKind, theme: &Theme) -> (Color, f32) {
+    match kind {
+        ControlDriverPillKind::Bypassed => (theme.badges.bypass, 0.0),
+        ControlDriverPillKind::PointerCount => (theme.badges.pointer, 0.06),
+        ControlDriverPillKind::Warning => (theme.badges.warning, 0.22),
+        ControlDriverPillKind::Driver => (theme.accent.modulation, 0.08),
     }
 }
 
@@ -295,14 +293,13 @@ fn draw_object_preview(
             let lbl_h = 13.0_f32.min(pitch_col.h * 0.5);
             dl.text(
                 Rect::new(pitch_col.x, pitch_col.y, pitch_col.w, lbl_h),
-                note_name(hi),
+                preview.max_note,
                 lbl_font,
                 false,
                 theme.text.muted,
                 TextAlign::Right,
             );
             if pitch_col.h >= 64.0 {
-                let mid = ((u16::from(lo) + u16::from(hi)) / 2) as u8;
                 dl.text(
                     Rect::new(
                         pitch_col.x,
@@ -310,7 +307,7 @@ fn draw_object_preview(
                         pitch_col.w,
                         lbl_h,
                     ),
-                    note_name(mid),
+                    preview.mid_note,
                     lbl_font,
                     false,
                     theme.dimmed(theme.text.muted, 0.65),
@@ -324,7 +321,7 @@ fn draw_object_preview(
                     pitch_col.w,
                     lbl_h,
                 ),
-                note_name(lo),
+                preview.min_note,
                 lbl_font,
                 false,
                 theme.text.muted,
@@ -497,8 +494,8 @@ impl ControlHitDomain {
     }
 }
 
-/// Panel pinned badges), used by Object, Instrument, and Effect decks.
-pub fn draw_control_list(
+#[cfg(test)]
+pub(crate) fn draw_control_list(
     dl: &mut DisplayList,
     area: Rect,
     controls: &[ControlView],
@@ -682,7 +679,7 @@ pub(crate) fn draw_control_list_with_max_cols(
             }
             RowEntry::Control(ctrl_idx, ctrl) => {
                 let is_pinned = ctrl.pinned;
-                let is_bypassed = ctrl.driver_pills.iter().any(|p| p == "BYP");
+                let is_bypassed = ctrl.driver_bypassed;
                 let r = Rect::new(x, y, col_w, row_h - 3.0);
                 dl.push_hit_rect(r, domain.hit_target(ctrl_idx));
                 if ctrl.selected {
@@ -760,7 +757,9 @@ pub(crate) fn draw_control_list_with_max_cols(
                             }
                             break;
                         }
-                        let (col, glow) = control_pill_style(raw, theme);
+                        let pill_kind =
+                            ctrl.driver_pill_kinds.get(idx).copied().unwrap_or_default();
+                        let (col, glow) = control_pill_style(pill_kind, theme);
                         let trimmed = trim_label(raw, 14);
                         let pw = (trimmed.chars().count() as f32 * badge_cw + 10.0).min(92.0);
                         let gap = if rendered_pills.is_empty() { 0.0 } else { 4.0 };
@@ -963,6 +962,8 @@ mod tests {
                 selected: i == 0,
                 controlled: false,
                 driver_pills: Vec::new(),
+                driver_pill_kinds: Vec::new(),
+                driver_bypassed: false,
                 pinned: false,
                 midi_badge: None,
                 midi_learning: false,
@@ -983,6 +984,8 @@ mod tests {
                 selected: false,
                 controlled: false,
                 driver_pills: Vec::new(),
+                driver_pill_kinds: Vec::new(),
+                driver_bypassed: false,
                 pinned: false,
                 midi_badge: None,
                 midi_learning: false,
@@ -1019,6 +1022,8 @@ mod tests {
                 selected: i == 0,
                 controlled: false,
                 driver_pills: Vec::new(),
+                driver_pill_kinds: Vec::new(),
+                driver_bypassed: false,
                 pinned: false,
                 midi_badge: None,
                 midi_learning: false,
@@ -1039,6 +1044,8 @@ mod tests {
                 selected: false,
                 controlled: false,
                 driver_pills: Vec::new(),
+                driver_pill_kinds: Vec::new(),
+                driver_bypassed: false,
                 pinned: false,
                 midi_badge: None,
                 midi_learning: false,
@@ -1059,6 +1066,8 @@ mod tests {
                 selected: false,
                 controlled: false,
                 driver_pills: Vec::new(),
+                driver_pill_kinds: Vec::new(),
+                driver_bypassed: false,
                 pinned: false,
                 midi_badge: None,
                 midi_learning: false,
@@ -1111,6 +1120,17 @@ mod tests {
                 } else {
                     Vec::new()
                 },
+                driver_pill_kinds: if i == 4 {
+                    vec![
+                        ControlDriverPillKind::Bypassed,
+                        ControlDriverPillKind::PointerCount,
+                    ]
+                } else if i == 5 {
+                    vec![ControlDriverPillKind::Warning]
+                } else {
+                    Vec::new()
+                },
+                driver_bypassed: i == 4,
                 pinned: false,
                 selected: i == 0,
                 midi_badge: None,
@@ -1131,6 +1151,9 @@ mod tests {
                 steps_per_beat: 4,
                 min_midi: 36,
                 max_midi: 60,
+                min_note: "C2",
+                mid_note: "C3",
+                max_note: "C4",
                 notes: vec![
                     ObjectPreviewNote {
                         step: 0.0,
@@ -1171,7 +1194,7 @@ mod tests {
             "expected preview header text, got: {texts:?}"
         );
         assert!(
-            texts.iter().any(|t| *t == note_name(60)) && texts.iter().any(|t| *t == note_name(36)),
+            texts.contains(&"C4") && texts.contains(&"C2"),
             "expected min/max pitch margin labels, got: {texts:?}"
         );
         assert!(
@@ -1214,6 +1237,9 @@ mod tests {
                 steps_per_beat: 4,
                 min_midi: 48,
                 max_midi: 72,
+                min_note: "C3",
+                mid_note: "C4",
+                max_note: "C5",
                 notes: Vec::new(),
                 playhead_step: None,
                 is_silence: true,
@@ -1298,6 +1324,8 @@ mod tests {
                     address: None,
                     controlled: false,
                     driver_pills: Vec::new(),
+                    driver_pill_kinds: Vec::new(),
+                    driver_bypassed: false,
                     pinned: false,
                     selected: i == selected,
                     midi_badge: None,

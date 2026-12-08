@@ -2131,70 +2131,70 @@ mod tests {
 
         // 2-part `<zone>.<zone_param>` (by zone name or `zN`), respecting automatability,
         // alongside `rack.<param>` / `bus.<param>` and module-vs-zone ambiguity.
-        let mut drum_kit = RackPatch::default_kit();
-        drum_kit.zones[0].name = "BD".into();
+        let mut kit_rack = RackPatch::default_kit();
+        kit_rack.zones[0].name = "BD".into();
         let mut rs_zone = crate::rack::RackZone::blank_sample(9, "RS");
         rs_zone.id = 9;
-        drum_kit.zones.push(rs_zone);
-        drum_kit
+        kit_rack.zones.push(rs_zone);
+        kit_rack
             .zones
             .push(crate::rack::RackZone::blank_sample(3, "Tom Low"));
-        drum_kit
+        kit_rack
             .zones
             .push(crate::rack::RackZone::blank_sample(4, "Tom High"));
 
         assert_eq!(
-            resolve_control_for_rack("RS.pan", &drum_kit),
+            resolve_control_for_rack("RS.pan", &kit_rack),
             Ok(InstrumentParam::Zone {
                 zone: 9,
                 param: ZoneParam::Pan,
             })
         );
         assert_eq!(
-            resolve_control_for_rack("z9.pan", &drum_kit),
+            resolve_control_for_rack("z9.pan", &kit_rack),
             Ok(InstrumentParam::Zone {
                 zone: 9,
                 param: ZoneParam::Pan,
             })
         );
         assert_eq!(
-            resolve_control_for_rack("BD.gain", &drum_kit),
+            resolve_control_for_rack("BD.gain", &kit_rack),
             Ok(InstrumentParam::Zone {
                 zone: 1,
                 param: ZoneParam::Gain,
             })
         );
         assert_eq!(
-            resolve_control_for_rack("rack.pan", &drum_kit),
+            resolve_control_for_rack("rack.pan", &kit_rack),
             Ok(InstrumentParam::Rack {
                 param: RackParam::Pan,
             })
         );
         assert_eq!(
-            resolve_control_for_rack("bus.gain", &drum_kit),
+            resolve_control_for_rack("bus.gain", &kit_rack),
             Ok(InstrumentParam::Rack {
                 param: RackParam::Gain,
             })
         );
         // Non-automatable structural ZoneParam is rejected.
         assert_eq!(
-            resolve_control_for_rack("BD.voice_mode", &drum_kit),
+            resolve_control_for_rack("BD.voice_mode", &kit_rack),
             Err(ControlResolveError::NotFound)
         );
         assert_eq!(
-            resolve_control_for_rack("z9.legato", &drum_kit),
+            resolve_control_for_rack("z9.legato", &kit_rack),
             Err(ControlResolveError::NotFound)
         );
         // Ambiguous substring across two zones returns Ambiguous with disambiguating `zN` labels.
         assert_eq!(
-            resolve_control_for_rack("Tom.pan", &drum_kit),
+            resolve_control_for_rack("Tom.pan", &kit_rack),
             Err(ControlResolveError::Ambiguous(vec![
                 "z3.pan".into(),
                 "z4.pan".into(),
             ]))
         );
         assert_eq!(
-            resolve_control_for_rack("Tom Low.pan", &drum_kit),
+            resolve_control_for_rack("Tom Low.pan", &kit_rack),
             Ok(InstrumentParam::Zone {
                 zone: 3,
                 param: ZoneParam::Pan,

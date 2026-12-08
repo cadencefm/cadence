@@ -8,10 +8,10 @@ use crate::overlays::{draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::theme::Theme;
 use crate::widgets::primitives::{draw_dashed_rect_outline, draw_glass_top_sheen};
 use cadence_app::view::{
-    BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankSectionItem, UiModeKind,
+    BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankSectionItem, PhaseMode,
+    UiModeKind,
 };
 use cadence_app::BankMode;
-use cadence_core::material::PhaseMode;
 
 pub fn draw_bank(
     dl: &mut DisplayList,
@@ -322,7 +322,7 @@ pub fn draw_bank(
             }
             let r = Rect::new(inner.x, y, row_w, item_h - 3.0);
             dl.push_hit_rect(r, HitTarget::Bank(BankHit::MaterialRow(first + vis_idx)));
-            let is_bypassed = pat.kind_label.contains("(bypassed)");
+            let is_bypassed = pat.bypassed;
             let col = if is_bypassed {
                 theme.badges.bypass
             } else {
@@ -397,10 +397,7 @@ pub fn draw_bank(
                 },
                 TextAlign::Left,
             );
-            let kind_clean = pat
-                .kind_label
-                .strip_suffix(" (bypassed)")
-                .unwrap_or(&pat.kind_label);
+            let kind_clean = pat.kind_summary.as_str();
             let sub_text = if pat.unused {
                 format!("{kind_clean} · {} steps · unused", pat.period)
             } else if !pat.named && pat.pointer_count >= 2 {
@@ -1536,6 +1533,8 @@ mod tests {
                 name: "Lead Hook".into(),
                 named: true,
                 kind_label: "Notes".into(),
+                kind_summary: "Notes".into(),
+                bypassed: false,
                 period: 16,
                 pointer_count: 2,
                 pointer_badge: Some("×2".into()),
@@ -2140,6 +2139,8 @@ mod tests {
                 name: format!("Pattern {:02}", i + 1),
                 named: true,
                 kind_label: "Notes".into(),
+                kind_summary: "Notes".into(),
+                bypassed: false,
                 period: 16,
                 pointer_count: 1,
                 pointer_badge: None,

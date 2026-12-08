@@ -179,7 +179,7 @@ impl App {
         let project = self.doc.project();
         let bars = bars.unwrap_or(project.bars as u32);
         let steps = project.bar_map().bar_start(bars as usize);
-        self.status = format!("Rendered {}", path.display());
+        self.status = format!("Exporting {}...", path.display());
         Ok(Outcome {
             export: Some(ExportRequest {
                 path,

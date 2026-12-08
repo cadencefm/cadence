@@ -25,7 +25,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full 6-crate map. Changes must re
   - `Cargo.toml` depends **only** on `anyhow`, `cadence-core`, `cadence-formats` (feature-gated `rbs`), `serde`, and `serde_json` (plus dev-deps). Route all external I/O through `HostIo` (`crates/app/src/host_io.rs`).
   - Route `ParamAddress` resolution, parsing, formatting, and nudging through `crates/app/src/param_ops.rs` and effective modulation/Macro resolution through `crates/app/src/view/live_params.rs`.
   - Use bounded reads (`store::read_bounded`), bounded directory scans, and dirty-state confirmation guards (`Mode::Confirm`) on destructive load/import flows.
-- **`crates/gui` (`cadence-gui`):** Pure `wgpu`/`winit`/`glyphon` renderer consuming `FrameView`.
+- **`crates/gui` (`cadence-gui`):** Pure `wgpu`/`winit`/`skrifa` Slug GPU renderer consuming `FrameView`.
   - **Zero hardcoded RGBA outside `crates/gui/src/theme.rs`:** Every visual element queries semantic `&Theme` tokens.
   - Emit quads and curves in painter's order into `DisplayList` (`crates/gui/src/display.rs`) with balanced `push_clip`/`pop_clip`.
 - **`src/` (`cadence` host binary):** CLI, unified `Outcome` dispatcher (`src/host/mod.rs`), native file dialogs, CPAL input/output + midir host threads, `--render-kit`, `--import-rbs`, and `--ctl` remote-control Unix socket.
